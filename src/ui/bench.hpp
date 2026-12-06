@@ -1,7 +1,7 @@
 // bench.hpp — the desktop preview's --bench mode: measures the console UI
 // and the session store on a long chat, 500 saved sessions and a model that
 // streams a long answer (a fake server on 127.0.0.1), and prints the numbers.
-// Desktop only; the numbers before and after each speed-up go in PLAN-0.2.md.
+// Desktop only; the numbers before and after each speed-up are printed.
 #pragma once
 #ifndef __SWITCH__
 #include <SDL.h>

@@ -67,7 +67,7 @@ jobs:
         run: |
           head -c 20 OpenCodeNX.nro | tail -c 4 | grep -q NRO0
           grep -aq "$VERSION" OpenCodeNX.nro
-      # So the size doesn't creep back up (PLAN-0.2.md, phase 2).
+      # So the size doesn't creep back up.
       - name: Check the size
         env:
           MAX_BYTES: 12000000
