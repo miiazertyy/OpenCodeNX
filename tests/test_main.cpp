@@ -565,7 +565,8 @@ TEST(scroll_finger_that_stopped_does_not_fling) {
 }
 
 // One HTTP request to the local server; returns the response body.
-static std::string http(int port, const std::string& method, const std::string& path, const std::string& body) {
+static std::string http(int port, const std::string& method, const std::string& path, const std::string& body,
+                        const std::string& token = "", int* status = nullptr) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -573,12 +574,14 @@ static std::string http(int port, const std::string& method, const std::string& 
     a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return ""; }
     std::string req = method + " " + path + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+                      (token.empty() ? "" : "Authorization: Bearer " + token + "\r\n") +
                       "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
     if (send(fd, req.data(), req.size(), 0) < 0) { close(fd); return ""; }
     std::string out;
     char buf[4096];
     for (ssize_t n; (n = recv(fd, buf, sizeof buf, 0)) > 0;) out.append(buf, (size_t)n);
     close(fd);
+    if (status) *status = out.size() > 12 ? atoi(out.c_str() + 9) : 0;
     size_t h = out.find("\r\n\r\n");
     return h == std::string::npos ? out : out.substr(h + 4);
 }
@@ -588,6 +591,7 @@ static std::string http(int port, const std::string& method, const std::string& 
 TEST(server_permission_reply) {
     Engine e;
     e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
     Server srv(e);
     int port = 0;
     for (int p = 47391; p < 47411 && !port; p++)
@@ -631,6 +635,58 @@ TEST(server_permission_reply) {
     CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), "edit", {"/atmosphere/config/system_settings.ini"}), Effect::Allow);
     srv.stop();
     e.delete_session(sid);
+}
+
+// Scanning the QR code signs a browser in with a one-time code.
+TEST(server_pairing) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = true;
+    vfs::remove_file("/switch/OpenCodeNX/devices.json");
+    Server srv(e);
+    int port = 0;
+    for (int p = 47421; p < 47441 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    http(port, "GET", "/session", "", "", &st);
+    CHECK_EQ(st, 401);
+    http(port, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 200);
+    http(port, "POST", "/pair", "{\"code\":\"AAAA-AAAA\"}", "", &st);
+    CHECK_EQ(st, 403);
+    std::string code = srv.pairing_code();
+    CHECK_EQ(code.size(), (size_t)9);
+    CHECK(srv.pair_url().find("#pair=" + code.substr(0, 4) + code.substr(5)) != std::string::npos);
+    std::string lower = to_lower(code.substr(0, 4)) + " " + code.substr(5);   // typed loosely
+    Json r = Json::parse_or(http(port, "POST", "/pair", "{\"code\":\"" + lower + "\",\"name\":\"Phone\"}", "", &st), Json::object());
+    CHECK_EQ(st, 200);
+    std::string token = r["token"].str();
+    CHECK_EQ(token.size(), (size_t)48);
+    http(port, "GET", "/session", "", token, &st);
+    CHECK_EQ(st, 200);
+    http(port, "POST", "/pair", "{\"code\":\"" + code + "\"}", "", &st);
+    CHECK_EQ(st, 403);   // one use
+    CHECK(srv.pairing_code() != code);
+    auto devs = srv.devices();
+    CHECK_EQ(devs.size(), (size_t)1);
+    if (!devs.empty()) {
+        CHECK_EQ(devs[0].name, std::string("Phone"));
+        CHECK(devs[0].token_hash != token);
+        // Kept across restarts.
+        Server again(e);
+        CHECK(again.token_valid(token));
+        CHECK(srv.remove_device(devs[0].id));
+    }
+    http(port, "GET", "/session", "", token, &st);
+    CHECK_EQ(st, 401);
+    // Guessing renews the code.
+    std::string c2 = srv.pairing_code();
+    for (int i = 0; i < 5; i++) srv.pair("ZZZZ-ZZZZ", "x");
+    CHECK(srv.pairing_code() != c2);
+    srv.stop();
+    vfs::remove_file("/switch/OpenCodeNX/devices.json");
 }
 
 int main(int argc, char** argv) {

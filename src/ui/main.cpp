@@ -268,9 +268,11 @@ static void usage() {
         "  --font-px N         base text size (default 20)\n"
         "  --session ID        open a session\n"
         "  --prompt TEXT       send a prompt at start\n"
-        "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands\n"
+        "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands|phone|\n"
+        "                      phone-connect:<provider>|openrouter\n"
         "  --theme NAME        use a theme\n"
         "  --no-server         do not start the Web UI server\n"
+        "  --with-server       with --screenshot: start the Web UI server anyway\n"
         "  --screenshot FILE   render headless to a PNG and exit\n"
         "  --wait              with --screenshot: wait for the agent (or a dialog) first\n"
         "  --timeout SEC       with --wait (default 300)\n"
@@ -283,7 +285,7 @@ static void usage() {
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
-    bool no_server = false, wait = false;
+    bool no_server = false, wait = false, with_server = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -298,6 +300,7 @@ int main(int argc, char** argv) {
         else if (a == "--open") open_what = next();
         else if (a == "--theme") theme = next();
         else if (a == "--no-server") no_server = true;
+        else if (a == "--with-server") with_server = true;
         else if (a == "--screenshot") screenshot = next();
         else if (a == "--wait") wait = true;
         else if (a == "--timeout") timeout = atoi(next().c_str());
@@ -373,7 +376,7 @@ int main(int argc, char** argv) {
 
     Server srv(eng);
     Server* srvp = nullptr;
-    if (!no_server && !headless && eng.config().server_enabled) {
+    if (!no_server && (!headless || with_server) && eng.config().server_enabled) {
         if (srv.start(eng.config().server_port, eng.config().server_password, &err)) srvp = &srv;
         else fprintf(stderr, "web ui: %s\n", err.c_str());
     }
@@ -441,6 +444,7 @@ int main(int argc, char** argv) {
             eng.abort(app.session());
             eng.wait_idle(app.session());
         }
+        srv.stop();
         gfx.shutdown();
         SDL_DestroyRenderer(ren);
         SDL_FreeSurface(surface);

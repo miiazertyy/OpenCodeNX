@@ -4,11 +4,21 @@
 // and on the host.
 #pragma once
 #include <atomic>
+#include <cstdint>
+#include <map>
+#include <mutex>
 #include <string>
+#include <vector>
 
 namespace oc {
 
 class Engine;
+
+// A phone or PC that signed in by scanning the console's QR code.
+struct PairedDevice {
+    std::string id, name, token_hash;
+    int64_t created = 0, last_seen = 0;
+};
 
 class Server {
 public:
@@ -21,9 +31,35 @@ public:
     int port() const { return port_; }
     std::string url() const;   // http://<ip>:<port>/
 
+    // ── Pairing ──
+    // With a password or pairing on, a browser needs to sign in. Scanning the
+    // QR code (pair_url) signs it in with a one-time code; the device then
+    // keeps a token. Paired devices are saved in <data>/devices.json.
+    bool auth_required() const;
+    std::string pairing_code();                 // e.g. "7KQ4-M2XD", renewed after use or 10 minutes
+    std::string pair_url(const std::string& extra = "");   // url() + #pair=CODE[&extra]
+    // Trades a code for a device token; "" when the code is wrong.
+    std::string pair(const std::string& code, const std::string& device_name);
+    void renew_pairing_code();
+    std::vector<PairedDevice> devices();
+    bool remove_device(const std::string& id);
+    bool token_valid(const std::string& token);
+
 private:
     void accept_loop();
     void handle(int fd);
+    void load_devices();   // with pair_mu_ held
+    void save_devices();   // with pair_mu_ held
+
+    std::mutex pair_mu_;
+    std::string pair_code_;
+    int64_t pair_code_ms_ = 0;
+    int pair_failures_ = 0;
+    std::vector<PairedDevice> devices_;
+    bool devices_loaded_ = false;
+    int64_t devices_saved_ms_ = 0;
+    // OpenRouter sign-in in progress: state → {PKCE verifier, started}.
+    std::map<std::string, std::pair<std::string, int64_t>> oauth_;
 
     Engine& engine_;
     int listen_fd_ = -1;

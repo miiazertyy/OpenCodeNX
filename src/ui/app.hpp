@@ -29,6 +29,8 @@ struct ListItem {
     uint32_t color = 0;
     bool has_color = false;
     bool header = false;   // a non-selectable section title
+    bool note = false;     // a non-selectable line of explanation
+    bool fixed() const { return header || note; }
 };
 
 // Text entry: the Switch software keyboard (blocking), or an inline editor
@@ -93,6 +95,9 @@ private:
         std::string x_label;
         bool close_on_pick = true;
         std::string tag;   // identifies the palette (for refreshing in place)
+        std::function<std::string()> qr;   // text for a QR code beside the rows ("" = none)
+        std::string qr_caption;
+        std::function<void()> tick;        // runs every frame while on top
     };
     struct TextModal {
         std::string title, text;
@@ -178,6 +183,10 @@ private:
     void open_connect(const std::string& provider = "", const std::string& then_model = "");
     void open_commands();
     void open_help();
+    void open_phone();                                  // Phone & PC: server, QR, paired devices
+    void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
+    int qr_modules(const std::string& text);            // QR side in modules (0 = too long)
+    int draw_qr(int x, int y, int module_px, const std::string& text);   // returns the side in px
     void ask_text(const std::string& title, const std::string& initial, bool multiline, TextCallback done, bool secret = false);
     void confirm(const std::string& title, const std::string& body, std::function<void()> yes);
     void cycle_agent(int dir);
@@ -197,6 +206,8 @@ private:
     void handle_question(Btn b);
     void list_move(ListModal& l, int delta, bool wrap = true);
     std::vector<int> visible_items(const ListModal& l) const;
+    struct QrCache { std::vector<uint8_t> mods; int n = 0; int64_t used = 0; };
+    std::map<std::string, QrCache> qr_cache_;
     uint32_t agent_color(const std::string& name) const;
     std::string model_label(const std::string& ref) const;
     void save_state();

@@ -58,6 +58,7 @@ struct Options {
     bool json = false;
     int port = 4096;
     std::string password;
+    bool no_pairing = false;
     std::vector<std::string> args;
 };
 
@@ -83,7 +84,8 @@ void usage() {
            "  --thinking             show reasoning\n"
            "  --json                 print events as JSON lines (run)\n"
            "  --port N               server port (serve, default 4096)\n"
-           "  --password PW          server password\n");
+           "  --password PW          server password\n"
+           "  --no-pairing           serve without sign-in (anyone on the network can use it)\n");
 }
 
 // Events are queued and printed by the main thread.
@@ -416,6 +418,7 @@ int main(int argc, char** argv) {
         else if (a == "--json") o.json = true;
         else if (a == "--port") o.port = atoi(next().c_str());
         else if (a == "--password") o.password = next();
+        else if (a == "--no-pairing") o.no_pairing = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else if (a == "-v" || a == "--version") { printf("%s\n", APP_VERSION); return 0; }
         else if (cmd.empty()) cmd = a;
@@ -483,11 +486,14 @@ int main(int argc, char** argv) {
     }
     if (cmd == "serve") {
         Server srv(eng);
+        if (o.no_pairing) eng.config().server_pairing = false;
         if (!srv.start(o.port, o.password.empty() ? eng.config().server_password : o.password, &err)) {
             fprintf(stderr, "%s\n", err.c_str());
             return 1;
         }
         printf("OpenCodeNX server on http://127.0.0.1:%d/ (and %s)\n", o.port, srv.url().c_str());
+        if (srv.auth_required()) printf("Sign in a browser with %s (or the code %s)\n", srv.pair_url().c_str(), srv.pairing_code().c_str());
+        fflush(stdout);
         while (!g_interrupt.load()) {
             pr.drain();   // keep the queue small
             std::this_thread::sleep_for(std::chrono::milliseconds(200));

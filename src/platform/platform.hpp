@@ -41,6 +41,10 @@ int battery_percent(bool* charging = nullptr);
 std::string local_ip();
 bool online();
 
+// Cryptographically strong random bytes (pairing codes, tokens, PKCE).
+void random_bytes(void* out, size_t n);
+std::string random_hex(size_t bytes);
+
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
 

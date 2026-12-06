@@ -225,6 +225,19 @@ std::string local_ip() {
     return inet_ntoa(a);
 }
 
+std::string random_hex(size_t bytes) {
+    std::vector<unsigned char> b(bytes);
+    random_bytes(b.data(), bytes);
+    static const char* d = "0123456789abcdef";
+    std::string out;
+    for (unsigned char c : b) { out += d[c >> 4]; out += d[c & 15]; }
+    return out;
+}
+
+void random_bytes(void* out, size_t n) {
+    randomGet(out, n);   // seeded from the kernel's entropy
+}
+
 bool online() {
     if (!g_nifm) return false;
     NifmInternetConnectionType type;

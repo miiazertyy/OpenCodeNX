@@ -6,6 +6,8 @@
 #include <sys/utsname.h>
 #include <unistd.h>
 
+#include <cstdio>
+#include <vector>
 #include <atomic>
 #include <thread>
 
@@ -102,6 +104,22 @@ std::string local_ip() {
 }
 
 bool online() { return true; }
+
+std::string random_hex(size_t bytes) {
+    std::vector<unsigned char> b(bytes);
+    random_bytes(b.data(), bytes);
+    static const char* d = "0123456789abcdef";
+    std::string out;
+    for (unsigned char c : b) { out += d[c >> 4]; out += d[c & 15]; }
+    return out;
+}
+
+void random_bytes(void* out, size_t n) {
+    FILE* f = fopen("/dev/urandom", "rb");
+    size_t got = f ? fread(out, 1, n, f) : 0;
+    if (f) fclose(f);
+    for (size_t i = got; i < n; i++) ((unsigned char*)out)[i] = (unsigned char)random_u64();
+}
 void set_busy(bool) {}
 
 void spawn_thread(std::function<void()> fn, size_t) {

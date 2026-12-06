@@ -1,5 +1,6 @@
 // app.cpp — see app.hpp.
 #include "app.hpp"
+#include "qrcodegen.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -149,6 +150,11 @@ void App::update() {
         any |= perm_sc_.step(dt);
         if (!modals_.empty() && modals_.back().kind == Kind::List) any |= modals_.back().list.sc.step(dt);
         if (any || was) dirty_ = true;
+    }
+    if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tick) {
+        auto fn = modals_.back().list.tick;   // may close the modal
+        fn();
+        dirty_ = true;
     }
     if (frame_ms_ - last_info_ > 5000 || clock_.empty()) {
         time_t t = time(nullptr);
@@ -745,7 +751,7 @@ void App::draw_top() {
         rx -= uw;
         g_.text(rx, y, "■ ", th.success);
         g_.text(rx + g_.width("■ "), y, u, th.muted);
-        add_hit(rx, 0, uw, h, [this] { toast("Open " + server_->url() + " in a browser on the same Wi-Fi", th_->info); });
+        add_hit(rx, 0, uw, h, [this] { open_phone(); });
         rx -= 24;
     }
     if (!title_.empty()) {
@@ -842,7 +848,7 @@ void App::draw_home() {
     const Theme& th = *th_;
     int lh = g_.line_h();
     int cell = std::max(5, lh / 3);
-    int block_h = 7 * cell + lh * 9;
+    int block_h = 7 * cell + lh * 9 + (server_ && server_->running() ? lh * 3 : 0);
     int y = chat_y_ + std::max(20, (chat_h_ - block_h) / 2);
     draw_wordmark((w_ - 49 * cell) / 2, y, cell, true);
     y += 7 * cell + lh;
@@ -885,7 +891,22 @@ void App::draw_home() {
     y += lh * 2;
 
     if (server_ && server_->running()) {
-        center("Type from your phone or PC: " + server_->url(), th.info);
+        // The address with a QR code beside it: scanning signs the phone in.
+        std::string link = server_->pair_url();
+        int n = qr_modules(link);
+        int mp = std::max(2, std::min(4, (lh * 4) / std::max(1, n + 8)));
+        int qpx = n ? (n + 8) * mp : 0;
+        std::string l1 = "Type from your phone or PC", l2 = server_->url(),
+                    l3 = server_->auth_required() ? "Scan to sign in · code " + server_->pairing_code() : "Scan to open it";
+        int tw = std::max({g_.width(l1, kBold), g_.width(l2), g_.width(l3)});
+        int bx = (w_ - (qpx + 20 + tw)) / 2;
+        if (n) draw_qr(bx, y, mp, link);
+        int ty = y + std::max(0, (qpx - 3 * lh) / 2);
+        g_.text(bx + qpx + 20, ty, l1, th.text, kBold);
+        g_.text(bx + qpx + 20, ty + lh, l2, th.info);
+        g_.text(bx + qpx + 20, ty + 2 * lh, l3, th.muted);
+        add_hit(bx, y, qpx + 20 + tw, std::max(qpx, 3 * lh), [this] { open_phone(); });
+        y += std::max(qpx, 3 * lh) + lh / 2;
     }
     size_t n = sizeof(kTips) / sizeof(kTips[0]);
     size_t tip = (size_t)(frame_ms_ / 8000) % n;
@@ -1051,7 +1072,7 @@ std::vector<int> App::visible_items(const ListModal& l) const {
     for (int i = 0; i < (int)l.items.size(); i++) {
         const ListItem& it = l.items[(size_t)i];
         if (!l.filter.empty()) {
-            if (it.header) continue;
+            if (it.fixed()) continue;
             if (!icontains(it.label, l.filter) && !icontains(it.detail, l.filter) && !icontains(it.id, l.filter)) continue;
         }
         v.push_back(i);
@@ -1069,7 +1090,7 @@ void App::list_move(ListModal& l, int delta, bool wrap) {
     auto vis = visible_items(l);
     std::vector<int> sel, selpos;   // selectable rows: item index, position in vis
     for (size_t k = 0; k < vis.size(); k++)
-        if (!l.items[(size_t)vis[k]].header) {
+        if (!l.items[(size_t)vis[k]].fixed()) {
             sel.push_back(vis[k]);
             selpos.push_back((int)k);
         }
@@ -1107,18 +1128,31 @@ void App::draw_list(ListModal& l) {
     // Keep the selection on a visible, selectable row.
     bool ok = false;
     for (int i : vis)
-        if (i == l.sel && !l.items[(size_t)i].header) ok = true;
+        if (i == l.sel && !l.items[(size_t)i].fixed()) ok = true;
     if (!ok) {
         for (int i : vis)
-            if (!l.items[(size_t)i].header) { l.sel = i; break; }
+            if (!l.items[(size_t)i].fixed()) { l.sel = i; break; }
     }
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
     bool show_filter = !l.filter.empty() || (!keyboard_ && l.items.size() > 8);
-    int pw = std::min(940, w_ - 120);
+    std::string qr_text = l.qr ? l.qr() : "";
+    int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
+    int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
+    int qr_px = qr_n ? (qr_n + 8) * qr_mp : 0;
+    int pw = std::min(qr_n ? 1180 : 940, w_ - (qr_n ? 60 : 120));
     int ph = 16 + lh + 12 + (show_filter ? row_h : 0) + rows * row_h + 16 + lh + 20;
+    if (qr_n) ph = std::max(ph, 16 + lh + 12 + qr_px + lh + 24 + lh + 20);
     int x, y;
     panel(pw, ph, l.title, x, y);
-    int inner = pw - 48;
+    int inner = pw - 48 - (qr_n ? qr_px + 32 : 0);
+    if (qr_n) {
+        int qx = x + inner + 32, qy = y;
+        draw_qr(qx, qy, qr_mp, qr_text);
+        if (!l.qr_caption.empty()) {
+            int cw = g_.width(l.qr_caption);
+            g_.text(qx + std::max(0, (qr_px - cw) / 2), qy + qr_px + 8, l.qr_caption, th.muted, kRegular, qr_px);
+        }
+    }
     if (show_filter) {
         g_.fill(x, y, inner, row_h - 4, th.element);
         int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
@@ -1148,6 +1182,11 @@ void App::draw_list(ListModal& l) {
         const ListItem& it = l.items[(size_t)idx];
         if (it.header) {
             g_.text(x + 4, ry + 8, it.label, th.primary, kBold);
+            continue;
+        }
+        if (it.note) {
+            int nx = g_.text(x + 12, ry + 4, it.label, th.muted, kRegular, inner - 24);
+            if (!it.detail.empty()) g_.text(nx + 12, ry + 4, it.detail, it.has_color ? it.color : th.text, kBold, inner - (nx - x) - 24);
             continue;
         }
         bool sel = idx == l.sel;
@@ -1187,7 +1226,10 @@ void App::draw_list(ListModal& l) {
     }
     int hy = y + rows * row_h + 6;
     int hx = x;
-    hx = hint(hx, hy, "A", "Select", [this] { press(Btn::A); });
+    bool selectable = false;
+    for (int i : vis)
+        if (!l.items[(size_t)i].fixed()) selectable = true;
+    if (selectable) hx = hint(hx, hy, "A", "Select", [this] { press(Btn::A); });
     if (l.on_x) hx = hint(hx, hy, "X", l.x_label, [this] { press(Btn::X); });
     if (l.on_y) hx = hint(hx, hy, "Y", l.y_label, [this] { press(Btn::Y); });
     if (keyboard_ && l.items.size() > 8) hx = hint(hx, hy, "-", "Search", [this] { press(Btn::Minus); });
@@ -1474,7 +1516,7 @@ void App::press(Btn b) {
                         else modals_.pop_back();
                         break;
                     case Btn::A: {
-                        if (l.sel < 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].header) break;
+                        if (l.sel < 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].fixed()) break;
                         auto vis = visible_items(l);
                         if (std::find(vis.begin(), vis.end(), l.sel) == vis.end()) break;
                         auto fn = l.on_pick;
@@ -1859,10 +1901,10 @@ void App::push_list(ListModal l) {
         return;
     }
     // Select the first selectable row (or a pre-selected one).
-    if (l.sel <= 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].header) {
+    if (l.sel <= 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].fixed()) {
         l.sel = 0;
         for (size_t i = 0; i < l.items.size(); i++)
-            if (!l.items[i].header) { l.sel = (int)i; break; }
+            if (!l.items[i].fixed()) { l.sel = (int)i; break; }
     }
     Modal m;
     m.kind = Kind::List;
@@ -1878,6 +1920,9 @@ void App::open(const std::string& what) {
     else if (what == "settings") open_settings();
     else if (what == "themes") open_themes();
     else if (what == "connect") open_connect();
+    else if (what == "phone") open_phone();
+    else if (starts_with(what, "phone-connect:")) open_phone_connect(what.substr(14), false);
+    else if (what == "openrouter") open_phone_connect("openrouter", true);
     else if (what == "help") open_help();
     else if (what == "commands") open_commands();
     else if (what == "new") new_session();
@@ -2286,7 +2331,7 @@ void App::open_settings() {
                item("font", "Text size", pct),
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
-               item("server", "Web UI (type from a phone/PC)", srv),
+               item("server", "Phone & PC (Web UI, QR code)", srv),
                h2,
                item("help", "Help & controls", "-"),
                item("about", "Data folder", eng_.data_dir()),
@@ -2333,12 +2378,8 @@ void App::open_settings() {
             open_connect();
             return;
         } else if (id == "server") {
-            if (!server_) return;
-            if (server_->running()) server_->stop();
-            else {
-                std::string err;
-                if (!server_->start(c.server_port, c.server_password, &err)) toast("Web UI: " + err, th_->error);
-            }
+            open_phone();
+            return;
         } else if (id == "help") {
             modals_.pop_back();
             open_help();
@@ -2442,7 +2483,39 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
         l.items.push_back(it);
     }
     l.close_on_pick = false;
-    l.on_pick = [ask_key](const ListItem& it) { ask_key(it.id, ""); };
+    l.on_pick = [this, ask_key](const ListItem& it) {
+        const ProviderInfo* p = eng_.config().provider(it.id);
+        if (!p || !server_) {
+            ask_key(it.id, "");
+            return;
+        }
+        // How to connect: from the phone (nothing to type here) or typed.
+        ListModal how;
+        how.title = "Connect " + p->name;
+        std::string pid = p->id;
+        auto add = [&](const std::string& id, const std::string& label, const std::string& detail) {
+            ListItem x;
+            x.id = id;
+            x.label = label;
+            x.detail = detail;
+            how.items.push_back(x);
+        };
+        if (pid == "openrouter") add("signin", "Sign in with OpenRouter on your phone", "no key to copy");
+        add("phone", "Send the key from your phone", "scan a QR code");
+        add("type", "Type the key here", "");
+        if (!p->key_url.empty()) {
+            ListItem n;
+            n.note = true;
+            n.label = "Keys:";
+            n.detail = p->key_url;
+            how.items.push_back(n);
+        }
+        how.on_pick = [this, pid, ask_key](const ListItem& x) {
+            if (x.id == "type") ask_key(pid, "");
+            else open_phone_connect(pid, x.id == "signin");
+        };
+        push_list(std::move(how));
+    };
     l.x_label = "Remove key";
     l.on_x = [this](const ListItem& it) {
         std::string id = it.id;
@@ -2484,6 +2557,211 @@ void App::open_commands() {
             ask_text("/" + name + " arguments", "", false, run);
         else
             run("");
+    };
+    push_list(std::move(l));
+}
+
+// ─── QR codes ────────────────────────────────────────────────────────────────
+
+int App::qr_modules(const std::string& text) {
+    auto it = qr_cache_.find(text);
+    if (it == qr_cache_.end()) {
+        QrCache c;
+        try {
+            qrcodegen::QrCode q = qrcodegen::QrCode::encodeText(text.c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            c.n = q.getSize();
+            c.mods.resize((size_t)(c.n * c.n));
+            for (int yy = 0; yy < c.n; yy++)
+                for (int xx = 0; xx < c.n; xx++) c.mods[(size_t)(yy * c.n + xx)] = q.getModule(xx, yy) ? 1 : 0;
+        } catch (const std::exception&) {
+            c.n = 0;
+        }
+        if (qr_cache_.size() > 8) {
+            auto oldest = qr_cache_.begin();
+            for (auto i = qr_cache_.begin(); i != qr_cache_.end(); ++i)
+                if (i->second.used < oldest->second.used) oldest = i;
+            qr_cache_.erase(oldest);
+        }
+        it = qr_cache_.emplace(text, std::move(c)).first;
+    }
+    it->second.used = frame_ms_;
+    return it->second.n;
+}
+
+int App::draw_qr(int x, int y, int mp, const std::string& text) {
+    int n = qr_modules(text);
+    if (!n) return 0;
+    const QrCache& c = qr_cache_[text];
+    int side = (n + 8) * mp;
+    g_.fill(x, y, side, side, 0xFFFFFF);   // light background with the quiet zone
+    int ox = x + 4 * mp, oy = y + 4 * mp;
+    for (int yy = 0; yy < n; yy++) {
+        int run = -1;
+        for (int xx = 0; xx <= n; xx++) {
+            bool dark = xx < n && c.mods[(size_t)(yy * n + xx)];
+            if (dark && run < 0) run = xx;
+            if (!dark && run >= 0) {
+                g_.fill(ox + run * mp, oy + yy * mp, (xx - run) * mp, mp, 0x000000);
+                run = -1;
+            }
+        }
+    }
+    return side;
+}
+
+// ─── Phone & PC ──────────────────────────────────────────────────────────────
+
+static std::string ago(int64_t ms) {
+    int64_t s = std::max<int64_t>(0, (now_ms() - ms) / 1000);
+    if (s < 60) return "just now";
+    if (s < 3600) return std::to_string(s / 60) + " min ago";
+    if (s < 86400) return std::to_string(s / 3600) + " h ago";
+    return std::to_string(s / 86400) + " days ago";
+}
+
+void App::open_phone() {
+    if (!server_) {
+        toast("The Web UI is not available in this build", th_->warning);
+        return;
+    }
+    auto& cfg = eng_.config();
+    bool on = server_->running();
+    ListModal l;
+    l.title = "Phone & PC";
+    l.tag = "phone";
+    l.close_on_pick = false;
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    l.items.push_back(item("server", "Web UI server", on ? "on" : "off"));
+    l.items.back().has_color = true;
+    l.items.back().color = on ? th_->success : th_->border;
+    if (on) {
+        l.items.push_back(note("Address", server_->url()));
+        l.items.push_back(item("pairing", "Sign in by scanning the QR code", cfg.server_pairing ? "on" : "off (open to the network)"));
+        l.items.back().has_color = true;
+        l.items.back().color = cfg.server_pairing ? th_->success : th_->warning;
+        if (server_->auth_required()) {
+            l.items.push_back(note("Code to type instead", server_->pairing_code()));
+            l.items.push_back(item("renew", "New code", "the old one stops working"));
+        }
+        if (!cfg.server_password.empty()) l.items.push_back(note("A password is set (server.password); it works too"));
+        auto devs = server_->devices();
+        ListItem hd;
+        hd.header = true;
+        hd.label = "Paired devices";
+        l.items.push_back(hd);
+        if (devs.empty()) l.items.push_back(note("None yet: scan the code with a phone's camera"));
+        for (const auto& d : devs) l.items.push_back(item("dev:" + d.id, d.name, "seen " + ago(d.last_seen)));
+        l.qr = [this] { return server_ && server_->running() ? server_->pair_url() : std::string(); };
+        l.qr_caption = "Scan with your phone";
+    }
+    l.on_pick = [this](const ListItem& it) {
+        auto& c = eng_.config();
+        if (it.id == "server") {
+            if (server_->running()) server_->stop();
+            else {
+                std::string err;
+                if (!server_->start(c.server_port, c.server_password, &err)) toast("Web UI: " + err, th_->error);
+            }
+        } else if (it.id == "pairing") {
+            if (c.server_pairing) {
+                confirm("Open the Web UI to everyone?",
+                        "Without sign-in, **anyone on this network** can use the agent, which can change files on the console.",
+                        [this] {
+                            eng_.config().server_pairing = false;
+                            save_state();
+                            open_phone();
+                        });
+                return;
+            }
+            c.server_pairing = true;
+            save_state();
+        } else if (it.id == "renew") {
+            server_->renew_pairing_code();
+        } else if (starts_with(it.id, "dev:")) {
+            std::string id = it.id.substr(4);
+            confirm("Remove " + it.label + "?", "That browser will have to scan the QR code again.", [this, id] {
+                server_->remove_device(id);
+                open_phone();
+            });
+            return;
+        }
+        open_phone();
+    };
+    l.x_label = "Remove device";
+    l.on_x = [this](const ListItem& it) {
+        if (!starts_with(it.id, "dev:")) return;
+        server_->remove_device(it.id.substr(4));
+        open_phone();
+    };
+    push_list(std::move(l));
+}
+
+// A QR code that opens the provider's page in the WebUI on the phone. The
+// key (or the OpenRouter sign-in) arrives here and the dialog closes.
+void App::open_phone_connect(const std::string& provider, bool openrouter_signin) {
+    if (!server_) return;
+    const ProviderInfo* p = eng_.config().provider(provider);
+    if (!p) return;
+    if (!server_->running()) {
+        std::string err;
+        if (!server_->start(eng_.config().server_port, eng_.config().server_password, &err)) {
+            toast("Web UI: " + err, th_->error);
+            return;
+        }
+    }
+    std::string pid = p->id, name = p->name;
+    bool had = p->has_key() && !p->api_key.empty();
+    std::string before = p->api_key;
+    ListModal l;
+    l.title = openrouter_signin ? "Sign in with OpenRouter" : "Connect " + name + " from your phone";
+    l.tag = "phone-connect";
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    if (openrouter_signin) {
+        l.items = {note("1. Scan the code with your phone's camera."), note("2. Sign in to OpenRouter and approve OpenCodeNX."),
+                   note("3. OpenCodeNX gets its own key; nothing to copy."),
+                   note("Usage is paid with your OpenRouter credits.")};
+    } else {
+        l.items = {note("1. Scan the code with your phone's camera."),
+                   note("2. Open the key page from there and create a key."),
+                   note("3. Paste it and press Save: it arrives here.")};
+        if (!p->key_url.empty()) l.items.push_back(note("Keys:", p->key_url));
+    }
+    l.items.push_back(note("Or open", server_->url()));
+    std::string extra = openrouter_signin ? "signin=openrouter" : "connect=" + pid;
+    l.qr = [this, extra] { return server_ && server_->running() ? server_->pair_url(extra) : std::string(); };
+    l.qr_caption = "Scan with your phone";
+    l.tick = [this, pid, name, had, before] {
+        const ProviderInfo* cur = eng_.config().provider(pid);
+        if (!cur || cur->api_key.empty() || (had && cur->api_key == before)) return;
+        if (!modals_.empty() && modals_.back().list.tag == "phone-connect") modals_.pop_back();
+        if (!modals_.empty() && modals_.back().list.title == "Connect " + name) modals_.pop_back();
+        toast("Connected " + name, th_->success);
+        // Use this provider when the current model has no key.
+        const ProviderInfo* mp = nullptr;
+        ModelInfo m;
+        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->has_key();
+        if (!ok && !cur->models.empty()) pick_model(pid + "/" + cur->models[0].id);
+        layout_gen_++;
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();
     };
     push_list(std::move(l));
 }

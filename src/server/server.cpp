@@ -17,6 +17,7 @@
 #include <thread>
 
 #include "../core/engine.hpp"
+#include "../core/http.hpp"
 #include "../core/util.hpp"
 #include "../core/vfs.hpp"
 #include "../platform/platform.hpp"
@@ -32,6 +33,8 @@ const unsigned char* data();
 size_t size();
 bool gzipped();
 }  // namespace webui
+
+using Lock = std::lock_guard<std::mutex>;
 
 namespace {
 
@@ -82,10 +85,12 @@ const char* status_text(int code) {
         case 204: return "No Content";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
+        case 403: return "Forbidden";
         case 404: return "Not Found";
         case 409: return "Conflict";
         case 413: return "Payload Too Large";
         case 500: return "Internal Server Error";
+        case 502: return "Bad Gateway";
         default: return "OK";
     }
 }
@@ -211,6 +216,132 @@ PromptInput prompt_from(const std::string& sid, const Json& body) {
 
 Server::~Server() { stop(); }
 
+// ─── Pairing ─────────────────────────────────────────────────────────────────
+
+static std::string clean_code(const std::string& s) {
+    std::string out;
+    for (char ch : s)
+        if (isalnum((unsigned char)ch)) out += (char)toupper((unsigned char)ch);
+    return out;
+}
+
+bool Server::auth_required() const { return !password_.empty() || engine_.config().server_pairing; }
+
+std::string Server::pairing_code() {
+    Lock lk(pair_mu_);
+    if (pair_code_.empty() || now_ms() - pair_code_ms_ > 10 * 60 * 1000) {
+        static const char* kAlpha = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";   // no 0/O, 1/I
+        unsigned char b[8];
+        platform::random_bytes(b, sizeof b);
+        pair_code_.clear();
+        for (int i = 0; i < 8; i++) {
+            if (i == 4) pair_code_ += '-';
+            pair_code_ += kAlpha[b[i] % 32];
+        }
+        pair_code_ms_ = now_ms();
+        pair_failures_ = 0;
+    }
+    return pair_code_;
+}
+
+void Server::renew_pairing_code() {
+    {
+        Lock lk(pair_mu_);
+        pair_code_.clear();
+    }
+    pairing_code();
+}
+
+std::string Server::pair_url(const std::string& extra) {
+    std::string frag;
+    if (auth_required()) frag = "pair=" + clean_code(pairing_code());
+    if (!extra.empty()) frag += (frag.empty() ? "" : "&") + extra;
+    return url() + (frag.empty() ? "" : "#" + frag);
+}
+
+void Server::load_devices() {
+    if (devices_loaded_) return;
+    devices_loaded_ = true;
+    std::string data;
+    if (!vfs::read_file(engine_.config().data_dir + "/devices.json", data)) return;
+    Json j = Json::parse_or(data, Json::array());
+    for (const auto& d : j.elements()) {
+        PairedDevice p;
+        p.id = d["id"].str();
+        p.name = d["name"].str();
+        p.token_hash = d["token_sha256"].str();
+        p.created = d["created"].integer();
+        p.last_seen = d["last_seen"].integer();
+        if (!p.id.empty() && p.token_hash.size() == 64) devices_.push_back(p);
+    }
+}
+
+void Server::save_devices() {
+    Json arr = Json::array();
+    for (const auto& d : devices_) {
+        Json j = Json::object();
+        j["id"] = d.id;
+        j["name"] = d.name;
+        j["token_sha256"] = d.token_hash;
+        j["created"] = (double)d.created;
+        j["last_seen"] = (double)d.last_seen;
+        arr.push_back(j);
+    }
+    vfs::write_file_atomic(engine_.config().data_dir + "/devices.json", arr.dump(2) + "\n");
+    devices_saved_ms_ = now_ms();
+}
+
+std::string Server::pair(const std::string& code, const std::string& device_name) {
+    pairing_code();   // renews an expired code
+    Lock lk(pair_mu_);
+    if (clean_code(code).size() != 8 || clean_code(code) != clean_code(pair_code_)) {
+        // A moving target: after a few wrong guesses the code changes.
+        if (++pair_failures_ >= 5) pair_code_.clear();
+        return "";
+    }
+    load_devices();
+    PairedDevice d;
+    d.id = new_id("dev");
+    d.name = device_name.empty() ? "Browser" : utf8_truncate(device_name, 60);
+    std::string token = platform::random_hex(24);
+    d.token_hash = sha256_hex(token);
+    d.created = d.last_seen = now_ms();
+    devices_.push_back(d);
+    save_devices();
+    pair_code_.clear();   // one use
+    return token;
+}
+
+std::vector<PairedDevice> Server::devices() {
+    Lock lk(pair_mu_);
+    load_devices();
+    return devices_;
+}
+
+bool Server::remove_device(const std::string& id) {
+    Lock lk(pair_mu_);
+    load_devices();
+    size_t n = devices_.size();
+    devices_.erase(std::remove_if(devices_.begin(), devices_.end(), [&](const PairedDevice& d) { return d.id == id; }), devices_.end());
+    if (devices_.size() == n) return false;
+    save_devices();
+    return true;
+}
+
+bool Server::token_valid(const std::string& token) {
+    if (token.size() != 48) return false;
+    std::string h = sha256_hex(token);
+    Lock lk(pair_mu_);
+    load_devices();
+    for (auto& d : devices_)
+        if (d.token_hash == h) {
+            d.last_seen = now_ms();
+            if (now_ms() - devices_saved_ms_ > 10 * 60 * 1000) save_devices();
+            return true;
+        }
+    return false;
+}
+
 std::string Server::url() const { return "http://" + platform::local_ip() + ":" + std::to_string(port_) + "/"; }
 
 bool Server::start(int port, const std::string& password, std::string* err) {
@@ -273,28 +404,120 @@ void Server::handle(int fd) {
     Request req;
     if (!read_request(fd, req)) return;
     if (req.method == "OPTIONS") { respond(fd, 204, ""); return; }
-    if (!password_.empty()) {
-        std::string auth = req.header("Authorization");
-        bool ok = false;
-        if (starts_with(auth, "Basic ")) {
-            std::string dec = base64_decode(auth.substr(6));
-            ok = dec.substr(dec.find(':') + 1) == password_;
-        } else if (starts_with(auth, "Bearer ")) ok = auth.substr(7) == password_;
-        if (!ok && req.param("password") == password_) ok = true;
-        if (!ok) {
-            respond(fd, 401, "{\"error\":\"password required\"}", "application/json", "WWW-Authenticate: Basic realm=\"OpenCodeNX\"\r\n");
-            return;
-        }
-    }
     Engine& e = engine_;
     const std::string& m = req.method;
     auto parts = split(req.path, '/', false);
     const Json body = req.body.empty() ? Json::object() : Json::parse_or(req.body, Json::object());
 
-    // ── WebUI ──
+    // ── Open to everyone: the WebUI page (it holds nothing) and pairing ──
     if (m == "GET" && (req.path == "/" || req.path == "/index.html")) {
         std::string data((const char*)webui::data(), webui::size());
         respond(fd, 200, data, "text/html; charset=utf-8", webui::gzipped() ? "Content-Encoding: gzip\r\n" : "");
+        return;
+    }
+    if (m == "POST" && req.path == "/pair") {
+        std::string token = pair(body["code"].str(), body["name"].str());
+        if (token.empty()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            error(fd, 403, "That code is not valid any more. Scan the QR code again, or open Settings › Phone & PC on the console.");
+            return;
+        }
+        json(fd, Json::object().set("token", token));
+        return;
+    }
+    if (m == "GET" && req.path == "/pair") {
+        json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()));
+        return;
+    }
+    if (auth_required()) {
+        std::string auth = req.header("Authorization"), secret;
+        if (starts_with(auth, "Basic ")) {
+            std::string dec = base64_decode(auth.substr(6));
+            size_t colon = dec.find(':');
+            secret = colon == std::string::npos ? dec : dec.substr(colon + 1);
+        } else if (starts_with(auth, "Bearer ")) secret = auth.substr(7);
+        else secret = req.param("password");
+        bool ok = (!password_.empty() && secret == password_) || token_valid(secret);
+        if (!ok) {
+            error(fd, 401, password_.empty() ? "sign in by scanning the QR code on the console" : "password required");
+            return;
+        }
+    }
+
+    // ── Paired devices ──
+    if (m == "GET" && req.path == "/pair/devices") {
+        Json arr = Json::array();
+        for (const auto& d : devices()) {
+            Json j = Json::object();
+            j["id"] = d.id;
+            j["name"] = d.name;
+            j["created"] = (double)d.created;
+            j["last_seen"] = (double)d.last_seen;
+            arr.push_back(j);
+        }
+        json(fd, arr);
+        return;
+    }
+    if (m == "DELETE" && parts.size() == 3 && parts[0] == "pair" && parts[1] == "devices") {
+        json(fd, Json(remove_device(parts[2])));
+        return;
+    }
+
+    // ── Sign in with OpenRouter (OAuth PKCE). The verifier stays here; the
+    // phone only carries the code back. ──
+    if (m == "POST" && req.path == "/oauth/openrouter/start") {
+        std::string verifier = platform::random_hex(32), state = platform::random_hex(12);
+        std::string hex = sha256_hex(verifier), raw;
+        for (size_t i = 0; i + 1 < hex.size(); i += 2) raw += (char)strtol(hex.substr(i, 2).c_str(), nullptr, 16);
+        std::string challenge = base64_encode(raw);
+        for (auto& ch : challenge) ch = ch == '+' ? '-' : ch == '/' ? '_' : ch;
+        while (!challenge.empty() && challenge.back() == '=') challenge.pop_back();
+        {
+            Lock lk(pair_mu_);
+            for (auto it = oauth_.begin(); it != oauth_.end();)
+                it = now_ms() - it->second.second > 20 * 60 * 1000 ? oauth_.erase(it) : std::next(it);
+            oauth_[state] = {verifier, now_ms()};
+        }
+        std::string host = req.header("Host");
+        std::string back = body["return_url"].str(host.empty() ? url() : "http://" + host + "/");
+        std::string q = "code_challenge=" + challenge + "&code_challenge_method=S256&key_label=" + http::url_encode("OpenCodeNX (Switch)");
+        Json j = Json::object();
+        j["url"] = "https://openrouter.ai/auth?callback_url=" + http::url_encode(back) + "&" + q + "&state=" + state;
+        j["headless_url"] = "https://openrouter.ai/auth?" + q;
+        j["state"] = state;
+        json(fd, j);
+        return;
+    }
+    if (m == "POST" && req.path == "/oauth/openrouter/finish") {
+        std::string verifier, state = body["state"].str();
+        {
+            Lock lk(pair_mu_);
+            auto it = oauth_.find(state);
+            if (it != oauth_.end()) verifier = it->second.first;
+        }
+        if (verifier.empty()) { error(fd, 400, "This sign-in has expired. Start it again."); return; }
+        http::Request hr;
+        hr.method = "POST";
+        hr.url = "https://openrouter.ai/api/v1/auth/keys";
+        hr.headers = {{"Content-Type", "application/json"}};
+        hr.body = Json::object().set("code", trim(body["code"].str())).set("code_verifier", verifier).set("code_challenge_method", "S256").dump();
+        hr.timeout_sec = 30;
+        http::Response res = http::perform(hr);
+        Json rj = Json::parse_or(res.body, Json::object());
+        std::string key = rj["key"].str();
+        if (!res.ok() || key.empty()) {
+            std::string why = rj["error"]["message"].str(rj["error"].str(res.error.empty() ? "HTTP " + std::to_string(res.status) : res.error));
+            error(fd, 502, "OpenRouter did not give a key: " + why);
+            return;
+        }
+        {
+            Lock lk(pair_mu_);
+            oauth_.erase(state);   // used (a mistyped code can be tried again)
+        }
+        std::string err;
+        if (!e.config().set_api_key("openrouter", key, &err)) { error(fd, 500, err); return; }
+        e.emit("provider.connected", Json::object().set("providerID", "openrouter"));
+        json(fd, Json::object().set("ok", true).set("providerID", "openrouter"));
         return;
     }
 

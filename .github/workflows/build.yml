@@ -43,3 +43,8 @@ jobs:
           mkdir -p sdcard
           ./build/opencodenx-ui --root sdcard --romfs romfs --no-server --screenshot home.png
           test -s home.png
+          ./build/opencodenx-ui --root sdcard --romfs romfs --with-server --open phone --screenshot phone.png
+      - name: The QR code scans
+        run: |
+          npm install --no-save --silent jsqr pngjs
+          node tests/qr_check.js phone.png "#pair="

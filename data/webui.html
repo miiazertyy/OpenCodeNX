@@ -140,6 +140,8 @@ pre.diff .c { color: var(--muted); }
 .btn:hover { border-color: var(--muted); }
 .btn.pri { background: var(--primary); color: var(--bg); border-color: var(--primary); font-weight: 700; }
 .btn.warn { color: var(--error); }
+a.btn { display: inline-block; text-decoration: none; }
+.devs .li { cursor: default; }
 .opt { display: flex; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid transparent; margin: 3px 0; }
 .opt:hover, .opt.on { background: var(--element); border-color: var(--border); }
 .opt .od { color: var(--muted); }
@@ -328,9 +330,8 @@ async function api(method, path, body) {
   if (body !== undefined && !(body instanceof Blob) && typeof body !== "string") headers["Content-Type"] = "application/json";
   const r = await fetch(path, { method, headers, body: body === undefined ? undefined : (body instanceof Blob || typeof body === "string") ? body : JSON.stringify(body) });
   if (r.status === 401) {
-    const p = await promptText("Password", "This OpenCodeNX asks for a password (server.password in opencodenx.json).", "", true);
-    if (p == null) throw new Error("password required");
-    PW = p; localStorage.setItem("oc.pw", p); connect();
+    await signIn();
+    connect();
     return api(method, path, body);
   }
   if (r.status === 204) return null;
@@ -339,6 +340,79 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error((data && data.error) || r.statusText);
   return data;
 }
+// ─── Sign-in: scanning the console's QR code pairs this browser ─────────────
+function deviceName() {
+  const ua = navigator.userAgent;
+  const os = /iPhone|iPad/.test(ua) ? "iPhone/iPad" : /Android/.test(ua) ? "Android" : /Mac/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "Browser";
+  const br = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari" : "";
+  return br ? br + " on " + os : os;
+}
+async function pair(code) {
+  const r = await fetch("/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: deviceName() }) });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.token) throw new Error(d.error || "pairing failed");
+  PW = d.token; localStorage.setItem("oc.pw", PW);
+}
+let signingIn = null;
+function signIn() {
+  if (signingIn) return signingIn;
+  signingIn = (async () => {
+    const st = await fetch("/pair").then(r => r.json()).catch(() => ({}));
+    for (;;) {
+      const v = await promptText("Sign in", st.password
+        ? "Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC). The password works too."
+        : "Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC).", "", false);
+      if (v == null) throw new Error("not signed in");
+      const code = v.replace(/[^a-z0-9]/gi, "");
+      if (code.length === 8) {
+        try { await pair(code); toast("This browser is signed in", "success"); return; }
+        catch (e) { if (!st.password) { toast(e.message, "error"); continue; } }
+      }
+      if (st.password) { PW = v; localStorage.setItem("oc.pw", v); return; }
+      toast("That is not a code from the console", "error");
+    }
+  })().finally(() => { signingIn = null; });
+  return signingIn;
+}
+function keyLink(u) { return !u ? "" : /^https?:/.test(u) ? u : "https://" + u; }
+async function refreshProviders() {
+  const prov = await api("GET", "/config/providers");
+  S.providers = prov.providers || S.providers;
+  S.config.model = prov.default || S.config.model;
+  renderEmpty(); renderStatus();
+}
+// Sign in with OpenRouter: the console keeps the PKCE secret and trades the code for a key.
+async function openRouterSignIn() {
+  let st;
+  try { st = await api("POST", "/oauth/openrouter/start", {}); } catch (e) { return fail(e); }
+  openModal("Sign in with OpenRouter", `<div class="form"><p>Sign in to OpenRouter and approve OpenCodeNX: it creates a key for the console, so there is nothing to copy. Usage is paid with your OpenRouter credits.</p>` +
+    `<div class="btns"><a class="btn pri" href="${esc(st.url)}">Continue to OpenRouter</a></div>` +
+    `<p style="margin-top:16px;color:var(--muted)">If OpenRouter does not come back to this page, open <a href="${esc(st.headless_url)}" target="_blank" rel="noopener">this link</a> instead. It shows a code: paste it here.</p>` +
+    `<input type="text" id="orcode" placeholder="Code from OpenRouter" autocomplete="off"><div class="btns" style="margin-top:10px"><button class="btn" id="orok">Finish</button></div></div>`);
+  $("#orok").onclick = () => { const c = $("#orcode").value.trim(); if (c) { closeModal(); finishOpenRouter(c, st.state); } };
+}
+async function finishOpenRouter(code, state) {
+  try {
+    await api("POST", "/oauth/openrouter/finish", { code, state });
+    toast("OpenRouter is connected on the console", "success");
+    await refreshProviders();
+  } catch (e) { fail(e); }
+}
+async function openDevices() {
+  let devs = [];
+  try { devs = await api("GET", "/pair/devices"); } catch (e) { return fail(e); }
+  const ago = t => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago"; };
+  openModal("Phone & PC", `<div class="form devs"><p>Browsers that signed in by scanning the console's QR code.</p>` +
+    (devs.length ? devs.map(d => `<div class="li"><span>${esc(d.name)}</span><span class="ld">seen ${ago(d.last_seen)} · <a href="#" data-rm="${esc(d.id)}">remove</a></span></div>`).join("") : `<p style="color:var(--muted)">None.</p>`) +
+    `<div class="btns" style="margin-top:12px"><button class="btn" id="signout">Sign out this browser</button></div></div>`);
+  $("#modal").querySelectorAll("[data-rm]").forEach(a => a.onclick = async e => {
+    e.preventDefault();
+    await api("DELETE", "/pair/devices/" + a.dataset.rm).catch(fail);
+    closeModal(); openDevices();
+  });
+  $("#signout").onclick = () => { PW = ""; localStorage.removeItem("oc.pw"); closeModal(); location.reload(); };
+}
+
 function toast(msg, color) {
   const t = document.createElement("div");
   t.className = "toast";
@@ -728,6 +802,8 @@ async function loadRequests() {
 }
 
 // ─── Data loading ───────────────────────────────────────────────────────────
+let readyResolve;
+const ready = new Promise(r => { readyResolve = r; });
 async function loadAll() {
   const [app, config, prov, agents, cmds, sessions] = await Promise.all([
     api("GET", "/app"), api("GET", "/config"), api("GET", "/config/providers"), api("GET", "/agent"), api("GET", "/command"), api("GET", "/session"),
@@ -741,6 +817,7 @@ async function loadAll() {
   if (S.sid && !S.sessions.find(s => s.id === S.sid)) S.sid = "";
   await openSession(S.sid);
   loadRequests();
+  readyResolve();
 }
 async function openSession(id) {
   S.sid = id || "";
@@ -782,7 +859,11 @@ function connect() {
   if (es) es.close();
   es = new EventSource("/event" + (PW ? "?password=" + encodeURIComponent(PW) : ""));
   es.onmessage = ev => { try { onEvent(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
-  es.onerror = () => { $("#conn").classList.remove("ok"); $("#conntext").textContent = "reconnecting…"; };
+  es.onerror = () => {
+    $("#conn").classList.remove("ok"); $("#conntext").textContent = "reconnecting…";
+    // A refused stream (not signed in) looks like an error: check and sign in.
+    if (!signingIn) fetch("/app", { headers: PW ? { Authorization: "Bearer " + PW } : {} }).then(r => { if (r.status === 401) signIn().then(connect, () => {}); }).catch(() => {});
+  };
 }
 function findMsg(id) { return S.msgs.find(m => m.info.id === id); }
 function onEvent(e) {
@@ -1196,7 +1277,20 @@ function openAgents() {
 async function connectProvider(pid) {
   const p = S.providers.find(p => p.id === pid);
   if (!p) { toast("Unknown provider " + pid, "error"); return false; }
-  const key = await promptText("API key for " + p.name, p.key_url ? "Get one at " + p.key_url + ". It is saved in auth.json on the SD card." : "It is saved in auth.json on the SD card.", "", true);
+  const key = await new Promise(resolve => {
+    openModal("Connect " + p.name, `<div class="form">` +
+      (p.key_url ? `<p>1. <a href="${esc(keyLink(p.key_url))}" target="_blank" rel="noopener">Open ${esc(p.name)}'s key page</a> and create a key.</p><p>2. Paste it here and press Save. It goes straight to the console (auth.json on the SD card).</p>` : `<p>Paste the API key. It is saved in auth.json on the SD card.</p>`) +
+      `<input type="password" id="ckey" placeholder="API key" autocomplete="off">` +
+      `<div class="btns" style="margin-top:12px"><button class="btn pri" id="cok">Save</button><button class="btn" id="ccancel">Cancel</button>` +
+      (pid === "openrouter" ? `<button class="btn" id="csignin">Sign in with OpenRouter instead</button>` : "") + `</div></div>`, resolve);
+    const f = $("#ckey");
+    f.focus();
+    const ok = () => { modalResolve = null; closeModal(); resolve(f.value); };
+    $("#cok").onclick = ok;
+    $("#ccancel").onclick = closeModal;
+    f.onkeydown = e => { if (e.key === "Enter") ok(); };
+    if ($("#csignin")) $("#csignin").onclick = () => { modalResolve = null; closeModal(); resolve(null); openRouterSignIn(); };
+  });
   if (!key || !key.trim()) return false;
   try {
     await api("PUT", "/auth/" + pid, { key: key.trim() });
@@ -1237,6 +1331,7 @@ function openSettings() {
     tog("sthink", "Show thinking", c.show_thinking !== false) + tog("sdetail", "Show tool details (diffs, output)", c.show_details !== false) +
     `<div class="row"><label>Model</label><button class="btn" id="smodel">${esc((modelInfo(currentModel()) || {}).name || "pick")}</button></div>` +
     `<div class="row"><label>Providers & API keys</label><button class="btn" id="sconnect">Open</button></div>` +
+    `<div class="row"><label>Phone & PC <span style='color:var(--muted)'>(signed-in browsers)</span></label><button class="btn" id="sdevices">Open</button></div>` +
     `<div class="row" style="color:var(--muted);font-size:12px"><label>${esc(S.app.name || "OpenCodeNX")} ${esc(S.app.version || "")} on ${esc(S.app.platform || "")}<br>Data: ${esc(S.app.data_dir || "")}</label></div>`);
   $("#stheme").onchange = e => setConfig({ theme: e.target.value });
   $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked }).then(renderStatus);
@@ -1245,13 +1340,28 @@ function openSettings() {
   $("#sdetail").onchange = e => setConfig({ show_details: e.target.checked });
   $("#smodel").onclick = () => { closeModal(); openModels(); };
   $("#sconnect").onclick = () => { closeModal(); openConnect(); };
+  $("#sdevices").onclick = () => { closeModal(); openDevices(); };
 }
 
 // ─── Start ──────────────────────────────────────────────────────────────────
 applyTheme("opencode");
 renderEmpty();
-connect();
-input.focus();
+// Links from the console: #pair=CODE signs in, #connect=<provider> or
+// #signin=openrouter opens that page; ?code=&state= is OpenRouter coming back.
+async function handleLinks(first) {
+  const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
+  if (location.hash || q.get("code")) window.history.replaceState(null, "", location.pathname);
+  if (h.get("pair")) {
+    try { await pair(h.get("pair")); toast("This browser is signed in", "success"); if (!first) connect(); }
+    catch (e) { if (!PW) toast(e.message, "error"); }
+  }
+  if (first) { connect(); input.focus(); }
+  if (q.get("code") && q.get("state")) { await ready; finishOpenRouter(q.get("code"), q.get("state")); }
+  else if (h.get("connect")) { await ready; connectProvider(h.get("connect")); }
+  else if (h.get("signin") === "openrouter") { await ready; openRouterSignIn(); }
+}
+window.addEventListener("hashchange", () => { if (location.hash.length > 1) handleLinks(false); });
+handleLinks(true);
 </script>
 </body>
 </html>

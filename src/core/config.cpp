@@ -370,6 +370,7 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         if (st["theme"].is_string()) theme = st["theme"].str();
         auto_approve = st["auto_approve"].boolean(auto_approve);
         expert_mode = st["expert_mode"].boolean(expert_mode);
+        server_pairing = st["server_pairing"].boolean(server_pairing);
         show_thinking = st["show_thinking"].boolean(show_thinking);
         show_details = st["show_details"].boolean(show_details);
         font_scale = st["font_scale"].number(font_scale);
@@ -433,6 +434,7 @@ bool Config::save_state(std::string* err) const {
     st["theme"] = theme;
     st["auto_approve"] = auto_approve;
     st["expert_mode"] = expert_mode;
+    st["server_pairing"] = server_pairing;
     st["show_thinking"] = show_thinking;
     st["show_details"] = show_details;
     st["font_scale"] = font_scale;

@@ -41,7 +41,11 @@ or from a phone or PC browser on the same Wi-Fi.
   tracks tokens and cost.
 * **A WebUI.** The app serves a WebUI with the same chat, permission prompts,
   model and agent pickers, settings and file uploads. It's handy when you want
-  a real keyboard.
+  a real keyboard. Scan the QR code on the home screen to sign a phone in: no
+  password to type.
+* **Connect a provider from your phone.** Pick a provider and scan the QR code:
+  your phone opens the key page and sends the key straight to the console.
+  With OpenRouter you can sign in instead, and OpenCodeNX gets its own key.
 
 | On the console | In a browser |
 |---|---|
@@ -60,8 +64,10 @@ or from a phone or PC browser on the same Wi-Fi.
 4. Press **+**, open **Providers & API keys**, and enter a key. A DeepSeek key
    is the cheapest way to start. You can also paste the key from the WebUI.
 
-The top bar shows the WebUI address, `http://<switch-ip>:4096`. Open it from
-any device on the same network. Set `server.password` to require a password.
+The home screen shows the WebUI address, `http://<switch-ip>:4096`, with a QR
+code beside it. Scan it with a phone on the same Wi-Fi to sign that phone in,
+or type the code shown under it in a PC browser. **Settings › Phone & PC**
+lists the signed-in devices and can remove them.
 
 ## Controls
 
@@ -151,6 +157,8 @@ tracks what's done, and [PLAN-0.2.md](PLAN-0.2.md) is what comes next.
   embedded server and WebUI approach are reused here.
 * [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), the console
   font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`).
+* [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)
+  by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`).
 * devkitPro, libnx, SDL2 and curl.
 
 OpenCodeNX is licensed under the GNU GPL v3 (see [LICENSE](LICENSE)).

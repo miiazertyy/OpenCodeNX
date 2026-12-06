@@ -120,6 +120,8 @@ under `/Nintendo` and `/emuMMC`, whatever you answer.
 
 ### 1.5 QR code for the WebUI (S)
 
+**Status:** done.
+
 * A QR code on the home screen beside the WebUI address, and a big one when
   you tap the address in the top bar.
 * A **Phone & PC** page in Settings, like TomoToolNX's: server on or off, the
@@ -132,6 +134,10 @@ under `/Nintendo` and `/emuMMC`, whatever you answer.
 **Check:** a test decodes the QR code from a preview screenshot.
 
 ### 1.6 Connecting a provider without typing a key (M)
+
+**Status:** done. OpenRouter documents only localhost and https return
+addresses, so the phone page also offers its "headless" sign-in: OpenRouter
+shows a code and you paste it on the phone.
 
 * **Connect from your phone:** in Providers, pick one and a QR code appears.
   Your phone opens a page on the console that links to the provider's key page
