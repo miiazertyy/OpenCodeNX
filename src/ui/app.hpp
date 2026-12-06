@@ -184,6 +184,7 @@ private:
     void open_commands();
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
+    void open_update();                                 // check, download and install a release
     void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
     int qr_modules(const std::string& text);            // QR side in modules (0 = too long)
     int draw_qr(int x, int y, int module_px, const std::string& text);   // returns the side in px
@@ -206,6 +207,7 @@ private:
     void handle_question(Btn b);
     void list_move(ListModal& l, int delta, bool wrap = true);
     std::vector<int> visible_items(const ListModal& l) const;
+    int update_seen_ = 0;   // updater state last noticed (for the "update available" toast)
     struct QrCache { std::vector<uint8_t> mods; int n = 0; int64_t used = 0; };
     std::map<std::string, QrCache> qr_cache_;
     uint32_t agent_color(const std::string& name) const;

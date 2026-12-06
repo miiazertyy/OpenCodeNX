@@ -54,15 +54,19 @@ or from a phone or PC browser on the same Wi-Fi.
 
 ## Install
 
-1. Get `OpenCodeNX.nro` from the latest run of the
-   [build workflow](../../actions/workflows/build.yml) (it's in the run's
-   *OpenCodeNX* artifact).
+1. Get `OpenCodeNX.nro` from the latest
+   [release](../../releases/latest). (Development builds are in the
+   [build workflow](../../actions/workflows/build.yml)'s artifacts.)
 2. Copy it to `sdmc:/switch/OpenCodeNX/OpenCodeNX.nro`.
 3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
    starting a game) gives it the full memory. Applet mode works too, with less
    memory.
 4. Press **+**, open **Providers & API keys**, and enter a key. A DeepSeek key
    is the cheapest way to start. You can also paste the key from the WebUI.
+
+OpenCodeNX checks for a new release when it starts. **+ › Updates** shows
+what's new and downloads it; the update is checked (size, SHA-256) and
+installed when you close the app, or straight away with *Restart now*.
 
 The home screen shows the WebUI address, `http://<switch-ip>:4096`, with a QR
 code beside it. Scan it with a phone on the same Wi-Fi to sign that phone in,

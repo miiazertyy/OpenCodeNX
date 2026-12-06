@@ -27,7 +27,9 @@ ROMFS       := romfs
 
 APP_TITLE   := OpenCodeNX
 APP_AUTHOR  := miiazertyy
-APP_VERSION := 0.1.0
+# The release workflow passes the tag's version (make APP_VERSION=0.2.0); any
+# other build is a development build, which every release replaces.
+APP_VERSION ?= 0.0.0-dev
 ICON        := icon.jpg
 
 #---------------------------------------------------------------------------------

@@ -9,12 +9,13 @@
 #include "core/util.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "core/updater.hpp"
 
 namespace oc::ui {
 
 namespace {
 
-const char* kVersion = "0.1.0";
+const char* kVersion = APP_VERSION;
 
 std::string fmt_tokens(int64_t n) {
     char b[32];
@@ -155,6 +156,15 @@ void App::update() {
         auto fn = modals_.back().list.tick;   // may close the modal
         fn();
         dirty_ = true;
+    }
+    {
+        int us = (int)updater::state();
+        if (us != update_seen_) {
+            if (us == (int)updater::State::UpdateAvailable && update_seen_ == (int)updater::State::Checking)
+                toast("OpenCodeNX " + updater::latest().version + " is out: + › Updates", th_->primary);
+            update_seen_ = us;
+            dirty_ = true;
+        }
     }
     if (frame_ms_ - last_info_ > 5000 || clock_.empty()) {
         time_t t = time(nullptr);
@@ -907,6 +917,18 @@ void App::draw_home() {
         g_.text(bx + qpx + 20, ty + 2 * lh, l3, th.muted);
         add_hit(bx, y, qpx + 20 + tw, std::max(qpx, 3 * lh), [this] { open_phone(); });
         y += std::max(qpx, 3 * lh) + lh / 2;
+    }
+    updater::State us = updater::state();
+    if (us == updater::State::UpdateAvailable || us == updater::State::Ready || us == updater::State::Downloading) {
+        std::string v = updater::latest().version;
+        std::string s = us == updater::State::Ready ? "■ v" + v + " is ready: it installs when you close OpenCodeNX"
+                        : us == updater::State::Downloading ? "■ Downloading v" + v + "…"
+                                                             : "■ Update available: v" + v + " (press + then Updates)";
+        int tw = g_.width(s, kBold);
+        int ux = (w_ - tw) / 2;
+        g_.text(ux, y, s, th.primary, kBold);
+        add_hit(ux, y, tw, lh, [this] { open_update(); });
+        return;
     }
     size_t n = sizeof(kTips) / sizeof(kTips[0]);
     size_t tip = (size_t)(frame_ms_ / 8000) % n;
@@ -1921,6 +1943,7 @@ void App::open(const std::string& what) {
     else if (what == "themes") open_themes();
     else if (what == "connect") open_connect();
     else if (what == "phone") open_phone();
+    else if (what == "update") open_update();
     else if (starts_with(what, "phone-connect:")) open_phone_connect(what.substr(14), false);
     else if (what == "openrouter") open_phone_connect("openrouter", true);
     else if (what == "help") open_help();
@@ -2333,6 +2356,8 @@ void App::open_settings() {
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
                h2,
+               item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? "v" + updater::latest().version + " is out"
+                                         : updater::state() == updater::State::Ready ? "ready to install" : ""),
                item("help", "Help & controls", "-"),
                item("about", "Data folder", eng_.data_dir()),
                item("exit", "Exit OpenCodeNX", "")};
@@ -2379,6 +2404,9 @@ void App::open_settings() {
             return;
         } else if (id == "server") {
             open_phone();
+            return;
+        } else if (id == "update") {
+            open_update();
             return;
         } else if (id == "help") {
             modals_.pop_back();
@@ -2705,6 +2733,101 @@ void App::open_phone() {
         if (!starts_with(it.id, "dev:")) return;
         server_->remove_device(it.id.substr(4));
         open_phone();
+    };
+    push_list(std::move(l));
+}
+
+// ─── Updates ─────────────────────────────────────────────────────────────────
+
+void App::open_update() {
+    using updater::State;
+    State us = updater::state();
+    updater::Release r = updater::latest();
+    ListModal l;
+    l.title = "Updates";
+    l.tag = "update";
+    l.close_on_pick = false;
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    l.items.push_back(note("This copy", std::string("v") + updater::current_version() + (updater::is_dev_build() ? " (development build)" : "")));
+    switch (us) {
+        case State::Idle:
+        case State::NoUpdate:
+        case State::Error:
+            if (us == State::NoUpdate) l.items.push_back(note("Latest release", "v" + r.version + " · you have it"));
+            if (us == State::Error) l.items.push_back(note("Could not check:", updater::error()));
+            l.items.push_back(item("check", "Check for updates"));
+            if (us == State::NoUpdate && updater::is_dev_build() && !r.url.empty())
+                l.items.push_back(item("download", "Install v" + r.version + " over this development build"));
+            break;
+        case State::Checking:
+            l.items.push_back(note("Checking GitHub for a new release…"));
+            break;
+        case State::UpdateAvailable:
+            l.items.push_back(note("New release", "v" + r.version + (r.size ? " · " + human_bytes(r.size) : "")));
+            if (!updater::error().empty()) l.items.push_back(note("Last try:", updater::error()));
+            l.items.push_back(item("download", r.url.empty() ? "Update now (the build is still being attached)" : "Update now"));
+            break;
+        case State::Downloading: {
+            int pct = (int)(updater::progress() * 100);
+            l.items.push_back(note("Downloading v" + r.version, std::to_string(pct) + "%"));
+            l.items.push_back(item("cancel", "Cancel"));
+            break;
+        }
+        case State::Ready:
+            l.items.push_back(note("v" + r.version + " is downloaded and checked."));
+            l.items.push_back(item("restart", "Restart now"));
+            l.items.push_back(note("Or keep working: it installs when you close OpenCodeNX."));
+            break;
+    }
+    if (!r.notes.empty() && (us == State::UpdateAvailable || us == State::Downloading || us == State::Ready)) {
+        ListItem h;
+        h.header = true;
+        h.label = "What's new in v" + r.version;
+        l.items.push_back(h);
+        int cols = std::max(30, (std::min(940, w_ - 120) - 80) / std::max(1, g_.width("m")));
+        for (std::string line : split(replace_all(r.notes, "\r", ""), '\n', true)) {
+            line = trim(line);
+            if (starts_with(line, "#")) line = trim(line.substr(line.find_first_not_of('#')));
+            if (starts_with(line, "* ") || starts_with(line, "- ")) line = "▪ " + line.substr(2);
+            line = replace_all(line, "**", "");
+            while ((int)line.size() > cols) {
+                size_t cut = line.rfind(' ', (size_t)cols);
+                if (cut == std::string::npos || cut < 10) cut = (size_t)cols;
+                l.items.push_back(note(line.substr(0, cut)));
+                line = "  " + trim(line.substr(cut));
+            }
+            l.items.push_back(note(line.empty() ? " " : line));
+        }
+    }
+    l.on_pick = [this](const ListItem& it) {
+        if (it.id == "check") updater::start_check();
+        else if (it.id == "download") updater::start_download();
+        else if (it.id == "cancel") updater::cancel();
+        else if (it.id == "restart") {
+            updater::request_restart();
+            quit_ = true;
+            return;
+        }
+        open_update();
+    };
+    // Follow the download live.
+    State shown = us;
+    l.tick = [this, shown] {
+        State now = updater::state();
+        if (now != shown || now == State::Downloading) open_update();
     };
     push_list(std::move(l));
 }

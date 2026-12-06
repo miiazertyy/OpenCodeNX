@@ -1,23 +1,65 @@
 name: build
 
+# Builds OpenCodeNX.nro on every push and pull request and keeps it as an
+# artifact. Pushing a version tag (0.2.0 or v0.2.0) builds that version and
+# publishes it as a release with the NRO attached; the app's updater finds it
+# there. The tag is the only place the version is written: there is no number
+# to bump in the code.
+
 on:
   push:
     branches: [main]
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   switch:
     name: Switch NRO
     runs-on: ubuntu-latest
     container: devkitpro/devkita64:latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # v0.2.0 and 0.2.0 both build 0.2.0, stamped into the app (the home
+      # screen, the update check) and the NACP (what hbmenu shows). Any other
+      # build is labelled a development build.
+      - name: Stamp the version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version="0.0.0-dev"
+          if [ "$REF_TYPE" = "tag" ]; then
+            tag="${REF_NAME#[vV]}"
+            if printf '%s\n' "$tag" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+'; then version="$tag"; fi
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building OpenCodeNX $version"
       - name: Build OpenCodeNX.nro
-        run: make -j"$(nproc)"
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: make -j"$(nproc)" APP_VERSION="$VERSION"
+      # A release whose app reports an older version would offer itself again
+      # forever, so the version must be inside the file.
+      - name: Check the version inside the NRO
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          head -c 20 OpenCodeNX.nro | tail -c 4 | grep -q NRO0
+          grep -aq "$VERSION" OpenCodeNX.nro
       - uses: actions/upload-artifact@v4
         with:
-          name: OpenCodeNX
+          name: OpenCodeNX-${{ steps.version.outputs.version }}
           path: OpenCodeNX.nro
           if-no-files-found: error
 
@@ -26,6 +68,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Install dependencies
         run: |
           sudo apt-get update
@@ -48,3 +92,54 @@ jobs:
         run: |
           npm install --no-save --silent jsqr pngjs
           node tests/qr_check.js phone.png "#pair="
+
+  release:
+    name: Publish release
+    # Only for a version tag: a development build is never published.
+    if: startsWith(github.ref, 'refs/tags/') && needs.switch.outputs.version != '0.0.0-dev'
+    needs: [switch, host]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+      VERSION: ${{ needs.switch.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OpenCodeNX-${{ needs.switch.outputs.version }}
+      # Published straight away (the updater only sees published releases);
+      # GitHub adds the file's SHA-256, which the updater checks. The notes are
+      # the tag's message (git tag -a 0.2.0 -m "..."), shown in the app under
+      # "What's new", or GitHub writes them.
+      - name: Publish the release
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" OpenCodeNX.nro --clobber
+            exit 0
+          fi
+          ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' || true)
+          if [ "${ref%% *}" = "tag" ]; then
+            gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > notes.md || true
+          fi
+          if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
+            gh release create "$TAG" OpenCodeNX.nro --title "v$VERSION" --notes-file notes.md
+          else
+            gh release create "$TAG" OpenCodeNX.nro --title "v$VERSION" --generate-notes
+          fi
+      # What the app reads when it checks: the newest release, its tag, and
+      # OpenCodeNX.nro with its size and SHA-256.
+      - name: Check what the updater sees
+        run: |
+          size=$(stat -c %s OpenCodeNX.nro)
+          sum="sha256:$(sha256sum OpenCodeNX.nro | cut -d' ' -f1)"
+          asset=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name == "OpenCodeNX.nro") | "\(.size) \(.digest)"')
+          if [ "$asset" = "$size null" ]; then
+            echo "::warning::GitHub gave no SHA-256 for OpenCodeNX.nro: the app checks only its size."
+          elif [ "$asset" != "$size $sum" ]; then
+            echo "::error::The release's OpenCodeNX.nro ($asset) is not this build ($size $sum)."
+            exit 1
+          fi
+          echo "The update check now finds v$VERSION: OpenCodeNX.nro, $size bytes, $sum"

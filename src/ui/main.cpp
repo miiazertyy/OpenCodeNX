@@ -24,6 +24,7 @@
 
 #include "app.hpp"
 #include "core/engine.hpp"
+#include "core/updater.hpp"
 #include "core/http.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
@@ -129,7 +130,7 @@ static bool swkbd_input(const std::string& title, const std::string& initial, bo
     return true;
 }
 
-int main(int, char**) {
+int main(int argc, char** argv) {
     romfsInit();
     platform::init();
     plInitialize(PlServiceType_User);
@@ -147,6 +148,9 @@ int main(int, char**) {
     Engine eng;
     std::string err;
     eng.init(kDataDir, "/", &err);
+    updater::set_self_path(argc > 0 ? argv[0] : "");
+    updater::clean_leftovers();
+    if (eng.config().autoupdate && platform::online()) updater::start_check();
 
     SDL_Init(SDL_INIT_VIDEO);
     TTF_Init();
@@ -249,9 +253,13 @@ int main(int, char**) {
     SDL_DestroyWindow(win);
     TTF_Quit();
     SDL_Quit();
+    updater::cancel();
     http::global_cleanup();
     plExit();
     romfsExit();
+    // A downloaded update replaces this copy now that nothing holds it open;
+    // "Restart now" starts it straight away.
+    if (updater::finish_install() && updater::restart_requested()) platform::launch_nro(updater::self_path(), "", nullptr);
     platform::shutdown();
     return 0;
 }

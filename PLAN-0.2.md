@@ -508,9 +508,14 @@ say so.
 
 ### 9.2 Releases
 
+**Status:** done (moved up to phase 1, as asked).
+
 Pushing a tag builds the `.nro` and publishes a GitHub release with it.
 
 ### 9.3 Self-updater
+
+**Status:** done (moved up to phase 1, as asked). Also in the WebUI's
+Settings.
 
 It checks the releases, shows what's new, downloads the update, checks its
 SHA-256, and replaces itself. This comes from TomoToolNX.

@@ -1332,6 +1332,7 @@ function openSettings() {
     `<div class="row"><label>Model</label><button class="btn" id="smodel">${esc((modelInfo(currentModel()) || {}).name || "pick")}</button></div>` +
     `<div class="row"><label>Providers & API keys</label><button class="btn" id="sconnect">Open</button></div>` +
     `<div class="row"><label>Phone & PC <span style='color:var(--muted)'>(signed-in browsers)</span></label><button class="btn" id="sdevices">Open</button></div>` +
+    `<div class="row"><label>Updates <span id="supd" style='color:var(--muted)'></span></label><button class="btn" id="supdbtn">Check</button></div>` +
     `<div class="row" style="color:var(--muted);font-size:12px"><label>${esc(S.app.name || "OpenCodeNX")} ${esc(S.app.version || "")} on ${esc(S.app.platform || "")}<br>Data: ${esc(S.app.data_dir || "")}</label></div>`);
   $("#stheme").onchange = e => setConfig({ theme: e.target.value });
   $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked }).then(renderStatus);
@@ -1341,6 +1342,24 @@ function openSettings() {
   $("#smodel").onclick = () => { closeModal(); openModels(); };
   $("#sconnect").onclick = () => { closeModal(); openConnect(); };
   $("#sdevices").onclick = () => { closeModal(); openDevices(); };
+  showUpdate();
+}
+// The console checks GitHub for a release, downloads it and installs it when the app closes.
+async function showUpdate(action) {
+  let u;
+  try { u = await api(action ? "POST" : "GET", "/update" + (action ? "/" + action : "")); } catch (e) { return; }
+  const el = $("#supd"), btn = $("#supdbtn");
+  if (!el || !btn) return;
+  const txt = {
+    idle: "", checking: "checking…", none: "v" + u.current + " is the latest", error: u.error,
+    available: "v" + u.latest + " is out", downloading: "downloading v" + u.latest + " · " + Math.round(u.progress * 100) + "%",
+    ready: "v" + u.latest + " installs when OpenCodeNX closes on the console",
+  }[u.state] || "";
+  el.textContent = "(this is v" + u.current + (txt ? "; " + txt : "") + ")";
+  btn.textContent = u.state === "available" ? "Download" : "Check";
+  btn.style.display = u.state === "checking" || u.state === "downloading" || u.state === "ready" ? "none" : "";
+  btn.onclick = () => showUpdate(u.state === "available" ? "download" : "check");
+  if (u.state === "checking" || u.state === "downloading") setTimeout(() => showUpdate(), 1000);
 }
 
 // ─── Start ──────────────────────────────────────────────────────────────────

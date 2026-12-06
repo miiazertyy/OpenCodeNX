@@ -18,6 +18,7 @@
 
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
+#include "../core/updater.hpp"
 #include "../core/util.hpp"
 #include "../core/vfs.hpp"
 #include "../platform/platform.hpp"
@@ -443,6 +444,11 @@ void Server::handle(int fd) {
             return;
         }
     }
+
+    // ── Updates (the console installs them when the app closes) ──
+    if (m == "GET" && req.path == "/update") { json(fd, updater::status_json()); return; }
+    if (m == "POST" && req.path == "/update/check") { updater::start_check(); json(fd, updater::status_json()); return; }
+    if (m == "POST" && req.path == "/update/download") { updater::start_download(); json(fd, updater::status_json()); return; }
 
     // ── Paired devices ──
     if (m == "GET" && req.path == "/pair/devices") {

@@ -22,6 +22,7 @@
 #include "core/permission.hpp"
 #include "core/tools/tools_internal.hpp"
 #include "core/util.hpp"
+#include "core/updater.hpp"
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
 #include "platform/platform.hpp"
@@ -687,6 +688,53 @@ TEST(server_pairing) {
     CHECK(srv.pairing_code() != c2);
     srv.stop();
     vfs::remove_file("/switch/OpenCodeNX/devices.json");
+}
+
+TEST(updater_versions_and_releases) {
+    using namespace oc::updater;
+    CHECK(version_greater("0.2.0", "0.1.9"));
+    CHECK(version_greater("v1.0", "0.9.9"));
+    CHECK(version_greater("0.10.0", "0.9.0"));
+    CHECK(!version_greater("0.2.0", "0.2.0"));
+    CHECK(!version_greater("0.2.0-beta", "0.2.0"));
+    CHECK(version_greater("0.0.1", "0.0.0-dev"));
+    Json j = Json::parse_or(R"({"tag_name":"v0.3.1","body":"## New\n* QR codes","draft":false,"prerelease":false,
+        "assets":[{"name":"other.zip","browser_download_url":"https://x/o","size":5},
+                  {"name":"OpenCodeNX.nro","browser_download_url":"https://x/n","size":24,
+                   "digest":"sha256:ABCDEF"}]})", Json());
+    Release r;
+    CHECK(parse_release(j, r));
+    CHECK_EQ(r.version, std::string("0.3.1"));
+    CHECK_EQ(r.url, std::string("https://x/n"));
+    CHECK_EQ(r.size, (uint64_t)24);
+    CHECK_EQ(r.sha256, std::string("abcdef"));
+    Json pre = j;
+    pre["prerelease"] = true;
+    CHECK(!parse_release(pre, r));
+    CHECK(!parse_release(Json::parse_or(R"({"tag_name":"nightly"})", Json()), r));
+    // A downloaded file must have the size, the hash and the NRO magic.
+    std::string nro(0x10, '\0');
+    nro += "NRO0";
+    nro += std::string(4, 'x');
+    vfs::write_file("/upd/a.nro", nro);
+    Release ok;
+    ok.size = nro.size();
+    ok.sha256 = sha256_hex(nro);
+    std::string why;
+    CHECK(verify_download("/upd/a.nro", ok, &why));
+    Release bad = ok;
+    bad.sha256 = std::string(64, '0');
+    CHECK(!verify_download("/upd/a.nro", bad, &why));
+    CHECK(why.find("does not match") != std::string::npos);
+    bad = ok;
+    bad.size = 99;
+    CHECK(!verify_download("/upd/a.nro", bad, &why));
+    vfs::write_file("/upd/b.nro", std::string(24, 'z'));
+    Release nomagic;
+    CHECK(!verify_download("/upd/b.nro", nomagic, &why));
+    vfs::remove_tree("/upd");
+    set_self_path("\"sdmc:/switch/OpenCodeNX/OpenCodeNX.nro\"");
+    CHECK_EQ(self_path(), std::string("/switch/OpenCodeNX/OpenCodeNX.nro"));
 }
 
 int main(int argc, char** argv) {
