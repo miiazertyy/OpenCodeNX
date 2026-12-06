@@ -41,6 +41,9 @@ void wrap(const LayoutCtx& ctx, const std::vector<Run>& runs, const Line& proto,
 std::vector<Run> inline_runs(const std::string& text, uint32_t fg, const Theme& th, uint8_t base_style = 0);
 // Block Markdown: headings, lists, quotes, fenced code, rules, tables (as text).
 void markdown(const LayoutCtx& ctx, const std::string& md, uint32_t fg, const Line& proto, std::vector<Line>& out);
+// Offsets where a Markdown text can be cut so that laying out the pieces (with
+// one blank line put back between them) gives the same lines as the whole.
+std::vector<size_t> markdown_cuts(const std::string& text, size_t min);
 // Plain text (tool output) with optional maximum line count (keeps the tail).
 void plain(const LayoutCtx& ctx, const std::string& text, uint32_t fg, const Line& proto, std::vector<Line>& out, int max_lines = -1);
 // A unified diff with +/- colouring.

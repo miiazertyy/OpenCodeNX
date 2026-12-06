@@ -7,6 +7,7 @@
 #include <ctime>
 #include <set>
 
+#include "core/http.hpp"
 #include "core/util.hpp"
 #include "core/claude_oauth.hpp"
 #include "platform/platform.hpp"
@@ -216,6 +217,7 @@ void App::update() {
     }
 
     busy_ = !sid_.empty() && eng_.busy(sid_);
+    bool relayout = false;
     if (busy_ != was_busy_) {
         platform::set_busy(busy_);
         if (busy_) busy_since_ = frame_ms_;
@@ -224,11 +226,11 @@ void App::update() {
             retry_msg_.clear();
         }
         was_busy_ = busy_;
-        layout_gen_++;   // the last message's footer shows once the turn is over
+        relayout = true;   // the last message's footer shows once the turn is over
     }
 
     uint64_t v = sid_.empty() ? 0 : eng_.session_version(sid_);
-    if (v != seen_version_ || layout_gen_ != seen_gen_ || chat_w() != layout_width_) {
+    if (relayout || v != seen_version_ || layout_gen_ != seen_gen_ || chat_w() != layout_width_) {
         seen_version_ = v;
         seen_gen_ = layout_gen_;
         layout_width_ = chat_w();
@@ -287,17 +289,20 @@ void App::perf_sample(int64_t work_us, bool drew) {
 void App::draw_perf() {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    char a[96], b[96], c[96];
+    char a[96], b[96], c[96], d[96];
     snprintf(a, sizeof a, "%d fps  %.1f ms  worst %.1f", perf_.fps, perf_.frame_ms, perf_.worst_ms);
     snprintf(b, sizeof b, "cpu %.0f%%  %d draws", perf_.cpu, perf_.calls);
     snprintf(c, sizeof c, "mem %.0f / %.0f MB", perf_.mem_used / 1048576.0, perf_.mem_total / 1048576.0);
-    int tw = std::max({g_.width(a), g_.width(b), g_.width(c)});
+    http::Stats ns = http::stats();
+    snprintf(d, sizeof d, "net %llu req  %llu new conn", (unsigned long long)ns.requests, (unsigned long long)ns.connects);
+    int tw = std::max({g_.width(a), g_.width(b), g_.width(c), g_.width(d)});
     int x = w_ - tw - 36, y = lh + 16 + 10;
-    g_.fill(x, y, tw + 24, lh * 3 + 16, th.panel, 235);
-    g_.fill(x, y, 3, lh * 3 + 16, th.accent);
+    g_.fill(x, y, tw + 24, lh * 4 + 16, th.panel, 235);
+    g_.fill(x, y, 3, lh * 4 + 16, th.accent);
     g_.text(x + 14, y + 8, a, th.text);
     g_.text(x + 14, y + 8 + lh, b, th.muted);
     g_.text(x + 14, y + 8 + 2 * lh, c, th.muted);
+    g_.text(x + 14, y + 8 + 3 * lh, d, th.muted);
 }
 
 // ─── Layout ──────────────────────────────────────────────────────────────────
@@ -369,35 +374,114 @@ App::Lines App::add_block(const std::string& key, const std::function<void(std::
         build(*v);
         lines = v;
     }
-    if (!key.empty()) next_cache_[key] = lines;
+    if (!key.empty()) {
+        if (it == cache_.end()) cache_[key] = lines;
+        block_keys_.push_back(key);
+    }
     if (push) push_lines(key, lines);
     return lines;
 }
 
 void App::push_lines(const std::string& key, const Lines& lines) {
     if (!lines || lines->empty()) return;
-    blocks_.push_back({key, lines});
+    blocks_.push_back(lines);
     has_visible_ = true;
 }
 
+static const std::shared_ptr<const std::vector<Line>>& spacer_lines() {
+    static const std::shared_ptr<const std::vector<Line>> spacer = std::make_shared<std::vector<Line>>(1);
+    return spacer;
+}
+
 void App::add_spacer() {
-    static const Lines spacer = std::make_shared<std::vector<Line>>(1);
-    if (blocks_.empty() || blocks_.back().lines == spacer) return;
-    blocks_.push_back({"", spacer});
+    if (blocks_.empty() || blocks_.back() == spacer_lines()) return;
+    blocks_.push_back(spacer_lines());
+}
+
+// Everything layout_message reads from a message and its surroundings.
+uint64_t App::message_sig(const SessionInfo& s, size_t index) const {
+    const MessageInfo& m = s.messages[index];
+    uint64_t h = 1469598103934665603ull;
+    auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+    auto mix_str = [&mix](const std::string& v) {
+        mix(v.size());
+        for (unsigned char c : v) mix(c);
+    };
+    mix_str(m.role);
+    mix_str(m.agent);
+    mix_str(m.model);
+    mix_str(m.finish);
+    mix(m.error.size());
+    mix((uint64_t)m.completed);
+    mix((m.summary ? 1 : 0) | (m.synthetic ? 2 : 0));
+    mix(m.parts.size());
+    for (const auto& p : m.parts) {
+        mix(p.version);
+        mix(p.text.size());
+        mix(p.synthetic ? 1 : 0);
+        mix(p.type.empty() ? 0 : (unsigned char)p.type[0]);
+    }
+    bool last = index + 1 == s.messages.size();
+    bool end_of_turn = last || s.messages[index + 1].role == "user";
+    mix((last ? 1 : 0) | (end_of_turn ? 2 : 0) | (last && busy_ ? 4 : 0));
+    return h;
 }
 
 void App::rebuild_layout() {
     blocks_.clear();
-    next_cache_.clear();
     last_compact_ = false;
     has_visible_ = false;
-    LayoutCtx ctx = layout_ctx(chat_w());
+    int width = chat_w();
+    if (layout_gen_ != cache_gen_ || width != cache_width_) {
+        cache_.clear();
+        msg_cache_.clear();
+        cache_gen_ = layout_gen_;
+        cache_width_ = width;
+    }
+    uint64_t stamp = ++layout_stamp_;
+    LayoutCtx ctx = layout_ctx(width);
     if (!sid_.empty()) {
         bool ok = eng_.with_session(sid_, [&](const SessionInfo& s) {
             refresh_status(s);
-            for (size_t i = 0; i < s.messages.size(); i++) layout_message(s, i, ctx);
+            for (size_t i = 0; i < s.messages.size(); i++) {
+                const MessageInfo& m = s.messages[i];
+                // What add_spacer() and the compact tool rows look at.
+                int in_state = (blocks_.empty() ? 1 : 0) |
+                               (!blocks_.empty() && blocks_.back() == spacer_lines() ? 2 : 0) | (last_compact_ ? 4 : 0);
+                uint64_t sig = message_sig(s, i);
+                MsgBlocks& mc = msg_cache_[m.id];
+                mc.stamp = stamp;
+                if (mc.sig == sig && mc.in_state == in_state) {
+                    blocks_.insert(blocks_.end(), mc.blocks.begin(), mc.blocks.end());
+                    last_compact_ = mc.out_compact;
+                    has_visible_ = has_visible_ || mc.visible;
+                    continue;
+                }
+                size_t b0 = blocks_.size();
+                bool vis0 = has_visible_;
+                has_visible_ = false;
+                block_keys_.clear();
+                layout_message(s, i, ctx);
+                // Drop the keys this message no longer uses (a streaming
+                // text's last piece changes key with every word).
+                for (const auto& k : mc.keys)
+                    if (std::find(block_keys_.begin(), block_keys_.end(), k) == block_keys_.end()) cache_.erase(k);
+                mc.keys.swap(block_keys_);
+                mc.blocks.assign(blocks_.begin() + (long)b0, blocks_.end());
+                mc.sig = sig;
+                mc.in_state = in_state;
+                mc.out_compact = last_compact_;
+                mc.visible = has_visible_;
+                has_visible_ = has_visible_ || vis0;
+            }
         });
         if (!ok) sid_.clear();
+    }
+    // Messages that are gone (undo, another session).
+    for (auto it = msg_cache_.begin(); it != msg_cache_.end();) {
+        if (it->second.stamp == stamp) { ++it; continue; }
+        for (const auto& k : it->second.keys) cache_.erase(k);
+        it = msg_cache_.erase(it);
     }
     if (sid_.empty()) {
         model_ref_ = eng_.config().effective_model();
@@ -407,11 +491,9 @@ void App::rebuild_layout() {
         ctx_tokens_ = 0;
         todos_.clear();
     }
-    cache_.swap(next_cache_);
-    next_cache_.clear();
     lines_.clear();
     for (const auto& b : blocks_)
-        for (const auto& l : *b.lines) lines_.push_back(&l);
+        for (const auto& l : *b) lines_.push_back(&l);
     content_h_ = (int)lines_.size() * g_.line_h() + 24;
     chat_sc_.set_max((float)max_scroll());
     if (follow_ && !chat_sc_.held) chat_sc_.to(chat_sc_.max);
@@ -485,7 +567,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
         if (p.type == "text") {
             if (trim(p.text).empty()) continue;
             add_spacer();
-            add_block(key, [&](std::vector<Line>& out) { markdown(ctx, p.text, th.text, proto, out); });
+            markdown_chunks(p, key, gen, th.text, proto, ctx, nullptr);
             last_compact_ = false;
         } else if (p.type == "reasoning") {
             if (trim(p.text).empty()) continue;
@@ -502,15 +584,12 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
                 continue;
             }
             add_spacer();
-            add_block(key, [&](std::vector<Line>& out) {
-                Line rp = proto;
-                rp.has_bar = true;
-                rp.bar = th.border;
-                Line head = rp;
-                head.runs = {run("Thinking", th.muted, kBold | kItalic)};
-                out.push_back(head);
-                markdown(ctx, p.text, th.muted, rp, out);
-            });
+            Line rp = proto;
+            rp.has_bar = true;
+            rp.bar = th.border;
+            Line head = rp;
+            head.runs = {run("Thinking", th.muted, kBold | kItalic)};
+            markdown_chunks(p, key, gen, th.muted, rp, ctx, &head);
             last_compact_ = false;
         } else if (p.type == "tool") {
             Lines lines = add_block(key, [&](std::vector<Line>& out) { layout_tool(p, out, ctx); }, false);
@@ -558,6 +637,31 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             out.push_back(l);
         });
         last_compact_ = false;
+    }
+}
+
+// A long text, or one still streaming in, is laid out in pieces: the pieces
+// before the last are cached by their position and never laid out again, so
+// each new word only lays out the last paragraphs.
+void App::markdown_chunks(const Part& p, const std::string& key, const std::string& gen, uint32_t fg, const Line& proto,
+                          const LayoutCtx& ctx, const Line* head) {
+    std::vector<size_t> cuts = markdown_cuts(p.text, 1536);
+    size_t start = 0;
+    for (size_t ci = 0; ci <= cuts.size(); ci++) {
+        bool last = ci == cuts.size();
+        size_t end = last ? p.text.size() : cuts[ci];
+        std::string ckey = last ? key + ":" + std::to_string(start)
+                                : p.id + ":" + std::to_string(start) + "-" + std::to_string(end) + gen;
+        bool first = ci == 0;
+        add_block(ckey, [&](std::vector<Line>& out) {
+            if (first && head) out.push_back(*head);
+            std::vector<Line> tmp;
+            markdown(ctx, p.text.substr(start, end - start), fg, proto, tmp);
+            // The blank line the cut was made at.
+            if (!first && !tmp.empty()) out.push_back(proto);
+            out.insert(out.end(), tmp.begin(), tmp.end());
+        });
+        start = end;
     }
 }
 

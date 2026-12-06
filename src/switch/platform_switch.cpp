@@ -64,7 +64,21 @@ bool fs_space(FsFileSystem* fs, uint64_t& total, uint64_t& free_b) {
 
 }  // namespace
 
+// Cores: the UI keeps the core the app started on; background threads (the
+// agent, requests, the server, saving) go to the others the process may use,
+// so a long answer streaming in never takes time from drawing. libnx starts
+// every new thread on the process's default core otherwise, which is the
+// UI's.
+static uint64_t g_worker_cores = 0;
+static std::atomic<unsigned> g_next_core{0};
+
 void init() {
+    {
+        uint64_t mask = 0;
+        int ui = (int)svcGetCurrentProcessorNumber();
+        if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && ui >= 0 && ui < 64)
+            g_worker_cores = mask & ~(1ull << ui);
+    }
     socketInitializeDefault();
     g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
     g_set = R_SUCCEEDED(setInitialize());
@@ -271,6 +285,14 @@ void set_busy(bool busy) {
 namespace {
 void* thread_entry(void* arg) {
     std::unique_ptr<std::function<void()>> fn((std::function<void()>*)arg);
+    if (g_worker_cores) {
+        // Take turns on the free cores; each thread may still move between them.
+        int cores[64], n = 0;
+        for (int c = 0; c < 64; c++)
+            if (g_worker_cores & (1ull << c)) cores[n++] = c;
+        int ideal = cores[g_next_core++ % (unsigned)n];
+        svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, (u32)g_worker_cores);
+    }
     (*fn)();
     return nullptr;
 }

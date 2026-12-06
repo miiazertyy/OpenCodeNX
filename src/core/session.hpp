@@ -98,8 +98,12 @@ struct SessionInfo {
     double cost = 0;
     llm::Usage tokens;
     bool title_generated = false;
+    uint64_t log_gen = 0;             // which <id>.log lines belong to this file (SessionStore)
 
     Json to_json(bool with_messages = true) const;
+    // with_state: approvals, changes and redo (what the session file keeps
+    // besides the messages).
+    Json to_json(bool with_messages, bool with_state) const;
     static SessionInfo from_json(const Json& j);
     MessageInfo* message(const std::string& id);
     Part* part(const std::string& message_id, const std::string& part_id);
@@ -116,7 +120,9 @@ struct SessionSummary {
 
 // One compact JSON file per session, and an index of their summaries
 // (sessions.index) so the list opens without reading every file: a file whose
-// size and time match its index entry is not read again.
+// size and time match its index entry is not read again. While the agent
+// works, changes go to <id>.log instead (the messages that changed, appended),
+// and the next full write folds them back in.
 class SessionStore {
 public:
     void set_dir(const std::string& vdir);
@@ -125,7 +131,11 @@ public:
     // Writes a session already turned into JSON (the engine serializes under
     // its lock and writes after it).
     bool write(const std::string& id, const std::string& json, const SessionSummary& sum, std::string* err = nullptr) const;
+    // Appends lines to the session's log: {"g":gen,"s":{...}} for everything
+    // but the messages, {"g":gen,"m":{...}} for one message.
+    bool append(const std::string& id, const std::string& lines, const SessionSummary& sum, std::string* err = nullptr) const;
     static SessionSummary summary(const SessionInfo& s);
+    static uint64_t bytes_written();   // session files and logs, since start (the benchmark)
     bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;

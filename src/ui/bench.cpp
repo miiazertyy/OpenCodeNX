@@ -239,11 +239,12 @@ long rss_kb() {
 
 struct FrameStats {
     int frames = 0;
-    int64_t update_us = 0, render_us = 0, worst_us = 0;
+    int64_t update_us = 0, render_us = 0, worst_us = 0, worst_update_us = 0;
     long calls = 0;
     void add(int64_t u, int64_t r, int c) {
         frames++;
         update_us += u;
+        worst_update_us = std::max(worst_update_us, u);
         render_us += r;
         worst_us = std::max(worst_us, u + r);
         calls += c;
@@ -252,6 +253,7 @@ struct FrameStats {
         if (!frames) return;
         printf("  %s: %d frames\n", name, frames);
         print_ms("    update (layout), average", (double)update_us / frames);
+        print_ms("    update (layout), worst", (double)worst_update_us);
         print_ms("    render, average", (double)render_us / frames);
         print_ms("    worst frame", (double)worst_us);
         printf("  %-44s %9ld\n", "    draw calls per frame", calls / frames);
@@ -341,6 +343,7 @@ bool prepare(const std::string& data_dir, std::string* long_id, std::string* err
         if (!store.save(s, err)) return false;
     }
     SessionInfo big = make_session("A long chat (150 turns)", 150, now_ms() - 3600000);
+    big.log_gen = 1;   // as the engine writes it
     if (!store.save(big, err)) return false;
     *long_id = big.id;
     return true;
@@ -411,6 +414,7 @@ int run(Engine& eng, App& app, Gfx& gfx, const std::string& long_id) {
     StreamClient web;
     web.start();
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    uint64_t written0 = SessionStore::bytes_written();
     app.open("new");
     app.paste("Check my Atmosphère settings and explain each step.");
     app.key_enter(false);
@@ -434,6 +438,35 @@ int run(Engine& eng, App& app, Gfx& gfx, const std::string& long_id) {
     printf("  %-44s %9d\n", "    of them streaming pieces", web.deltas.load());
     printf("  %-44s %9d\n", "    network reads", web.reads.load());
     printf("  %-44s %9.1f KB\n", "    bytes", web.bytes.load() / 1024.0);
+    printf("  %-44s %9.1f KB\n", "  written to the SD card (sessions)", (SessionStore::bytes_written() - written0) / 1024.0);
+
+    printf("\nThe same answer at the end of the long chat\n");
+    {
+        eng.flush_saves();
+        uint64_t w0 = SessionStore::bytes_written();
+        app.open_session(long_id);
+        FrameStats fs;
+        frame(app, gfx, fs);
+        app.paste("And once more, step by step.");
+        app.key_enter(false);
+        int64_t t1 = now_us();
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        while (eng.busy(long_id) && now_us() - t1 < 60'000'000) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            frame(app, gfx, fs);
+        }
+        eng.flush_saves();
+        fs.print("stream");
+        printf("  %-44s %9.1f KB\n", "  written to the SD card (sessions)", (SessionStore::bytes_written() - w0) / 1024.0);
+        // What a restart would read back.
+        SessionStore fresh;
+        fresh.set_dir(eng.data_dir() + "/sessions");
+        SessionInfo disk, mem;
+        fresh.load(long_id, disk);
+        eng.session_copy(long_id, mem);
+        bool same = disk.to_json(true, false).dump() == mem.to_json(true, false).dump();
+        printf("  %-44s %9s\n", "  saved copy matches", same ? "yes" : "NO");
+    }
 
     printf("\nIdle (2 seconds, nothing changes)\n");
     {

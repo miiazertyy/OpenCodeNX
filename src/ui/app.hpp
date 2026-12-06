@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <unordered_map>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -85,10 +86,6 @@ public:
 
 private:
     using Lines = std::shared_ptr<const std::vector<Line>>;
-    struct Block {
-        std::string key;
-        Lines lines;
-    };
     struct ListModal {
         std::string title;
         std::vector<ListItem> items;
@@ -145,6 +142,8 @@ private:
     void rebuild_layout();
     void layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ctx);
     void layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ctx);
+    void markdown_chunks(const Part& p, const std::string& key, const std::string& gen, uint32_t fg, const Line& proto,
+                         const LayoutCtx& ctx, const Line* head);
     Lines add_block(const std::string& key, const std::function<void(std::vector<Line>&)>& build, bool push = true);
     void push_lines(const std::string& key, const Lines& lines);
     void add_spacer();
@@ -240,8 +239,24 @@ private:
     uint64_t seen_version_ = ~0ull;
     int layout_gen_ = 0, seen_gen_ = -1;
     int layout_width_ = 0;
-    std::map<std::string, Lines> cache_, next_cache_;
-    std::vector<Block> blocks_;
+    // Laid-out blocks by key, and each message's blocks with what they were
+    // laid out from: a message that didn't change is copied, not laid out
+    // again, so a long chat costs little while its last message streams.
+    struct MsgBlocks {
+        uint64_t sig = 0;
+        int in_state = -1;            // spacer and compact-row state before it
+        bool out_compact = false, visible = false;
+        uint64_t stamp = 0;
+        std::vector<Lines> blocks;
+        std::vector<std::string> keys;   // the cached ones among them
+    };
+    std::unordered_map<std::string, Lines> cache_;
+    std::unordered_map<std::string, MsgBlocks> msg_cache_;
+    uint64_t layout_stamp_ = 0;
+    int cache_gen_ = -1, cache_width_ = -1;
+    uint64_t message_sig(const SessionInfo& s, size_t index) const;
+    std::vector<Lines> blocks_;
+    std::vector<std::string> block_keys_;   // keys pushed by the message being laid out
     std::vector<const Line*> lines_;
     bool last_compact_ = false;   // the previous block was a one-line tool
     bool has_visible_ = false;    // the session has something to show

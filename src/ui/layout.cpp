@@ -276,6 +276,34 @@ void markdown(const LayoutCtx& ctx, const std::string& md, uint32_t fg, const Li
     while (!out.empty() && out.back().runs.empty() && !out.back().has_bg) out.pop_back();
 }
 
+// Where a Markdown text can be cut so its pieces lay out exactly as the whole:
+// after a blank line outside code blocks (markdown() keeps no other state from
+// one line to the next), once the piece has something to show. Pieces are at
+// least `min` bytes; only complete lines count, so the cuts found in a text
+// stay the same as it grows.
+std::vector<size_t> markdown_cuts(const std::string& text, size_t min) {
+    std::vector<size_t> cuts;
+    bool in_code = false, content = false;   // the piece so far has something to show
+    size_t start = 0, pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) break;
+        std::string t = trim(text.substr(pos, nl - pos));
+        if (starts_with(t, "```")) {
+            in_code = !in_code;
+            content = true;
+        } else if (!t.empty() || in_code) {
+            content = true;
+        } else if (content && pos - start >= min) {
+            cuts.push_back(nl + 1);
+            start = nl + 1;
+            content = false;
+        }
+        pos = nl + 1;
+    }
+    return cuts;
+}
+
 void plain(const LayoutCtx& ctx, const std::string& text, uint32_t fg, const Line& proto, std::vector<Line>& out, int max_lines) {
     auto lines = split_lines(text);
     while (!lines.empty() && trim(lines.back()).empty()) lines.pop_back();

@@ -3,6 +3,7 @@
 
 #include <curl/curl.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -17,8 +18,36 @@ static bool g_verify = true;
 static std::string g_ca_file;
 static std::mutex g_mu;
 
-void global_init() { curl_global_init(CURL_GLOBAL_DEFAULT); }
-void global_cleanup() { curl_global_cleanup(); }
+// One cache shared by every request: open connections (keep-alive), DNS
+// answers and TLS sessions. The second request to a provider then skips the
+// DNS lookup, the TCP connect and the TLS handshake, which on the console's
+// Wi-Fi is most of the time before the first word.
+static CURLSH* g_share = nullptr;
+static std::mutex g_share_mu[CURL_LOCK_DATA_LAST];
+static std::atomic<uint64_t> g_requests{0}, g_connects{0};
+
+static void share_lock(CURL*, curl_lock_data d, curl_lock_access, void*) { g_share_mu[d].lock(); }
+static void share_unlock(CURL*, curl_lock_data d, void*) { g_share_mu[d].unlock(); }
+
+void global_init() {
+    curl_global_init(CURL_GLOBAL_DEFAULT);
+    if (g_share) return;
+    g_share = curl_share_init();
+    if (!g_share) return;
+    curl_share_setopt(g_share, CURLSHOPT_LOCKFUNC, share_lock);
+    curl_share_setopt(g_share, CURLSHOPT_UNLOCKFUNC, share_unlock);
+    curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_DNS);
+    curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_SSL_SESSION);
+    curl_share_setopt(g_share, CURLSHOPT_SHARE, CURL_LOCK_DATA_CONNECT);   // ignored by curl older than 7.57
+}
+
+void global_cleanup() {
+    if (g_share) curl_share_cleanup(g_share);
+    g_share = nullptr;
+    curl_global_cleanup();
+}
+
+Stats stats() { return Stats{g_requests.load(), g_connects.load()}; }
 void set_user_agent(const std::string& ua) { std::lock_guard<std::mutex> l(g_mu); g_user_agent = ua; }
 void set_tls_verify(bool v) { std::lock_guard<std::mutex> l(g_mu); g_verify = v; }
 void set_ca_file(const std::string& p) { std::lock_guard<std::mutex> l(g_mu); g_ca_file = p; }
@@ -103,6 +132,11 @@ Response perform(const Request& req) {
         curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, req.low_speed_time_sec);
     }
     curl_easy_setopt(curl, CURLOPT_ACCEPT_ENCODING, "");   // gzip/deflate when offered
+    if (g_share) curl_easy_setopt(curl, CURLOPT_SHARE, g_share);
+    curl_easy_setopt(curl, CURLOPT_DNS_CACHE_TIMEOUT, 600L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPALIVE, 1L);      // long streams survive quiet stretches
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPIDLE, 30L);
+    curl_easy_setopt(curl, CURLOPT_TCP_KEEPINTVL, 15L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, verify ? 1L : 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, verify ? 2L : 0L);
     if (!ca.empty()) curl_easy_setopt(curl, CURLOPT_CAINFO, ca.c_str());
@@ -126,8 +160,12 @@ Response perform(const Request& req) {
     if (req.method == "HEAD") curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
 
     CURLcode rc = curl_easy_perform(curl);
-    long status = 0;
+    long status = 0, connects = 0;
     curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &status);
+    curl_easy_getinfo(curl, CURLINFO_NUM_CONNECTS, &connects);
+    g_requests++;
+    g_connects += (uint64_t)connects;
+    resp.new_connections = connects;
     if (status) resp.status = status;
     if (rc != CURLE_OK) {
         if (resp.cancelled) resp.error = "cancelled";

@@ -505,6 +505,60 @@ TEST(session_index_and_saves) {
     CHECK(!contains(idx, sid));
 }
 
+TEST(session_log_replay) {
+    std::string dir = "/switch/OpenCodeNX/test-log-sessions";
+    vfs::remove_tree(dir);
+    vfs::mkdirs(dir);
+    SessionStore store;
+    store.set_dir(dir);
+    SessionInfo s;
+    s.id = "ses_log";
+    s.title = "Before";
+    s.log_gen = 5;
+    for (int i = 1; i <= 2; i++) {
+        MessageInfo m;
+        m.id = "msg_" + std::to_string(i);
+        m.role = i == 1 ? "user" : "assistant";
+        Part p;
+        p.id = "prt_" + std::to_string(i);
+        p.type = "text";
+        p.text = "text " + std::to_string(i);
+        m.parts.push_back(p);
+        s.messages.push_back(m);
+    }
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    SessionInfo head = s;
+    head.title = "After";
+    MessageInfo m2 = s.messages[1];
+    m2.parts[0].text = "text 2, streamed further";
+    MessageInfo m3 = s.messages[1];
+    m3.id = "msg_3";
+    m3.parts[0].text = "a new message";
+    std::string lines = "{\"g\":5,\"s\":" + head.to_json(false, true).dump() + "}\n" +
+                        "{\"g\":5,\"m\":" + m2.to_json().dump() + "}\n" +
+                        "{\"g\":4,\"m\":" + m3.to_json().dump() + "}\n" +   // an older generation: skipped
+                        "{\"g\":5,\"m\":" + m3.to_json().dump() + "}\n" +
+                        "{\"g\":5,\"s\":{\"title\":\"cut sh";              // a crash mid-line
+    CHECK(store.append(s.id, lines, SessionStore::summary(head)));
+    SessionInfo back;
+    CHECK(store.load(s.id, back));
+    CHECK_EQ(back.title, std::string("After"));
+    CHECK_EQ(back.messages.size(), (size_t)3);
+    CHECK_EQ(back.messages[1].parts[0].text, std::string("text 2, streamed further"));
+    CHECK_EQ(back.messages[2].parts[0].text, std::string("a new message"));
+    // A full write folds the log in and removes it.
+    back.log_gen = 6;
+    CHECK(store.write(back.id, back.to_json(true).dump(), SessionStore::summary(back)));
+    CHECK(!vfs::exists(dir + "/ses_log.log"));
+    SessionInfo again;
+    CHECK(store.load(s.id, again));
+    CHECK_EQ(again.messages.size(), (size_t)3);
+    CHECK_EQ(again.title, std::string("After"));
+    // The API's session object doesn't show the bookkeeping.
+    CHECK(!again.to_json(false).has("logGen"));
+    vfs::remove_tree(dir);
+}
+
 TEST(engine_template) {
     Engine e;
     e.init("/switch/OpenCodeNX", "/");
@@ -1124,6 +1178,65 @@ struct OneShotServer {
         if (fd >= 0) close(fd);
     }
 };
+
+// Accepts one connection and answers `count` requests on it (keep-alive).
+static void serve_keepalive(int fd, int count, std::vector<std::string>* paths) {
+    int c = accept(fd, nullptr, nullptr);
+    if (c < 0) return;
+    std::string in;
+    char buf[4096];
+    for (int i = 0; i < count; i++) {
+        size_t h;
+        while ((h = in.find("\r\n\r\n")) == std::string::npos) {
+            ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) { close(c); return; }
+            in.append(buf, (size_t)n);
+        }
+        size_t sp = in.find(' ');
+        paths->push_back(in.substr(sp + 1, in.find(' ', sp + 1) - sp - 1));
+        in.erase(0, h + 4);
+        std::string body = "reply " + std::to_string(i + 1);
+        std::string out = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+        if (send(c, out.data(), out.size(), 0) < 0) break;
+    }
+    // Wait for the client to hang up, so a third connection would not be accepted.
+    while (recv(c, buf, sizeof buf, 0) > 0) {}
+    close(c);
+}
+
+TEST(http_reuses_connections) {
+    http::global_init();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, port = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47650; p < 47700 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 4) == 0);
+    std::vector<std::string> paths;
+    std::thread th(serve_keepalive, fd, 2, &paths);
+    std::string base = "http://127.0.0.1:" + std::to_string(port);
+    http::Request a;
+    a.url = base + "/one";
+    a.timeout_sec = 5;
+    http::Response r1 = http::perform(a);
+    http::Request b = a;
+    b.url = base + "/two";
+    http::Response r2 = http::perform(b);   // only answered if it reuses the first connection
+    CHECK(r1.ok() && r1.body == "reply 1");
+    CHECK(r2.ok() && r2.body == "reply 2");
+    CHECK(r1.new_connections == 1 && r2.new_connections == 0);
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    // The client keeps the connection open in its cache; the server thread
+    // ends once curl closes it at cleanup, or after the listening socket goes.
+    th.detach();
+    CHECK(paths.size() >= 1 && paths[0] == "/one");
+}
 
 TEST(responses_api_stream) {
     std::string sse =

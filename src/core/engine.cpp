@@ -30,6 +30,12 @@ struct Engine::SessionRt {
     std::set<std::string> snapshotted;           // "message|path"
     int64_t last_save = 0;
     bool save_pending = false;                   // changed since the saver last wrote it
+    // What the files on the SD card hold (the saver's own bookkeeping): the
+    // messages in order with a hash of each as last written (0 = not known),
+    // and the size of the log on top of the full file.
+    std::vector<std::pair<std::string, uint64_t>> saved;
+    bool saved_full = false;
+    size_t log_bytes = 0, full_bytes = 0;
 };
 
 // ─────────────────────────────── JSON shapes ───────────────────────────────
@@ -186,10 +192,22 @@ void Engine::saver_loop() {
     saver_done_cv_.notify_all();
 }
 
+static uint64_t fnv1a(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+    return h ? h : 1;
+}
+
+// While a turn runs, the session changes many times a second, almost always
+// in its last messages: those that changed are appended to the session's log
+// (a few KB) instead of rewriting the whole file, which grows to hundreds of
+// KB on a long chat. A full write happens when the turn ends, when messages
+// were removed or reordered, and when the log outgrows the file.
 void Engine::write_pending() {
     std::lock_guard<std::mutex> io(io_mu_);
     struct Job {
-        std::string id, json;
+        std::string id, data;
+        bool full = true;
         SessionSummary sum;
     };
     std::vector<Job> jobs;
@@ -200,10 +218,53 @@ void Engine::write_pending() {
             if (!r.save_pending) continue;
             r.save_pending = false;
             r.last_save = now_ms();
-            jobs.push_back(Job{kv.first, r.info.to_json(true).dump(), SessionStore::summary(r.info)});
+            SessionInfo& s = r.info;
+            Job job;
+            job.id = kv.first;
+            job.sum = SessionStore::summary(s);
+            bool full = !r.busy || !r.saved_full || r.saved.size() > s.messages.size() ||
+                        r.log_bytes > std::max<size_t>(256 * 1024, r.full_bytes);
+            for (size_t i = 0; !full && i < r.saved.size(); i++)
+                if (r.saved[i].first != s.messages[i].id) full = true;
+            if (full) {
+                s.log_gen = std::max<uint64_t>((uint64_t)now_ms(), s.log_gen + 1);
+                job.data = s.to_json(true).dump();
+                r.saved.clear();
+                for (const auto& m : s.messages) r.saved.emplace_back(m.id, 0);
+                r.saved_full = true;
+                r.full_bytes = job.data.size();
+                r.log_bytes = 0;
+            } else {
+                // Messages before the last few don't change during a turn.
+                std::string g = "{\"g\":" + std::to_string(s.log_gen);
+                job.full = false;
+                job.data = g + ",\"s\":" + s.to_json(false, true).dump() + "}\n";
+                size_t from = r.saved.size() > 4 ? r.saved.size() - 4 : 0;
+                for (size_t i = from; i < s.messages.size(); i++) {
+                    std::string mj = s.messages[i].to_json().dump();
+                    uint64_t h = fnv1a(mj);
+                    if (i < r.saved.size()) {
+                        if (r.saved[i].second == h) continue;
+                        r.saved[i].second = h;
+                    } else {
+                        r.saved.emplace_back(s.messages[i].id, h);
+                    }
+                    job.data += g + ",\"m\":" + mj + "}\n";
+                }
+                r.log_bytes += job.data.size();
+            }
+            jobs.push_back(std::move(job));
         }
     }
-    for (const auto& j : jobs) store_.write(j.id, j.json, j.sum);
+    for (const auto& j : jobs) {
+        if (j.full ? store_.write(j.id, j.data, j.sum) : store_.append(j.id, j.data, j.sum)) continue;
+        // Not written: write everything next time.
+        Lock lk(mu_);
+        auto it = sessions_.find(j.id);
+        if (it == sessions_.end()) continue;
+        it->second->saved_full = false;
+        it->second->save_pending = true;
+    }
 }
 
 void Engine::flush_saves() {
@@ -354,6 +415,13 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
                 p.state.status = "error";
                 p.state.error = "Interrupted (the app was closed)";
             }
+    // The files hold what was just read, so a turn can start appending to the
+    // log straight away (files from before the log need one full write).
+    if (r->info.log_gen) {
+        for (const auto& m : r->info.messages) r->saved.emplace_back(m.id, 0);
+        r->saved_full = true;
+        r->full_bytes = (size_t)vfs::stat(store_.dir() + "/" + id + ".json").size;
+    }
     SessionRt* raw = r.get();
     sessions_[id] = std::move(r);
     return raw;

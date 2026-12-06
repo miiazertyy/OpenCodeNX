@@ -35,12 +35,22 @@ struct Response {
     std::vector<std::pair<std::string, std::string>> headers;
     std::string error;          // transport error; empty when a response arrived
     bool cancelled = false;
+    long new_connections = 0;   // 0 when an open connection was reused
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
     std::string header(const std::string& name) const;   // case-insensitive
 };
 
+// global_init also sets up the cache shared by every request (open
+// connections, DNS answers, TLS sessions).
 void global_init();
 void global_cleanup();
+
+// Requests made and new connections opened for them (the rest reused one).
+struct Stats {
+    uint64_t requests = 0;
+    uint64_t connects = 0;
+};
+Stats stats();
 void set_user_agent(const std::string& ua);
 void set_tls_verify(bool verify);
 void set_ca_file(const std::string& real_path);

@@ -1,6 +1,8 @@
 // session.cpp — see session.hpp.
 #include "session.hpp"
 
+#include <atomic>
+
 #include <set>
 
 #include <algorithm>
@@ -178,7 +180,9 @@ FileChange FileChange::from_json(const Json& j) {
     return c;
 }
 
-Json SessionInfo::to_json(bool with_messages) const {
+Json SessionInfo::to_json(bool with_messages) const { return to_json(with_messages, with_messages); }
+
+Json SessionInfo::to_json(bool with_messages, bool with_state) const {
     Json j = Json::object();
     j["id"] = id;
     j["title"] = title;
@@ -194,10 +198,13 @@ Json SessionInfo::to_json(bool with_messages) const {
     Json todos_j = Json::array();
     for (const auto& t : todos) todos_j.push_back(t.to_json());
     j["todos"] = todos_j;
+    if (log_gen && with_state) j["logGen"] = (double)log_gen;
     if (with_messages) {
         Json msgs = Json::array();
         for (const auto& m : messages) msgs.push_back(m.to_json());
         j["messages"] = msgs;
+    }
+    if (with_state) {
         Json ap = Json::array();
         for (const auto& r : approvals) ap.push_back(r.to_json());
         j["approvals"] = ap;
@@ -216,9 +223,8 @@ Json SessionInfo::to_json(bool with_messages) const {
             redo_j.push_back(e);
         }
         j["redo"] = redo_j;
-    } else {
-        j["message_count"] = (int64_t)messages.size();
     }
+    if (!with_messages && !with_state) j["message_count"] = (int64_t)messages.size();
     return j;
 }
 
@@ -235,6 +241,7 @@ SessionInfo SessionInfo::from_json(const Json& j) {
     s.cost = j["cost"].number();
     s.tokens = usage_from(j["tokens"]);
     s.title_generated = j["title_generated"].boolean();
+    s.log_gen = (uint64_t)std::max<int64_t>(0, j["logGen"].integer());
     for (const auto& t : j["todos"].elements()) s.todos.push_back(Todo::from_json(t));
     for (const auto& m : j["messages"].elements()) s.messages.push_back(MessageInfo::from_json(m));
     for (const auto& r : j["approvals"].elements()) {
@@ -298,9 +305,16 @@ bool SessionStore::save(const SessionInfo& s, std::string* err) const {
     return write(s.id, s.to_json(true).dump(), summary(s), err);
 }
 
+static std::atomic<uint64_t> g_bytes_written{0};
+uint64_t SessionStore::bytes_written() { return g_bytes_written.load(); }
+
 bool SessionStore::write(const std::string& id, const std::string& json, const SessionSummary& sum, std::string* err) const {
     std::string path = dir_ + "/" + id + ".json";
     if (!vfs::write_file_atomic(path, json, err)) return false;
+    g_bytes_written += json.size();
+    // The full file has everything the log had (a log left behind by a crash
+    // here is skipped on load: its lines carry the previous generation).
+    if (vfs::exists(dir_ + "/" + id + ".log")) vfs::remove_file(dir_ + "/" + id + ".log");
     vfs::Stat st = vfs::stat(path);
     std::lock_guard<std::mutex> lk(idx_mu_);
     load_index();
@@ -366,18 +380,72 @@ void SessionStore::flush_index() const {
     if (index_dirty_) save_index();
 }
 
+bool SessionStore::append(const std::string& id, const std::string& lines, const SessionSummary& sum, std::string* err) const {
+    std::string path = vfs::real(dir_ + "/" + id + ".log");
+    FILE* f = fopen(path.c_str(), "ab");
+    if (!f) {
+        if (err) *err = "cannot write " + id + ".log: " + vfs::errno_string();
+        return false;
+    }
+    bool ok = fwrite(lines.data(), 1, lines.size(), f) == lines.size();
+    ok = fclose(f) == 0 && ok;
+    g_bytes_written += lines.size();
+    if (!ok) {
+        if (err) *err = "cannot write " + id + ".log: " + vfs::errno_string();
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    load_index();
+    auto it = index_.find(id);
+    if (it != index_.end()) {
+        it->second.s = sum;   // the .json file itself is unchanged, so its size and time still match
+        index_dirty_ = true;
+    }
+    return true;
+}
+
+// Replays a session's log over its full file: "s" lines replace everything
+// but the messages, "m" lines replace a message by id or add it at the end.
+// Lines from another generation, and a last line cut short, are skipped.
+static void apply_log(const std::string& text, SessionInfo& s) {
+    size_t pos = 0;
+    while (pos < text.size()) {
+        size_t nl = text.find('\n', pos);
+        if (nl == std::string::npos) break;   // cut short by a crash
+        Json j;
+        bool parsed = Json::parse(text.substr(pos, nl - pos), j, nullptr, false);
+        pos = nl + 1;
+        if (!parsed || (uint64_t)j["g"].integer() != s.log_gen) continue;
+        if (j.has("s")) {
+            std::vector<MessageInfo> msgs = std::move(s.messages);
+            uint64_t gen = s.log_gen;
+            s = SessionInfo::from_json(j["s"]);
+            s.messages = std::move(msgs);
+            s.log_gen = gen;
+        } else if (j.has("m")) {
+            MessageInfo m = MessageInfo::from_json(j["m"]);
+            if (m.id.empty()) continue;
+            if (MessageInfo* old = s.message(m.id)) *old = std::move(m);
+            else s.messages.push_back(std::move(m));
+        }
+    }
+}
+
 bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err) const {
     std::string text;
     if (!vfs::read_file(dir_ + "/" + id + ".json", text, 256u << 20, err)) return false;
     Json j;
     if (!Json::parse(text, j, err, false)) return false;
     out = SessionInfo::from_json(j);
+    std::string log;
+    if (out.log_gen && vfs::read_file(dir_ + "/" + id + ".log", log, 256u << 20)) apply_log(log, out);
     return !out.id.empty();
 }
 
 bool SessionStore::remove(const std::string& id) const {
     vfs::remove_tree(snapshot_dir(id));
     bool ok = vfs::remove_file(dir_ + "/" + id + ".json");
+    if (vfs::exists(dir_ + "/" + id + ".log")) vfs::remove_file(dir_ + "/" + id + ".log");
     std::lock_guard<std::mutex> lk(idx_mu_);
     load_index();
     if (index_.erase(id)) index_dirty_ = true;
