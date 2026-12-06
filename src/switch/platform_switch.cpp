@@ -1,0 +1,273 @@
+// platform_switch.cpp — the platform layer on the Nintendo Switch (libnx).
+#include <arpa/inet.h>
+#include <pthread.h>
+#include <switch.h>
+
+#include <atomic>
+#include <cstring>
+#include <memory>
+
+#include "core/util.hpp"
+#include "core/vfs.hpp"
+#include "platform/platform.hpp"
+
+namespace oc::platform {
+
+namespace {
+
+std::atomic<bool> g_exit{false};
+bool g_nifm = false, g_set = false, g_setsys = false, g_spl = false, g_psm = false, g_ns = false;
+std::atomic<int> g_busy{0};
+
+std::string atmosphere_version(bool* emummc = nullptr) {
+    if (!g_spl) return "";
+    u64 v = 0;
+    if (R_FAILED(splGetConfig((SplConfigItem)65000, &v))) return "";   // ExosphereApiVersion
+    char b[32];
+    snprintf(b, sizeof b, "%u.%u.%u", (unsigned)((v >> 56) & 0xff), (unsigned)((v >> 48) & 0xff), (unsigned)((v >> 40) & 0xff));
+    if (emummc) {
+        u64 t = 0;
+        *emummc = R_SUCCEEDED(splGetConfig((SplConfigItem)65007, &t)) && t != 0;   // ExosphereEmummcType
+    }
+    return b;
+}
+
+std::string firmware_version() {
+    if (!g_setsys) return "";
+    SetSysFirmwareVersion fw;
+    if (R_FAILED(setsysGetFirmwareVersion(&fw))) return "";
+    return fw.display_version;
+}
+
+const char* model_name() {
+    if (!g_spl) return "unknown";
+    u64 hw = 0;
+    if (R_FAILED(splGetConfig(SplConfigItem_HardwareType, &hw))) return "unknown";
+    switch (hw) {
+        case 0: return "Switch (Erista)";
+        case 1: return "Switch (Copper)";
+        case 2: return "Switch Lite";
+        case 3: return "Switch (Mariko)";
+        case 4: return "Switch (Calcio)";
+        case 5: return "Switch OLED";
+        default: return "Switch";
+    }
+}
+
+bool fs_space(FsFileSystem* fs, uint64_t& total, uint64_t& free_b) {
+    s64 t = 0, f = 0;
+    if (!fs || R_FAILED(fsFsGetTotalSpace(fs, "/", &t)) || R_FAILED(fsFsGetFreeSpace(fs, "/", &f))) return false;
+    total = (uint64_t)t;
+    free_b = (uint64_t)f;
+    return true;
+}
+
+}  // namespace
+
+void init() {
+    socketInitializeDefault();
+    g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
+    g_set = R_SUCCEEDED(setInitialize());
+    g_setsys = R_SUCCEEDED(setsysInitialize());
+    g_spl = R_SUCCEEDED(splInitialize());
+    g_psm = R_SUCCEEDED(psmInitialize());
+    g_ns = R_SUCCEEDED(nsInitialize());
+}
+
+void shutdown() {
+    if (g_ns) nsExit();
+    if (g_psm) psmExit();
+    if (g_spl) splExit();
+    if (g_setsys) setsysExit();
+    if (g_set) setExit();
+    if (g_nifm) nifmExit();
+    socketExit();
+}
+
+bool is_switch() { return true; }
+std::string name() { return "Nintendo Switch"; }
+
+Json system_info() {
+    Json j = Json::object();
+    j["console"] = model_name();
+    j["firmware"] = firmware_version();
+    bool emummc = false;
+    std::string ams = atmosphere_version(&emummc);
+    j["atmosphere"] = ams.empty() ? "not detected" : ams;
+    j["emummc"] = emummc ? "emuMMC (emuNAND)" : "sysMMC";
+    AppletType at = appletGetAppletType();
+    bool full = at == AppletType_Application || at == AppletType_SystemApplication;
+    j["mode"] = full ? "title override (full memory)" : "applet mode (limited memory; launch via a game with R held for more)";
+    u64 total = 0, used = 0;
+    svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0);
+    svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0);
+    j["memory"] = human_bytes(used) + " used of " + human_bytes(total);
+    uint64_t t = 0, f = 0;
+    if (fs_space(fsdevGetDeviceFileSystem("sdmc"), t, f)) {
+        j["sd_total"] = human_bytes(t);
+        j["sd_free"] = human_bytes(f);
+    }
+    FsFileSystem nand;
+    if (R_SUCCEEDED(fsOpenBisFileSystem(&nand, FsBisPartitionId_User, ""))) {
+        if (fs_space(&nand, t, f)) j["nand_user_free"] = human_bytes(f) + " of " + human_bytes(t);
+        fsFsClose(&nand);
+    }
+    bool charging = false;
+    int bat = battery_percent(&charging);
+    if (bat >= 0) j["battery"] = std::to_string(bat) + "%" + (charging ? " (charging)" : "");
+    j["ip"] = local_ip();
+    if (g_nifm) {
+        NifmInternetConnectionType type;
+        u32 strength = 0;
+        NifmInternetConnectionStatus status;
+        if (R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &strength, &status)))
+            j["network"] = std::string(type == NifmInternetConnectionType_WiFi ? "WiFi" : "Ethernet") + ", signal " + std::to_string(strength) + "/3" +
+                           (status == NifmInternetConnectionStatus_Connected ? ", connected" : ", not connected");
+        else j["network"] = "offline";
+    }
+    if (g_set) {
+        u64 code = 0;
+        if (R_SUCCEEDED(setGetSystemLanguage(&code))) j["language"] = std::string((const char*)&code, strnlen((const char*)&code, 8));
+        SetRegion region;
+        if (R_SUCCEEDED(setGetRegionCode(&region))) {
+            static const char* kRegions[] = {"Japan", "USA", "Europe", "Australia", "HongKongTaiwanKorea", "China"};
+            j["region"] = (unsigned)region < 6 ? kRegions[region] : "unknown";
+        }
+    }
+    return j;
+}
+
+std::string short_env_summary() {
+    Json s = system_info();
+    std::string out;
+    out += "Console: " + s["console"].str() + ", firmware " + s["firmware"].str() + ", Atmosphère " + s["atmosphere"].str() + " (" + s["emummc"].str() + ")\n";
+    if (s.has("sd_free")) out += "SD card: " + s["sd_free"].str() + " free of " + s["sd_total"].str() + "\n";
+    out += "Mode: " + s["mode"].str() + "\n";
+    return out;
+}
+
+bool list_titles(std::vector<Title>& out, std::string* err) {
+    out.clear();
+    if (!g_ns) { if (err) *err = "ns service unavailable"; return false; }
+    std::vector<NsApplicationRecord> records(64);
+    int offset = 0;
+    auto control = std::make_unique<NsApplicationControlData>();
+    for (;;) {
+        s32 count = 0;
+        Result rc = nsListApplicationRecord(records.data(), (s32)records.size(), offset, &count);
+        if (R_FAILED(rc)) { if (err) *err = "nsListApplicationRecord failed"; return !out.empty(); }
+        if (count <= 0) break;
+        for (s32 i = 0; i < count; i++) {
+            Title t;
+            t.id = records[(size_t)i].application_id;
+            u64 size = 0;
+            if (R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, t.id, control.get(), sizeof(NsApplicationControlData), &size))) {
+                NacpLanguageEntry* lang = nullptr;
+                if (R_SUCCEEDED(nacpGetLanguageEntry(&control->nacp, &lang)) && lang) {
+                    t.name = lang->name;
+                    t.publisher = lang->author;
+                }
+                t.version = control->nacp.display_version;
+            }
+            NsApplicationOccupiedSize occ;
+            if (R_SUCCEEDED(nsCalculateApplicationOccupiedSize(t.id, &occ))) {
+                // Opaque in libnx: 4 entries of {u8 storage_id; u8 pad[7]; u64 app, patch, aoc}.
+                struct Entry { u8 storage_id; u8 pad[7]; u64 app, patch, aoc; };
+                static_assert(sizeof(Entry) * 4 == sizeof(occ), "occupied size layout");
+                Entry e[4];
+                memcpy(e, &occ, sizeof e);
+                for (const auto& x : e) t.size += x.app + x.patch + x.aoc;
+            }
+            if (t.name.empty()) t.name = "Unknown title";
+            out.push_back(t);
+        }
+        offset += count;
+        if (count < (s32)records.size()) break;
+    }
+    return true;
+}
+
+bool launch_nro(const std::string& vpath, const std::string& args, std::string* err) {
+    if (!envHasNextLoad()) { if (err) *err = "this loader cannot chainload (start OpenCodeNX from the Homebrew Menu)"; return false; }
+    if (!vfs::is_file(vpath)) { if (err) *err = "no such file: " + vpath; return false; }
+    std::string real = vfs::real(vpath);
+    std::string argv = real + (args.empty() ? "" : " " + args);
+    if (R_FAILED(envSetNextLoad(real.c_str(), argv.c_str()))) { if (err) *err = "envSetNextLoad failed"; return false; }
+    request_exit();
+    return true;
+}
+
+bool power_action(const std::string& action, std::string* err) {
+    if (R_FAILED(bpcInitialize())) { if (err) *err = "bpc service unavailable"; return false; }
+    Result rc = action == "shutdown" ? bpcShutdownSystem() : bpcRebootSystem();
+    bpcExit();
+    if (R_FAILED(rc)) { if (err) *err = "the console refused the request"; return false; }
+    return true;
+}
+
+int battery_percent(bool* charging) {
+    if (!g_psm) return -1;
+    u32 pct = 0;
+    if (R_FAILED(psmGetBatteryChargePercentage(&pct))) return -1;
+    if (charging) {
+        PsmChargerType ct;
+        *charging = R_SUCCEEDED(psmGetChargerType(&ct)) && ct != PsmChargerType_Unconnected;
+    }
+    return (int)pct;
+}
+
+std::string local_ip() {
+    if (!g_nifm) return "";
+    u32 ip = 0;
+    if (R_FAILED(nifmGetCurrentIpAddress(&ip)) || ip == 0) return "";
+    struct in_addr a;
+    a.s_addr = ip;
+    return inet_ntoa(a);
+}
+
+bool online() {
+    if (!g_nifm) return false;
+    NifmInternetConnectionType type;
+    u32 strength;
+    NifmInternetConnectionStatus status;
+    return R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &strength, &status)) && status == NifmInternetConnectionStatus_Connected;
+}
+
+void set_busy(bool busy) {
+    int n = busy ? ++g_busy : --g_busy;
+    if (busy && n == 1) {
+        appletSetAutoSleepDisabled(true);
+        appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
+    } else if (!busy && n <= 0) {
+        g_busy = 0;
+        appletSetAutoSleepDisabled(false);
+        appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
+    }
+}
+
+namespace {
+void* thread_entry(void* arg) {
+    std::unique_ptr<std::function<void()>> fn((std::function<void()>*)arg);
+    (*fn)();
+    return nullptr;
+}
+}  // namespace
+
+void spawn_thread(std::function<void()> fn, size_t stack_size) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack_size < 64 * 1024 ? 64 * 1024 : stack_size);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    auto* heap = new std::function<void()>(std::move(fn));
+    if (pthread_create(&t, &attr, thread_entry, heap) != 0) {
+        // Out of threads: run inline rather than drop the work.
+        thread_entry(heap);
+    }
+    pthread_attr_destroy(&attr);
+}
+
+bool exit_requested() { return g_exit.load(); }
+void request_exit() { g_exit = true; }
+
+}  // namespace oc::platform

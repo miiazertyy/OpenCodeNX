@@ -28,9 +28,9 @@
 namespace oc {
 
 namespace webui {
-extern const unsigned char kData[];
-extern const size_t kSize;
-extern const bool kGzipped;
+const unsigned char* data();
+size_t size();
+bool gzipped();
 }  // namespace webui
 
 namespace {
@@ -293,8 +293,8 @@ void Server::handle(int fd) {
 
     // ── WebUI ──
     if (m == "GET" && (req.path == "/" || req.path == "/index.html")) {
-        std::string data((const char*)webui::kData, webui::kSize);
-        respond(fd, 200, data, "text/html; charset=utf-8", webui::kGzipped ? "Content-Encoding: gzip\r\n" : "");
+        std::string data((const char*)webui::data(), webui::size());
+        respond(fd, 200, data, "text/html; charset=utf-8", webui::gzipped() ? "Content-Encoding: gzip\r\n" : "");
         return;
     }
 

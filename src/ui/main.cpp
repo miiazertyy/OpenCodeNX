@@ -1,0 +1,532 @@
+// main.cpp — the console app: the Switch NRO entry point, and a desktop
+// preview of the same interface (keyboard/mouse/gamepad, plus a headless
+// --screenshot mode used for documentation and CI).
+#include <SDL.h>
+#include <SDL_ttf.h>
+#include <zlib.h>
+
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <thread>
+#include <vector>
+
+#ifdef __SWITCH__
+#include <switch.h>
+#else
+#include <climits>
+#include <csignal>
+#include <unistd.h>
+#endif
+
+#include "app.hpp"
+#include "core/engine.hpp"
+#include "core/http.hpp"
+#include "core/util.hpp"
+#include "core/vfs.hpp"
+#include "platform/platform.hpp"
+#include "server/server.hpp"
+
+#ifndef APP_VERSION
+#define APP_VERSION "0.1.0"
+#endif
+
+using namespace oc;
+using namespace oc::ui;
+
+namespace {
+
+const char* kDataDir = "/switch/OpenCodeNX";
+
+#ifndef __SWITCH__
+bool file_exists(const std::string& p) {
+    FILE* f = fopen(p.c_str(), "rb");
+    if (!f) return false;
+    fclose(f);
+    return true;
+}
+
+// Writes an ARGB8888 buffer as a PNG (zlib-compressed, RGB).
+bool write_png(const std::string& path, const uint32_t* px, int w, int h, int pitch_px) {
+    std::string raw;
+    raw.reserve((size_t)(w * 3 + 1) * (size_t)h);
+    for (int y = 0; y < h; y++) {
+        raw.push_back(0);
+        for (int x = 0; x < w; x++) {
+            uint32_t c = px[(size_t)y * (size_t)pitch_px + (size_t)x];
+            raw.push_back((char)((c >> 16) & 0xff));
+            raw.push_back((char)((c >> 8) & 0xff));
+            raw.push_back((char)(c & 0xff));
+        }
+    }
+    uLongf zlen = compressBound((uLong)raw.size());
+    std::string z(zlen, '\0');
+    if (compress2((Bytef*)&z[0], &zlen, (const Bytef*)raw.data(), (uLong)raw.size(), 6) != Z_OK) return false;
+    z.resize(zlen);
+    std::string out = "\x89PNG\r\n\x1a\n";
+    auto be32 = [](std::string& s, uint32_t v) {
+        s.push_back((char)(v >> 24));
+        s.push_back((char)(v >> 16));
+        s.push_back((char)(v >> 8));
+        s.push_back((char)v);
+    };
+    auto chunk = [&](const char* type, const std::string& data) {
+        be32(out, (uint32_t)data.size());
+        std::string td = std::string(type, 4) + data;
+        out += td;
+        be32(out, crc32_update(0, td.data(), td.size()));
+    };
+    std::string ihdr;
+    be32(ihdr, (uint32_t)w);
+    be32(ihdr, (uint32_t)h);
+    ihdr += std::string("\x08\x02\x00\x00\x00", 5);
+    chunk("IHDR", ihdr);
+    chunk("IDAT", z);
+    chunk("IEND", "");
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(out.data(), 1, out.size(), f) == out.size();
+    fclose(f);
+    return ok;
+}
+#endif
+
+// Repeats a held direction like a keyboard does.
+struct Repeat {
+    int64_t since = 0, last = 0;
+    bool fire(bool held, int64_t now) {
+        if (!held) { since = 0; return false; }
+        if (since == 0) { since = last = now; return true; }
+        if (now - since > 380 && now - last > 70) { last = now; return true; }
+        return false;
+    }
+};
+
+}  // namespace
+
+#ifdef __SWITCH__
+// ─── Nintendo Switch ─────────────────────────────────────────────────────────
+
+static bool swkbd_input(const std::string& title, const std::string& initial, bool multiline, bool secret, std::string& out) {
+    SwkbdConfig kbd;
+    if (R_FAILED(swkbdCreate(&kbd, 0))) return false;
+    swkbdConfigMakePresetDefault(&kbd);
+    if (secret) swkbdConfigMakePresetPassword(&kbd);
+    std::string header = utf8_truncate(title, 120);
+    swkbdConfigSetHeaderText(&kbd, header.c_str());
+    swkbdConfigSetGuideText(&kbd, multiline ? "@file to attach · /command · !shell" : "");
+    swkbdConfigSetInitialText(&kbd, initial.c_str());
+    swkbdConfigSetStringLenMax(&kbd, 2000);
+    if (multiline) swkbdConfigSetTextDrawType(&kbd, SwkbdTextDrawType_Box);
+    std::vector<char> buf(8192, 0);
+    Result rc = swkbdShow(&kbd, buf.data(), buf.size());
+    swkbdClose(&kbd);
+    if (R_FAILED(rc)) return false;
+    out = buf.data();
+    return true;
+}
+
+int main(int, char**) {
+    romfsInit();
+    platform::init();
+    plInitialize(PlServiceType_User);
+    padConfigureInput(1, HidNpadStyleSet_NpadStandard);
+    PadState pad;
+    padInitializeDefault(&pad);
+    hidInitializeTouchScreen();
+
+    vfs::set_root("sdmc:");
+    vfs::set_romfs("romfs:");
+    vfs::set_home(kDataDir);
+    http::global_init();
+    http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
+
+    Engine eng;
+    std::string err;
+    eng.init(kDataDir, "/", &err);
+
+    SDL_Init(SDL_INIT_VIDEO);
+    TTF_Init();
+    SDL_Window* win = SDL_CreateWindow("OpenCodeNX", 0, 0, 1280, 720, 0);
+    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+
+    FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf"},
+        italic{"romfs:/fonts/JetBrainsMono-Italic.ttf"};
+    std::vector<FontSource> fallbacks;
+    const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
+                                      PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
+                                      PlSharedFontType_KO, PlSharedFontType_NintendoExt};
+    for (auto t : types) {
+        PlFontData fd;
+        if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) {
+            FontSource s;
+            s.data = fd.address;
+            s.size = fd.size;
+            fallbacks.push_back(s);
+        }
+    }
+    int base_px = 20;
+    Gfx gfx;
+    if (!gfx.init(ren, (int)(base_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
+        // Without romfs fonts, use the system font for everything.
+        if (!fallbacks.empty()) gfx.init(ren, base_px, fallbacks[0], fallbacks[0], fallbacks[0], fallbacks, &err);
+    }
+
+    Server srv(eng);
+    if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
+
+    App app(eng, &srv, gfx, 1280, 720);
+    app.set_base_font_px(base_px);
+    app.set_keyboard(swkbd_input);
+    if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
+
+    Repeat rep_up, rep_down, rep_left, rep_right;
+    bool touching = false, dragged = false;
+    int touch_x0 = 0, touch_y0 = 0, touch_ly = 0;
+
+    while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
+        int64_t now = now_ms();
+        padUpdate(&pad);
+        u64 down = padGetButtonsDown(&pad);
+        u64 held = padGetButtons(&pad);
+        struct Map { u64 mask; Btn b; };
+        const Map maps[] = {{HidNpadButton_A, Btn::A}, {HidNpadButton_B, Btn::B}, {HidNpadButton_X, Btn::X},
+                            {HidNpadButton_Y, Btn::Y}, {HidNpadButton_L, Btn::L}, {HidNpadButton_R, Btn::R},
+                            {HidNpadButton_ZL, Btn::ZL}, {HidNpadButton_ZR, Btn::ZR}, {HidNpadButton_Plus, Btn::Plus},
+                            {HidNpadButton_Minus, Btn::Minus}};
+        for (const auto& m : maps)
+            if (down & m.mask) app.press(m.b);
+        if (rep_up.fire(held & HidNpadButton_Up, now)) app.press(Btn::Up);
+        if (rep_down.fire(held & HidNpadButton_Down, now)) app.press(Btn::Down);
+        if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);
+        if (rep_right.fire(held & HidNpadButton_Right, now)) app.press(Btn::Right);
+
+        // Sticks scroll smoothly.
+        HidAnalogStickState ls = padGetStickPos(&pad, 0), rs = padGetStickPos(&pad, 1);
+        int sy = std::abs(rs.y) > std::abs(ls.y) ? rs.y : ls.y;
+        if (std::abs(sy) > 6000) {
+            float v = (float)sy / 32767.0f;
+            app.scroll_by(-v * std::abs(v) * 40.0f);
+        }
+
+        // Touch: tap or drag.
+        HidTouchScreenState ts = {};
+        if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
+            int tx = (int)ts.touches[0].x, ty = (int)ts.touches[0].y;
+            if (!touching) {
+                touching = true;
+                dragged = false;
+                touch_x0 = tx;
+                touch_y0 = ty;
+                touch_ly = ty;
+            } else {
+                if (std::abs(ty - touch_y0) > 12 || std::abs(tx - touch_x0) > 12) dragged = true;
+                if (dragged) app.drag(ty - touch_ly);
+                touch_ly = ty;
+            }
+        } else if (touching) {
+            touching = false;
+            if (!dragged) app.tap(touch_x0, touch_y0);
+        }
+
+        // A USB keyboard types into the prompt.
+        SDL_Event ev;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) platform::request_exit();
+            else if (ev.type == SDL_TEXTINPUT) app.text_input(ev.text.text);
+            else if (ev.type == SDL_KEYDOWN) {
+                if (ev.key.keysym.sym == SDLK_BACKSPACE) app.key_backspace();
+                else if (ev.key.keysym.sym == SDLK_RETURN) app.key_enter((ev.key.keysym.mod & KMOD_SHIFT) != 0);
+            }
+        }
+
+        app.update();
+        app.render();
+        SDL_RenderPresent(ren);
+    }
+
+    srv.stop();
+    platform::set_busy(false);
+    gfx.shutdown();
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    TTF_Quit();
+    SDL_Quit();
+    http::global_cleanup();
+    plExit();
+    romfsExit();
+    platform::shutdown();
+    return 0;
+}
+
+#else
+// ─── Desktop preview ─────────────────────────────────────────────────────────
+
+static void usage() {
+    printf(
+        "opencodenx-ui — desktop preview of the OpenCodeNX console interface\n\n"
+        "  --root DIR          folder that stands in for the SD card (default ./sdcard)\n"
+        "  --romfs DIR         the app bundle (fonts), default ./romfs\n"
+        "  --size WxH          window size (default 1280x720)\n"
+        "  --font-px N         base text size (default 20)\n"
+        "  --session ID        open a session\n"
+        "  --prompt TEXT       send a prompt at start\n"
+        "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands\n"
+        "  --theme NAME        use a theme\n"
+        "  --no-server         do not start the Web UI server\n"
+        "  --screenshot FILE   render headless to a PNG and exit\n"
+        "  --wait              with --screenshot: wait for the agent (or a dialog) first\n"
+        "  --timeout SEC       with --wait (default 300)\n\n"
+        "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
+        "      F3 sessions · F4 models · F5 menu · PgUp/PgDn scroll · a/x/b/y answer dialogs\n");
+}
+
+int main(int argc, char** argv) {
+    std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme;
+    int w = 1280, h = 720, font_px = 20, timeout = 300;
+    bool no_server = false, wait = false;
+    for (int i = 1; i < argc; i++) {
+        std::string a = argv[i];
+        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
+        if (a == "--root") root = next();
+        else if (a == "--romfs") romfs = next();
+        else if (a == "--size") {
+            std::string s = next();
+            if (sscanf(s.c_str(), "%dx%d", &w, &h) != 2) { w = 1280; h = 720; }
+        } else if (a == "--font-px") font_px = atoi(next().c_str());
+        else if (a == "--session") session = next();
+        else if (a == "--prompt") prompt = next();
+        else if (a == "--open") open_what = next();
+        else if (a == "--theme") theme = next();
+        else if (a == "--no-server") no_server = true;
+        else if (a == "--screenshot") screenshot = next();
+        else if (a == "--wait") wait = true;
+        else if (a == "--timeout") timeout = atoi(next().c_str());
+        else if (a == "-h" || a == "--help") { usage(); return 0; }
+        else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
+    }
+    signal(SIGPIPE, SIG_IGN);
+    if (system(("mkdir -p '" + root + "'").c_str()) != 0) {}
+    char real_root[PATH_MAX], real_romfs[PATH_MAX];
+    if (!realpath(root.c_str(), real_root)) { fprintf(stderr, "bad --root\n"); return 1; }
+    vfs::set_root(real_root);
+    if (realpath(romfs.c_str(), real_romfs)) vfs::set_romfs(real_romfs);
+    vfs::set_home(kDataDir);
+    platform::init();
+    http::global_init();
+    http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
+    if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);
+
+    Engine eng;
+    std::string err;
+    eng.init(kDataDir, "/", &err);
+    if (!err.empty()) fprintf(stderr, "config: %s\n", err.c_str());
+    if (!theme.empty()) eng.config().theme = theme;
+
+    bool headless = !screenshot.empty();
+    SDL_Window* win = nullptr;
+    SDL_Renderer* ren = nullptr;
+    SDL_Surface* surface = nullptr;
+    if (headless) {
+        SDL_Init(0);
+        surface = SDL_CreateRGBSurfaceWithFormat(0, w, h, 32, SDL_PIXELFORMAT_ARGB8888);
+        ren = SDL_CreateSoftwareRenderer(surface);
+    } else {
+        if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
+            fprintf(stderr, "SDL: %s\n", SDL_GetError());
+            return 1;
+        }
+        win = SDL_CreateWindow("OpenCodeNX (preview)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, w, h, 0);
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!ren) ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_SOFTWARE);
+        SDL_StartTextInput();
+    }
+    if (!ren) {
+        fprintf(stderr, "SDL renderer: %s\n", SDL_GetError());
+        return 1;
+    }
+    TTF_Init();
+
+    auto pick = [&](const std::vector<std::string>& paths) {
+        for (const auto& p : paths)
+            if (file_exists(p)) return FontSource{p};
+        return FontSource{};
+    };
+    const std::string sys = "/usr/share/fonts/truetype/";
+    FontSource regular = pick({romfs + "/fonts/JetBrainsMono-Regular.ttf", sys + "jetbrains-mono/JetBrainsMono-Regular.ttf",
+                               sys + "dejavu/DejaVuSansMono.ttf"});
+    FontSource bold = pick({romfs + "/fonts/JetBrainsMono-Bold.ttf", sys + "jetbrains-mono/JetBrainsMono-Bold.ttf",
+                            sys + "dejavu/DejaVuSansMono-Bold.ttf"});
+    FontSource italic = pick({romfs + "/fonts/JetBrainsMono-Italic.ttf", sys + "jetbrains-mono/JetBrainsMono-Italic.ttf",
+                              sys + "dejavu/DejaVuSansMono-Oblique.ttf"});
+    std::vector<FontSource> fallbacks;
+    for (const char* f : {"dejavu/DejaVuSansMono.ttf", "dejavu/DejaVuSans.ttf", "wqy/wqy-microhei.ttc", "wqy/wqy-zenhei.ttc",
+                          "fonts-japanese-gothic.ttf", "freefont/FreeSerif.ttf"})
+        if (file_exists(sys + f)) fallbacks.push_back(FontSource{sys + f});
+
+    Gfx gfx;
+    if (!gfx.init(ren, (int)(font_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
+        fprintf(stderr, "%s\n", err.c_str());
+        return 1;
+    }
+
+    Server srv(eng);
+    Server* srvp = nullptr;
+    if (!no_server && !headless && eng.config().server_enabled) {
+        if (srv.start(eng.config().server_port, eng.config().server_password, &err)) srvp = &srv;
+        else fprintf(stderr, "web ui: %s\n", err.c_str());
+    }
+
+    App app(eng, srvp, gfx, w, h);
+    app.set_base_font_px(font_px);
+    if (!session.empty()) app.open_session(session);
+    if (!prompt.empty()) {
+        app.paste(prompt);
+        app.key_enter(false);
+    }
+    if (!open_what.empty()) app.open(open_what);
+
+    if (headless) {
+        if (wait && !app.session().empty()) {
+            int64_t deadline = now_ms() + (int64_t)timeout * 1000;
+            while (now_ms() < deadline) {
+                if (!eng.busy(app.session())) break;
+                if (!eng.pending_permissions().empty() || !eng.pending_questions().empty()) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            app.update();
+            app.render();
+        }
+        SDL_RenderPresent(ren);
+        bool ok = write_png(screenshot, (const uint32_t*)surface->pixels, w, h, surface->pitch / 4);
+        if (!ok) fprintf(stderr, "cannot write %s\n", screenshot.c_str());
+        else printf("%s\n", screenshot.c_str());
+        // Leave the agent alone: deny anything still pending so workers end.
+        for (const auto& p : eng.pending_permissions()) eng.reply_permission(p.id, "reject");
+        for (const auto& q : eng.pending_questions()) eng.reject_question(q.id);
+        if (!app.session().empty()) {
+            eng.abort(app.session());
+            eng.wait_idle(app.session());
+        }
+        gfx.shutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_FreeSurface(surface);
+        TTF_Quit();
+        SDL_Quit();
+        return ok ? 0 : 1;
+    }
+
+    SDL_GameController* pad = nullptr;
+    bool mouse_down = false, dragged = false;
+    int mx0 = 0, my0 = 0, mly = 0;
+    while (!app.quit_requested() && !platform::exit_requested()) {
+        SDL_Event ev;
+        bool got = SDL_WaitEventTimeout(&ev, 16);
+        while (got) {
+            switch (ev.type) {
+                case SDL_QUIT: platform::request_exit(); break;
+                case SDL_TEXTINPUT: app.text_input(ev.text.text); break;
+                case SDL_KEYDOWN: {
+                    SDL_Keycode k = ev.key.keysym.sym;
+                    bool ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0, shift = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
+                    if (k == SDLK_RETURN || k == SDLK_KP_ENTER) app.key_enter(shift);
+                    else if (k == SDLK_BACKSPACE) app.key_backspace();
+                    else if (k == SDLK_ESCAPE) app.press(Btn::B);
+                    else if (k == SDLK_UP) app.press(Btn::Up);
+                    else if (k == SDLK_DOWN) app.press(Btn::Down);
+                    else if (k == SDLK_LEFT) app.press(Btn::Left);
+                    else if (k == SDLK_RIGHT) app.press(Btn::Right);
+                    else if (k == SDLK_PAGEUP) app.press(Btn::ZL);
+                    else if (k == SDLK_PAGEDOWN) app.press(Btn::ZR);
+                    else if (k == SDLK_TAB) app.press(shift ? Btn::L : Btn::R);
+                    else if (k == SDLK_F1) app.press(Btn::Minus);
+                    else if (k == SDLK_F2 || (ctrl && k == SDLK_p)) app.press(Btn::X);
+                    else if (k == SDLK_F3 || (ctrl && k == SDLK_s)) app.press(Btn::Y);
+                    else if (k == SDLK_F4 || (ctrl && k == SDLK_o)) app.open("models");
+                    else if (k == SDLK_F5 || (ctrl && k == SDLK_COMMA)) app.press(Btn::Plus);
+                    else if (ctrl && k == SDLK_n) app.open("new");
+                    else if (ctrl && k == SDLK_c) app.press(Btn::B);
+                    else if (ctrl && k == SDLK_v) {
+                        if (char* t = SDL_GetClipboardText()) {
+                            app.paste(t);
+                            SDL_free(t);
+                        }
+                    } else if (!app.typing()) {
+                        // Dialog shortcuts when no text field has focus.
+                        if (k == SDLK_a) app.press(Btn::A);
+                        else if (k == SDLK_b) app.press(Btn::B);
+                        else if (k == SDLK_x) app.press(Btn::X);
+                        else if (k == SDLK_y) app.press(Btn::Y);
+                        else if (k == SDLK_PLUS || k == SDLK_KP_PLUS) app.press(Btn::Plus);
+                    }
+                    break;
+                }
+                case SDL_MOUSEWHEEL: app.scroll_by(-(float)ev.wheel.y * 60.0f); break;
+                case SDL_MOUSEBUTTONDOWN:
+                    if (ev.button.button == SDL_BUTTON_LEFT) {
+                        mouse_down = true;
+                        dragged = false;
+                        mx0 = ev.button.x;
+                        my0 = mly = ev.button.y;
+                    }
+                    break;
+                case SDL_MOUSEMOTION:
+                    if (mouse_down) {
+                        if (std::abs(ev.motion.y - my0) > 8 || std::abs(ev.motion.x - mx0) > 8) dragged = true;
+                        if (dragged) app.drag(ev.motion.y - mly);
+                        mly = ev.motion.y;
+                    }
+                    break;
+                case SDL_MOUSEBUTTONUP:
+                    if (ev.button.button == SDL_BUTTON_LEFT && mouse_down) {
+                        mouse_down = false;
+                        if (!dragged) app.tap(mx0, my0);
+                    }
+                    break;
+                case SDL_CONTROLLERDEVICEADDED:
+                    if (!pad) pad = SDL_GameControllerOpen(ev.cdevice.which);
+                    break;
+                case SDL_CONTROLLERBUTTONDOWN: {
+                    switch (ev.cbutton.button) {
+                        case SDL_CONTROLLER_BUTTON_A: app.press(Btn::A); break;
+                        case SDL_CONTROLLER_BUTTON_B: app.press(Btn::B); break;
+                        case SDL_CONTROLLER_BUTTON_X: app.press(Btn::X); break;
+                        case SDL_CONTROLLER_BUTTON_Y: app.press(Btn::Y); break;
+                        case SDL_CONTROLLER_BUTTON_LEFTSHOULDER: app.press(Btn::L); break;
+                        case SDL_CONTROLLER_BUTTON_RIGHTSHOULDER: app.press(Btn::R); break;
+                        case SDL_CONTROLLER_BUTTON_START: app.press(Btn::Plus); break;
+                        case SDL_CONTROLLER_BUTTON_BACK: app.press(Btn::Minus); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_UP: app.press(Btn::Up); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_DOWN: app.press(Btn::Down); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_LEFT: app.press(Btn::Left); break;
+                        case SDL_CONTROLLER_BUTTON_DPAD_RIGHT: app.press(Btn::Right); break;
+                        default: break;
+                    }
+                    break;
+                }
+                default: break;
+            }
+            got = SDL_PollEvent(&ev);
+        }
+        if (pad) {
+            int ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
+            if (std::abs(ry) > 6000) app.scroll_by((float)ry / 32767.0f * 30.0f);
+        }
+        app.update();
+        app.render();
+        SDL_RenderPresent(ren);
+    }
+    srv.stop();
+    if (!app.session().empty()) eng.abort(app.session());
+    gfx.shutdown();
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    TTF_Quit();
+    SDL_Quit();
+    return 0;
+}
+#endif

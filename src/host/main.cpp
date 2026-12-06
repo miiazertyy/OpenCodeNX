@@ -137,8 +137,10 @@ struct Printer {
                 if (!g_show_thinking) return;
                 if (!in_reasoning) { printf("%s", DIM); in_reasoning = true; }
             } else end_reasoning();
-            printf("%s", p["delta"].str().c_str());
-            line_open = !p["delta"].str().empty() && p["delta"].str().back() != '\n';
+            const std::string& d = p["delta"].string_ref();
+            if (d.empty()) return;
+            printf("%s", d.c_str());
+            line_open = d.back() != '\n';
             return;
         }
         if (e.type == "message.part.updated") {

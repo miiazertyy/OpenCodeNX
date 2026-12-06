@@ -1,0 +1,2368 @@
+// app.cpp — see app.hpp.
+#include "app.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+
+#include "core/util.hpp"
+#include "platform/platform.hpp"
+#include "server/server.hpp"
+
+namespace oc::ui {
+
+namespace {
+
+const char* kVersion = "0.1.0";
+
+std::string fmt_tokens(int64_t n) {
+    char b[32];
+    if (n >= 1000000) snprintf(b, sizeof b, "%.1fM", n / 1e6);
+    else if (n >= 1000) snprintf(b, sizeof b, "%.1fK", n / 1e3);
+    else snprintf(b, sizeof b, "%lld", (long long)n);
+    return b;
+}
+
+std::string fmt_cost(double c) {
+    char b[32];
+    snprintf(b, sizeof b, c > 0 && c < 0.01 ? "$%.4f" : "$%.2f", c);
+    return b;
+}
+
+std::string fmt_duration(int64_t ms) {
+    char b[32];
+    if (ms < 60000) snprintf(b, sizeof b, "%.1fs", ms / 1000.0);
+    else snprintf(b, sizeof b, "%lldm %llds", (long long)(ms / 60000), (long long)(ms / 1000 % 60));
+    return b;
+}
+
+std::string capitalize(std::string s) {
+    if (!s.empty() && s[0] >= 'a' && s[0] <= 'z') s[0] = (char)(s[0] - 32);
+    return s;
+}
+
+std::string upper(std::string s) {
+    for (auto& c : s)
+        if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    return s;
+}
+
+std::string first_line(const std::string& s) {
+    size_t e = s.find('\n');
+    return e == std::string::npos ? s : s.substr(0, e);
+}
+
+std::string shorten(const std::string& s, size_t max_bytes) {
+    std::string one = first_line(s);
+    if (one.size() <= max_bytes) return one;
+    return utf8_truncate(one, max_bytes) + "…";
+}
+
+void pop_utf8(std::string& s) {
+    if (s.empty()) return;
+    size_t i = s.size() - 1;
+    while (i > 0 && ((unsigned char)s[i] & 0xC0) == 0x80) i--;
+    s.erase(i);
+}
+
+Run run(const std::string& text, uint32_t fg, uint8_t style = 0) {
+    Run r;
+    r.text = text;
+    r.fg = fg;
+    r.style = style;
+    return r;
+}
+
+// The opencode wordmark and logo mark are pixel art on a square grid (from
+// the official brand SVGs): g = "open" grey, w = "code" white, s = the inner
+// shadow. "nx" is drawn in the same style in the theme's accent colour.
+const char* kWordmark[7] = {
+    ".................................w...........",
+    "gggg.gggg.gggg.ggg..wwww.wwww.wwww.wwww.nnn..x..x",
+    "g..g.g..g.g..g.g..g.w....w..w.w..w.w..w.n..n.x..x",
+    "gssg.gssg.gggg.gssg.wsss.wssw.wssw.wwww.nssn..xx.",
+    "gssg.gssg.gsss.gssg.wsss.wssw.wssw.wsss.nssn.x..x",
+    "gggg.gggg.gggg.gssg.wwww.wwww.wwww.wwww.nssn.x..x",
+    ".....g...........................................",
+};
+const char* kMark[5] = {"wwww", "w..w", "wssw", "wssw", "wwww"};
+
+const char* kTips[] = {
+    "Ask it to install homebrew: \"install the latest Goldleaf\"",
+    "Attach a file with @path, e.g. @/atmosphere/config/system_settings.ini",
+    "Start a prompt with ! to run a shell command, e.g. !ls /switch",
+    "The plan agent (press R) reads and suggests without changing anything",
+    "Open the Web UI on your phone or PC to type with a real keyboard",
+    "Undo a turn and every file it changed with /undo",
+    "Press X for the command palette: models, themes, export and more",
+    "Ask \"what's using space on my SD card?\" or \"list my homebrew\"",
+    "Put project rules in an AGENTS.md file; OpenCodeNX reads it every prompt",
+    "Custom commands live in /switch/OpenCodeNX/commands/*.md",
+};
+
+}  // namespace
+
+// ─── Lifecycle ───────────────────────────────────────────────────────────────
+
+App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
+    : eng_(engine), server_(server), g_(gfx), w_(width), h_(height) {
+    th_ = &theme_by_name(eng_.config().theme);
+    agent_ = eng_.config().default_agent;
+    sub_ = eng_.subscribe([this](const Event& e) {
+        dirty_ = true;
+        if (e.type == "session.status") {
+            std::lock_guard<std::mutex> lk(toast_mu_);
+            if (e.properties["status"].str() == "retry")
+                retry_msg_ = "retry " + std::to_string(e.properties["attempt"].integer()) + ": " +
+                             shorten(e.properties["message"].str(), 80);
+            else
+                retry_msg_.clear();
+        } else if (e.type == "session.error") {
+            toast(shorten(e.properties["error"].str(), 160), th_->error);
+        }
+    });
+}
+
+App::~App() { eng_.unsubscribe(sub_); }
+
+void App::toast(const std::string& msg, uint32_t color) {
+    std::lock_guard<std::mutex> lk(toast_mu_);
+    Toast t;
+    t.msg = msg;
+    t.color = color ? color : th_->primary;
+    t.until = now_ms() + 3500;
+    toasts_.push_back(t);
+    while (toasts_.size() > 4) toasts_.pop_front();
+    dirty_ = true;
+}
+
+void App::save_state() {
+    std::string err;
+    if (!eng_.config().save_state(&err)) toast("Could not save settings: " + err, th_->error);
+}
+
+// ─── Update ──────────────────────────────────────────────────────────────────
+
+void App::update() {
+    frame_ms_ = now_ms();
+    if (frame_ms_ - last_info_ > 5000 || clock_.empty()) {
+        time_t t = time(nullptr);
+        struct tm lt;
+        localtime_r(&t, &lt);
+        char b[16];
+        strftime(b, sizeof b, "%H:%M", &lt);
+        clock_ = b;
+        battery_ = platform::battery_percent(&charging_);
+        last_info_ = frame_ms_;
+    }
+
+    // The engine's requests become dialogs.
+    auto perms = eng_.pending_permissions();
+    bool still = false;
+    for (auto& p : perms)
+        if (p.id == perm_id_) still = true;
+    if (!still) {
+        perm_id_.clear();
+        if (!perms.empty()) {
+            perm_ = perms.front();
+            perm_id_ = perm_.id;
+            perm_scroll_ = 0;
+            perm_lines_id_.clear();
+        }
+    }
+    auto qs = eng_.pending_questions();
+    still = false;
+    for (auto& q : qs)
+        if (q.id == question_id_) still = true;
+    if (!still) {
+        question_id_.clear();
+        if (!qs.empty()) {
+            question_ = qs.front();
+            question_id_ = question_.id;
+            q_index_ = 0;
+            q_sel_ = 0;
+            q_selected_.clear();
+            q_answers_ = Json::array();
+        }
+    }
+
+    busy_ = !sid_.empty() && eng_.busy(sid_);
+    if (busy_ != was_busy_) {
+        platform::set_busy(busy_);
+        if (busy_) busy_since_ = frame_ms_;
+        else {
+            std::lock_guard<std::mutex> lk(toast_mu_);
+            retry_msg_.clear();
+        }
+        was_busy_ = busy_;
+    }
+
+    uint64_t v = sid_.empty() ? 0 : eng_.session_version(sid_);
+    if (v != seen_version_ || layout_gen_ != seen_gen_ || chat_w() != layout_width_) {
+        seen_version_ = v;
+        seen_gen_ = layout_gen_;
+        layout_width_ = chat_w();
+        rebuild_layout();
+    }
+
+    std::lock_guard<std::mutex> lk(toast_mu_);
+    while (!toasts_.empty() && toasts_.front().until < frame_ms_) toasts_.pop_front();
+}
+
+// ─── Layout ──────────────────────────────────────────────────────────────────
+
+LayoutCtx App::layout_ctx(int width) {
+    LayoutCtx c;
+    c.theme = th_;
+    c.measure = [this](const std::string& s, uint8_t st) { return g_.width(s, st); };
+    c.width = width;
+    return c;
+}
+
+uint32_t App::agent_color(const std::string& name) const {
+    const Theme& th = *th_;
+    const AgentInfo* a = eng_.agents().get(name);
+    if (a && !a->color.empty()) {
+        const std::string& c = a->color;
+        if (c[0] == '#' && c.size() == 7) return (uint32_t)strtoul(c.c_str() + 1, nullptr, 16);
+        if (c == "primary") return th.primary;
+        if (c == "secondary") return th.secondary;
+        if (c == "accent") return th.accent;
+        if (c == "success") return th.success;
+        if (c == "warning") return th.warning;
+        if (c == "error") return th.error;
+        if (c == "info") return th.info;
+    }
+    const uint32_t palette[] = {th.primary, th.secondary, th.accent, th.success, th.warning, th.info};
+    auto prim = eng_.agents().primaries();
+    for (size_t i = 0; i < prim.size(); i++)
+        if (prim[i]->name == name) return palette[i % 6];
+    return th.accent;   // subagents
+}
+
+std::string App::model_label(const std::string& ref) const {
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    if (ref.empty()) return "no model";
+    if (!eng_.config().resolve_model(ref, p, m)) return ref;
+    return m.name.empty() ? m.id : m.name;
+}
+
+void App::refresh_status(const SessionInfo& s) {
+    agent_ = s.agent;
+    title_ = s.title;
+    cost_ = s.cost;
+    todos_ = s.todos;
+    model_ref_ = s.model.empty() ? eng_.config().effective_model() : s.model;
+    ctx_tokens_ = 0;
+    for (auto it = s.messages.rbegin(); it != s.messages.rend(); ++it)
+        if (it->role == "user" && !it->synthetic) { turn_start_ = it->created; break; }
+    for (auto it = s.messages.rbegin(); it != s.messages.rend(); ++it) {
+        if (it->role == "assistant" && it->tokens.input + it->tokens.output > 0) {
+            ctx_tokens_ = it->tokens.input + it->tokens.output;
+            break;
+        }
+    }
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    ctx_limit_ = eng_.config().resolve_model(model_ref_, p, m) ? m.context : 0;
+}
+
+App::Lines App::add_block(const std::string& key, const std::function<void(std::vector<Line>&)>& build, bool push) {
+    Lines lines;
+    auto it = key.empty() ? cache_.end() : cache_.find(key);
+    if (it != cache_.end()) lines = it->second;
+    else {
+        auto v = std::make_shared<std::vector<Line>>();
+        build(*v);
+        lines = v;
+    }
+    if (!key.empty()) next_cache_[key] = lines;
+    if (push) push_lines(key, lines);
+    return lines;
+}
+
+void App::push_lines(const std::string& key, const Lines& lines) {
+    if (!lines || lines->empty()) return;
+    blocks_.push_back({key, lines});
+    has_visible_ = true;
+}
+
+void App::add_spacer() {
+    static const Lines spacer = std::make_shared<std::vector<Line>>(1);
+    if (blocks_.empty() || blocks_.back().lines == spacer) return;
+    blocks_.push_back({"", spacer});
+}
+
+void App::rebuild_layout() {
+    blocks_.clear();
+    next_cache_.clear();
+    last_compact_ = false;
+    has_visible_ = false;
+    LayoutCtx ctx = layout_ctx(chat_w());
+    if (!sid_.empty()) {
+        bool ok = eng_.with_session(sid_, [&](const SessionInfo& s) {
+            refresh_status(s);
+            for (size_t i = 0; i < s.messages.size(); i++) layout_message(s, i, ctx);
+        });
+        if (!ok) sid_.clear();
+    }
+    if (sid_.empty()) {
+        model_ref_ = eng_.config().effective_model();
+        title_.clear();
+        cost_ = 0;
+        ctx_tokens_ = 0;
+        todos_.clear();
+    }
+    cache_.swap(next_cache_);
+    next_cache_.clear();
+    lines_.clear();
+    for (const auto& b : blocks_)
+        for (const auto& l : *b.lines) lines_.push_back(&l);
+    content_h_ = (int)lines_.size() * g_.line_h() + 24;
+    if (follow_) scroll_ = (float)max_scroll();
+    else scroll_ = std::clamp(scroll_, 0.0f, (float)max_scroll());
+}
+
+int App::max_scroll() const { return std::max(0, content_h_ - chat_h_); }
+
+void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ctx) {
+    const MessageInfo& m = s.messages[index];
+    const Theme& th = *th_;
+    const Config& cfg = eng_.config();
+    int ch = g_.char_w();
+    std::string gen = "@" + std::to_string(layout_gen_);
+
+    if (m.role == "user") {
+        if (m.synthetic) return;
+        uint64_t vsum = 0;
+        bool any = false;
+        for (const auto& p : m.parts) {
+            vsum += p.version;
+            if (!p.synthetic && (p.type == "text" || p.type == "file")) any = true;
+        }
+        if (!any) return;
+        add_spacer();
+        add_block(m.id + ":u" + std::to_string(vsum) + gen, [&](std::vector<Line>& out) {
+            Line proto;
+            proto.has_bg = true;
+            proto.bg = th.panel;
+            proto.has_bar = true;
+            proto.bar = agent_color(m.agent);
+            proto.indent = ch * 2;
+            out.push_back(proto);
+            for (const auto& p : m.parts) {
+                if (p.synthetic) continue;
+                if (p.type == "text") plain(ctx, p.text, th.text, proto, out);
+                else if (p.type == "file") {
+                    Line l = proto;
+                    l.runs = {run("▪ ", th.accent), run(p.path.empty() ? "attachment" : p.path, th.text),
+                              run(p.mime.empty() ? "" : "  " + p.mime, th.muted)};
+                    out.push_back(l);
+                }
+            }
+            out.push_back(proto);
+        });
+        last_compact_ = false;
+        return;
+    }
+
+    if (m.summary) {
+        add_spacer();
+        add_block(m.id + ":sum" + gen, [&](std::vector<Line>& out) {
+            Line l;
+            l.runs = {run("── ", th.border), run("Session compacted", th.muted, kItalic), run(" ──", th.border)};
+            out.push_back(l);
+            if (cfg.show_details) {
+                Line proto;
+                proto.indent = ch * 2;
+                markdown(ctx, m.plain_text(), th.muted, proto, out);
+            }
+        });
+        last_compact_ = false;
+        return;
+    }
+
+    Line proto;
+    proto.indent = ch * 2;
+    for (size_t pi = 0; pi < m.parts.size(); pi++) {
+        const Part& p = m.parts[pi];
+        if (p.synthetic) continue;
+        std::string key = p.id + "#" + std::to_string(p.version) + gen;
+        if (p.type == "text") {
+            if (trim(p.text).empty()) continue;
+            add_spacer();
+            add_block(key, [&](std::vector<Line>& out) { markdown(ctx, p.text, th.text, proto, out); });
+            last_compact_ = false;
+        } else if (p.type == "reasoning") {
+            if (trim(p.text).empty()) continue;
+            bool streaming = m.completed == 0 && pi + 1 == m.parts.size();
+            if (!cfg.show_thinking) {
+                if (!streaming) continue;
+                add_spacer();
+                add_block("", [&](std::vector<Line>& out) {
+                    Line l = proto;
+                    l.runs = {run("Thinking…", th.muted, kItalic)};
+                    out.push_back(l);
+                });
+                last_compact_ = false;
+                continue;
+            }
+            add_spacer();
+            add_block(key, [&](std::vector<Line>& out) {
+                Line rp = proto;
+                rp.has_bar = true;
+                rp.bar = th.border;
+                Line head = rp;
+                head.runs = {run("Thinking", th.muted, kBold | kItalic)};
+                out.push_back(head);
+                markdown(ctx, p.text, th.muted, rp, out);
+            });
+            last_compact_ = false;
+        } else if (p.type == "tool") {
+            Lines lines = add_block(key, [&](std::vector<Line>& out) { layout_tool(p, out, ctx); }, false);
+            bool compact = lines->size() == 1;
+            if (!(compact && last_compact_)) add_spacer();
+            push_lines(key, lines);
+            last_compact_ = compact;
+        } else if (p.type == "file") {
+            add_spacer();
+            add_block(key, [&](std::vector<Line>& out) {
+                Line l = proto;
+                l.runs = {run("▪ ", th.accent), run(p.path, th.text), run("  " + p.mime, th.muted)};
+                out.push_back(l);
+            });
+            last_compact_ = true;
+        }
+    }
+
+    if (!m.error.empty() && m.error != "Aborted") {
+        add_spacer();
+        add_block(m.id + ":err" + std::to_string(m.error.size()) + gen, [&](std::vector<Line>& out) {
+            Line ep = proto;
+            ep.has_bg = true;
+            ep.bg = th.diff_del_bg;
+            ep.has_bar = true;
+            ep.bar = th.error;
+            plain(ctx, m.error, th.error, ep, out, 12);
+        });
+        last_compact_ = false;
+    }
+
+    bool end_of_turn = index + 1 == s.messages.size() || s.messages[index + 1].role == "user";
+    if (end_of_turn && m.completed > 0) {
+        int64_t start = m.created;
+        for (size_t j = index; j-- > 0;)
+            if (s.messages[j].role == "user") { start = s.messages[j].created; break; }
+        add_spacer();
+        add_block("", [&](std::vector<Line>& out) {
+            Line l = proto;
+            l.runs.push_back(run("■ ", agent_color(m.agent)));
+            l.runs.push_back(run(capitalize(m.agent), th.text));
+            if (!m.model.empty()) l.runs.push_back(run(" · " + model_label(m.model), th.muted));
+            if (m.completed > start) l.runs.push_back(run(" · " + fmt_duration(m.completed - start), th.muted));
+            if (m.finish == "aborted" || m.error == "Aborted") l.runs.push_back(run(" · interrupted", th.warning));
+            out.push_back(l);
+        });
+        last_compact_ = false;
+    }
+}
+
+void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ctx) {
+    const Theme& th = *th_;
+    const Config& cfg = eng_.config();
+    const ToolState& st = p.state;
+    const Json& in = st.input;
+    const Json& md = st.metadata;
+    const std::string& tool = p.tool;
+    int ch = g_.char_w();
+    bool running = st.status == "pending" || st.status == "running";
+    bool failed = st.status == "error";
+
+    std::string icon = "•", label = capitalize(tool), arg = st.title, extra;
+    std::string body_diff, body_text;
+    int body_max = cfg.show_details ? 14 : 6;
+    bool shell_block = false;
+    auto quoted = [](const std::string& s) { return "\"" + s + "\""; };
+
+    if (tool == "read") {
+        icon = "→";
+        label = "Read";
+        arg = in["filePath"].str(st.title);
+        if (in.has("offset") || in.has("limit"))
+            extra = "[" + (in.has("offset") ? "offset=" + std::to_string(in["offset"].integer()) : std::string()) +
+                    (in.has("offset") && in.has("limit") ? ", " : "") +
+                    (in.has("limit") ? "limit=" + std::to_string(in["limit"].integer()) : std::string()) + "]";
+    } else if (tool == "write" || tool == "edit" || tool == "patch") {
+        icon = "←";
+        label = tool == "write" ? "Write" : tool == "edit" ? "Edit" : "Patch";
+        if (tool != "patch") arg = in["filePath"].str(st.title);
+        if (md.has("added") || md.has("removed"))
+            extra = "+" + std::to_string(md["added"].integer()) + " -" + std::to_string(md["removed"].integer());
+        if (cfg.show_details) body_diff = md["diff"].str();
+    } else if (tool == "list") {
+        icon = "→";
+        label = "List";
+        arg = in["path"].str(st.title.empty() ? "." : st.title);
+        if (md.has("entries")) extra = std::to_string(md["entries"].integer()) + " entries";
+    } else if (tool == "glob" || tool == "grep") {
+        icon = "*";
+        label = tool == "glob" ? "Glob" : "Grep";
+        arg = quoted(in["pattern"].str(st.title));
+        if (in.has("path")) arg += " in " + in["path"].str();
+        if (md.has("count")) extra = std::to_string(md["count"].integer()) + " files";
+        if (md.has("matches")) extra = std::to_string(md["matches"].integer()) + " matches";
+    } else if (tool == "shell") {
+        shell_block = true;
+        icon = "$";
+        label.clear();
+        arg = in["command"].str(st.title);
+        body_text = md["output"].str();
+        if (body_text.empty() && !running) body_text = st.output;
+        if (md.has("exit") && md["exit"].integer() != 0) extra = "exit " + std::to_string(md["exit"].integer());
+        if (!in["description"].str().empty() && !cfg.show_details) extra = in["description"].str() + (extra.empty() ? "" : " · " + extra);
+    } else if (tool == "webfetch") {
+        icon = "%";
+        label = "WebFetch";
+        arg = in["url"].str(st.title);
+    } else if (tool == "websearch") {
+        icon = "◇";
+        label = "Search";
+        arg = quoted(in["query"].str(st.title));
+    } else if (tool == "todowrite" || tool == "todoread") {
+        const Json& todos = md.has("todos") ? md["todos"] : in["todos"];
+        if (todos.is_array() && !todos.empty()) {
+            Line h;
+            h.indent = ch * 2;
+            h.runs = {run("◈ ", th.accent), run("Todos", th.text, kBold)};
+            out.push_back(h);
+            for (const auto& t : todos.elements()) {
+                std::string s = t["status"].str();
+                Line l;
+                l.indent = ch * 4;
+                std::string mark = s == "completed" ? "✓ " : s == "in_progress" ? "◉ " : s == "cancelled" ? "✗ " : "□ ";
+                uint32_t c = s == "completed" ? th.success : s == "in_progress" ? th.warning : s == "cancelled" ? th.muted : th.text;
+                std::vector<Run> runs = {run(mark, c), run(t["content"].str(), s == "completed" || s == "cancelled" ? th.muted : th.text)};
+                wrap(ctx, runs, l, out);
+            }
+            return;
+        }
+        icon = "◈";
+        label = "Todos";
+    } else if (tool == "task") {
+        icon = "◆";
+        std::string agent = md["agent"].str(in["subagent_type"].str("general"));
+        label = capitalize(agent) + " Task";
+        arg = in["description"].str(st.title);
+        if (running) extra = "working…";
+        else if (!st.output.empty() && cfg.show_details) {
+            std::string out_text = st.output;
+            size_t a = out_text.find("<task_result>"), b = out_text.find("</task_result>");
+            if (a != std::string::npos && b != std::string::npos && b > a) out_text = trim(out_text.substr(a + 13, b - a - 13));
+            body_text = out_text;
+            body_max = 6;
+        }
+    } else if (tool == "question") {
+        icon = "?";
+        label = "Asked";
+        size_t n = in["questions"].size();
+        arg = std::to_string(n) + (n == 1 ? " question" : " questions");
+        if (md.has("answers")) {
+            std::vector<std::string> a;
+            for (const auto& ans : md["answers"].elements()) {
+                std::vector<std::string> sel;
+                for (const auto& x : ans.elements()) sel.push_back(x.str());
+                a.push_back(join(sel, ", "));
+            }
+            extra = "→ " + join(a, " | ");
+        }
+    } else if (tool == "skill") {
+        icon = "◈";
+        label = "Skill";
+        arg = in["name"].str(st.title);
+    } else if (tool == "sysinfo") {
+        icon = "◈";
+        label = "System info";
+        arg.clear();
+    } else if (tool == "titles") {
+        icon = "◈";
+        label = "Installed games";
+        arg = in["search"].str();
+    } else if (tool == "homebrew") {
+        icon = "◈";
+        label = "Homebrew";
+        arg = in["action"].str("list") + (in["name"].str().empty() ? "" : " " + in["name"].str());
+    } else if (tool == "appstore" || tool == "github_install") {
+        icon = "↓";
+        label = tool == "appstore" ? "App Store" : "GitHub";
+        arg = tool == "appstore" ? in["action"].str() + " " + in["package"].str(in["query"].str()) : in["repo"].str();
+        if (running && !st.title.empty()) extra = st.title;
+    } else if (tool == "power") {
+        icon = "▲";
+        label = "Power";
+        arg = in["action"].str();
+    }
+
+    if (running && extra.empty()) extra = "…";
+    uint32_t icon_c = failed ? th.error : running ? th.warning : th.muted;
+
+    Line head;
+    head.indent = ch * 2;
+    if (shell_block) {
+        head.has_bg = true;
+        head.bg = th.panel;
+    }
+    std::vector<Run> runs;
+    runs.push_back(run(icon + " ", icon_c, kBold));
+    if (!label.empty()) runs.push_back(run(label + (arg.empty() ? "" : " "), th.text, kBold));
+    if (!arg.empty()) runs.push_back(run(shorten(arg, 400), shell_block ? th.text : th.muted));
+    if (!extra.empty()) runs.push_back(run("  " + shorten(extra, 200), failed ? th.error : th.muted, kItalic));
+    wrap(ctx, runs, head, out);
+
+    if (shell_block && !body_text.empty()) {
+        Line bp = head;
+        bp.indent = ch * 4;
+        plain(ctx, body_text, th.muted, bp, out, body_max);
+    }
+    if (shell_block) {
+        Line pad = head;
+        out.push_back(pad);
+    }
+    if (!body_diff.empty()) {
+        Line dp;
+        dp.indent = ch * 4;
+        diff(ctx, body_diff, dp, out, cfg.show_details ? 40 : 12);
+    } else if (!shell_block && !body_text.empty()) {
+        Line bp;
+        bp.indent = ch * 4;
+        bp.has_bar = false;
+        plain(ctx, body_text, th.muted, bp, out, body_max);
+    }
+    if (failed && !st.error.empty()) {
+        Line ep;
+        ep.indent = ch * 4;
+        plain(ctx, st.error, th.error, ep, out, 8);
+    }
+}
+
+// ─── Drawing ─────────────────────────────────────────────────────────────────
+
+void App::add_hit(int x, int y, int w, int h, std::function<void()> fn) {
+    if (!fn) return;
+    hits_.push_back({SDL_Rect{x, y, w, h}, std::move(fn)});
+}
+
+int App::hint(int x, int y, const char* btn, const std::string& label, std::function<void()> fn) {
+    int nx = g_.button_hint(x, y, btn, label, th_->muted, th_->border, th_->text);
+    add_hit(x - 4, y - 4, nx - x - 8, g_.line_h() + 8, std::move(fn));
+    return nx;
+}
+
+static int hint_width(Gfx& g, const char* btn, const std::string& label) {
+    return g.width(btn, kBold) + 10 + 6 + g.width(label) + 16;
+}
+
+void App::render() {
+    const Theme& th = *th_;
+    hits_.clear();
+    g_.fill(0, 0, w_, h_, th.bg);
+    int lh = g_.line_h();
+    int top_h = lh + 16;
+    int status_h = lh + 16;
+
+    // Input height depends on the wrapped prompt.
+    {
+        LayoutCtx ctx = layout_ctx(w_ - 32 - 48);
+        std::vector<Line> tmp;
+        Run r = run(input_.empty() ? " " : input_, th.text);
+        wrap(ctx, {r}, Line{}, tmp);
+        int n = std::clamp((int)tmp.size(), 1, 5);
+        input_h_ = n * lh + 28;
+    }
+    chat_y_ = top_h;
+    chat_h_ = h_ - top_h - input_h_ - status_h;
+    if (follow_) scroll_ = (float)max_scroll();
+
+    draw_chat();
+    draw_top();
+    draw_input();
+    draw_status();
+    if (!perm_id_.empty()) draw_permission();
+    else if (!question_id_.empty()) draw_question();
+    for (auto& m : modals_) draw_modal(m);
+    draw_toasts();
+    dirty_ = false;
+}
+
+void App::draw_top() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int h = lh + 16;
+    g_.fill(0, 0, w_, h, th.panel);
+    g_.hline(0, h - 1, w_, th.border);
+    int y = 8;
+    int cell = std::max(2, (lh - 4) / 7);
+    int x = draw_wordmark(22, (h - 7 * cell) / 2, cell, true);
+
+    // Right side: server, clock, battery.
+    int rx = w_ - 22;
+    if (battery_ >= 0) {
+        std::string pct = std::to_string(battery_) + "%";
+        int tw = g_.width(pct);
+        rx -= tw;
+        g_.text(rx, y, pct, th.muted);
+        int bw = 26, bh = lh / 2 + 2;
+        rx -= bw + 10;
+        int by = y + (lh - bh) / 2;
+        g_.rect(rx, by, bw, bh, th.muted);
+        g_.fill(rx + bw, by + bh / 4, 3, bh / 2, th.muted);
+        uint32_t c = battery_ <= 15 ? th.error : battery_ <= 30 ? th.warning : th.success;
+        if (charging_) c = th.info;
+        g_.fill(rx + 2, by + 2, (bw - 4) * battery_ / 100, bh - 4, c);
+        rx -= 20;
+    }
+    int cw = g_.width(clock_);
+    rx -= cw;
+    g_.text(rx, y, clock_, th.text);
+    rx -= 24;
+    if (server_ && server_->running()) {
+        std::string u = server_->url();
+        int uw = g_.width("◉ " + u);
+        rx -= uw;
+        g_.text(rx, y, "◉ ", th.success);
+        g_.text(rx + g_.width("◉ "), y, u, th.muted);
+        add_hit(rx, 0, uw, h, [this] { toast("Open " + server_->url() + " in a browser on the same Wi-Fi", th_->info); });
+        rx -= 24;
+    }
+    if (!title_.empty()) {
+        x += 24;
+        int maxw = rx - x;
+        if (maxw > 60) g_.text(x, y, title_, th.text, kRegular, maxw);
+    }
+}
+
+void App::draw_line(const Line& l, int x, int y, int w) {
+    int lh = g_.line_h();
+    if (l.has_bg) g_.fill(x - 12, y, w + 24, lh, l.bg);
+    if (l.has_bar) g_.fill(x - 12, y, 3, lh, l.bar);
+    int cx = x + l.indent;
+    for (const Run& r : l.runs) {
+        if (r.text.empty()) continue;
+        if (r.has_bg) {
+            int rw = g_.width(r.text, r.style);
+            g_.round_fill(cx - 2, y + 1, rw + 4, lh - 2, 3, r.bg);
+        }
+        cx = g_.text(cx, y + 1, r.text, r.fg, r.style, x + w + 12 - cx);
+    }
+}
+
+void App::draw_chat() {
+    const Theme& th = *th_;
+    g_.clip(0, chat_y_, w_, chat_h_);
+    if (!has_visible_) draw_home();
+    else {
+        int lh = g_.line_h();
+        int top_pad = 12;
+        int sc = (int)scroll_;
+        int first = std::max(0, (sc - top_pad) / lh);
+        int y = chat_y_ + top_pad + first * lh - sc;
+        for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh)
+            draw_line(*lines_[i], chat_x(), y, chat_w());
+
+        // Scrollbar.
+        if (content_h_ > chat_h_) {
+            int track = chat_h_ - 16;
+            int thumb = std::max(24, track * chat_h_ / content_h_);
+            int ty = chat_y_ + 8 + (int)((track - thumb) * (scroll_ / std::max(1, max_scroll())));
+            g_.round_fill(w_ - 9, ty, 4, thumb, 2, th.border);
+        }
+        if (!follow_ && busy_) {
+            std::string s = "↓ new output";
+            int sw = g_.width(s) + 24;
+            int bx = (w_ - sw) / 2, by = chat_y_ + chat_h_ - lh - 18;
+            g_.round_fill(bx, by, sw, lh + 8, (lh + 8) / 2, th.element);
+            g_.text(bx + 12, by + 4, s, th.text);
+            add_hit(bx, by, sw, lh + 8, [this] { follow_ = true; scroll_ = (float)max_scroll(); });
+        }
+    }
+    g_.unclip();
+    add_hit(0, chat_y_, w_, chat_h_, nullptr);
+}
+
+int App::draw_wordmark(int x, int y, int cell, bool nx) {
+    const Theme& th = *th_;
+    int cols = nx ? 49 : 39;
+    uint32_t shadow = blend(th.bg, th.text, 0.28f);
+    uint32_t nx_shadow = blend(th.bg, th.primary, 0.4f);
+    for (int r = 0; r < 7; r++) {
+        const char* row = kWordmark[r];
+        for (int c = 0; c < cols && row[c]; c++) {
+            uint32_t col;
+            switch (row[c]) {
+                case 'g': col = blend(th.muted, th.text, 0.45f); break;
+                case 'w': col = th.text; break;
+                case 's': col = c >= 40 ? nx_shadow : shadow; break;
+                case 'n':
+                case 'x': col = th.primary; break;
+                default: continue;
+            }
+            g_.fill(x + c * cell, y + r * cell, cell, cell, col);
+        }
+    }
+    return x + cols * cell;
+}
+
+void App::draw_mark(int x, int y, int cell) {
+    const Theme& th = *th_;
+    for (int r = 0; r < 5; r++)
+        for (int c = 0; c < 4; c++) {
+            char ch = kMark[r][c];
+            if (ch == '.') continue;
+            g_.fill(x + c * cell, y + r * cell, cell, cell, ch == 'w' ? th.text : blend(th.bg, th.text, 0.28f));
+        }
+}
+
+void App::draw_home() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int cell = std::max(5, lh / 3);
+    int block_h = 7 * cell + lh * 9;
+    int y = chat_y_ + std::max(20, (chat_h_ - block_h) / 2);
+    draw_wordmark((w_ - 49 * cell) / 2, y, cell, true);
+    y += 7 * cell + lh;
+
+    auto center = [&](const std::string& s, uint32_t c, uint8_t st = 0) {
+        int tw = g_.width(s, st);
+        g_.text((w_ - tw) / 2, y, s, c, st);
+        y += lh;
+    };
+    center(std::string("v") + kVersion + " · an AI coding agent for your Switch", th.muted);
+    y += lh / 2;
+
+    bool any_key = false;
+    for (const auto& p : eng_.config().providers)
+        if (p.needs_key && p.has_key()) any_key = true;
+    if (!any_key) {
+        center("No API key yet: press + and pick \"Providers & API keys\"", th.warning, kBold);
+        center("(DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
+    } else {
+        std::string line = capitalize(agent_) + " · " + model_label(model_ref_);
+        int tw = g_.width("■ " + line);
+        int x = (w_ - tw) / 2;
+        x = g_.text(x, y, "■ ", agent_color(agent_));
+        g_.text(x, y, line, th.text);
+        y += lh;
+    }
+    y += lh / 2;
+
+    // Button hints, centred.
+    struct H { const char* b; const char* l; Btn btn; };
+    const H hs[] = {{"A", "Ask", Btn::A}, {"X", "Commands", Btn::X}, {"Y", "Sessions", Btn::Y},
+                    {"R", "Agent", Btn::R}, {"+", "Menu", Btn::Plus}, {"-", "Help", Btn::Minus}};
+    int total = 0;
+    for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
+    int x = (w_ - total) / 2;
+    for (const auto& h : hs) {
+        Btn b = h.btn;
+        x = hint(x, y, h.b, h.l, [this, b] { press(b); });
+    }
+    y += lh * 2;
+
+    if (server_ && server_->running()) {
+        center("Type from your phone or PC: " + server_->url(), th.info);
+    }
+    size_t n = sizeof(kTips) / sizeof(kTips[0]);
+    size_t tip = (size_t)(frame_ms_ / 8000) % n;
+    int tw = g_.width("● Tip ") + g_.width(kTips[tip]);
+    int tx = (w_ - tw) / 2;
+    tx = g_.text(tx, y, "● Tip ", th.warning);
+    g_.text(tx, y, kTips[tip], th.muted);
+}
+
+void App::draw_input() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int y0 = h_ - (lh + 16) - input_h_;
+    g_.fill(0, y0, w_, input_h_, th.bg);
+    int bx = 16, bw = w_ - 32, by = y0 + 6, bh = input_h_ - 12;
+    g_.fill(bx, by, bw, bh, th.element);
+    g_.fill(bx, by, 3, bh, agent_color(agent_));
+    int tx = bx + 24, ty = by + (bh - std::min(5, (bh - 16) / lh) * lh) / 2;
+    if (input_.empty()) {
+        std::string ph = keyboard_ ? "Press A to ask anything…   @file to attach · /command · !shell"
+                                   : "Ask anything…   Enter to send · Shift+Enter for a new line · @file · /command · !shell";
+        if (busy_) ph = "The agent is working. You can queue another prompt…";
+        g_.text(tx, by + (bh - lh) / 2 + 1, ph, th.muted, kRegular, bw - 48);
+    } else {
+        LayoutCtx ctx = layout_ctx(bw - 48);
+        std::vector<Line> tmp;
+        wrap(ctx, {run(input_, th.text)}, Line{}, tmp);
+        size_t start = tmp.size() > 5 ? tmp.size() - 5 : 0;
+        int y = ty;
+        int last_x = tx;
+        for (size_t i = start; i < tmp.size(); i++, y += lh) {
+            int x = tx;
+            for (const auto& r : tmp[i].runs) x = g_.text(x, y + 1, r.text, r.fg, r.style);
+            last_x = x;
+        }
+        if (typing() && modals_.empty() && (frame_ms_ / 500) % 2 == 0) g_.fill(last_x + 1, y - lh + 3, 2, lh - 6, th.primary);
+    }
+    if (input_.empty() && typing() && modals_.empty() && (frame_ms_ / 500) % 2 == 0)
+        g_.fill(tx - 4, by + (bh - lh) / 2 + 3, 2, lh - 6, th.primary);
+    add_hit(bx, by, bw, bh, [this] { edit_prompt(); });
+}
+
+void App::draw_spinner(int x, int y, uint32_t color) {
+    const Theme& th = *th_;
+    const int n = 8, sz = 7, gap = 3;
+    int pos = (int)((frame_ms_ / 90) % (2 * n - 2));
+    if (pos >= n) pos = 2 * n - 2 - pos;
+    for (int i = 0; i < n; i++) {
+        int d = std::abs(i - pos);
+        float t = d == 0 ? 1.0f : d == 1 ? 0.55f : d == 2 ? 0.25f : 0.08f;
+        g_.fill(x + i * (sz + gap), y, sz, sz, blend(th.panel, color, t));
+    }
+}
+
+void App::draw_status() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int sh = lh + 16;
+    int y0 = h_ - sh;
+    g_.fill(0, y0, w_, sh, th.panel);
+    g_.hline(0, y0, w_, th.border);
+    int y = y0 + 8;
+    int x = 16;
+
+    std::string an = upper(agent_);
+    int bw = g_.width(an, kBold) + 18;
+    uint32_t ac = agent_color(agent_);
+    g_.round_fill(x, y - 2, bw, lh + 4, 5, ac);
+    g_.text(x + 9, y, an, th.bg, kBold);
+    add_hit(x, y0, bw, sh, [this] { cycle_agent(1); });
+    x += bw + 14;
+
+    std::string ml = model_label(model_ref_);
+    int mx = x;
+    x = g_.text(x, y, ml, th.text);
+    const ProviderInfo* p = nullptr;
+    ModelInfo mi;
+    if (eng_.config().resolve_model(model_ref_, p, mi)) x = g_.text(x, y, "  " + p->name, th.muted);
+    add_hit(mx, y0, x - mx, sh, [this] { open_models(); });
+    x += 22;
+
+    if (ctx_tokens_ > 0) {
+        std::string c = fmt_tokens(ctx_tokens_);
+        if (ctx_limit_ > 0) c += " · " + std::to_string((int)(100.0 * (double)ctx_tokens_ / (double)ctx_limit_)) + "%";
+        x = g_.text(x, y, c, th.muted);
+        x += 18;
+    }
+    if (cost_ > 0) {
+        x = g_.text(x, y, fmt_cost(cost_), th.muted);
+        x += 18;
+    }
+    if (eng_.config().auto_approve) {
+        x = g_.text(x, y, "auto-approve", th.warning, kBold);
+        x += 18;
+    }
+
+    // Right side.
+    int rx = w_ - 16;
+    if (busy_) {
+        std::string retry;
+        {
+            std::lock_guard<std::mutex> lk(toast_mu_);
+            retry = retry_msg_;
+        }
+        int hw = hint_width(g_, "B", "twice to stop");
+        hint(rx - hw, y, "B", "twice to stop", [this] {
+            last_b_ = frame_ms_;
+            press(Btn::B);
+        });
+        rx -= hw + 8;
+        std::string s = retry.empty() ? "working " + fmt_duration(frame_ms_ - (turn_start_ > 0 ? turn_start_ : busy_since_)) : retry;
+        int sw = g_.width(s);
+        if (rx - sw > x + 100) {
+            rx -= sw;
+            g_.text(rx, y, s, retry.empty() ? th.muted : th.warning);
+            rx -= 12;
+        }
+        rx -= 8 * 10;
+        draw_spinner(rx, y + lh / 2 - 3, ac);
+    } else {
+        struct H { const char* b; const char* l; Btn btn; };
+        const H hs[] = {{"X", "Commands", Btn::X}, {"Y", "Sessions", Btn::Y}, {"+", "Menu", Btn::Plus}};
+        int total = 0;
+        for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
+        if (rx - total > x) {
+            int hx = rx - total;
+            for (const auto& h : hs) {
+                Btn b = h.btn;
+                hx = hint(hx, y, h.b, h.l, [this, b] { press(b); });
+            }
+        }
+    }
+}
+
+void App::panel(int w, int h, const std::string& title, int& x, int& y) {
+    const Theme& th = *th_;
+    w = std::min(w, w_ - 40);
+    h = std::min(h, h_ - 40);
+    x = (w_ - w) / 2;
+    y = (h_ - h) / 2;
+    g_.round_fill(x, y, w, h, 10, th.panel);
+    g_.rect(x, y, w, h, th.border);
+    int lh = g_.line_h();
+    g_.text(x + 24, y + 16, title, th.text, kBold);
+    std::string esc = "B";
+    int ew = hint_width(g_, "B", "close");
+    hint(x + w - ew - 8, y + 16, "B", "close", [this] { press(Btn::B); });
+    (void)esc;
+    x += 24;
+    y += 16 + lh + 12;
+}
+
+void App::draw_modal(Modal& m) {
+    // Dim what is behind; a tap outside closes.
+    g_.fill(0, 0, w_, h_, 0x000000, 150);
+    add_hit(0, 0, w_, h_, [this] { press(Btn::B); });
+    switch (m.kind) {
+        case Kind::List: draw_list(m.list); break;
+        case Kind::Text: draw_text_modal(m.text); break;
+        case Kind::Confirm: draw_confirm(m.confirm); break;
+        case Kind::Help: draw_help(); break;
+    }
+}
+
+std::vector<int> App::visible_items(const ListModal& l) const {
+    std::vector<int> v;
+    for (int i = 0; i < (int)l.items.size(); i++) {
+        const ListItem& it = l.items[(size_t)i];
+        if (!l.filter.empty()) {
+            if (it.header) continue;
+            if (!icontains(it.label, l.filter) && !icontains(it.detail, l.filter) && !icontains(it.id, l.filter)) continue;
+        }
+        v.push_back(i);
+    }
+    // Drop headers with nothing under them.
+    std::vector<int> out;
+    for (size_t k = 0; k < v.size(); k++) {
+        if (l.items[(size_t)v[k]].header && (k + 1 >= v.size() || l.items[(size_t)v[k + 1]].header)) continue;
+        out.push_back(v[k]);
+    }
+    return out;
+}
+
+void App::list_move(ListModal& l, int delta) {
+    auto vis = visible_items(l);
+    std::vector<int> sel;
+    for (int i : vis)
+        if (!l.items[(size_t)i].header) sel.push_back(i);
+    if (sel.empty()) return;
+    int pos = 0;
+    for (size_t k = 0; k < sel.size(); k++)
+        if (sel[k] == l.sel) pos = (int)k;
+    int np = pos + delta;
+    if (std::abs(delta) == 1) np = (np + (int)sel.size()) % (int)sel.size();   // wrap around
+    else np = std::clamp(np, 0, (int)sel.size() - 1);
+    l.sel = sel[(size_t)np];
+}
+
+void App::draw_list(ListModal& l) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int row_h = lh + 10;
+    auto vis = visible_items(l);
+    // Keep the selection on a visible, selectable row.
+    bool ok = false;
+    for (int i : vis)
+        if (i == l.sel && !l.items[(size_t)i].header) ok = true;
+    if (!ok) {
+        for (int i : vis)
+            if (!l.items[(size_t)i].header) { l.sel = i; break; }
+    }
+    int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
+    bool show_filter = !l.filter.empty() || (!keyboard_ && l.items.size() > 8);
+    int pw = std::min(940, w_ - 120);
+    int ph = 16 + lh + 12 + (show_filter ? row_h : 0) + rows * row_h + 16 + lh + 20;
+    int x, y;
+    panel(pw, ph, l.title, x, y);
+    int inner = pw - 48;
+    if (show_filter) {
+        g_.fill(x, y, inner, row_h - 4, th.element);
+        int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
+        fx = g_.text(fx, y + 3, l.filter, th.text);
+        if (!keyboard_ && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
+        y += row_h;
+    }
+    int pos = 0;
+    for (size_t k = 0; k < vis.size(); k++)
+        if (vis[k] == l.sel) pos = (int)k;
+    if (pos < l.scroll) l.scroll = pos;
+    if (pos >= l.scroll + rows) l.scroll = pos - rows + 1;
+    l.scroll = std::clamp(l.scroll, 0, std::max(0, (int)vis.size() - rows));
+    if (vis.empty()) g_.text(x + 10, y + 5, "Nothing matches.", th.muted, kItalic);
+    for (int r = 0; r < rows && l.scroll + r < (int)vis.size(); r++) {
+        int idx = vis[(size_t)(l.scroll + r)];
+        const ListItem& it = l.items[(size_t)idx];
+        int ry = y + r * row_h;
+        if (it.header) {
+            g_.text(x + 4, ry + 8, it.label, th.primary, kBold);
+            continue;
+        }
+        bool sel = idx == l.sel;
+        if (sel) {
+            g_.round_fill(x - 6, ry, inner + 12, row_h - 2, 6, th.element);
+            g_.fill(x - 6, ry + 4, 3, row_h - 10, th.primary);
+        }
+        int tx = x + 12;
+        if (it.has_color) {
+            g_.round_fill(tx, ry + row_h / 2 - 5, 9, 9, 3, it.color);
+            tx += 20;
+        }
+        int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), inner / 2);
+        g_.text(tx, ry + 4, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), sel ? kBold : kRegular,
+                inner - (tx - x) - dw - 24);
+        if (!it.detail.empty()) g_.text(x + inner - dw - 4, ry + 4, it.detail, th.muted, kRegular, dw);
+        size_t mi = modals_.size() - 1;
+        add_hit(x - 6, ry, inner + 12, row_h - 2, [this, idx, mi] {
+            if (mi >= modals_.size() || modals_[mi].kind != Kind::List) return;
+            modals_[mi].list.sel = idx;
+            press(Btn::A);
+        });
+    }
+    // More indicator.
+    if ((int)vis.size() > rows) {
+        std::string more = std::to_string(l.scroll + 1) + "–" + std::to_string(std::min((int)vis.size(), l.scroll + rows)) +
+                           " of " + std::to_string(vis.size());
+        g_.text(x + inner - g_.width(more), y + rows * row_h + 6, more, th.muted);
+    }
+    int hy = y + rows * row_h + 6;
+    int hx = x;
+    hx = hint(hx, hy, "A", "Select", [this] { press(Btn::A); });
+    if (l.on_x) hx = hint(hx, hy, "X", l.x_label, [this] { press(Btn::X); });
+    if (l.on_y) hx = hint(hx, hy, "Y", l.y_label, [this] { press(Btn::Y); });
+    if (keyboard_ && l.items.size() > 8) hx = hint(hx, hy, "-", "Search", [this] { press(Btn::Minus); });
+}
+
+void App::draw_text_modal(TextModal& t) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int pw = std::min(900, w_ - 120);
+    LayoutCtx ctx = layout_ctx(pw - 48 - 20);
+    std::vector<Line> tmp;
+    std::string shown = t.text;
+    if (t.secret) {
+        shown.clear();
+        size_t i = 0, n = 0;
+        while (i < t.text.size()) { utf8_next(t.text, i); n++; }
+        for (size_t k = 0; k < n; k++) shown += "•";
+    }
+    wrap(ctx, {run(shown.empty() ? " " : shown, th.text)}, Line{}, tmp);
+    int nl = std::clamp((int)tmp.size(), 1, 10);
+    int ph = 16 + lh + 12 + nl * lh + 20 + 16 + lh + 20;
+    int x, y;
+    panel(pw, ph, t.title, x, y);
+    g_.fill(x, y, pw - 48, nl * lh + 12, th.element);
+    size_t start = tmp.size() > 10 ? tmp.size() - 10 : 0;
+    int ly = y + 6, lx = x + 10;
+    for (size_t i = start; i < tmp.size(); i++, ly += lh) {
+        lx = x + 10;
+        if (!shown.empty())
+            for (const auto& r : tmp[i].runs) lx = g_.text(lx, ly, r.text, r.fg, r.style);
+    }
+    if ((frame_ms_ / 500) % 2 == 0) g_.fill(lx + 1, ly - lh + 3, 2, lh - 6, th.primary);
+    int hy = y + nl * lh + 26;
+    int hx = x;
+    hx = hint(hx, hy, "Enter", "OK", [this] { key_enter(false); });
+    hx = hint(hx, hy, "Esc", "Cancel", [this] { press(Btn::B); });
+    if (t.multiline) hint(hx, hy, "Shift+Enter", "New line");
+}
+
+void App::draw_confirm(ConfirmModal& c) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int pw = std::min(760, w_ - 160);
+    LayoutCtx ctx = layout_ctx(pw - 48);
+    std::vector<Line> tmp;
+    wrap(ctx, inline_runs(c.body, th.text, th), Line{}, tmp);
+    int ph = 16 + lh + 12 + (int)tmp.size() * lh + 20 + lh + 24;
+    int x, y;
+    panel(pw, ph, c.title, x, y);
+    for (const auto& l : tmp) {
+        draw_line(l, x, y, pw - 48);
+        y += lh;
+    }
+    y += 16;
+    int hx = x;
+    hx = hint(hx, y, "A", "Yes", [this] { press(Btn::A); });
+    hint(hx, y, "B", "No", [this] { press(Btn::B); });
+}
+
+void App::draw_help() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    struct Row { const char* k; const char* v; };
+    const Row rows[] = {
+        {"A", "Type a prompt (software keyboard) / select"},
+        {"B  B", "Stop the agent (press twice) / close dialogs"},
+        {"X", "Command palette"},
+        {"Y", "Sessions"},
+        {"L / R", "Switch agent (build ⇄ plan)"},
+        {"ZL / ZR", "Page up / page down"},
+        {"Stick / D-pad", "Scroll · ← → recall earlier prompts"},
+        {"+", "Menu & settings"},
+        {"-", "This help"},
+        {"Touch", "Tap anything, drag to scroll"},
+        {"", ""},
+        {"@path", "Attach a file to the prompt"},
+        {"/command", "Run a command (/new /undo /models /compact…)"},
+        {"!command", "Run a shell command on the console"},
+        {"Web UI", "Open the address shown at the top on a phone or PC"},
+    };
+    int n = (int)(sizeof(rows) / sizeof(rows[0]));
+    int pw = std::min(900, w_ - 120);
+    int ph = 16 + lh + 12 + n * lh + 24;
+    int x, y;
+    panel(pw, ph, "Help · OpenCodeNX " + std::string(kVersion), x, y);
+    int kw = g_.width("Stick / D-pad") + 30;
+    for (const auto& r : rows) {
+        g_.text(x, y, r.k, th.primary, kBold);
+        g_.text(x + kw, y, r.v, th.text);
+        y += lh;
+    }
+}
+
+void App::draw_permission() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int pw = w_ - 64;
+    if (perm_lines_id_ != perm_id_) {
+        perm_lines_.clear();
+        perm_lines_id_ = perm_id_;
+        LayoutCtx ctx = layout_ctx(pw - 64);
+        const Json& md = perm_.metadata;
+        Line base;
+        if (!md["diff"].str().empty()) diff(ctx, md["diff"].str(), base, perm_lines_);
+        else if (perm_.tool == "shell" || !md["command"].str().empty()) {
+            Line l;
+            l.has_bg = true;
+            l.bg = th.element;
+            l.indent = 8;
+            wrap(ctx, {run("$ ", th.muted, kBold), run(md["command"].str(), th.text)}, l, perm_lines_);
+            if (!md["description"].str().empty()) plain(ctx, md["description"].str(), th.muted, base, perm_lines_);
+        }
+        for (const auto& r : perm_.resources) {
+            if (r == "*" || (!md["diff"].str().empty() && perm_.resources.size() == 1)) continue;
+            Line l;
+            wrap(ctx, {run("• ", th.muted), run(r, th.text)}, l, perm_lines_);
+        }
+        if (!perm_.always.empty() && !(perm_.always.size() == 1 && perm_.always[0] == "*")) {
+            perm_lines_.push_back(Line{});
+            wrap(ctx, {run("\"Always\" allows: ", th.muted, kItalic), run(join(perm_.always, ", "), th.muted)}, base, perm_lines_);
+        }
+    }
+    int max_rows = std::max(3, (h_ - 300) / lh);
+    int rows = std::min<int>(std::max<int>(1, (int)perm_lines_.size()), max_rows);
+    perm_scroll_ = std::clamp(perm_scroll_, 0, std::max(0, (int)perm_lines_.size() - rows));
+    int ph = 18 + lh + 10 + lh + 10 + rows * lh + 18 + lh + 20;
+    int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
+    g_.fill(0, 0, w_, h_, 0x000000, 110);
+    g_.round_fill(x, y, pw, ph, 10, th.panel);
+    g_.rect(x, y, pw, ph, th.warning);
+    g_.fill(x, y + 8, 3, ph - 16, th.warning);
+    int cx = x + 28, cy = y + 18;
+    int tx = g_.text(cx, cy, "△ Permission required", th.warning, kBold);
+    if (!perm_.session_id.empty() && perm_.session_id != sid_) g_.text(tx + 16, cy, "(from a subagent)", th.muted, kItalic);
+    cy += lh + 10;
+    std::string title = perm_.title.empty() ? perm_.tool + " " + perm_.action : perm_.title;
+    g_.text(cx, cy, title, th.text, kBold, pw - 56);
+    cy += lh + 10;
+    for (int r = 0; r < rows && perm_scroll_ + r < (int)perm_lines_.size(); r++)
+        draw_line(perm_lines_[(size_t)(perm_scroll_ + r)], cx, cy + r * lh, pw - 64);
+    if ((int)perm_lines_.size() > rows) {
+        std::string more = "▲▼ " + std::to_string(perm_scroll_ + rows) + "/" + std::to_string(perm_lines_.size());
+        g_.text(x + pw - 28 - g_.width(more), cy + rows * lh + 2, more, th.muted);
+    }
+    cy += rows * lh + 18;
+    int hx = cx;
+    hx = hint(hx, cy, "A", "Allow once", [this] { handle_permission(Btn::A); });
+    hx = hint(hx, cy, "X", "Allow always", [this] { handle_permission(Btn::X); });
+    hx = hint(hx, cy, "B", "Reject", [this] { handle_permission(Btn::B); });
+    hint(hx, cy, "Y", "Reject with a message", [this] { handle_permission(Btn::Y); });
+}
+
+void App::draw_question() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    const Json& qs = question_.questions;
+    if (q_index_ >= qs.size()) return;
+    const Json& q = qs[q_index_];
+    bool multiple = q["multiple"].boolean(false);
+    const Json& opts = q["options"];
+    int pw = w_ - 64;
+    LayoutCtx ctx = layout_ctx(pw - 64);
+    std::vector<Line> qlines;
+    wrap(ctx, inline_runs(q["question"].str(), th.text, th), Line{}, qlines);
+    int n_opts = (int)opts.size() + 1;
+    int row_h = lh + 8;
+    int ph = 18 + lh + 10 + (int)qlines.size() * lh + 12 + n_opts * row_h + 14 + lh + 20;
+    int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
+    g_.fill(0, 0, w_, h_, 0x000000, 110);
+    g_.round_fill(x, y, pw, ph, 10, th.panel);
+    g_.rect(x, y, pw, ph, th.secondary);
+    g_.fill(x, y + 8, 3, ph - 16, th.secondary);
+    int cx = x + 28, cy = y + 18;
+    std::string head = "? " + q["header"].str("Question");
+    if (qs.size() > 1) head += "  (" + std::to_string(q_index_ + 1) + "/" + std::to_string(qs.size()) + ")";
+    g_.text(cx, cy, head, th.secondary, kBold);
+    cy += lh + 10;
+    for (const auto& l : qlines) {
+        draw_line(l, cx, cy, pw - 64);
+        cy += lh;
+    }
+    cy += 12;
+    for (int i = 0; i < n_opts; i++) {
+        bool custom = i == n_opts - 1;
+        std::string label = custom ? "Type your own answer…" : opts[(size_t)i]["label"].str();
+        std::string desc = custom ? "" : opts[(size_t)i]["description"].str();
+        bool sel = i == q_sel_;
+        bool checked = !custom && std::find(q_selected_.begin(), q_selected_.end(), label) != q_selected_.end();
+        if (sel) g_.round_fill(cx - 8, cy, pw - 48, row_h - 2, 6, th.element);
+        std::string mark = custom ? "✎ " : multiple ? (checked ? "■ " : "□ ") : (sel ? "● " : "○ ");
+        if (custom) mark = "› ";
+        int tx = g_.text(cx + 4, cy + 3, mark, sel ? th.secondary : th.muted);
+        tx = g_.text(tx, cy + 3, label, sel ? th.text : blend(th.text, th.muted, 0.3f), sel ? kBold : kRegular);
+        if (!desc.empty()) g_.text(tx + 16, cy + 3, desc, th.muted, kRegular, pw - 64 - (tx - cx) - 24);
+        add_hit(cx - 8, cy, pw - 48, row_h - 2, [this, i] {
+            q_sel_ = i;
+            handle_question(Btn::A);
+        });
+        cy += row_h;
+    }
+    cy += 14;
+    int hx = cx;
+    hx = hint(hx, cy, "A", multiple ? "Toggle" : "Choose", [this] { handle_question(Btn::A); });
+    if (multiple) hx = hint(hx, cy, "+", "Submit", [this] { handle_question(Btn::Plus); });
+    hint(hx, cy, "B", "Dismiss", [this] { handle_question(Btn::B); });
+}
+
+void App::draw_toasts() {
+    const Theme& th = *th_;
+    std::lock_guard<std::mutex> lk(toast_mu_);
+    int lh = g_.line_h();
+    int y = h_ - (lh + 16) - input_h_ - 12;
+    for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
+        int tw = std::min(g_.width(it->msg), w_ / 2);
+        int bw = tw + 36, bh = lh + 16;
+        y -= bh;
+        int x = w_ - bw - 20;
+        g_.round_fill(x, y, bw, bh, 8, th.element);
+        g_.fill(x, y + 6, 3, bh - 12, it->color);
+        g_.text(x + 20, y + 8, it->msg, th.text, kRegular, tw);
+        y -= 8;
+    }
+}
+
+// ─── Input ───────────────────────────────────────────────────────────────────
+
+bool App::typing() const {
+    if (!perm_id_.empty() || !question_id_.empty()) return false;
+    if (!modals_.empty()) {
+        Kind k = modals_.back().kind;
+        return k == Kind::Text || (k == Kind::List && !keyboard_);
+    }
+    return !keyboard_;
+}
+
+void App::press(Btn b) {
+    dirty_ = true;
+    int lh = g_.line_h();
+    if (!perm_id_.empty()) { handle_permission(b); return; }
+    if (!question_id_.empty()) { handle_question(b); return; }
+    if (!modals_.empty()) {
+        Modal& m = modals_.back();
+        switch (m.kind) {
+            case Kind::Help:
+                modals_.pop_back();
+                return;
+            case Kind::Confirm:
+                if (b == Btn::A) {
+                    auto fn = m.confirm.yes;
+                    modals_.pop_back();
+                    if (fn) fn();
+                } else if (b == Btn::B) {
+                    modals_.pop_back();
+                }
+                return;
+            case Kind::Text:
+                if (b == Btn::B) modals_.pop_back();
+                else if (b == Btn::A) key_enter(false);
+                return;
+            case Kind::List: {
+                ListModal& l = m.list;
+                switch (b) {
+                    case Btn::Up: list_move(l, -1); break;
+                    case Btn::Down: list_move(l, 1); break;
+                    case Btn::Left:
+                    case Btn::ZL: list_move(l, -8); break;
+                    case Btn::Right:
+                    case Btn::ZR: list_move(l, 8); break;
+                    case Btn::B:
+                        if (!l.filter.empty()) l.filter.clear();
+                        else modals_.pop_back();
+                        break;
+                    case Btn::A: {
+                        if (l.sel < 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].header) break;
+                        auto vis = visible_items(l);
+                        if (std::find(vis.begin(), vis.end(), l.sel) == vis.end()) break;
+                        auto fn = l.on_pick;
+                        ListItem it = l.items[(size_t)l.sel];
+                        if (l.close_on_pick) modals_.pop_back();
+                        if (fn) fn(it);
+                        break;
+                    }
+                    case Btn::X:
+                    case Btn::Y: {
+                        auto fn = b == Btn::X ? l.on_x : l.on_y;
+                        if (!fn || l.sel < 0 || l.sel >= (int)l.items.size()) break;
+                        ListItem it = l.items[(size_t)l.sel];
+                        fn(it);
+                        break;
+                    }
+                    case Btn::Minus:
+                        if (keyboard_) {
+                            size_t idx = modals_.size() - 1;
+                            std::string cur = l.filter;
+                            ask_text("Search", cur, false, [this, idx](const std::string& t) {
+                                if (idx < modals_.size() && modals_[idx].kind == Kind::List) modals_[idx].list.filter = trim(t);
+                            });
+                        }
+                        break;
+                    case Btn::Plus:
+                        if (l.tag == "settings") modals_.pop_back();
+                        break;
+                    default: break;
+                }
+                return;
+            }
+        }
+        return;
+    }
+    switch (b) {
+        case Btn::A: edit_prompt(); break;
+        case Btn::B:
+            if (busy_) {
+                if (frame_ms_ - last_b_ < 2000) {
+                    eng_.abort(sid_);
+                    toast("Stopping…", th_->warning);
+                    last_b_ = 0;
+                } else {
+                    last_b_ = frame_ms_;
+                    toast("Press B again to stop the agent", th_->warning);
+                }
+            }
+            break;
+        case Btn::X: open_palette(); break;
+        case Btn::Y: open_sessions(); break;
+        case Btn::L: cycle_agent(-1); break;
+        case Btn::R: cycle_agent(1); break;
+        case Btn::ZL: scroll_by(-(float)(chat_h_ - lh * 2)); break;
+        case Btn::ZR: scroll_by((float)(chat_h_ - lh * 2)); break;
+        case Btn::Up: scroll_by(-(float)lh * 3); break;
+        case Btn::Down: scroll_by((float)lh * 3); break;
+        case Btn::Left:
+        case Btn::Right: {
+            if (history_.empty()) break;
+            int n = (int)history_.size();
+            if (b == Btn::Left) history_pos_ = history_pos_ < 0 ? n - 1 : std::max(0, history_pos_ - 1);
+            else history_pos_ = history_pos_ < 0 ? -1 : history_pos_ + 1;
+            if (history_pos_ >= n) history_pos_ = -1;
+            input_ = history_pos_ < 0 ? "" : history_[(size_t)history_pos_];
+            break;
+        }
+        case Btn::Plus: open_settings(); break;
+        case Btn::Minus: open_help(); break;
+    }
+}
+
+void App::scroll_by(float px) {
+    dirty_ = true;
+    if (!perm_id_.empty()) {
+        perm_scroll_ += px > 0 ? 1 : -1;
+        return;
+    }
+    if (!modals_.empty()) {
+        if (modals_.back().kind == Kind::List) {
+            static float acc = 0;
+            acc += px;
+            int row = g_.line_h() + 10;
+            while (acc >= row) { list_move(modals_.back().list, 1); acc -= row; }
+            while (acc <= -row) { list_move(modals_.back().list, -1); acc += row; }
+        }
+        return;
+    }
+    scroll_ = std::clamp(scroll_ + px, 0.0f, (float)max_scroll());
+    follow_ = scroll_ >= (float)max_scroll() - 1;
+}
+
+void App::tap(int x, int y) {
+    dirty_ = true;
+    for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
+        const SDL_Rect& r = it->rc;
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+            auto fn = it->fn;   // the handler may rebuild hits_
+            if (fn) fn();
+            return;
+        }
+    }
+}
+
+void App::drag(int dy) {
+    if (!perm_id_.empty()) {
+        static int acc = 0;
+        acc += dy;
+        int lh = g_.line_h();
+        while (acc >= lh) { perm_scroll_--; acc -= lh; }
+        while (acc <= -lh) { perm_scroll_++; acc += lh; }
+        return;
+    }
+    scroll_by((float)-dy);
+}
+
+void App::text_input(const std::string& s) {
+    dirty_ = true;
+    if (!perm_id_.empty() || !question_id_.empty()) return;
+    if (!modals_.empty()) {
+        Modal& m = modals_.back();
+        if (m.kind == Kind::Text) m.text.text += s;
+        else if (m.kind == Kind::List) {
+            m.list.filter += s;
+            m.list.scroll = 0;
+        }
+        return;
+    }
+    input_ += s;
+    history_pos_ = -1;
+}
+
+void App::paste(const std::string& s) { text_input(s); }
+
+void App::key_backspace() {
+    dirty_ = true;
+    if (!modals_.empty()) {
+        Modal& m = modals_.back();
+        if (m.kind == Kind::Text) pop_utf8(m.text.text);
+        else if (m.kind == Kind::List) pop_utf8(m.list.filter);
+        return;
+    }
+    pop_utf8(input_);
+}
+
+void App::key_enter(bool shift) {
+    dirty_ = true;
+    if (!perm_id_.empty()) return;   // never approve by accident
+    if (!question_id_.empty()) { handle_question(Btn::A); return; }
+    if (!modals_.empty()) {
+        Modal& m = modals_.back();
+        if (m.kind == Kind::Text) {
+            if (shift && m.text.multiline) { m.text.text += "\n"; return; }
+            auto fn = m.text.done;
+            std::string t = m.text.text;
+            modals_.pop_back();
+            if (fn) fn(t);
+            return;
+        }
+        press(Btn::A);
+        return;
+    }
+    if (shift) { input_ += "\n"; return; }
+    if (!trim(input_).empty()) send(input_);
+}
+
+void App::handle_permission(Btn b) {
+    std::string id = perm_id_;
+    switch (b) {
+        case Btn::A: eng_.reply_permission(id, "once"); perm_id_.clear(); break;
+        case Btn::X: eng_.reply_permission(id, "always"); perm_id_.clear(); break;
+        case Btn::B: eng_.reply_permission(id, "reject"); perm_id_.clear(); break;
+        case Btn::Y:
+            ask_text("Tell the agent what to do instead", "", true, [this, id](const std::string& t) {
+                eng_.reply_permission(id, "reject", trim(t));
+                if (perm_id_ == id) perm_id_.clear();
+            });
+            break;
+        case Btn::Up: perm_scroll_ -= 3; break;
+        case Btn::Down: perm_scroll_ += 3; break;
+        case Btn::ZL: perm_scroll_ -= 12; break;
+        case Btn::ZR: perm_scroll_ += 12; break;
+        default: break;
+    }
+}
+
+void App::handle_question(Btn b) {
+    const Json& qs = question_.questions;
+    if (q_index_ >= qs.size()) return;
+    const Json& q = qs[q_index_];
+    bool multiple = q["multiple"].boolean(false);
+    int n_opts = (int)q["options"].size() + 1;
+    std::string id = question_id_;
+    auto answer = [this, id](const std::vector<std::string>& sel) {
+        if (question_id_ != id) return;
+        Json a = Json::array();
+        for (const auto& s : sel) a.push_back(s);
+        q_answers_.push_back(a);
+        q_index_++;
+        q_sel_ = 0;
+        q_selected_.clear();
+        if (q_index_ >= question_.questions.size()) {
+            eng_.reply_question(id, q_answers_);
+            question_id_.clear();
+        }
+    };
+    switch (b) {
+        case Btn::Up: q_sel_ = (q_sel_ - 1 + n_opts) % n_opts; break;
+        case Btn::Down: q_sel_ = (q_sel_ + 1) % n_opts; break;
+        case Btn::A: {
+            if (q_sel_ == n_opts - 1) {
+                ask_text(q["question"].str("Your answer"), "", true, [answer](const std::string& t) {
+                    if (!trim(t).empty()) answer({trim(t)});
+                });
+                break;
+            }
+            std::string label = q["options"][(size_t)q_sel_]["label"].str();
+            if (multiple) {
+                auto it = std::find(q_selected_.begin(), q_selected_.end(), label);
+                if (it == q_selected_.end()) q_selected_.push_back(label);
+                else q_selected_.erase(it);
+            } else {
+                answer({label});
+            }
+            break;
+        }
+        case Btn::Plus:
+        case Btn::X:
+            if (multiple) answer(q_selected_);
+            break;
+        case Btn::B:
+            eng_.reject_question(id);
+            question_id_.clear();
+            break;
+        default: break;
+    }
+}
+
+// ─── Actions ─────────────────────────────────────────────────────────────────
+
+void App::ask_text(const std::string& title, const std::string& initial, bool multiline, TextCallback done, bool secret) {
+    if (keyboard_) {
+        std::string out;
+        if (keyboard_(title, initial, multiline, secret, out)) done(out);
+        return;
+    }
+    Modal m;
+    m.kind = Kind::Text;
+    m.text.title = title;
+    m.text.text = initial;
+    m.text.multiline = multiline;
+    m.text.secret = secret;
+    m.text.done = std::move(done);
+    modals_.push_back(std::move(m));
+}
+
+void App::confirm(const std::string& title, const std::string& body, std::function<void()> yes) {
+    Modal m;
+    m.kind = Kind::Confirm;
+    m.confirm.title = title;
+    m.confirm.body = body;
+    m.confirm.yes = std::move(yes);
+    modals_.push_back(std::move(m));
+}
+
+void App::push_list(ListModal l) {
+    if (!modals_.empty() && modals_.back().kind == Kind::List && !l.tag.empty() && modals_.back().list.tag == l.tag) {
+        ListModal& cur = modals_.back().list;
+        l.sel = cur.sel;
+        l.scroll = cur.scroll;
+        l.filter = cur.filter;
+        cur = std::move(l);
+        return;
+    }
+    // Select the first selectable row (or a pre-selected one).
+    if (l.sel <= 0 || l.sel >= (int)l.items.size() || l.items[(size_t)l.sel].header) {
+        l.sel = 0;
+        for (size_t i = 0; i < l.items.size(); i++)
+            if (!l.items[i].header) { l.sel = (int)i; break; }
+    }
+    Modal m;
+    m.kind = Kind::List;
+    m.list = std::move(l);
+    modals_.push_back(std::move(m));
+}
+
+void App::open(const std::string& what) {
+    if (what == "palette") open_palette();
+    else if (what == "sessions") open_sessions();
+    else if (what == "models") open_models();
+    else if (what == "agents") open_agents();
+    else if (what == "settings") open_settings();
+    else if (what == "themes") open_themes();
+    else if (what == "connect") open_connect();
+    else if (what == "help") open_help();
+    else if (what == "commands") open_commands();
+    else if (what == "new") new_session();
+}
+
+void App::edit_prompt() {
+    if (keyboard_) {
+        std::string initial = input_;
+        ask_text(busy_ ? "Queue a prompt" : "Ask OpenCodeNX", initial, true, [this](const std::string& t) {
+            input_ = t;
+            if (!trim(t).empty()) send(t);
+        });
+        return;
+    }
+    if (!trim(input_).empty()) send(input_);
+}
+
+void App::ensure_session() {
+    if (!sid_.empty() && eng_.has_session(sid_)) return;
+    sid_ = eng_.create_session("", "", agent_);
+    seen_version_ = ~0ull;
+    follow_ = true;
+}
+
+void App::new_session() {
+    sid_.clear();
+    seen_version_ = ~0ull;
+    follow_ = true;
+    scroll_ = 0;
+    perm_lines_id_.clear();
+}
+
+void App::open_session(const std::string& id) {
+    if (!eng_.has_session(id)) {
+        toast("That session no longer exists", th_->error);
+        return;
+    }
+    sid_ = id;
+    seen_version_ = ~0ull;
+    follow_ = true;
+}
+
+void App::send(const std::string& text) {
+    std::string t = trim(text);
+    if (t.empty()) return;
+    if (history_.empty() || history_.back() != t) history_.push_back(t);
+    history_pos_ = -1;
+    if (t[0] == '/') {
+        input_.clear();
+        run_slash(t);
+        return;
+    }
+    ensure_session();
+    std::string err;
+    if (t[0] == '!') {
+        input_.clear();
+        follow_ = true;
+        std::string cmd = trim(t.substr(1));
+        std::string sid = sid_;
+        platform::spawn_thread([this, sid, cmd] {
+            std::string e;
+            if (!eng_.run_shell(sid, cmd, &e)) toast(e, th_->error);
+        });
+        return;
+    }
+    const ProviderInfo* p = nullptr;
+    ModelInfo mi;
+    if (!eng_.resolve(sid_, "", "", p, mi, &err)) {
+        toast(err.empty() ? "Pick a model first" : err, th_->error);
+        open_connect();
+        return;
+    }
+    if (!p->has_key()) {
+        toast("Add an API key for " + p->name + " first", th_->warning);
+        open_connect(p->id);
+        return;
+    }
+    PromptInput in;
+    in.session_id = sid_;
+    in.text = t;
+    if (!eng_.prompt(in, &err)) {
+        toast(err, th_->error);
+        return;
+    }
+    input_.clear();
+    follow_ = true;
+}
+
+void App::run_slash(const std::string& line) {
+    size_t sp = line.find_first_of(" \n");
+    std::string name = line.substr(1, sp == std::string::npos ? std::string::npos : sp - 1);
+    std::string args = sp == std::string::npos ? "" : trim(line.substr(sp + 1));
+    auto& cfg = eng_.config();
+    if (name == "new" || name == "clear") new_session();
+    else if (name == "sessions" || name == "resume" || name == "continue") open_sessions();
+    else if (name == "models" || name == "model") {
+        if (!args.empty()) pick_model(args);
+        else open_models();
+    } else if (name == "agents" || name == "agent") {
+        if (!args.empty() && eng_.agents().get(args)) {
+            agent_ = args;
+            if (!sid_.empty()) eng_.set_session_agent(sid_, args);
+        } else open_agents();
+    } else if (name == "undo") do_undo();
+    else if (name == "redo") do_redo();
+    else if (name == "compact" || name == "summarize") do_compact();
+    else if (name == "export" || name == "share") do_export();
+    else if (name == "rename") {
+        if (!args.empty() && !sid_.empty()) eng_.rename_session(sid_, args);
+        else rename_session();
+    } else if (name == "theme" || name == "themes") {
+        if (!args.empty()) set_theme(args);
+        else open_themes();
+    } else if (name == "connect" || name == "auth" || name == "login") open_connect(args);
+    else if (name == "help") open_help();
+    else if (name == "details") {
+        cfg.show_details = !cfg.show_details;
+        layout_gen_++;
+        save_state();
+    } else if (name == "thinking") {
+        cfg.show_thinking = !cfg.show_thinking;
+        layout_gen_++;
+        save_state();
+    } else if (name == "yolo" || name == "auto") {
+        cfg.auto_approve = !cfg.auto_approve;
+        save_state();
+        toast(cfg.auto_approve ? "Auto-approve on" : "Auto-approve off", cfg.auto_approve ? th_->warning : th_->success);
+    } else if (name == "commands") open_commands();
+    else if (name == "exit" || name == "quit" || name == "q") quit_ = true;
+    else {
+        for (const auto& c : eng_.commands()) {
+            if (c.name != name) continue;
+            ensure_session();
+            std::string err;
+            if (!eng_.run_command(sid_, name, args, &err)) toast(err, th_->error);
+            follow_ = true;
+            return;
+        }
+        toast("Unknown command /" + name, th_->error);
+    }
+}
+
+void App::open_palette() {
+    ListModal l;
+    l.title = "Commands";
+    l.tag = "palette";
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto header = [](const std::string& label) {
+        ListItem it;
+        it.label = label;
+        it.header = true;
+        return it;
+    };
+    l.items = {header("Session"),
+               item("new", "New session", "/new"),
+               item("sessions", "Switch session", "Y  /sessions"),
+               item("rename", "Rename session", "/rename"),
+               item("undo", "Undo last message", "/undo"),
+               item("redo", "Redo", "/redo"),
+               item("compact", "Compact session", "/compact"),
+               item("export", "Export to Markdown", "/export"),
+               header("Agent"),
+               item("models", "Switch model", "/models"),
+               item("agents", "Switch agent", "L R  /agents"),
+               item("commands", "Run a command…", "/commands"),
+               item("shell", "Run a shell command…", "!"),
+               header("System"),
+               item("connect", "Providers & API keys", "/connect"),
+               item("themes", "Change theme", "/themes"),
+               item("settings", "Settings", "+"),
+               item("help", "Help", "-"),
+               item("exit", "Exit OpenCodeNX", "/exit")};
+    l.on_pick = [this](const ListItem& it) {
+        const std::string& id = it.id;
+        if (id == "new") new_session();
+        else if (id == "sessions") open_sessions();
+        else if (id == "rename") rename_session();
+        else if (id == "undo") do_undo();
+        else if (id == "redo") do_redo();
+        else if (id == "compact") do_compact();
+        else if (id == "export") do_export();
+        else if (id == "models") open_models();
+        else if (id == "agents") open_agents();
+        else if (id == "commands") open_commands();
+        else if (id == "shell")
+            ask_text("Shell command (runs on the console)", "", false, [this](const std::string& t) {
+                if (!trim(t).empty()) send("!" + trim(t));
+            });
+        else if (id == "connect") open_connect();
+        else if (id == "themes") open_themes();
+        else if (id == "settings") open_settings();
+        else if (id == "help") open_help();
+        else if (id == "exit") quit_ = true;
+    };
+    push_list(std::move(l));
+}
+
+void App::open_sessions() {
+    ListModal l;
+    l.title = "Sessions";
+    l.tag = "sessions";
+    ListItem nw;
+    nw.id = "new";
+    nw.label = "+ New session";
+    l.items.push_back(nw);
+    auto list = eng_.list_sessions(false);
+    std::sort(list.begin(), list.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
+    int sel = 0;
+    for (const auto& s : list) {
+        ListItem it;
+        it.id = s.id;
+        it.label = s.title.empty() ? s.id : s.title;
+        it.detail = relative_time(s.updated) + " · " + std::to_string(s.message_count) + " msg";
+        if (eng_.busy(s.id)) it.detail = "working · " + it.detail;
+        it.has_color = true;
+        it.color = s.id == sid_ ? th_->primary : th_->border;
+        if (s.id == sid_) sel = (int)l.items.size();
+        l.items.push_back(it);
+    }
+    l.sel = sel;
+    l.on_pick = [this](const ListItem& it) {
+        if (it.id == "new") new_session();
+        else open_session(it.id);
+    };
+    l.x_label = "Delete";
+    l.on_x = [this](const ListItem& it) {
+        if (it.id == "new") return;
+        std::string id = it.id;
+        confirm("Delete session?", "**" + it.label + "** and its history will be deleted.", [this, id] {
+            eng_.delete_session(id);
+            if (id == sid_) new_session();
+            open_sessions();
+        });
+    };
+    l.y_label = "Rename";
+    l.on_y = [this](const ListItem& it) {
+        if (it.id == "new") return;
+        std::string id = it.id;
+        ask_text("Rename session", it.label, false, [this, id](const std::string& t) {
+            if (!trim(t).empty()) eng_.rename_session(id, trim(t));
+            open_sessions();
+        });
+    };
+    push_list(std::move(l));
+}
+
+void App::pick_model(const std::string& ref) {
+    auto& cfg = eng_.config();
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    if (!cfg.resolve_model(ref, p, m)) {
+        toast("Unknown model " + ref + " (use provider/model)", th_->error);
+        return;
+    }
+    if (!p->has_key()) {
+        open_connect(p->id, ref);
+        return;
+    }
+    if (!sid_.empty()) eng_.set_session_model(sid_, ref);
+    cfg.remember_model(ref);
+    save_state();
+    model_ref_ = ref;
+    layout_gen_++;
+    toast("Model: " + (m.name.empty() ? m.id : m.name) + " (" + p->name + ")", th_->success);
+}
+
+void App::open_models() {
+    ListModal l;
+    l.title = "Models";
+    l.tag = "models";
+    const auto& cfg = eng_.config();
+    std::string current = model_ref_;
+    int sel = -1;
+    auto add = [&](const std::string& ref, const std::string& label, const std::string& detail, bool dim) {
+        ListItem it;
+        it.id = ref;
+        it.label = label;
+        it.detail = detail;
+        it.has_color = true;
+        it.color = ref == current ? th_->primary : dim ? th_->element : th_->border;
+        if (ref == current && sel < 0) sel = (int)l.items.size();
+        l.items.push_back(it);
+    };
+    if (!cfg.recent_models.empty()) {
+        ListItem h;
+        h.label = "Recent";
+        h.header = true;
+        l.items.push_back(h);
+        for (size_t i = 0; i < cfg.recent_models.size() && i < 5; i++) {
+            const std::string& r = cfg.recent_models[i];
+            const ProviderInfo* p = nullptr;
+            ModelInfo m;
+            if (!cfg.resolve_model(r, p, m)) continue;
+            add(r, m.name.empty() ? m.id : m.name, p->name, !p->has_key());
+        }
+    }
+    for (const auto& p : cfg.providers) {
+        ListItem h;
+        h.label = p.name + (p.has_key() ? "" : "  · no API key (X to connect)");
+        h.header = true;
+        l.items.push_back(h);
+        for (const auto& m : p.models) {
+            std::string d = fmt_tokens(m.context);
+            if (m.reasoning) d += " · reasoning";
+            if (m.images) d += " · vision";
+            if (m.cost_input > 0 || m.cost_output > 0) {
+                char b[48];
+                snprintf(b, sizeof b, " · $%.2f/$%.2f", m.cost_input, m.cost_output);
+                d += b;
+            }
+            add(p.id + "/" + m.id, m.name.empty() ? m.id : m.name, d, !p.has_key());
+        }
+        ListItem c;
+        c.id = "custom:" + p.id;
+        c.label = "Other " + p.name + " model…";
+        l.items.push_back(c);
+    }
+    if (sel >= 0) l.sel = sel;
+    l.on_pick = [this](const ListItem& it) {
+        if (starts_with(it.id, "custom:")) {
+            std::string pid = it.id.substr(7);
+            ask_text("Model id (as the provider's API names it)", "", false, [this, pid](const std::string& t) {
+                if (!trim(t).empty()) pick_model(pid + "/" + trim(t));
+            });
+            return;
+        }
+        pick_model(it.id);
+    };
+    l.x_label = "Connect";
+    l.on_x = [this](const ListItem& it) {
+        std::string ref = starts_with(it.id, "custom:") ? it.id.substr(7) + "/" : it.id;
+        size_t s = ref.find('/');
+        if (s == std::string::npos) return;
+        open_connect(ref.substr(0, s));
+    };
+    push_list(std::move(l));
+}
+
+void App::open_agents() {
+    ListModal l;
+    l.title = "Agents";
+    l.tag = "agents";
+    for (const AgentInfo* a : eng_.agents().primaries()) {
+        if (a->hidden || a->disabled) continue;
+        ListItem it;
+        it.id = a->name;
+        it.label = capitalize(a->name);
+        it.detail = shorten(a->description, 70);
+        it.has_color = true;
+        it.color = agent_color(a->name);
+        if (a->name == agent_) l.sel = (int)l.items.size();
+        l.items.push_back(it);
+    }
+    l.on_pick = [this](const ListItem& it) {
+        agent_ = it.id;
+        if (!sid_.empty()) eng_.set_session_agent(sid_, it.id);
+        layout_gen_++;
+    };
+    push_list(std::move(l));
+}
+
+void App::cycle_agent(int dir) {
+    std::string next = eng_.agents().next_primary(agent_, dir);
+    if (next == agent_) return;
+    agent_ = next;
+    if (!sid_.empty()) eng_.set_session_agent(sid_, next);
+    const AgentInfo* a = eng_.agents().get(next);
+    toast(capitalize(next) + (a && !a->description.empty() ? ": " + shorten(a->description, 80) : ""), agent_color(next));
+}
+
+void App::open_settings() {
+    auto& cfg = eng_.config();
+    ListModal l;
+    l.title = "Menu";
+    l.tag = "settings";
+    l.close_on_pick = false;
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto onoff = [](bool b) { return std::string(b ? "on" : "off"); };
+    ListItem h1;
+    h1.label = "Settings";
+    h1.header = true;
+    char pct[16];
+    snprintf(pct, sizeof pct, "%d%%", (int)std::lround(cfg.font_scale * 100));
+    std::string srv = server_ && server_->running() ? server_->url() : "off";
+    ListItem h2;
+    h2.label = "OpenCodeNX " + std::string(kVersion);
+    h2.header = true;
+    l.items = {h1,
+               item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
+               item("thinking", "Show thinking", onoff(cfg.show_thinking)),
+               item("details", "Show tool details (diffs, output)", onoff(cfg.show_details)),
+               item("theme", "Theme", th_->name),
+               item("font", "Text size", pct),
+               item("models", "Model", model_label(model_ref_)),
+               item("connect", "Providers & API keys", ""),
+               item("server", "Web UI (type from a phone/PC)", srv),
+               h2,
+               item("help", "Help & controls", "-"),
+               item("about", "Data folder", eng_.data_dir()),
+               item("exit", "Exit OpenCodeNX", "")};
+    l.items[1].has_color = true;
+    l.items[1].color = cfg.auto_approve ? th_->warning : th_->border;
+    l.on_pick = [this](const ListItem& it) {
+        auto& c = eng_.config();
+        const std::string& id = it.id;
+        if (id == "auto") {
+            c.auto_approve = !c.auto_approve;
+            save_state();
+        } else if (id == "thinking") {
+            c.show_thinking = !c.show_thinking;
+            layout_gen_++;
+            save_state();
+        } else if (id == "details") {
+            c.show_details = !c.show_details;
+            layout_gen_++;
+            save_state();
+        } else if (id == "theme") {
+            open_themes();
+            return;
+        } else if (id == "font") {
+            const double steps[] = {0.8, 0.9, 1.0, 1.1, 1.25, 1.4};
+            size_t k = 0;
+            for (size_t i = 0; i < 6; i++)
+                if (std::fabs(steps[i] - c.font_scale) < 0.01) k = (i + 1) % 6;
+            c.font_scale = steps[k];
+            apply_font_scale();
+            save_state();
+        } else if (id == "models") {
+            open_models();
+            return;
+        } else if (id == "connect") {
+            open_connect();
+            return;
+        } else if (id == "server") {
+            if (!server_) return;
+            if (server_->running()) server_->stop();
+            else {
+                std::string err;
+                if (!server_->start(c.server_port, c.server_password, &err)) toast("Web UI: " + err, th_->error);
+            }
+        } else if (id == "help") {
+            modals_.pop_back();
+            open_help();
+            return;
+        } else if (id == "about") {
+            return;
+        } else if (id == "exit") {
+            quit_ = true;
+            return;
+        }
+        open_settings();   // refresh the values in place
+    };
+    push_list(std::move(l));
+}
+
+void App::apply_font_scale() {
+    int px = (int)std::lround(base_px_ * eng_.config().font_scale);
+    g_.set_size(std::clamp(px, 10, 48));
+    cache_.clear();
+    layout_gen_++;
+}
+
+void App::set_theme(const std::string& name) {
+    th_ = &theme_by_name(name);
+    eng_.config().theme = th_->name;
+    save_state();
+    cache_.clear();
+    layout_gen_++;
+}
+
+void App::open_themes() {
+    ListModal l;
+    l.title = "Themes";
+    l.tag = "themes";
+    for (const auto& t : themes()) {
+        ListItem it;
+        it.id = t.name;
+        it.label = t.name;
+        it.has_color = true;
+        it.color = t.primary;
+        if (t.name == std::string(th_->name)) {
+            it.detail = "current";
+            l.sel = (int)l.items.size();
+        }
+        l.items.push_back(it);
+    }
+    l.on_pick = [this](const ListItem& it) {
+        set_theme(it.id);
+        // Refresh the menu underneath so it shows the new name.
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "settings") open_settings();
+    };
+    push_list(std::move(l));
+}
+
+void App::open_connect(const std::string& provider, const std::string& then_model) {
+    auto& cfg = eng_.config();
+    auto ask_key = [this](const std::string& pid, const std::string& model) {
+        const ProviderInfo* p = eng_.config().provider(pid);
+        if (!p) {
+            toast("Unknown provider " + pid, th_->error);
+            return;
+        }
+        std::string title = "API key for " + p->name + (p->key_url.empty() ? "" : " (" + p->key_url + ")");
+        ask_text(title, "", false, [this, pid, model](const std::string& t) {
+            std::string key = trim(t);
+            if (key.empty()) return;
+            auto& c = eng_.config();
+            std::string err;
+            if (!c.set_api_key(pid, key, &err)) {
+                toast("Could not save the key: " + err, th_->error);
+                return;
+            }
+            const ProviderInfo* pp = c.provider(pid);
+            toast("Connected " + (pp ? pp->name : pid), th_->success);
+            if (!model.empty()) pick_model(model);
+            else {
+                // Use this provider when the current model has no key.
+                const ProviderInfo* cur = nullptr;
+                ModelInfo m;
+                bool ok = c.resolve_model(model_ref_, cur, m) && cur->has_key();
+                if (!ok && pp && !pp->models.empty()) pick_model(pid + "/" + pp->models[0].id);
+            }
+            layout_gen_++;
+            if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();
+        }, true);
+    };
+    if (!provider.empty()) {
+        ask_key(provider, then_model);
+        return;
+    }
+    ListModal l;
+    l.title = "Providers & API keys";
+    l.tag = "connect";
+    for (const auto& p : cfg.providers) {
+        ListItem it;
+        it.id = p.id;
+        it.label = p.name;
+        it.detail = !p.needs_key ? "no key needed" : p.has_key() ? "connected" : "add a key";
+        it.has_color = true;
+        it.color = !p.needs_key || p.has_key() ? th_->success : th_->border;
+        l.items.push_back(it);
+    }
+    l.close_on_pick = false;
+    l.on_pick = [ask_key](const ListItem& it) { ask_key(it.id, ""); };
+    l.x_label = "Remove key";
+    l.on_x = [this](const ListItem& it) {
+        std::string id = it.id;
+        confirm("Remove the API key?", "The key for **" + it.label + "** will be deleted from auth.json.", [this, id] {
+            eng_.config().remove_api_key(id);
+            open_connect();
+        });
+    };
+    push_list(std::move(l));
+}
+
+void App::open_commands() {
+    ListModal l;
+    l.title = "Commands";
+    l.tag = "commands";
+    for (const auto& c : eng_.commands()) {
+        ListItem it;
+        it.id = c.name;
+        it.label = "/" + c.name;
+        it.detail = shorten(c.description, 60);
+        l.items.push_back(it);
+    }
+    if (l.items.empty()) {
+        toast("No commands. Add Markdown files to " + eng_.data_dir() + "/commands", th_->info);
+        return;
+    }
+    l.on_pick = [this](const ListItem& it) {
+        std::string name = it.id;
+        std::string tpl;
+        for (const auto& c : eng_.commands())
+            if (c.name == name) tpl = c.template_text;
+        auto run = [this, name](const std::string& args) {
+            ensure_session();
+            std::string err;
+            if (!eng_.run_command(sid_, name, args, &err)) toast(err, th_->error);
+            follow_ = true;
+        };
+        if (contains(tpl, "$ARGUMENTS") || contains(tpl, "$1"))
+            ask_text("/" + name + " arguments", "", false, run);
+        else
+            run("");
+    };
+    push_list(std::move(l));
+}
+
+void App::open_help() {
+    Modal m;
+    m.kind = Kind::Help;
+    modals_.push_back(std::move(m));
+}
+
+void App::do_undo() {
+    if (sid_.empty()) return;
+    if (busy_) {
+        toast("Stop the agent first (B twice)", th_->warning);
+        return;
+    }
+    std::string err, text;
+    if (eng_.undo(sid_, &err, &text)) {
+        input_ = text;
+        toast("Undid the last message and its file changes", th_->success);
+    } else
+        toast(err.empty() ? "Nothing to undo" : err, th_->warning);
+}
+
+void App::do_redo() {
+    if (sid_.empty()) return;
+    std::string err;
+    if (eng_.redo(sid_, &err)) {
+        input_.clear();
+        toast("Redone", th_->success);
+    } else
+        toast(err.empty() ? "Nothing to redo" : err, th_->warning);
+}
+
+void App::do_compact() {
+    if (sid_.empty() || busy_) return;
+    std::string sid = sid_;
+    toast("Compacting…", th_->info);
+    platform::spawn_thread([this, sid] {
+        std::string err;
+        if (eng_.compact(sid, &err)) toast("Session compacted", th_->success);
+        else toast("Compaction failed: " + err, th_->error);
+    });
+}
+
+void App::do_export() {
+    if (sid_.empty()) return;
+    std::string path, err;
+    if (eng_.export_to_file(sid_, path, &err)) toast("Exported to " + path, th_->success);
+    else toast("Export failed: " + err, th_->error);
+}
+
+void App::rename_session() {
+    if (sid_.empty()) return;
+    std::string sid = sid_;
+    ask_text("Rename session", title_, false, [this, sid](const std::string& t) {
+        if (!trim(t).empty()) eng_.rename_session(sid, trim(t));
+    });
+}
+
+}  // namespace oc::ui

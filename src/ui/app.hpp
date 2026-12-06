@@ -1,0 +1,253 @@
+// app.hpp — the console UI: chat, tool cards, dialogs, palettes, status bar.
+// Runs on the main thread; the engine works on worker threads and the app
+// redraws from its state every frame.
+#pragma once
+#include <atomic>
+#include <deque>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "core/engine.hpp"
+#include "gfx.hpp"
+#include "layout.hpp"
+
+namespace oc {
+class Server;
+}
+
+namespace oc::ui {
+
+enum class Btn { A, B, X, Y, L, R, ZL, ZR, Plus, Minus, Up, Down, Left, Right };
+
+struct ListItem {
+    std::string id, label, detail;
+    uint32_t color = 0;
+    bool has_color = false;
+    bool header = false;   // a non-selectable section title
+};
+
+// Text entry: the Switch software keyboard (blocking), or an inline editor
+// on the desktop / with a USB keyboard.
+using TextCallback = std::function<void(const std::string&)>;
+using KeyboardFn = std::function<bool(const std::string& title, const std::string& initial, bool multiline, bool secret,
+                                      std::string& out)>;
+
+class App {
+public:
+    App(Engine& engine, Server* server, Gfx& gfx, int width, int height);
+    ~App();
+
+    void set_keyboard(KeyboardFn fn) { keyboard_ = std::move(fn); }
+    bool has_system_keyboard() const { return (bool)keyboard_; }
+    void set_base_font_px(int px) { base_px_ = px; }
+
+    void update();                  // engine state → layout, dialogs
+    void render();                  // draw one frame (no present)
+    void press(Btn b);
+    void scroll_by(float pixels);   // analog stick / wheel
+    void tap(int x, int y);         // touch / mouse click
+    void drag(int dy);              // touch / mouse drag
+    void text_input(const std::string& utf8);   // USB/desktop keyboard
+    void key_backspace();
+    void key_enter(bool shift);
+    void paste(const std::string& text);
+    bool typing() const;            // an inline text field has focus
+    bool quit_requested() const { return quit_; }
+    const std::string& session() const { return sid_; }
+    void open_session(const std::string& id);
+    void toast(const std::string& msg, uint32_t color = 0);
+    // Opens a palette by name (used by the desktop preview's shortcuts and
+    // the screenshot mode): palette, sessions, models, agents, settings, help.
+    void open(const std::string& what);
+
+private:
+    using Lines = std::shared_ptr<const std::vector<Line>>;
+    struct Block {
+        std::string key;
+        Lines lines;
+    };
+    struct ListModal {
+        std::string title;
+        std::vector<ListItem> items;
+        int sel = 0;
+        int scroll = 0;
+        std::string filter;
+        std::function<void(const ListItem&)> on_pick;
+        std::function<void(const ListItem&)> on_y;
+        std::string y_label;
+        std::function<void(const ListItem&)> on_x;
+        std::string x_label;
+        bool close_on_pick = true;
+        std::string tag;   // identifies the palette (for refreshing in place)
+    };
+    struct TextModal {
+        std::string title, text;
+        bool multiline = false;
+        bool secret = false;
+        TextCallback done;
+    };
+    struct ConfirmModal {
+        std::string title, body;
+        std::function<void()> yes;
+    };
+    enum class Kind { List, Text, Confirm, Help };
+    struct Modal {
+        Kind kind = Kind::List;
+        ListModal list;
+        TextModal text;
+        ConfirmModal confirm;
+    };
+    struct Hit {
+        SDL_Rect rc;
+        std::function<void()> fn;
+    };
+    struct Toast {
+        std::string msg;
+        uint32_t color;
+        int64_t until;
+    };
+
+    // Layout.
+    void rebuild_layout();
+    void layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ctx);
+    void layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ctx);
+    Lines add_block(const std::string& key, const std::function<void(std::vector<Line>&)>& build, bool push = true);
+    void push_lines(const std::string& key, const Lines& lines);
+    void add_spacer();
+    LayoutCtx layout_ctx(int width);
+    void refresh_status(const SessionInfo& s);
+    int chat_x() const { return 28; }
+    int chat_w() const { return w_ - 56; }
+    int max_scroll() const;
+
+    // Drawing.
+    void draw_top();
+    void draw_chat();
+    void draw_home();
+    void draw_input();
+    void draw_status();
+    void draw_line(const Line& l, int x, int y, int w);
+    void draw_permission();
+    void draw_question();
+    void draw_modal(Modal& m);
+    void draw_list(ListModal& l);
+    void draw_text_modal(TextModal& t);
+    void draw_confirm(ConfirmModal& c);
+    void draw_help();
+    void draw_toasts();
+    void draw_spinner(int x, int y, uint32_t color);
+    int draw_wordmark(int x, int y, int cell, bool nx);   // returns the right edge
+    void draw_mark(int x, int y, int cell);
+    // A centred panel; returns the content rect through x/y/w.
+    void panel(int w, int h, const std::string& title, int& x, int& y);
+    void add_hit(int x, int y, int w, int h, std::function<void()> fn);
+    int hint(int x, int y, const char* btn, const std::string& label, std::function<void()> fn = nullptr);
+
+    // Actions.
+    void send(const std::string& text);
+    void run_slash(const std::string& line);
+    void open_palette();
+    void open_sessions();
+    void open_models();
+    void open_agents();
+    void open_settings();
+    void open_themes();
+    void open_connect(const std::string& provider = "", const std::string& then_model = "");
+    void open_commands();
+    void open_help();
+    void ask_text(const std::string& title, const std::string& initial, bool multiline, TextCallback done, bool secret = false);
+    void confirm(const std::string& title, const std::string& body, std::function<void()> yes);
+    void cycle_agent(int dir);
+    void new_session();
+    void ensure_session();
+    void edit_prompt();
+    void push_list(ListModal l);
+    void pick_model(const std::string& ref);
+    void set_theme(const std::string& name);
+    void apply_font_scale();
+    void do_undo();
+    void do_redo();
+    void do_compact();
+    void do_export();
+    void rename_session();
+    void handle_permission(Btn b);
+    void handle_question(Btn b);
+    void list_move(ListModal& l, int delta);
+    std::vector<int> visible_items(const ListModal& l) const;
+    uint32_t agent_color(const std::string& name) const;
+    std::string model_label(const std::string& ref) const;
+    void save_state();
+
+    Engine& eng_;
+    Server* server_;
+    Gfx& g_;
+    int w_, h_;
+    const Theme* th_;
+    KeyboardFn keyboard_;
+    int base_px_ = 20;
+
+    std::string sid_;
+    uint64_t seen_version_ = ~0ull;
+    int layout_gen_ = 0, seen_gen_ = -1;
+    int layout_width_ = 0;
+    std::map<std::string, Lines> cache_, next_cache_;
+    std::vector<Block> blocks_;
+    std::vector<const Line*> lines_;
+    bool last_compact_ = false;   // the previous block was a one-line tool
+    bool has_visible_ = false;    // the session has something to show
+    std::string input_;
+    std::vector<std::string> history_;
+    int history_pos_ = -1;
+
+    // Chat scrolling (pixels from the top of the content).
+    float scroll_ = 0;
+    bool follow_ = true;
+    int chat_y_ = 0, chat_h_ = 0;
+    int content_h_ = 0;
+    int input_h_ = 0;
+
+    std::vector<Modal> modals_;
+    std::vector<Hit> hits_;
+    std::deque<Toast> toasts_;
+    std::mutex toast_mu_;
+
+    // Dialog state for the engine's requests.
+    std::string perm_id_;
+    PermissionRequest perm_;
+    int perm_scroll_ = 0;
+    std::vector<Line> perm_lines_;
+    std::string perm_lines_id_;
+    std::string question_id_;
+    QuestionRequest question_;
+    size_t q_index_ = 0;
+    int q_sel_ = 0;
+    std::vector<std::string> q_selected_;   // for multiple-choice questions
+    Json q_answers_;
+
+    // Cached status values.
+    std::string agent_ = "build", model_ref_, title_;
+    int64_t ctx_tokens_ = 0, ctx_limit_ = 0;
+    double cost_ = 0;
+    bool busy_ = false;
+    bool was_busy_ = false;
+    int64_t busy_since_ = 0;
+    int64_t turn_start_ = 0;
+    int64_t last_b_ = 0;
+    std::string retry_msg_;   // guarded by toast_mu_
+    std::vector<Todo> todos_;
+    int64_t frame_ms_ = 0;
+    int64_t last_info_ = 0;
+    std::string clock_;
+    int battery_ = -1;
+    bool charging_ = false;
+
+    int sub_ = 0;
+    std::atomic<bool> dirty_{true};
+    bool quit_ = false;
+};
+
+}  // namespace oc::ui

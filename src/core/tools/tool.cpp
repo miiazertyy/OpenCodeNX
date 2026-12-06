@@ -1,6 +1,8 @@
 // tool.cpp — registry, schema helpers and shared helpers for tools.
 #include "tool.hpp"
 
+#include <algorithm>
+
 #include "../util.hpp"
 #include "../vfs.hpp"
 

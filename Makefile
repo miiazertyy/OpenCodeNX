@@ -1,0 +1,116 @@
+#---------------------------------------------------------------------------------
+# OpenCodeNX — Nintendo Switch homebrew (NRO) build, devkitPro / libnx.
+#
+#   make            build OpenCodeNX.nro
+#   make clean
+#
+# Needs devkitA64, libnx and the portlibs: switch-sdl2 switch-sdl2_ttf
+# switch-curl switch-zlib (dkp-pacman -S switch-dev switch-sdl2 switch-sdl2_ttf switch-curl).
+# The host build (CLI, tests, desktop preview of the UI) uses CMake instead.
+#---------------------------------------------------------------------------------
+.SUFFIXES:
+
+ifeq ($(strip $(DEVKITPRO)),)
+$(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
+endif
+
+TOPDIR ?= $(CURDIR)
+include $(DEVKITPRO)/libnx/switch_rules
+
+#---------------------------------------------------------------------------------
+TARGET      := OpenCodeNX
+BUILD       := build_switch
+SOURCES     := src/core src/core/tools src/server src/ui src/switch
+DATA        := build_switch_data
+INCLUDES    := src src/core
+ROMFS       := romfs
+
+APP_TITLE   := OpenCodeNX
+APP_AUTHOR  := miiazertyy
+APP_VERSION := 0.1.0
+ICON        := icon.jpg
+
+#---------------------------------------------------------------------------------
+ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
+
+CFLAGS   := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES) \
+            $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
+CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DAPP_VERSION=\"$(APP_VERSION)\"
+CXXFLAGS := $(CFLAGS) -std=gnu++20 -fexceptions -frtti -Wno-psabi
+ASFLAGS  := -g $(ARCH)
+LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+
+LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lz -lnx
+LIBDIRS  := $(PORTLIBS) $(LIBNX)
+
+#---------------------------------------------------------------------------------
+ifneq ($(BUILD),$(notdir $(CURDIR)))
+#---------------------------------------------------------------------------------
+
+export OUTPUT   := $(CURDIR)/$(TARGET)
+export TOPDIR   := $(CURDIR)
+export VPATH    := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(foreach dir,$(DATA),$(CURDIR)/$(dir))
+export DEPSDIR  := $(CURDIR)/$(BUILD)
+
+CFILES    := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
+CPPFILES  := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+SFILES    := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
+BINFILES  := webui.bin
+
+export LD := $(CXX)
+
+export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
+export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
+export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
+
+export INCLUDE  := $(foreach dir,$(INCLUDES),-I$(CURDIR)/$(dir)) \
+                   $(foreach dir,$(LIBDIRS),-I$(dir)/include) \
+                   -I$(CURDIR)/$(BUILD)
+export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
+
+export APP_ICON := $(TOPDIR)/$(ICON)
+export NROFLAGS += --icon=$(APP_ICON) --nacp=$(CURDIR)/$(TARGET).nacp
+export NROFLAGS += --romfsdir=$(CURDIR)/$(ROMFS)
+
+.PHONY: $(BUILD) clean all webui
+
+all: $(BUILD)
+
+# The Web UI is served gzipped; bin2o turns it into webui_bin / webui_bin_size.
+webui: $(DATA)/webui.bin
+
+$(DATA)/webui.bin: data/webui.html
+	@mkdir -p $(DATA)
+	@gzip -9 -n -c $< > $@
+
+$(BUILD): $(DATA)/webui.bin
+	@[ -d $@ ] || mkdir -p $@
+	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
+
+clean:
+	@echo clean ...
+	@rm -fr $(BUILD) $(DATA) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
+
+#---------------------------------------------------------------------------------
+else
+.PHONY: all
+
+DEPENDS := $(OFILES:.o=.d)
+
+all: $(OUTPUT).nro
+
+$(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
+$(OUTPUT).elf: $(OFILES)
+
+$(OFILES_SRC): $(HFILES_BIN)
+
+%.bin.o %_bin.h: %.bin
+	@echo $(notdir $<)
+	@$(bin2o)
+
+-include $(DEPENDS)
+
+#---------------------------------------------------------------------------------
+endif
+#---------------------------------------------------------------------------------
