@@ -645,7 +645,11 @@ int c_rm(Cmd& c) {
     int status = 0;
     for (auto& f : o.ops) {
         std::string p = c.path(f);
-        if (p == "/" || p == "/Nintendo" || starts_with(p, "/Nintendo/")) { c.fail("refusing to remove " + p); status = 1; continue; }
+        if (p == "/" && rec && !o.has_long("no-preserve-root")) {
+            c.fail("it is dangerous to operate recursively on '/' (the whole SD card); use --no-preserve-root to do it anyway");
+            status = 1;
+            continue;
+        }
         vfs::Stat st = vfs::stat(p);
         if (!st.exists) { if (!force) { c.fail(f + ": No such file or directory"); status = 1; } continue; }
         if (st.is_dir && !rec) { c.fail(f + ": Is a directory (use -r)"); status = 1; continue; }
@@ -1398,6 +1402,74 @@ int c_exit(Cmd& c) {
     c.sh->exit_code = c.args.size() > 1 ? atoi(c.args[1].c_str()) : c.sh->last_status;
     return c.sh->exit_code;
 }
+// Runs a script in this shell with its own $0, $1…, $#, $@. `scoped` (sh,
+// bash) keeps an `exit` inside the script from ending the caller.
+int run_script(Cmd& c, const std::string& script, const std::vector<std::string>& args, bool scoped) {
+    auto& v = c.sh->vars;
+    std::vector<std::string> keys = {"0", "#", "@", "*"};
+    for (int i = 1; i <= 9; i++) keys.push_back(std::to_string(i));
+    std::map<std::string, std::pair<bool, std::string>> saved;
+    for (const auto& k : keys) {
+        auto it = v.find(k);
+        saved[k] = it == v.end() ? std::make_pair(false, std::string()) : std::make_pair(true, it->second);
+        v.erase(k);
+    }
+    v["0"] = args.empty() ? "nxsh" : args[0];
+    std::string all;
+    for (size_t i = 1; i < args.size(); i++) {
+        if (i <= 9) v[std::to_string(i)] = args[i];
+        all += (i > 1 ? " " : "") + args[i];
+    }
+    v["#"] = std::to_string(args.empty() ? 0 : args.size() - 1);
+    v["@"] = all;
+    v["*"] = all;
+    int st = c.sh->run_capture(script, c.has_in ? c.in : nullptr, c.out);
+    if (scoped && c.sh->exit_requested) {
+        st = c.sh->exit_code;
+        c.sh->exit_requested = false;
+    }
+    for (const auto& k : keys) {
+        if (saved[k].first) v[k] = saved[k].second;
+        else v.erase(k);
+    }
+    return st;
+}
+
+// sh / bash: `sh -c 'script' [name args…]`, `sh file [args…]`, or a script on stdin.
+int c_sh(Cmd& c) {
+    size_t i = 1;
+    while (i < c.args.size() && c.args[i].size() > 1 && c.args[i][0] == '-' && c.args[i] != "-c") i++;   // -e, -x, -l…
+    if (i < c.args.size() && c.args[i] == "-c") {
+        if (i + 1 >= c.args.size()) return c.fail("-c: option requires an argument", 2);
+        std::vector<std::string> args(c.args.begin() + (long)i + 2, c.args.end());
+        if (args.empty()) args.push_back(c.args[0]);
+        return run_script(c, c.args[i + 1], args, true);
+    }
+    if (i >= c.args.size()) {
+        if (!c.has_in) return 0;
+        std::string script = *c.in;
+        Cmd sub = c;
+        sub.has_in = false;
+        int st = run_script(sub, script, {c.args[0]}, true);
+        c.out += sub.out;
+        c.err += sub.err;
+        return st;
+    }
+    std::string script;
+    if (!vfs::read_file(c.path(c.args[i]), script)) return c.fail(c.args[i] + ": No such file or directory", 127);
+    std::vector<std::string> args(c.args.begin() + (long)i, c.args.end());
+    return run_script(c, script, args, true);
+}
+
+// source / . : runs a file in the current shell (its variables and `cd` stay).
+int c_source(Cmd& c) {
+    if (c.args.size() < 2) return c.fail("filename argument required", 2);
+    std::string script;
+    if (!vfs::read_file(c.path(c.args[1]), script)) return c.fail(c.args[1] + ": No such file or directory");
+    std::vector<std::string> args(c.args.begin() + 1, c.args.end());
+    return run_script(c, script, args, false);
+}
+
 int c_break(Cmd& c) { c.sh->break_depth = c.args.size() > 1 ? std::max(1, atoi(c.args[1].c_str())) : 1; return 0; }
 int c_continue(Cmd& c) { c.sh->continue_flag = 1; return 0; }
 
@@ -1856,6 +1928,8 @@ const std::map<std::string, std::string>& help_table() {
         {"echo", "echo [-ne] ARGS...                 print arguments"},
         {"env", "env                                list variables"},
         {"exit", "exit [N]                           stop the script"},
+        {"sh", "sh|bash [-c SCRIPT | FILE] [ARGS]   run a script ($1…, $#, $@); ./script.sh works too"},
+        {"source", "source|. FILE [ARGS]                run a file in the current shell"},
         {"export", "export NAME=VALUE                  set a variable"},
         {"false", "false                              exit with status 1"},
         {"file", "file FILE...                       detect file types (NRO, NSP, XCI, zip...)"},
@@ -1917,7 +1991,7 @@ const std::map<std::string, Builtin>& builtins() {
         {"set", c_noop}, {"true", c_true}, {":", c_true}, {"false", c_false}, {"test", c_test}, {"[", c_test},
         {"seq", c_seq}, {"sleep", c_sleep}, {"date", c_date}, {"uname", c_uname}, {"whoami", c_whoami},
         {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"which", c_which}, {"type", c_which},
-        {"command", c_which}, {"help", c_help}, {"exit", c_exit}, {"break", c_break}, {"continue", c_continue},
+        {"command", c_which}, {"help", c_help}, {"exit", c_exit}, {"sh", c_sh}, {"bash", c_sh}, {"source", c_source}, {".", c_source}, {"break", c_break}, {"continue", c_continue},
         {"read", c_read}, {"sha256sum", c_sha256sum}, {"md5sum", c_md5sum}, {"crc32", c_crc32},
         {"hexdump", c_hexdump}, {"xxd", c_hexdump}, {"od", c_hexdump}, {"base64", c_base64}, {"unzip", c_unzip},
         {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"xargs", c_xargs}, {"file", c_file},

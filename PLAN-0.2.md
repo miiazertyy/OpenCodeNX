@@ -40,6 +40,8 @@ input model instead of being ported to it afterwards.
 
 ### 1.1 Joystick scrolling in menus (S, 🎮)
 
+**Status:** done (🎮 items still need a check on a real Switch).
+
 **Now:** the stick calls the chat's scroll code every frame, 60 times a
 second. In a menu, every 38 px of scroll moves the highlight one row, so a
 full push moves it about 60 rows a second. In the permission dialog any push,
@@ -57,6 +59,8 @@ however light, moves one line every frame.
 **Check:** a unit test for the speed curve, and the preview with a controller.
 
 ### 1.2 Touch scrolling that follows the finger (M, 🎮)
+
+**Status:** done (🎮 items still need a check on a real Switch).
 
 **Now:** dragging in a menu or dialog moves the highlight row by row, like
 pressing arrow keys, instead of moving the content. In the chat the first
@@ -80,6 +84,8 @@ touch tracks.
 
 ### 1.3 Instructions that say what it can do (S)
 
+**Status:** done.
+
 **Now:** the system prompt lists limits ("There is no git, python,
 compiler…", "Never touch /Nintendo"), and so do some tool descriptions.
 
@@ -95,6 +101,8 @@ compiler…", "Never touch /Nintendo"), and so do some tool descriptions.
   creep back into the prompts.
 
 ### 1.4 System folders (S)
+
+**Status:** done.
 
 **Now:** the file tools, the shell and the App Store tool refuse any write
 under `/Nintendo` and `/emuMMC`, whatever you answer.

@@ -115,16 +115,35 @@ const std::vector<std::string>& readonly_shell_commands() {
     return k;
 }
 
+const std::vector<std::string>& system_dirs() {
+    static const std::vector<std::string> k = {"/Nintendo", "/emuMMC", "/emummc", "/atmosphere", "/bootloader", "/sept",
+                                               "/config/sys-patch"};
+    return k;
+}
+
+const std::vector<std::string>& system_files() {
+    static const std::vector<std::string> k = {"/payload.bin", "/boot.dat", "/boot.ini", "/exosphere.ini", "/hbmenu.nro",
+                                               "/atmosphere.ini"};
+    return k;
+}
+
+bool is_system_path(const std::string& vpath) {
+    for (const auto& d : system_dirs())
+        if (vpath == d || (vpath.size() > d.size() && vpath.compare(0, d.size(), d) == 0 && vpath[d.size()] == '/')) return true;
+    for (const auto& f : system_files())
+        if (vpath == f) return true;
+    return false;
+}
+
 Ruleset default_rules() {
     Ruleset r;
     r.push_back({"*", "*", Effect::Allow});
-    // The system's own folders: writing there can break booting.
-    for (const char* dir : {"/atmosphere", "/bootloader", "/Nintendo", "/emuMMC", "/emummc", "/sept", "/config/sys-patch"}) {
+    // System data (the console's folders and the boot chain) asks first.
+    for (const auto& dir : system_dirs()) {
         r.push_back({"edit", dir, Effect::Ask});
-        r.push_back({"edit", std::string(dir) + "/*", Effect::Ask});
+        r.push_back({"edit", dir + "/*", Effect::Ask});
     }
-    for (const char* f : {"/payload.bin", "/boot.dat", "/boot.ini", "/exosphere.ini", "/hbmenu.nro", "/atmosphere.ini"})
-        r.push_back({"edit", f, Effect::Ask});
+    for (const auto& f : system_files()) r.push_back({"edit", f, Effect::Ask});
     // nxsh commands that change or remove files ask first.
     for (const char* c : {"rm *", "rmdir *", "mv *", "cp *", "sed -i *", "truncate *", "unzip *", "dd *"})
         r.push_back({"shell", c, Effect::Ask});

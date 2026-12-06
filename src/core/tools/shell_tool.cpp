@@ -26,8 +26,7 @@ class ShellTool : public Tool {
 public:
     std::string name() const override { return "shell"; }
     std::string description() const override {
-        return "Runs a script in nxsh, OpenCodeNX's built-in POSIX-like shell (the Switch cannot start processes, so there is no bash, "
-               "python, git or package manager). Supports pipelines, redirects (> >> 2> 2>&1 &> <), && || ;, quoting, $VAR, $(cmd), "
+        return "Runs a script in nxsh, OpenCodeNX's built-in shell, which runs inside the app on the console. Supports pipelines, redirects (> >> 2> 2>&1 &> <), && || ;, quoting, $VAR, $(cmd), "
                "$((math)), globs, if/for/while/case-free scripts, and ~70 built-ins: ls cat head tail wc grep find mkdir rm rmdir cp mv "
                "touch truncate stat du df tree sort uniq cut tr sed diff basename dirname realpath env export echo printf test seq sleep "
                "date uname sysinfo which help sha256sum md5sum crc32 hexdump base64 unzip curl wget tee xargs file strings rev nl jq read. "
@@ -104,8 +103,6 @@ public:
             asked.insert(a.write_paths.begin(), a.write_paths.end());
         }
         opt.before_write = [&](const std::string& vpath) {
-            if (vpath == "/Nintendo" || starts_with(vpath, "/Nintendo/"))
-                throw nxsh::Denied{"refusing to modify " + vpath + " (console system data)"};
             if (ctx.engine && !asked.count(vpath)) {
                 asked.insert(vpath);
                 Ruleset rules = ctx.engine->rules_for(ctx.session_id, ctx.agent);

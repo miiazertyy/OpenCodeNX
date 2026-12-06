@@ -1318,11 +1318,13 @@ void App::draw_permission() {
     int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
     scroll_areas_.clear();
+    bool system = perm_.metadata["system"].boolean(false);
+    uint32_t accent = system ? th.error : th.warning;
     g_.fill(x, y, pw, ph, th.panel);
-    g_.rect(x, y, pw, ph, th.warning);
-    g_.fill(x, y + 8, 3, ph - 16, th.warning);
+    g_.rect(x, y, pw, ph, accent);
+    g_.fill(x, y + 8, 3, ph - 16, accent);
     int cx = x + 28, cy = y + 18;
-    int tx = g_.text(cx, cy, "△ Permission required", th.warning, kBold);
+    int tx = g_.text(cx, cy, system ? "△ System data · backed up first" : "△ Permission required", accent, kBold);
     if (!perm_.session_id.empty() && perm_.session_id != sid_) g_.text(tx + 16, cy, "(from a subagent)", th.muted, kItalic);
     cy += lh + 10;
     std::string title = perm_.title.empty() ? perm_.tool + " " + perm_.action : perm_.title;
@@ -2277,6 +2279,7 @@ void App::open_settings() {
     h2.header = true;
     l.items = {h1,
                item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
+               item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
                item("thinking", "Show thinking", onoff(cfg.show_thinking)),
                item("details", "Show tool details (diffs, output)", onoff(cfg.show_details)),
                item("theme", "Theme", th_->name),
@@ -2290,12 +2293,20 @@ void App::open_settings() {
                item("exit", "Exit OpenCodeNX", "")};
     l.items[1].has_color = true;
     l.items[1].color = cfg.auto_approve ? th_->warning : th_->border;
+    l.items[2].has_color = true;
+    l.items[2].color = cfg.expert_mode ? th_->error : th_->border;
     l.on_pick = [this](const ListItem& it) {
         auto& c = eng_.config();
         const std::string& id = it.id;
         if (id == "auto") {
             c.auto_approve = !c.auto_approve;
             save_state();
+        } else if (id == "expert") {
+            c.expert_mode = !c.expert_mode;
+            save_state();
+            toast(c.expert_mode ? "Expert mode on: with auto-approve, system data is written without asking (still backed up)"
+                                : "Expert mode off: system data always asks",
+                  c.expert_mode ? th_->error : th_->success);
         } else if (id == "thinking") {
             c.show_thinking = !c.show_thinking;
             layout_gen_++;

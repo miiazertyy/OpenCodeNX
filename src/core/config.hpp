@@ -77,6 +77,7 @@ public:
 
     // UI state (state.json).
     bool auto_approve = false;
+    bool expert_mode = false;      // auto-approve also covers system data
     bool show_thinking = true;
     bool show_details = true;
     std::vector<std::string> recent_models;

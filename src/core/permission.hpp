@@ -35,6 +35,14 @@ Effect evaluate_all(const Ruleset& rules, const std::string& action, const std::
 void parse_rules(const Json& j, Ruleset& out);
 std::string canonical_action(const std::string& action);
 
+// System data: the console's own folders (/Nintendo, /emuMMC) and the boot
+// chain (/atmosphere, /bootloader, boot files). Writes there ask with a red
+// "system data" prompt, are backed up to <data>/backups/ first, and are only
+// auto-approved in Expert mode.
+bool is_system_path(const std::string& vpath);
+const std::vector<std::string>& system_dirs();
+const std::vector<std::string>& system_files();
+
 // The defaults every agent starts from on the Switch.
 Ruleset default_rules();
 // Read-only shell commands (allowed for plan/explore).

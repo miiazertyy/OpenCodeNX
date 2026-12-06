@@ -257,7 +257,6 @@ bool check_install_targets(ToolContext& ctx, const std::vector<std::string>& tar
     Ruleset rules = ctx.engine->rules_for(ctx.session_id, ctx.agent);
     std::vector<std::string> protected_paths;
     for (const auto& t : targets) {
-        if (t == "/Nintendo" || starts_with(t, "/Nintendo/")) { why = "the package writes into /Nintendo"; return false; }
         Effect e = evaluate(rules, "edit", t);
         if (e == Effect::Deny) { why = "editing " + t + " is denied by a rule"; return false; }
         if (e == Effect::Ask) protected_paths.push_back(t);

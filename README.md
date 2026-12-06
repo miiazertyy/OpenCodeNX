@@ -17,16 +17,19 @@ or from a phone or PC browser on the same Wi-Fi.
 ## What it can do
 
 * **Chat with an agent that acts on the console.** It has file tools (`read`,
-  `write`, `edit`, `patch`, `list`, `glob`, `grep`), a built-in shell (`nxsh`),
+  `write`, `edit`, `patch`, `list`, `glob`, `grep`), a built-in shell (`nxsh`,
+  which also runs `sh` and `bash` scripts),
   `webfetch`, `websearch`, todos, questions, skills and subagents, the same set
   as opencode.
 * **Switch tools.** `sysinfo` (firmware, Atmosphère, storage, battery, applet
   or title-override mode), `titles`, `homebrew`, `appstore` (the Homebrew App
   Store), `github_install` (install a release from GitHub), and `power`.
-* **Permissions like opencode.** Reads are allowed. Writes in `/atmosphere`,
-  `/bootloader`, `/emuMMC`, boot files and similar ask first and show the diff.
-  `/Nintendo` is never touched. *Allow once*, *Allow always* (for the session)
-  and *Reject with a message* all work.
+* **Permissions like opencode.** Reads are allowed. Writes to system data
+  (`/atmosphere`, `/bootloader`, `/Nintendo`, `/emuMMC` and the boot files)
+  ask first with a red prompt and the diff, and the old files are copied to
+  `/switch/OpenCodeNX/backups/`. *Allow once*, *Allow always* (for the
+  session) and *Reject with a message* all work. Auto-approve skips system
+  data unless you turn on **Expert mode**.
 * **Undo and redo.** Every write is snapshotted first, so `/undo` reverts a
   turn together with every file it changed.
 * **Build and Plan agents, plus custom agents and commands.** Plan is

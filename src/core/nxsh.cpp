@@ -510,6 +510,26 @@ static NodeP parse_script(const std::string& script, std::string& err) {
     return ps.parse(err);
 }
 
+// What to do instead when a command is not built in.
+static std::string not_found_hint(const std::string& cmd) {
+    if (cmd == "git")
+        return "To get a repository's files: curl -L -o repo.zip https://github.com/OWNER/REPO/archive/refs/heads/BRANCH.zip "
+               "&& unzip repo.zip (or the github_install tool for releases).";
+    if (cmd == "python" || cmd == "python3" || cmd == "node" || cmd == "perl" || cmd == "ruby" || cmd == "lua")
+        return "Write the logic as a shell script (if/for/while, $((math)), sed, jq, read) and run it with sh FILE.";
+    if (cmd == "awk" || cmd == "gawk")
+        return "Use cut -d, tr, sed, grep or a while-read loop.";
+    if (cmd == "apt" || cmd == "apt-get" || cmd == "pip" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
+        return "Install Switch homebrew with the appstore or github_install tools, or download files with curl/wget.";
+    if (cmd == "tar" || cmd == "7z" || cmd == "gzip")
+        return "unzip handles .zip archives.";
+    if (cmd == "reboot" || cmd == "shutdown" || cmd == "poweroff")
+        return "Use the power tool.";
+    if (cmd == "nano" || cmd == "vim" || cmd == "vi")
+        return "Use the edit and write tools.";
+    return "Run `help` to list the built-in commands.";
+}
+
 // ─── Expansion ───────────────────────────────────────────────────────────────
 
 namespace {
@@ -520,8 +540,11 @@ struct Expander {
     std::string var(const std::string& name) {
         if (name == "?") return std::to_string(sh.last_status);
         if (name == "$") return "1";
-        if (name == "#") return "0";
-        if (name == "0") return "nxsh";
+        if (name == "#" || name == "0" || name == "@" || name == "*") {
+            auto it = sh.vars.find(name);
+            if (it != sh.vars.end()) return it->second;
+            return name == "#" ? "0" : name == "0" ? "nxsh" : "";
+        }
         if (name == "PWD") return sh.cwd;
         if (name == "HOME") return vfs::home();
         if (name == "RANDOM") return std::to_string(random_u64() % 32768);
@@ -575,7 +598,7 @@ struct Expander {
                 i = end;
                 continue;
             }
-            if (n == '?' || n == '$' || n == '#' || isdigit((unsigned char)n)) {
+            if (n == '?' || n == '$' || n == '#' || n == '@' || n == '*' || isdigit((unsigned char)n)) {
                 out += var(std::string(1, n));
                 i++;
                 continue;
@@ -910,8 +933,13 @@ struct Exec {
         int st;
         const auto& bi = builtins();
         auto it = bi.find(argv[0]);
+        if (it == bi.end() && argv[0].find('/') != std::string::npos && vfs::is_file(c.path(argv[0]))) {
+            // ./script.sh runs the script.
+            c.args.insert(c.args.begin(), "sh");
+            it = bi.find("sh");
+        }
         if (it == bi.end()) {
-            c.err = "nxsh: " + argv[0] + ": command not found (run `help` to list the built-in commands)\n";
+            c.err = "nxsh: " + argv[0] + ": command not found. " + not_found_hint(argv[0]) + "\n";
             st = 127;
         } else {
             st = it->second(c);
@@ -948,7 +976,7 @@ int Shell::run_argv(const std::vector<std::string>& argv, const std::string* in,
     c.in = in ? in : &kEmpty;
     c.has_in = has_in;
     int st;
-    if (it == bi.end()) { c.err = "nxsh: " + argv[0] + ": command not found\n"; st = 127; }
+    if (it == bi.end()) { c.err = "nxsh: " + argv[0] + ": command not found. " + not_found_hint(argv[0]) + "\n"; st = 127; }
     else st = it->second(c);
     out += c.out;
     terminal(c.err);

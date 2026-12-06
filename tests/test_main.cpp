@@ -1,6 +1,7 @@
 // test_main.cpp — unit tests for the portable core (no network needed).
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <arpa/inet.h>
@@ -13,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "core/agent.hpp"
 #include "core/diff.hpp"
 #include "core/engine.hpp"
 #include "core/json.hpp"
@@ -305,6 +307,118 @@ TEST(engine_tools_offline) {
     CHECK_EQ(evaluate_all(e.rules_for(sid, "plan"), needs[0].action, needs[0].resources), Effect::Deny);
     vfs::remove_tree("/test");
     CHECK(e.delete_session(sid));
+}
+
+// The prompts and tool descriptions say what the agent can do; limits live in
+// the permission system and in error messages.
+TEST(prompts_are_capability_first) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::vector<std::pair<std::string, std::string>> texts = {
+        {"default prompt", default_system_prompt()}, {"plan prompt", plan_system_prompt()},
+        {"explore prompt", explore_system_prompt()}, {"compaction prompt", compaction_system_prompt()}};
+    for (const auto& t : e.tools().all()) texts.push_back({"tool " + t->name(), t->describe(e)});
+    for (const AgentInfo* a : e.agents().subagents()) texts.push_back({"agent " + a->name, a->description});
+    static const char* kBanned[] = {"can't", "cannot", "never ", "never;", "there is no", "not allowed", "refus", "forbidden",
+                                    "must not", "do not modify", "is not possible"};
+    for (const auto& t : texts) {
+        std::string low = to_lower(t.second);
+        for (const char* b : kBanned) {
+            bool found = low.find(b) != std::string::npos;
+            if (found) fprintf(stderr, "  %s says \"%s\"\n", t.first.c_str(), b);
+            CHECK(!found);
+        }
+    }
+}
+
+TEST(system_data_tier) {
+    CHECK(is_system_path("/Nintendo/Contents/registered/x"));
+    CHECK(is_system_path("/emuMMC/RAW1/raw_based"));
+    CHECK(is_system_path("/atmosphere/config/system_settings.ini"));
+    CHECK(is_system_path("/boot.ini"));
+    CHECK(!is_system_path("/NintendoX/a"));
+    CHECK(!is_system_path("/switch/app.nro"));
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::string sid = e.create_session();
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = sid;
+    ctx.agent = "build";
+    ctx.message_id = "msg_test01";
+    // Writing in /Nintendo goes through a prompt now instead of a refusal.
+    vfs::write_file("/Nintendo/save.bin", "old");
+    Json in = Json::object();
+    in["filePath"] = "/Nintendo/save.bin";
+    in["content"] = "new";
+    Tool* write = e.tools().get("write");
+    auto needs = write->permissions(in, ctx);
+    CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), needs[0].action, needs[0].resources), Effect::Ask);
+    Json rin = Json::object();
+    rin["filePath"] = "/Nintendo/save.bin";
+    CHECK(!e.tools().get("read")->execute(rin, ctx).error);
+    CHECK(!write->execute(in, ctx).error);
+    std::string data;
+    vfs::read_file("/Nintendo/save.bin", data);
+    CHECK_EQ(data, std::string("new"));
+    // Auto-approve skips system data unless Expert mode is on.
+    e.config().auto_approve = true;
+    e.config().expert_mode = false;
+    PermissionNeed n = needs[0];
+    std::atomic<int> result{-1};
+    std::thread t([&] { std::string why; result = e.check_permission(ctx, "write", n, &why) ? 1 : 0; });
+    std::vector<PermissionRequest> pend;
+    for (int i = 0; i < 200 && pend.empty(); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        pend = e.pending_permissions(sid);
+    }
+    CHECK_EQ(pend.size(), (size_t)1);
+    if (!pend.empty()) {
+        CHECK(pend[0].metadata["system"].boolean(false));
+        e.reply_permission(pend[0].id, "once");
+    }
+    t.join();
+    CHECK_EQ(result.load(), 1);
+    // A normal path is still auto-approved.
+    PermissionNeed shell_need;
+    shell_need.action = "shell";
+    shell_need.resources = {"rm /switch/old.nro"};
+    std::string why;
+    CHECK(e.check_permission(ctx, "shell", shell_need, &why));
+    e.config().expert_mode = true;
+    CHECK(e.check_permission(ctx, "write", n, &why));
+    e.config().auto_approve = false;
+    e.config().expert_mode = false;
+    // System files are copied to backups/ before they change.
+    vfs::write_file("/atmosphere/config/system_settings.ini", "[eupld]\n");
+    e.record_snapshot(sid, "msg_test01", "/atmosphere/config/system_settings.ini");
+    bool backed_up = false;
+    vfs::walk("/switch/OpenCodeNX/backups", vfs::WalkOptions(), [&](const std::string& vp, const vfs::Entry& en) {
+        if (!en.is_dir && ends_with(vp, "/atmosphere/config/system_settings.ini")) {
+            std::string b;
+            vfs::read_file(vp, b);
+            backed_up = b == "[eupld]\n";
+        }
+        return true;
+    });
+    CHECK(backed_up);
+    vfs::remove_tree("/Nintendo");
+    vfs::remove_tree("/atmosphere");
+    vfs::remove_tree("/switch/OpenCodeNX/backups");
+    CHECK(e.delete_session(sid));
+}
+
+TEST(nxsh_scripts) {
+    vfs::write_file("/t/s.sh", "#!/bin/bash\necho \"hi $1 ($#)\"\nexit 3\necho never\n");
+    int code = 0;
+    CHECK_EQ(sh("sh /t/s.sh you; echo after $?", &code), std::string("hi you (1)\nafter 3\n"));
+    CHECK_EQ(sh("bash -c 'echo $0 $2' name a b"), std::string("name b\n"));
+    CHECK_EQ(sh("cd /t && ./s.sh x | tr a-z A-Z"), std::string("HI X (1)\n"));
+    vfs::write_file("/t/env.sh", "FOO=bar\n");
+    CHECK_EQ(sh(". /t/env.sh; echo $FOO"), std::string("bar\n"));
+    CHECK(sh("git status").find("archive/refs/heads") != std::string::npos);
+    CHECK(sh("rm -r /").find("--no-preserve-root") != std::string::npos);
+    vfs::remove_tree("/t");
 }
 
 TEST(engine_undo_redo) {

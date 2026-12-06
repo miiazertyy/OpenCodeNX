@@ -46,6 +46,8 @@ std::vector<std::string> similar_names(const std::string& vpath) {
     return out;
 }
 
+// The console's own data: big and mostly encrypted, so searches from higher
+// up skip it; searching from inside it works as usual.
 bool in_nintendo(const std::string& vpath) {
     return vpath == "/Nintendo" || starts_with(vpath, "/Nintendo/") || vpath == "/emuMMC" || starts_with(vpath, "/emuMMC/");
 }
@@ -225,7 +227,8 @@ public:
     std::string description() const override {
         return "Writes a file on the SD card, replacing it if it exists (parent folders are created). Read an existing file first. "
                "Prefer edit for changes to existing files. The previous content is kept so /undo can restore it. "
-               "Never write to /Nintendo; config files under /atmosphere and /bootloader need care (the user is asked first).";
+               "Works anywhere on the SD card. System data (/atmosphere, /bootloader, /Nintendo, /emuMMC, boot files) goes "
+               "through a system-data prompt with the diff and is also backed up to /switch/OpenCodeNX/backups/.";
     }
     Json schema() const override {
         return schema_object({{"filePath", schema_string("Absolute path of the file to write")},
@@ -241,8 +244,7 @@ public:
     }
     ToolResult execute(const Json& in, ToolContext& ctx) override {
         std::string path = resolve_path(ctx, in["filePath"].str());
-        if (in_nintendo(path)) return ToolResult::fail("Refusing to write inside " + path + ": that folder belongs to the console's system.");
-        if (vfs::is_romfs(path)) return ToolResult::fail("romfs: is read-only");
+        if (vfs::is_romfs(path)) return ToolResult::fail("romfs: is the app's read-only bundle; write the file on the SD card instead");
         if (vfs::is_dir(path)) return ToolResult::fail(path + " is a folder");
         const std::string& content = in["content"].string_ref();
         bool existed = vfs::is_file(path);
@@ -560,8 +562,7 @@ public:
 
     ToolResult execute(const Json& in, ToolContext& ctx) override {
         std::string path = resolve_path(ctx, in["filePath"].str());
-        if (in_nintendo(path)) return ToolResult::fail("Refusing to edit inside " + path + ": that folder belongs to the console's system.");
-        if (vfs::is_romfs(path)) return ToolResult::fail("romfs: is read-only");
+        if (vfs::is_romfs(path)) return ToolResult::fail("romfs: is the app's read-only bundle; copy the file to the SD card and edit the copy");
         if (vfs::is_file(path) && !in["oldString"].string_ref().empty()) {
             std::string ferr;
             if (ctx.engine && !ctx.engine->check_file_fresh(ctx.session_id, path, ferr)) return ToolResult::fail(ferr);
@@ -804,7 +805,6 @@ public:
         std::string err;
         if (!plan(in, ctx, plan_v, err)) return ToolResult::fail("Patch not applied: " + err);
         for (const auto& p : plan_v) {
-            if (in_nintendo(p.path) || in_nintendo(p.move_to)) return ToolResult::fail("Refusing to change files under /Nintendo");
             if (p.existed && ctx.engine && !ctx.engine->check_file_fresh(ctx.session_id, p.path, err)) return ToolResult::fail(err);
         }
         std::string summary, diff;
@@ -849,7 +849,8 @@ public:
     std::string name() const override { return "list"; }
     std::string description() const override {
         return "Lists files and folders as a tree (up to 100 files). path defaults to the working folder. ignore takes glob patterns to "
-               "skip. /Nintendo (encrypted system data) is skipped unless you list inside it. Prefer glob or grep when you know what you want.";
+               "skip. To keep listings fast, /Nintendo and /emuMMC are listed when you pass them (or a folder inside them) as path. "
+               "Prefer glob or grep when you know what you want.";
     }
     Json schema() const override {
         return schema_object({{"path", schema_string("Folder to list (absolute)")},
@@ -979,7 +980,7 @@ public:
     std::string description() const override {
         return "Searches file contents with a regular expression (ECMAScript syntax, e.g. `log.*Error`, `function\\s+\\w+`). include filters "
                "files by glob (`*.ini`, `*.{json,txt}`). Returns matching lines with line numbers, files sorted newest first, up to 100 "
-               "matches. Binary files and /Nintendo are skipped. Use literal=true to search plain text.";
+               "matches. Searches text files; pass /Nintendo or /emuMMC as path to search inside them. Use literal=true to search plain text.";
     }
     Json schema() const override {
         return schema_object({{"pattern", schema_string("Regular expression to search for")},

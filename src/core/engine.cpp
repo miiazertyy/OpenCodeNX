@@ -1213,9 +1213,15 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
         return false;
     }
     if (e == Effect::Allow) return true;
+    bool system = false;
+    if (need.action == "edit" || need.action == "install" || need.action == "uninstall")
+        for (const auto& res : need.resources)
+            if (is_system_path(res)) system = true;
+    if (need.metadata["system"].boolean(false)) system = true;
     {
         Lock lk(mu_);
-        if (config_.auto_approve && need.action != "power" && need.action != "doom_loop") return true;
+        bool covered = !system || config_.expert_mode;
+        if (config_.auto_approve && covered && need.action != "power" && need.action != "doom_loop") return true;
     }
     PermissionRequest req;
     req.id = new_id("per");
@@ -1227,7 +1233,8 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
     req.resources = need.resources;
     req.always = need.always.empty() ? need.resources : need.always;
     req.title = need.title.empty() ? need.action + " " + join(need.resources, ", ") : need.title;
-    req.metadata = need.metadata;
+    req.metadata = need.metadata.is_object() ? need.metadata : Json::object();
+    if (system) req.metadata["system"] = true;
     req.created = now_ms();
     {
         Lock lk(mu_);
@@ -1798,14 +1805,37 @@ bool Engine::compact(const std::string& id, std::string* err) {
 
 // ─────────────────────────────── undo / redo ───────────────────────────────
 
+// Copies a file or a folder (up to 64 MB) to `to`.
+static bool backup_copy(const std::string& from, const vfs::Stat& st, const std::string& to) {
+    if (!st.is_dir) return vfs::copy_file(from, to);
+    uint64_t total = 0;
+    vfs::walk(from, vfs::WalkOptions(), [&](const std::string&, const vfs::Entry& e) {
+        total += e.size;
+        return total < (64u << 20);
+    });
+    return total < (64u << 20) && vfs::copy_tree(from, to);
+}
+
 void Engine::record_snapshot(const std::string& id, const std::string& message_id, const std::string& vpath) {
     Lock lk(mu_);
-    if (!config_.snapshots) return;
     SessionRt* r = rt(id);
     if (!r) return;
     std::string key = message_id + "|" + vpath;
     if (r->snapshotted.count(key)) return;
     r->snapshotted.insert(key);
+    if (is_system_path(vpath)) {
+        // System data also gets a copy that outlives the session.
+        vfs::Stat st = vfs::stat(vpath);
+        if (st.exists) {
+            int64_t when = now_ms();
+            if (MessageInfo* m = r->info.message(message_id)) when = m->created ? m->created : when;
+            std::string stamp = replace_all(replace_all(local_time_string(when), " ", "_"), ":", "-");
+            std::string dest = config_.data_dir + "/backups/" + stamp + "_" + message_id.substr(message_id.size() > 6 ? message_id.size() - 6 : 0) + vpath;
+            vfs::mkdirs(vfs::dirname(dest));
+            backup_copy(vpath, st, dest);   // the session snapshot below still covers /undo
+        }
+    }
+    if (!config_.snapshots) return;
     FileChange fc;
     fc.message_id = message_id;
     fc.path = vpath;
@@ -1814,16 +1844,7 @@ void Engine::record_snapshot(const std::string& id, const std::string& message_i
     if (st.exists) {
         std::string dir = store_.snapshot_dir(id);
         fc.backup = dir + "/" + std::to_string(r->info.changes.size()) + "-" + std::to_string(random_u64() % 100000) + ".bak";
-        bool ok;
-        if (st.is_dir) {
-            uint64_t total = 0;
-            vfs::walk(vpath, vfs::WalkOptions(), [&](const std::string&, const vfs::Entry& e) {
-                total += e.size;
-                return total < (64u << 20);
-            });
-            ok = total < (64u << 20) && vfs::copy_tree(vpath, fc.backup);
-        } else ok = vfs::copy_file(vpath, fc.backup);
-        if (!ok) fc.backup.clear();
+        if (!backup_copy(vpath, st, fc.backup)) fc.backup.clear();
     }
     r->info.changes.push_back(fc);
     store_.save(r->info);
@@ -1994,7 +2015,6 @@ bool Engine::run_shell(const std::string& id, const std::string& command, std::s
     }
     opt.env["HOME"] = vfs::home();
     opt.before_write = [&](const std::string& vp) {
-        if (vp == "/Nintendo" || starts_with(vp, "/Nintendo/")) throw nxsh::Denied{"refusing to modify " + vp};
         record_snapshot(id, msg_id, vp);
     };
     nxsh::Result res = nxsh::run(command, opt);

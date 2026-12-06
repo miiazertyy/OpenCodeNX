@@ -133,7 +133,7 @@ public:
         std::string d =
             "Starts a subagent: a separate session with its own context that works on a task on its own and returns one final "
             "message. Use it for broad searches across the SD card (explore) or self-contained multi-step jobs (general), so your own "
-            "context stays small. Give it a complete, detailed prompt: it cannot see this conversation. Say whether it should only "
+            "context stays small. Give it a complete, detailed prompt: it starts with only that prompt. Say whether it should only "
             "research or also change files. Its answer is not shown to the user: summarise it. Pass task_id to continue an earlier "
             "subagent session.\n\nAvailable agents:\n";
         for (const AgentInfo* a : e.agents().subagents())

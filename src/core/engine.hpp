@@ -177,6 +177,9 @@ public:
     // "why" gets "rejected[: message]", "aborted" or the denying rule.
     bool check_permission(ToolContext& ctx, const std::string& tool, const PermissionNeed& need, std::string* why);
 
+    // Keeps a file's current content before a change (for /undo); system
+    // data is also copied to <data>/backups/.
+    void record_snapshot(const std::string& session_id, const std::string& message_id, const std::string& vpath);
 private:
     struct Waiter;
     struct SessionRt;
@@ -199,7 +202,6 @@ private:
     void maybe_title(const std::string& session_id);
     bool summarize(const std::string& session_id, bool automatic, std::string* err);
     bool needs_compaction(const SessionInfo& s, const ModelInfo& m);
-    void record_snapshot(const std::string& session_id, const std::string& message_id, const std::string& vpath);
     void load_commands();
     void load_skills();
     std::string instructions_text(const SessionInfo& s);

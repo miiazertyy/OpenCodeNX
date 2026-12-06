@@ -130,6 +130,8 @@ pre.diff .c { color: var(--muted); }
 .card.q { border-color: var(--secondary); }
 .card .ct { color: var(--warning); font-weight: 700; }
 .card.q .ct { color: var(--secondary); }
+.card.sys { border-color: var(--error); }
+.card.sys .ct { color: var(--error); }
 .card .cs { font-weight: 600; margin: 6px 0 8px; word-break: break-all; }
 .card .cb { max-height: 40vh; overflow: auto; margin-bottom: 10px; }
 .card .pat { color: var(--muted); font-size: 12px; margin-bottom: 10px; word-break: break-all; }
@@ -676,7 +678,7 @@ function renderDock() {
     else if (md_.command) body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(md_.command)}</div>${md_.description ? `<div class="ex">${esc(md_.description)}</div>` : ""}</div>`;
     const pats = (p.patterns || []).filter(x => x !== "*" && !(md_.diff && p.patterns.length === 1));
     const always = (p.always || []).filter(x => x !== "*");
-    dock.innerHTML = `<div class="card"><div class="ct">△ Permission required${p.sessionID !== S.sid ? ' <span class="ex" style="color:var(--muted);font-weight:400">(another session or a subagent)</span>' : ""}</div>` +
+    dock.innerHTML = `<div class="card${md_.system ? " sys" : ""}"><div class="ct">${md_.system ? "△ System data · backed up first" : "△ Permission required"}${p.sessionID !== S.sid ? ' <span class="ex" style="color:var(--muted);font-weight:400">(another session or a subagent)</span>' : ""}</div>` +
       `<div class="cs">${esc(p.title || p.tool + " " + p.permission)}</div>${body ? `<div class="cb">${body}</div>` : ""}` +
       (pats.length ? `<div class="pat">${pats.map(esc).join("<br>")}</div>` : "") +
       (always.length ? `<div class="pat"><i>"Always" allows:</i> ${always.map(esc).join(", ")}</div>` : "") +
@@ -1231,12 +1233,14 @@ function openSettings() {
   const tog = (id, label, on) => `<div class="row"><label for="${id}">${label}</label><input type="checkbox" id="${id}"${on ? " checked" : ""}></div>`;
   openModal("Settings", `<div class="row"><label>Theme</label><select id="stheme" style="width:auto">${Object.keys(THEMES).map(t => `<option${t === S.theme ? " selected" : ""}>${t}</option>`).join("")}</select></div>` +
     tog("sauto", "Auto-approve permissions <span style='color:var(--muted)'>(not power or loops)</span>", c.auto_approve) +
+    tog("sexpert", "Expert mode <span style='color:var(--muted)'>(auto-approve also covers system data)</span>", c.expert_mode) +
     tog("sthink", "Show thinking", c.show_thinking !== false) + tog("sdetail", "Show tool details (diffs, output)", c.show_details !== false) +
     `<div class="row"><label>Model</label><button class="btn" id="smodel">${esc((modelInfo(currentModel()) || {}).name || "pick")}</button></div>` +
     `<div class="row"><label>Providers & API keys</label><button class="btn" id="sconnect">Open</button></div>` +
     `<div class="row" style="color:var(--muted);font-size:12px"><label>${esc(S.app.name || "OpenCodeNX")} ${esc(S.app.version || "")} on ${esc(S.app.platform || "")}<br>Data: ${esc(S.app.data_dir || "")}</label></div>`);
   $("#stheme").onchange = e => setConfig({ theme: e.target.value });
   $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked }).then(renderStatus);
+  $("#sexpert").onchange = e => setConfig({ expert_mode: e.target.checked });
   $("#sthink").onchange = e => setConfig({ show_thinking: e.target.checked });
   $("#sdetail").onchange = e => setConfig({ show_details: e.target.checked });
   $("#smodel").onclick = () => { closeModal(); openModels(); };

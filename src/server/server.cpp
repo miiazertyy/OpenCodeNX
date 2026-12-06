@@ -360,6 +360,7 @@ void Server::handle(int fd) {
         j["default_agent"] = e.config().default_agent;
         j["theme"] = e.config().theme;
         j["auto_approve"] = e.config().auto_approve;
+        j["expert_mode"] = e.config().expert_mode;
         j["show_thinking"] = e.config().show_thinking;
         j["show_details"] = e.config().show_details;
         Json rm = Json::array();
@@ -380,6 +381,7 @@ void Server::handle(int fd) {
         }
         if (body["theme"].is_string()) c.theme = body["theme"].str();
         if (body["auto_approve"].is_bool()) c.auto_approve = body["auto_approve"].boolean();
+        if (body["expert_mode"].is_bool()) c.expert_mode = body["expert_mode"].boolean();
         if (body["show_thinking"].is_bool()) c.show_thinking = body["show_thinking"].boolean();
         if (body["show_details"].is_bool()) c.show_details = body["show_details"].boolean();
         std::string err;
@@ -388,6 +390,7 @@ void Server::handle(int fd) {
         j["model"] = c.effective_model();
         j["theme"] = c.theme;
         j["auto_approve"] = c.auto_approve;
+        j["expert_mode"] = c.expert_mode;
         j["show_thinking"] = c.show_thinking;
         j["show_details"] = c.show_details;
         json(fd, j);
@@ -523,7 +526,6 @@ void Server::handle(int fd) {
             return;
         }
         if ((m == "PUT" || m == "POST") && parts.size() == 1) {
-            if (path == "/Nintendo" || starts_with(path, "/Nintendo/")) { error(fd, 400, "refusing to write to /Nintendo"); return; }
             std::string err;
             if (!vfs::write_file(path, req.body, false, &err)) { error(fd, 500, err); return; }
             json(fd, Json::object().set("path", path).set("size", (double)req.body.size()));
