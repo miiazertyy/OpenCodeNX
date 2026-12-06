@@ -139,6 +139,17 @@ void App::save_state() {
 
 void App::update() {
     frame_ms_ = now_ms();
+    {
+        // Flings and overscrolls.
+        float dt = tick_ms_ ? (float)(frame_ms_ - tick_ms_) / 1000.0f : 0.0f;
+        tick_ms_ = frame_ms_;
+        bool was = chat_sc_.moving();
+        bool any = chat_sc_.step(dt);
+        if (was) after_chat_scroll();
+        any |= perm_sc_.step(dt);
+        if (!modals_.empty() && modals_.back().kind == Kind::List) any |= modals_.back().list.sc.step(dt);
+        if (any || was) dirty_ = true;
+    }
     if (frame_ms_ - last_info_ > 5000 || clock_.empty()) {
         time_t t = time(nullptr);
         struct tm lt;
@@ -160,7 +171,7 @@ void App::update() {
         if (!perms.empty()) {
             perm_ = perms.front();
             perm_id_ = perm_.id;
-            perm_scroll_ = 0;
+            perm_sc_ = Scroller{};
             perm_lines_id_.clear();
         }
     }
@@ -317,8 +328,8 @@ void App::rebuild_layout() {
     for (const auto& b : blocks_)
         for (const auto& l : *b.lines) lines_.push_back(&l);
     content_h_ = (int)lines_.size() * g_.line_h() + 24;
-    if (follow_) scroll_ = (float)max_scroll();
-    else scroll_ = std::clamp(scroll_, 0.0f, (float)max_scroll());
+    chat_sc_.set_max((float)max_scroll());
+    if (follow_ && !chat_sc_.held) chat_sc_.to(chat_sc_.max);
 }
 
 int App::max_scroll() const { return std::max(0, content_h_ - chat_h_); }
@@ -682,7 +693,9 @@ void App::render() {
     }
     chat_y_ = top_h;
     chat_h_ = h_ - top_h - input_h_ - status_h;
-    if (follow_) scroll_ = (float)max_scroll();
+    scroll_areas_.clear();
+    chat_sc_.set_max((float)max_scroll());
+    if (follow_ && !chat_sc_.held && !chat_sc_.moving()) chat_sc_.pos = chat_sc_.max;
 
     draw_chat();
     draw_top();
@@ -764,7 +777,7 @@ void App::draw_chat() {
     else {
         int lh = g_.line_h();
         int top_pad = 12;
-        int sc = (int)scroll_;
+        int sc = (int)std::floor(chat_sc_.pos);
         int first = std::max(0, (sc - top_pad) / lh);
         int y = chat_y_ + top_pad + first * lh - sc;
         for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh)
@@ -774,7 +787,8 @@ void App::draw_chat() {
         if (content_h_ > chat_h_) {
             int track = chat_h_ - 16;
             int thumb = std::max(24, track * chat_h_ / content_h_);
-            int ty = chat_y_ + 8 + (int)((track - thumb) * (scroll_ / std::max(1, max_scroll())));
+            float f = std::clamp(chat_sc_.pos / (float)std::max(1, max_scroll()), 0.0f, 1.0f);
+            int ty = chat_y_ + 8 + (int)((track - thumb) * f);
             g_.fill(w_ - 9, ty, 4, thumb, th.border);
         }
         if (!follow_ && busy_) {
@@ -783,11 +797,12 @@ void App::draw_chat() {
             int bx = (w_ - sw) / 2, by = chat_y_ + chat_h_ - lh - 18;
             g_.fill(bx, by, sw, lh + 8, th.element);
             g_.text(bx + 12, by + 4, s, th.text);
-            add_hit(bx, by, sw, lh + 8, [this] { follow_ = true; scroll_ = (float)max_scroll(); });
+            add_hit(bx, by, sw, lh + 8, [this] { follow_ = true; chat_sc_.to((float)max_scroll()); });
         }
     }
     g_.unclip();
     add_hit(0, chat_y_, w_, chat_h_, nullptr);
+    add_scroll(0, chat_y_, w_, chat_h_, Area::Chat);
 }
 
 int App::draw_wordmark(int x, int y, int cell, bool nx) {
@@ -1022,6 +1037,7 @@ void App::draw_modal(Modal& m) {
     // Dim what is behind; a tap outside closes.
     g_.fill(0, 0, w_, h_, 0x000000, 150);
     add_hit(0, 0, w_, h_, [this] { press(Btn::B); });
+    scroll_areas_.clear();   // nothing behind a dialog scrolls
     switch (m.kind) {
         case Kind::List: draw_list(m.list); break;
         case Kind::Text: draw_text_modal(m.text); break;
@@ -1049,17 +1065,36 @@ std::vector<int> App::visible_items(const ListModal& l) const {
     return out;
 }
 
-void App::list_move(ListModal& l, int delta) {
+void App::list_move(ListModal& l, int delta, bool wrap) {
     auto vis = visible_items(l);
-    std::vector<int> sel;
-    for (int i : vis)
-        if (!l.items[(size_t)i].header) sel.push_back(i);
+    std::vector<int> sel, selpos;   // selectable rows: item index, position in vis
+    for (size_t k = 0; k < vis.size(); k++)
+        if (!l.items[(size_t)vis[k]].header) {
+            sel.push_back(vis[k]);
+            selpos.push_back((int)k);
+        }
     if (sel.empty()) return;
-    int pos = 0;
+    int pos = -1;
     for (size_t k = 0; k < sel.size(); k++)
         if (sel[k] == l.sel) pos = (int)k;
+    l.reveal = true;
+    // The selection was scrolled out of sight (touch, right stick): start
+    // from what is on screen instead of jumping back to it.
+    if (pos >= 0 && l.last_vis >= l.first_vis && (selpos[(size_t)pos] < l.first_vis || selpos[(size_t)pos] > l.last_vis)) {
+        int pick = -1;
+        for (size_t k = 0; k < sel.size(); k++) {
+            if (selpos[k] < l.first_vis || selpos[k] > l.last_vis) continue;
+            if (pick < 0 || delta < 0) pick = (int)k;   // first on screen going down, last going up
+            if (delta > 0) break;
+        }
+        if (pick >= 0) {
+            l.sel = sel[(size_t)pick];
+            return;
+        }
+    }
+    if (pos < 0) pos = 0;
     int np = pos + delta;
-    if (std::abs(delta) == 1) np = (np + (int)sel.size()) % (int)sel.size();   // wrap around
+    if (std::abs(delta) == 1 && wrap) np = (np + (int)sel.size()) % (int)sel.size();   // wrap around
     else np = std::clamp(np, 0, (int)sel.size() - 1);
     l.sel = sel[(size_t)np];
 }
@@ -1091,17 +1126,26 @@ void App::draw_list(ListModal& l) {
         if (!keyboard_ && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
         y += row_h;
     }
-    int pos = 0;
+    size_t mi = 0;
+    for (size_t k = 0; k < modals_.size(); k++)
+        if (&modals_[k].list == &l) mi = k;
+    int view_h = rows * row_h;
+    int total_h = (int)vis.size() * row_h;
+    l.sc.set_max((float)(total_h - view_h));
+    int pos = -1;
     for (size_t k = 0; k < vis.size(); k++)
         if (vis[k] == l.sel) pos = (int)k;
-    if (pos < l.scroll) l.scroll = pos;
-    if (pos >= l.scroll + rows) l.scroll = pos - rows + 1;
-    l.scroll = std::clamp(l.scroll, 0, std::max(0, (int)vis.size() - rows));
+    if (l.reveal && pos >= 0) l.sc.reveal((float)(pos * row_h), (float)row_h, (float)view_h);
+    l.reveal = false;
     if (vis.empty()) g_.text(x + 10, y + 5, "Nothing matches.", th.muted, kItalic);
-    for (int r = 0; r < rows && l.scroll + r < (int)vis.size(); r++) {
-        int idx = vis[(size_t)(l.scroll + r)];
+    int off = (int)std::floor(l.sc.pos);
+    g_.clip(x - 6, y, inner + 12, view_h);
+    for (int k = std::max(0, off / row_h); k < (int)vis.size(); k++) {
+        int ry = y + k * row_h - off;
+        if (ry >= y + view_h) break;
+        if (ry + row_h <= y) continue;
+        int idx = vis[(size_t)k];
         const ListItem& it = l.items[(size_t)idx];
-        int ry = y + r * row_h;
         if (it.header) {
             g_.text(x + 4, ry + 8, it.label, th.primary, kBold);
             continue;
@@ -1120,18 +1164,26 @@ void App::draw_list(ListModal& l) {
         g_.text(tx, ry + 4, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), sel ? kBold : kRegular,
                 inner - (tx - x) - dw - 24);
         if (!it.detail.empty()) g_.text(x + inner - dw - 4, ry + 4, it.detail, th.muted, kRegular, dw);
-        size_t mi = modals_.size() - 1;
-        add_hit(x - 6, ry, inner + 12, row_h - 2, [this, idx, mi] {
-            if (mi >= modals_.size() || modals_[mi].kind != Kind::List) return;
-            modals_[mi].list.sel = idx;
-            press(Btn::A);
-        });
+        int hy0 = std::max(ry, y), hy1 = std::min(ry + row_h - 2, y + view_h);
+        if (hy1 > hy0)
+            add_hit(x - 6, hy0, inner + 12, hy1 - hy0, [this, idx, mi] {
+                if (mi >= modals_.size() || modals_[mi].kind != Kind::List) return;
+                modals_[mi].list.sel = idx;
+                press(Btn::A);
+            });
     }
-    // More indicator.
-    if ((int)vis.size() > rows) {
-        std::string more = std::to_string(l.scroll + 1) + "–" + std::to_string(std::min((int)vis.size(), l.scroll + rows)) +
-                           " of " + std::to_string(vis.size());
-        g_.text(x + inner - g_.width(more), y + rows * row_h + 6, more, th.muted);
+    g_.unclip();
+    int n = (int)vis.size();
+    l.first_vis = std::clamp((std::max(0, off) + row_h - 1) / row_h, 0, std::max(0, n - 1));
+    l.last_vis = std::clamp((off + view_h) / row_h - 1, -1, n - 1);
+    add_scroll(x - 6, y, inner + 12, view_h, Area::List, mi);
+    if (total_h > view_h) {
+        int thumb = std::max(20, view_h * view_h / total_h);
+        float f = std::clamp(l.sc.pos / std::max(1.0f, l.sc.max), 0.0f, 1.0f);
+        g_.fill(x + inner + 10, y + (int)((view_h - thumb) * f), 3, thumb, th.border);
+        std::string more = std::to_string(l.first_vis + 1) + "–" + std::to_string(std::max(l.first_vis + 1, l.last_vis + 1)) +
+                           " of " + std::to_string(n);
+        g_.text(x + inner - g_.width(more), y + view_h + 6, more, th.muted);
     }
     int hy = y + rows * row_h + 6;
     int hx = x;
@@ -1260,10 +1312,12 @@ void App::draw_permission() {
     }
     int max_rows = std::max(3, (h_ - 300) / lh);
     int rows = std::min<int>(std::max<int>(1, (int)perm_lines_.size()), max_rows);
-    perm_scroll_ = std::clamp(perm_scroll_, 0, std::max(0, (int)perm_lines_.size() - rows));
+    int body_h = rows * lh;
+    perm_sc_.set_max((float)((int)perm_lines_.size() * lh - body_h));
     int ph = 18 + lh + 10 + lh + 10 + rows * lh + 18 + lh + 20;
     int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
+    scroll_areas_.clear();
     g_.fill(x, y, pw, ph, th.panel);
     g_.rect(x, y, pw, ph, th.warning);
     g_.fill(x, y + 8, 3, ph - 16, th.warning);
@@ -1274,10 +1328,18 @@ void App::draw_permission() {
     std::string title = perm_.title.empty() ? perm_.tool + " " + perm_.action : perm_.title;
     g_.text(cx, cy, title, th.text, kBold, pw - 56);
     cy += lh + 10;
-    for (int r = 0; r < rows && perm_scroll_ + r < (int)perm_lines_.size(); r++)
-        draw_line(perm_lines_[(size_t)(perm_scroll_ + r)], cx, cy + r * lh, pw - 64);
+    int off = (int)std::floor(perm_sc_.pos);
+    g_.clip(cx - 8, cy, pw - 48, body_h);
+    for (int r = std::max(0, off / lh); r < (int)perm_lines_.size(); r++) {
+        int ly = cy + r * lh - off;
+        if (ly >= cy + body_h) break;
+        draw_line(perm_lines_[(size_t)r], cx, ly, pw - 64);
+    }
+    g_.unclip();
+    add_scroll(x, cy, pw, body_h, Area::Perm);
     if ((int)perm_lines_.size() > rows) {
-        std::string more = "▲▼ " + std::to_string(perm_scroll_ + rows) + "/" + std::to_string(perm_lines_.size());
+        int shown = std::clamp((off + body_h) / lh, rows, (int)perm_lines_.size());
+        std::string more = "▲▼ " + std::to_string(shown) + "/" + std::to_string(perm_lines_.size());
         g_.text(x + pw - 28 - g_.width(more), cy + rows * lh + 2, more, th.muted);
     }
     cy += rows * lh + 18;
@@ -1305,6 +1367,7 @@ void App::draw_question() {
     int ph = 18 + lh + 10 + (int)qlines.size() * lh + 12 + n_opts * row_h + 14 + lh + 20;
     int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
+    scroll_areas_.clear();
     g_.fill(x, y, pw, ph, th.panel);
     g_.rect(x, y, pw, ph, th.secondary);
     g_.fill(x, y + 8, 3, ph - 16, th.secondary);
@@ -1484,22 +1547,141 @@ void App::press(Btn b) {
 
 void App::scroll_by(float px) {
     dirty_ = true;
-    if (!perm_id_.empty()) {
-        perm_scroll_ += px > 0 ? 1 : -1;
+    if (!perm_id_.empty()) { perm_sc_.by(px); return; }
+    if (!question_id_.empty()) return;
+    if (!modals_.empty()) {
+        if (modals_.back().kind == Kind::List) modals_.back().list.sc.by(px);
         return;
     }
-    if (!modals_.empty()) {
-        if (modals_.back().kind == Kind::List) {
-            static float acc = 0;
-            acc += px;
-            int row = g_.line_h() + 10;
-            while (acc >= row) { list_move(modals_.back().list, 1); acc -= row; }
-            while (acc <= -row) { list_move(modals_.back().list, -1); acc += row; }
+    chat_sc_.by(px);
+    after_chat_scroll();
+}
+
+void App::after_chat_scroll() { follow_ = chat_sc_.pos >= chat_sc_.max - 1.0f; }
+
+void App::add_scroll(int x, int y, int w, int h, Area area, size_t modal) {
+    scroll_areas_.push_back({SDL_Rect{x, y, w, h}, area, modal});
+}
+
+Scroller* App::scroller(Area area, size_t modal) {
+    switch (area) {
+        case Area::Chat: return &chat_sc_;
+        case Area::Perm: return perm_id_.empty() ? nullptr : &perm_sc_;
+        case Area::List: return modal < modals_.size() && modals_[modal].kind == Kind::List ? &modals_[modal].list.sc : nullptr;
+    }
+    return nullptr;
+}
+
+bool App::animating() const {
+    if (chat_sc_.moving() || perm_sc_.moving()) return true;
+    return !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.sc.moving();
+}
+
+void App::sticks(float lx, float ly, float rx, float ry) {
+    (void)lx;
+    (void)rx;
+    int64_t now = now_ms();
+    float dt = stick_ms_ ? std::min(0.1f, (float)(now - stick_ms_) / 1000.0f) : 0.0f;
+    stick_ms_ = now;
+    // Stick up is positive; scrolling up is negative pixels.
+    if (!perm_id_.empty()) {
+        lstep_.update(0, now);
+        float v = stick_speed(std::fabs(ry) > std::fabs(ly) ? ry : ly, 1400.0f);
+        if (v != 0.0f) {
+            perm_sc_.by(-v * dt);
+            dirty_ = true;
         }
         return;
     }
-    scroll_ = std::clamp(scroll_ + px, 0.0f, (float)max_scroll());
-    follow_ = scroll_ >= (float)max_scroll() - 1;
+    if (!question_id_.empty()) {
+        int st = lstep_.update(ly, now);
+        if (st) handle_question(st > 0 ? Btn::Up : Btn::Down);
+        return;
+    }
+    if (!modals_.empty()) {
+        Modal& m = modals_.back();
+        if (m.kind != Kind::List) {
+            lstep_.update(0, now);
+            return;
+        }
+        // Left stick: the highlight, like the d-pad. Right stick: the list.
+        int st = lstep_.update(ly, now);
+        if (st) {
+            list_move(m.list, st > 0 ? -1 : 1, !lstep_.repeat);
+            dirty_ = true;
+        }
+        float v = stick_speed(ry, 1600.0f);
+        if (v != 0.0f) {
+            m.list.sc.by(-v * dt);
+            dirty_ = true;
+        }
+        return;
+    }
+    lstep_.update(0, now);
+    float v = stick_speed(std::fabs(ry) > std::fabs(ly) ? ry : ly, 1800.0f);
+    if (v != 0.0f) {
+        chat_sc_.by(-v * dt);
+        after_chat_scroll();
+        dirty_ = true;
+    }
+}
+
+void App::touch_down(int x, int y) {
+    dirty_ = true;
+    touch_on_ = true;
+    touch_drag_ = false;
+    touch_caught_ = false;
+    touch_x0_ = x;
+    touch_y0_ = y;
+    touch_ly_ = y;
+    touch_vt_.reset(now_ms());
+    touch_has_area_ = false;
+    for (auto it = scroll_areas_.rbegin(); it != scroll_areas_.rend(); ++it) {
+        const SDL_Rect& r = it->rc;
+        if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
+            touch_has_area_ = true;
+            touch_area_ = it->area;
+            touch_modal_ = it->modal;
+            if (Scroller* s = scroller(touch_area_, touch_modal_)) touch_caught_ = s->grab();
+            break;
+        }
+    }
+}
+
+void App::touch_move(int x, int y) {
+    if (!touch_on_) return;
+    int64_t now = now_ms();
+    if (!touch_drag_ && (std::abs(y - touch_y0_) > 8 || std::abs(x - touch_x0_) > 8)) {
+        touch_drag_ = true;
+        touch_ly_ = y;   // follow from here, without a jump
+        touch_vt_.reset(now);
+    }
+    if (touch_drag_) {
+        float dy = (float)(y - touch_ly_);
+        touch_vt_.add(dy, now);
+        if (Scroller* s = touch_has_area_ ? scroller(touch_area_, touch_modal_) : nullptr) {
+            s->drag(dy);
+            if (touch_area_ == Area::Chat) follow_ = false;
+            dirty_ = true;
+        }
+    }
+    touch_ly_ = y;
+}
+
+void App::touch_up(int x, int y) {
+    (void)x;
+    (void)y;
+    if (!touch_on_) return;
+    touch_on_ = false;
+    dirty_ = true;
+    Scroller* s = touch_has_area_ ? scroller(touch_area_, touch_modal_) : nullptr;
+    if (touch_drag_) {
+        if (s) s->release(touch_vt_.at_release(now_ms()));
+    } else {
+        if (s) s->held = false;
+        if (!touch_caught_) tap(touch_x0_, touch_y0_);   // catching a flick is not a tap
+    }
+    if (s && touch_area_ == Area::Chat && !s->moving()) after_chat_scroll();
 }
 
 void App::tap(int x, int y) {
@@ -1514,18 +1696,6 @@ void App::tap(int x, int y) {
     }
 }
 
-void App::drag(int dy) {
-    if (!perm_id_.empty()) {
-        static int acc = 0;
-        acc += dy;
-        int lh = g_.line_h();
-        while (acc >= lh) { perm_scroll_--; acc -= lh; }
-        while (acc <= -lh) { perm_scroll_++; acc += lh; }
-        return;
-    }
-    scroll_by((float)-dy);
-}
-
 void App::text_input(const std::string& s) {
     dirty_ = true;
     if (!perm_id_.empty() || !question_id_.empty()) return;
@@ -1534,7 +1704,8 @@ void App::text_input(const std::string& s) {
         if (m.kind == Kind::Text) m.text.text += s;
         else if (m.kind == Kind::List) {
             m.list.filter += s;
-            m.list.scroll = 0;
+            m.list.sc.to(0);
+            m.list.reveal = true;
         }
         return;
     }
@@ -1588,10 +1759,10 @@ void App::handle_permission(Btn b) {
                 if (perm_id_ == id) perm_id_.clear();
             });
             break;
-        case Btn::Up: perm_scroll_ -= 3; break;
-        case Btn::Down: perm_scroll_ += 3; break;
-        case Btn::ZL: perm_scroll_ -= 12; break;
-        case Btn::ZR: perm_scroll_ += 12; break;
+        case Btn::Up: perm_sc_.by(-3.0f * (float)g_.line_h()); break;
+        case Btn::Down: perm_sc_.by(3.0f * (float)g_.line_h()); break;
+        case Btn::ZL: perm_sc_.by(-12.0f * (float)g_.line_h()); break;
+        case Btn::ZR: perm_sc_.by(12.0f * (float)g_.line_h()); break;
         default: break;
     }
 }
@@ -1679,7 +1850,8 @@ void App::push_list(ListModal l) {
     if (!modals_.empty() && modals_.back().kind == Kind::List && !l.tag.empty() && modals_.back().list.tag == l.tag) {
         ListModal& cur = modals_.back().list;
         l.sel = cur.sel;
-        l.scroll = cur.scroll;
+        l.sc = cur.sc;
+        l.reveal = false;
         l.filter = cur.filter;
         cur = std::move(l);
         return;
@@ -1732,7 +1904,7 @@ void App::new_session() {
     sid_.clear();
     seen_version_ = ~0ull;
     follow_ = true;
-    scroll_ = 0;
+    chat_sc_ = Scroller{};
     perm_lines_id_.clear();
 }
 

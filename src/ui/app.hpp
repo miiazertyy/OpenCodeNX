@@ -14,6 +14,7 @@
 #include "core/engine.hpp"
 #include "gfx.hpp"
 #include "layout.hpp"
+#include "scroll.hpp"
 
 namespace oc {
 class Server;
@@ -48,9 +49,16 @@ public:
     void update();                  // engine state → layout, dialogs
     void render();                  // draw one frame (no present)
     void press(Btn b);
-    void scroll_by(float pixels);   // analog stick / wheel
-    void tap(int x, int y);         // touch / mouse click
-    void drag(int dy);              // touch / mouse drag
+    void scroll_by(float pixels);   // mouse wheel: scrolls the top area at once
+    // Sticks, every frame: -1..1, y positive = up (as libnx reports them).
+    void sticks(float lx, float ly, float rx, float ry);
+    // One finger (or the mouse): content follows it, a flick keeps going,
+    // a touch that didn't move is a tap.
+    void touch_down(int x, int y);
+    void touch_move(int x, int y);
+    void touch_up(int x, int y);
+    void tap(int x, int y);         // a tap at once (tests, shortcuts)
+    bool animating() const;         // a fling or an overscroll is still moving
     void text_input(const std::string& utf8);   // USB/desktop keyboard
     void key_backspace();
     void key_enter(bool shift);
@@ -74,7 +82,9 @@ private:
         std::string title;
         std::vector<ListItem> items;
         int sel = 0;
-        int scroll = 0;
+        Scroller sc;            // pixel scrolling of the rows
+        bool reveal = true;     // bring the selection into view on next draw
+        int first_vis = 0, last_vis = -1;   // rows on screen at the last draw
         std::string filter;
         std::function<void(const ListItem&)> on_pick;
         std::function<void(const ListItem&)> on_y;
@@ -104,6 +114,12 @@ private:
     struct Hit {
         SDL_Rect rc;
         std::function<void()> fn;
+    };
+    enum class Area { Chat, List, Perm };
+    struct ScrollArea {
+        SDL_Rect rc;
+        Area area;
+        size_t modal;   // for Area::List
     };
     struct Toast {
         std::string msg;
@@ -145,6 +161,9 @@ private:
     // A centred panel; returns the content rect through x/y/w.
     void panel(int w, int h, const std::string& title, int& x, int& y);
     void add_hit(int x, int y, int w, int h, std::function<void()> fn);
+    void add_scroll(int x, int y, int w, int h, Area area, size_t modal = 0);
+    Scroller* scroller(Area area, size_t modal);
+    void after_chat_scroll();   // keeps "follow the output" in step
     int hint(int x, int y, const char* btn, const std::string& label, std::function<void()> fn = nullptr);
 
     // Actions.
@@ -176,7 +195,7 @@ private:
     void rename_session();
     void handle_permission(Btn b);
     void handle_question(Btn b);
-    void list_move(ListModal& l, int delta);
+    void list_move(ListModal& l, int delta, bool wrap = true);
     std::vector<int> visible_items(const ListModal& l) const;
     uint32_t agent_color(const std::string& name) const;
     std::string model_label(const std::string& ref) const;
@@ -204,7 +223,7 @@ private:
     int history_pos_ = -1;
 
     // Chat scrolling (pixels from the top of the content).
-    float scroll_ = 0;
+    Scroller chat_sc_;
     bool follow_ = true;
     int chat_y_ = 0, chat_h_ = 0;
     int content_h_ = 0;
@@ -212,13 +231,26 @@ private:
 
     std::vector<Modal> modals_;
     std::vector<Hit> hits_;
+    std::vector<ScrollArea> scroll_areas_;
+
+    // Touch.
+    bool touch_on_ = false, touch_drag_ = false, touch_caught_ = false;
+    int touch_x0_ = 0, touch_y0_ = 0, touch_ly_ = 0;
+    bool touch_has_area_ = false;
+    Area touch_area_ = Area::Chat;
+    size_t touch_modal_ = 0;
+    VelocityTracker touch_vt_;
+
+    // Sticks.
+    StickStepper lstep_;
+    int64_t stick_ms_ = 0, tick_ms_ = 0;
     std::deque<Toast> toasts_;
     std::mutex toast_mu_;
 
     // Dialog state for the engine's requests.
     std::string perm_id_;
     PermissionRequest perm_;
-    int perm_scroll_ = 0;
+    Scroller perm_sc_;
     std::vector<Line> perm_lines_;
     std::string perm_lines_id_;
     std::string question_id_;

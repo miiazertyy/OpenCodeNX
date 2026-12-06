@@ -24,6 +24,7 @@
 #include "core/zip.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "ui/scroll.hpp"
 
 using namespace oc;
 
@@ -345,6 +346,108 @@ TEST(engine_template) {
     bool has_init = false;
     for (const auto& c : e.commands()) has_init |= c.name == "init";
     CHECK(has_init);
+}
+
+// ───────────────────────────── scrolling ─────────────────────────────
+
+TEST(scroll_stick_speed) {
+    using oc::ui::stick_speed;
+    CHECK_EQ(stick_speed(0.1f), 0.0f);
+    CHECK_EQ(stick_speed(-0.14f), 0.0f);
+    CHECK_EQ(stick_speed(1.0f), 1800.0f);
+    CHECK_EQ(stick_speed(-1.0f), -1800.0f);
+    // A half push is much slower than half speed (the curve), and is not zero.
+    float half = stick_speed(0.5f);
+    CHECK(half > 0.0f && half < 400.0f);
+}
+
+TEST(scroll_stick_steps_like_a_dpad) {
+    oc::ui::StickStepper st;
+    // Full push: a step at once, nothing until the first delay, then fast repeats.
+    CHECK_EQ(st.update(1.0f, 0), 1);
+    CHECK(!st.repeat);
+    CHECK_EQ(st.update(1.0f, 100), 0);
+    CHECK_EQ(st.update(1.0f, 340), 1);
+    CHECK(st.repeat);
+    int steps = 2;
+    for (int64_t t = 356; t <= 2340; t += 16) steps += st.update(1.0f, t) != 0;
+    // Two seconds of full push: about 4 to 15 rows a second, never one per frame.
+    CHECK(steps >= 8 && steps <= 32);
+    // Letting go stops it; pushing down steps the other way.
+    CHECK_EQ(st.update(0.0f, 2400), 0);
+    CHECK_EQ(st.update(-0.9f, 2420), -1);
+    // A light push repeats more slowly than a full one.
+    oc::ui::StickStepper a, b;
+    int na = 0, nb = 0;
+    for (int64_t t = 0; t <= 3000; t += 16) {
+        na += a.update(0.5f, t) != 0;
+        nb += b.update(1.0f, t) != 0;
+    }
+    CHECK(na < nb);
+    // Below the threshold nothing happens.
+    oc::ui::StickStepper c;
+    int nc = 0;
+    for (int64_t t = 0; t <= 1000; t += 16) nc += c.update(0.3f, t) != 0;
+    CHECK_EQ(nc, 0);
+}
+
+TEST(scroll_follows_finger_and_flings) {
+    oc::ui::Scroller sc;
+    sc.set_max(2000);
+    sc.to(500);
+    CHECK(!sc.grab());
+    sc.drag(50);   // finger down 50 px: content moves down, pos goes up the list
+    CHECK_EQ(sc.pos, 450.0f);
+    sc.drag(-120);
+    CHECK_EQ(sc.pos, 570.0f);
+    // A flick upward (finger moving up at 2000 px/s) keeps scrolling down, then stops.
+    sc.release(-2000.0f);
+    CHECK(sc.moving());
+    float last = sc.pos;
+    int frames = 0;
+    while (sc.step(1.0f / 60.0f) && frames < 600) {
+        CHECK(sc.pos >= last);
+        last = sc.pos;
+        frames++;
+    }
+    CHECK(frames < 600);
+    CHECK(sc.pos > 570.0f + 500.0f && sc.pos <= 2000.0f);
+    // Touching a moving list catches it.
+    sc.to(1000);
+    sc.release(3000.0f);
+    sc.step(1.0f / 60.0f);
+    CHECK(sc.grab());
+    CHECK_EQ(sc.vel, 0.0f);
+}
+
+TEST(scroll_overscroll_springs_back) {
+    oc::ui::Scroller sc;
+    sc.set_max(300);
+    sc.grab();
+    sc.drag(100);   // pulling down at the top resists
+    CHECK(sc.pos < 0.0f && sc.pos > -100.0f);
+    sc.release(0);
+    int frames = 0;
+    while (sc.step(1.0f / 60.0f) && frames < 300) frames++;
+    CHECK_EQ(sc.pos, 0.0f);
+    // A fling past the end stops and settles at the end.
+    sc.to(250);
+    sc.release(-6000.0f);
+    frames = 0;
+    while (sc.step(1.0f / 60.0f) && frames < 600) frames++;
+    CHECK_EQ(sc.pos, 300.0f);
+    // reveal() keeps a row in view.
+    sc.to(0);
+    sc.reveal(280, 30, 100);
+    CHECK_EQ(sc.pos, 210.0f);
+}
+
+TEST(scroll_finger_that_stopped_does_not_fling) {
+    oc::ui::VelocityTracker vt;
+    vt.reset(0);
+    for (int t = 16; t <= 160; t += 16) vt.add(-40.0f, t);
+    CHECK(vt.at_release(170) < -1000.0f);
+    CHECK_EQ(vt.at_release(400), 0.0f);
 }
 
 // One HTTP request to the local server; returns the response body.

@@ -5,6 +5,7 @@
 #include <SDL_ttf.h>
 #include <zlib.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -183,8 +184,8 @@ int main(int, char**) {
     if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
 
     Repeat rep_up, rep_down, rep_left, rep_right;
-    bool touching = false, dragged = false;
-    int touch_x0 = 0, touch_y0 = 0, touch_ly = 0;
+    bool touching = false;
+    int touch_x = 0, touch_y = 0;
 
     while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
         int64_t now = now_ms();
@@ -203,32 +204,26 @@ int main(int, char**) {
         if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);
         if (rep_right.fire(held & HidNpadButton_Right, now)) app.press(Btn::Right);
 
-        // Sticks scroll smoothly.
+        // Sticks: the app turns them into steps in menus and smooth scrolling
+        // elsewhere, timed in seconds rather than frames.
         HidAnalogStickState ls = padGetStickPos(&pad, 0), rs = padGetStickPos(&pad, 1);
-        int sy = std::abs(rs.y) > std::abs(ls.y) ? rs.y : ls.y;
-        if (std::abs(sy) > 6000) {
-            float v = (float)sy / 32767.0f;
-            app.scroll_by(-v * std::abs(v) * 40.0f);
-        }
+        app.sticks(ls.x / 32767.0f, ls.y / 32767.0f, rs.x / 32767.0f, rs.y / 32767.0f);
 
-        // Touch: tap or drag.
+        // Touch: one finger; the app decides between a tap and a drag.
         HidTouchScreenState ts = {};
         if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
             int tx = (int)ts.touches[0].x, ty = (int)ts.touches[0].y;
             if (!touching) {
                 touching = true;
-                dragged = false;
-                touch_x0 = tx;
-                touch_y0 = ty;
-                touch_ly = ty;
+                app.touch_down(tx, ty);
             } else {
-                if (std::abs(ty - touch_y0) > 12 || std::abs(tx - touch_x0) > 12) dragged = true;
-                if (dragged) app.drag(ty - touch_ly);
-                touch_ly = ty;
+                app.touch_move(tx, ty);
             }
+            touch_x = tx;
+            touch_y = ty;
         } else if (touching) {
             touching = false;
-            if (!dragged) app.tap(touch_x0, touch_y0);
+            app.touch_up(touch_x, touch_y);
         }
 
         // A USB keyboard types into the prompt.
@@ -278,13 +273,15 @@ static void usage() {
         "  --no-server         do not start the Web UI server\n"
         "  --screenshot FILE   render headless to a PNG and exit\n"
         "  --wait              with --screenshot: wait for the agent (or a dialog) first\n"
-        "  --timeout SEC       with --wait (default 300)\n\n"
+        "  --timeout SEC       with --wait (default 300)\n"
+        "  --drag X,Y,DY[,MS]  with --screenshot: drag a finger DY px from X,Y over MS ms (default 150), then let it fling\n"
+        "  --stick LY[,MS]     with --screenshot: hold the left stick at LY (-1..1, up is +) for MS ms (default 1000)\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
         "      F3 sessions · F4 models · F5 menu · PgUp/PgDn scroll · a/x/b/y answer dialogs\n");
 }
 
 int main(int argc, char** argv) {
-    std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme;
+    std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false;
     for (int i = 1; i < argc; i++) {
@@ -304,6 +301,8 @@ int main(int argc, char** argv) {
         else if (a == "--screenshot") screenshot = next();
         else if (a == "--wait") wait = true;
         else if (a == "--timeout") timeout = atoi(next().c_str());
+        else if (a == "--drag") drag = next();
+        else if (a == "--stick") stick = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
@@ -401,6 +400,36 @@ int main(int argc, char** argv) {
             app.update();
             app.render();
         }
+        // Scripted input, in real time, so scrolling can be checked headless.
+        auto frame = [&]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            app.update();
+            app.render();
+        };
+        int dx = 0, dy0 = 0, ddy = 0, dms = 150;
+        if (!drag.empty() && sscanf(drag.c_str(), "%d,%d,%d,%d", &dx, &dy0, &ddy, &dms) >= 3) {
+            app.touch_down(dx, dy0);
+            int steps = std::max(1, dms / 16);
+            for (int i = 1; i <= steps; i++) {
+                app.touch_move(dx, dy0 + ddy * i / steps);
+                frame();
+            }
+            app.touch_up(dx, dy0 + ddy);
+            for (int i = 0; i < 300 && app.animating(); i++) frame();
+        }
+        float sly = 0;
+        int sms = 1000;
+        if (!stick.empty() && sscanf(stick.c_str(), "%f,%d", &sly, &sms) >= 1) {
+            int64_t end = now_ms() + sms;
+            while (now_ms() < end) {
+                app.sticks(0, sly, 0, 0);
+                frame();
+            }
+            app.sticks(0, 0, 0, 0);
+            frame();
+        }
+        app.update();
+        app.render();
         SDL_RenderPresent(ren);
         bool ok = write_png(screenshot, (const uint32_t*)surface->pixels, w, h, surface->pitch / 4);
         if (!ok) fprintf(stderr, "cannot write %s\n", screenshot.c_str());
@@ -421,8 +450,7 @@ int main(int argc, char** argv) {
     }
 
     SDL_GameController* pad = nullptr;
-    bool mouse_down = false, dragged = false;
-    int mx0 = 0, my0 = 0, mly = 0;
+    bool mouse_down = false;
     while (!app.quit_requested() && !platform::exit_requested()) {
         SDL_Event ev;
         bool got = SDL_WaitEventTimeout(&ev, 16);
@@ -466,25 +494,20 @@ int main(int argc, char** argv) {
                     break;
                 }
                 case SDL_MOUSEWHEEL: app.scroll_by(-(float)ev.wheel.y * 60.0f); break;
+                // The mouse stands in for a finger.
                 case SDL_MOUSEBUTTONDOWN:
                     if (ev.button.button == SDL_BUTTON_LEFT) {
                         mouse_down = true;
-                        dragged = false;
-                        mx0 = ev.button.x;
-                        my0 = mly = ev.button.y;
+                        app.touch_down(ev.button.x, ev.button.y);
                     }
                     break;
                 case SDL_MOUSEMOTION:
-                    if (mouse_down) {
-                        if (std::abs(ev.motion.y - my0) > 8 || std::abs(ev.motion.x - mx0) > 8) dragged = true;
-                        if (dragged) app.drag(ev.motion.y - mly);
-                        mly = ev.motion.y;
-                    }
+                    if (mouse_down) app.touch_move(ev.motion.x, ev.motion.y);
                     break;
                 case SDL_MOUSEBUTTONUP:
                     if (ev.button.button == SDL_BUTTON_LEFT && mouse_down) {
                         mouse_down = false;
-                        if (!dragged) app.tap(mx0, my0);
+                        app.touch_up(ev.button.x, ev.button.y);
                     }
                     break;
                 case SDL_CONTROLLERDEVICEADDED:
@@ -513,8 +536,10 @@ int main(int argc, char** argv) {
             got = SDL_PollEvent(&ev);
         }
         if (pad) {
-            int ry = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_RIGHTY);
-            if (std::abs(ry) > 6000) app.scroll_by((float)ry / 32767.0f * 30.0f);
+            // SDL reports down as positive; the app wants up positive, like libnx.
+            auto ax = [&](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(pad, a) / 32767.0f; };
+            app.sticks(ax(SDL_CONTROLLER_AXIS_LEFTX), -ax(SDL_CONTROLLER_AXIS_LEFTY), ax(SDL_CONTROLLER_AXIS_RIGHTX),
+                       -ax(SDL_CONTROLLER_AXIS_RIGHTY));
         }
         app.update();
         app.render();
