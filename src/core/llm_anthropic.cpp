@@ -14,6 +14,7 @@
 namespace oc::llm {
 
 std::unique_ptr<Provider> make_openai_provider(const ProviderConfig& cfg);
+std::unique_ptr<Provider> make_responses_provider(const ProviderConfig& cfg);
 
 namespace {
 
@@ -428,6 +429,7 @@ private:
 
 std::unique_ptr<Provider> make_provider(const ProviderConfig& cfg) {
     if (cfg.api == "anthropic") return std::make_unique<AnthropicProvider>(cfg);
+    if (cfg.api == "openai-responses") return make_responses_provider(cfg);
     return make_openai_provider(cfg);
 }
 

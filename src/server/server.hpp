@@ -1,4 +1,4 @@
-// server.hpp — the embedded HTTP server: an opencode-style REST API plus an
+// server.hpp — the embedded HTTP server: an OpenCode-style REST API plus an
 // SSE event stream, and the WebUI (a phone/PC browser becomes a big keyboard
 // and screen for the console). Plain BSD sockets: works on the Switch (libnx)
 // and on the host.

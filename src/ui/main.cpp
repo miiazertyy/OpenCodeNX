@@ -164,9 +164,10 @@ int main(int argc, char** argv) {
         std::string err;
         eng.init(kDataDir, "/", &err);
         if (eng.config().autoupdate && platform::online()) updater::start_check();
+        if (eng.config().models_refresh && platform::online()) eng.start_catalog_refresh();
 
-        FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf"},
-            italic{"romfs:/fonts/JetBrainsMono-Italic.ttf"};
+        FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf.gz"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf.gz"},
+            italic{"romfs:/fonts/JetBrainsMono-Italic.ttf.gz"};
         std::vector<FontSource> fallbacks;
         const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
                                           PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
@@ -373,6 +374,7 @@ int main(int argc, char** argv) {
     if (!theme.empty()) eng.config().theme = theme;
 
     bool headless = !screenshot.empty() || bench_mode;
+    if (!headless && eng.config().models_refresh) eng.start_catalog_refresh();
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
     SDL_Surface* surface = nullptr;
@@ -402,11 +404,11 @@ int main(int argc, char** argv) {
         return FontSource{};
     };
     const std::string sys = "/usr/share/fonts/truetype/";
-    FontSource regular = pick({romfs + "/fonts/JetBrainsMono-Regular.ttf", sys + "jetbrains-mono/JetBrainsMono-Regular.ttf",
+    FontSource regular = pick({romfs + "/fonts/JetBrainsMono-Regular.ttf.gz", sys + "jetbrains-mono/JetBrainsMono-Regular.ttf",
                                sys + "dejavu/DejaVuSansMono.ttf"});
-    FontSource bold = pick({romfs + "/fonts/JetBrainsMono-Bold.ttf", sys + "jetbrains-mono/JetBrainsMono-Bold.ttf",
+    FontSource bold = pick({romfs + "/fonts/JetBrainsMono-Bold.ttf.gz", sys + "jetbrains-mono/JetBrainsMono-Bold.ttf",
                             sys + "dejavu/DejaVuSansMono-Bold.ttf"});
-    FontSource italic = pick({romfs + "/fonts/JetBrainsMono-Italic.ttf", sys + "jetbrains-mono/JetBrainsMono-Italic.ttf",
+    FontSource italic = pick({romfs + "/fonts/JetBrainsMono-Italic.ttf.gz", sys + "jetbrains-mono/JetBrainsMono-Italic.ttf",
                               sys + "dejavu/DejaVuSansMono-Oblique.ttf"});
     std::vector<FontSource> fallbacks;
     for (const char* f : {"dejavu/DejaVuSansMono.ttf", "dejavu/DejaVuSans.ttf", "wqy/wqy-microhei.ttc", "wqy/wqy-zenhei.ttc",

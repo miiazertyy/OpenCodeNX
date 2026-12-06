@@ -116,6 +116,15 @@ public:
     // Before the app exits: stops every turn and background thread (waiting
     // up to timeout_ms) and saves everything. The destructor calls it too.
     void shutdown(int timeout_ms = 3000);
+
+    // ── Model catalog ──
+    // Downloads models.dev and OpenCode Zen's list in the background when the
+    // copy is more than a day old (or always, with force). apply_catalog()
+    // swaps the new one in once no agent is running; call it from the UI
+    // loop. It returns true when the provider list changed.
+    void start_catalog_refresh(bool force = false);
+    bool apply_catalog();
+    bool catalog_refreshing() const { return catalog_busy_.load(); }
     bool rename_session(const std::string& id, const std::string& title);
     bool set_session_agent(const std::string& id, const std::string& agent);
     bool set_session_model(const std::string& id, const std::string& model);
@@ -245,6 +254,9 @@ private:
     bool saver_done_ = false;
     bool shut_down_ = false;
     std::atomic<int> helpers_{0};   // title threads still running
+    std::atomic<bool> catalog_busy_{false}, catalog_cancel_{false};
+    std::mutex catalog_mu_;
+    std::shared_ptr<const catalog::Data> catalog_pending_;
 };
 
 }  // namespace oc

@@ -1,5 +1,6 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
+#include "catalog.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -133,9 +134,10 @@ void Engine::shutdown(int timeout_ms) {
     }
     for (const auto& p : pending_permissions()) reply_permission(p.id, "reject");
     for (const auto& q : pending_questions()) reject_question(q.id);
+    catalog_cancel_ = true;
     int64_t until = now_ms() + timeout_ms;
     for (;;) {
-        bool idle = helpers_.load() == 0;
+        bool idle = helpers_.load() == 0 && !catalog_busy_.load();
         {
             Lock lk(mu_);
             for (auto& kv : sessions_)
@@ -229,6 +231,55 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
             if (!e.is_dir && e.mtime < cutoff) vfs::remove_file(data_dir_ + "/tool-output/" + e.name);
     }
     if (err && !config_.errors.empty()) *err = join(config_.errors, "\n");
+    return true;
+}
+
+void Engine::start_catalog_refresh(bool force) {
+    if (shut_down_ || catalog_busy_.exchange(true)) return;
+    std::shared_ptr<const catalog::Data> cur = config_.catalog;
+    if (!force && cur && cur->updated_ms > 0 && now_ms() - cur->updated_ms < catalog::kRefreshMs &&
+        now_ms() - cur->zen_ms < catalog::kRefreshMs) {
+        catalog_busy_ = false;
+        return;
+    }
+    catalog_cancel_ = false;
+    platform::spawn_thread([this, cur, force] {
+        // Let start-up finish (and the network come up) first.
+        for (int i = 0; i < (force ? 0 : 30) && !catalog_cancel_.load(); i++)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (!catalog_cancel_.load()) {
+            auto d = std::make_shared<catalog::Data>();
+            if (cur) *d = *cur;
+            std::string e;
+            if (catalog::refresh(*d, &catalog_cancel_, &e) && !catalog_cancel_.load()) {
+                std::lock_guard<std::mutex> g(catalog_mu_);
+                catalog_pending_ = d;
+            }
+        }
+        catalog_busy_ = false;
+    }, 256 * 1024);
+}
+
+bool Engine::apply_catalog() {
+    {
+        std::lock_guard<std::mutex> g(catalog_mu_);
+        if (!catalog_pending_) return false;
+    }
+    Lock lk(mu_);
+    // Running turns hold references into the provider list: wait for them.
+    if (helpers_.load() > 0) return false;
+    for (auto& kv : sessions_)
+        if (kv.second->busy || kv.second->worker_running) return false;
+    std::shared_ptr<const catalog::Data> c;
+    {
+        std::lock_guard<std::mutex> g(catalog_mu_);
+        c = std::move(catalog_pending_);
+    }
+    config_.set_catalog(c);
+    Json p = Json::object();
+    p["providers"] = (double)c->providers.size();
+    p["models"] = (double)c->model_count();
+    emit("catalog.updated", p);
     return true;
 }
 
@@ -523,7 +574,12 @@ bool Engine::resolve(const std::string& session_id, const std::string& agent_ove
         if (err) *err = "Unknown model '" + ref + "'. Pick one with /models.";
         return false;
     }
-    if (!provider->has_key()) {
+    if (!provider->supported() || model.api == "none") {
+        if (err) *err = provider->name + (provider->supported() ? "'s model " + model.id : std::string()) +
+                        " uses an API OpenCodeNX can't speak on the console yet. Pick another model with /models.";
+        return false;
+    }
+    if (!provider->usable(model)) {
         if (err) *err = "No API key for " + provider->name + ". Add one with /connect" + (provider->env.empty() ? "" : " (or set " + provider->env + ")") + ".";
         return false;
     }
@@ -849,12 +905,15 @@ bool Engine::run_loop(const std::string& id, std::string* err) {
 // Builds the provider config for an LLM call. Claude.ai logins (OAuth) carry
 // their token plus the callbacks that persist and re-read it, so the provider
 // can refresh it in the background and stay consistent across threads.
-static llm::ProviderConfig make_llm_config(const ProviderInfo& p, Config* cfg) {
+static llm::ProviderConfig make_llm_config(const ProviderInfo& p, const ModelInfo& m, Config* cfg) {
     llm::ProviderConfig pc;
     pc.id = p.id;
-    pc.api = p.api;
-    pc.base_url = p.base_url;
+    pc.api = model_api(p, m);
+    pc.base_url = model_base_url(p, m);
     pc.api_key = p.api_key;
+    // OpenCode Zen's free models answer to the key "public" (what OpenCode
+    // sends when no key is set).
+    if (pc.api_key.empty() && !p.has_oauth() && p.keyless && m.free) pc.api_key = "public";
     pc.headers = p.headers;
     if (p.has_oauth()) {
         pc.oauth_access = p.oauth_access;
@@ -914,7 +973,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     }
     (void)step_no;
 
-    llm::ProviderConfig pc = make_llm_config(provider, &config_);
+    llm::ProviderConfig pc = make_llm_config(provider, model, &config_);
     auto llm_provider = llm::make_provider(pc);
 
     // Streaming state.
@@ -993,6 +1052,15 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         res = llm_provider->chat(req, cb, abort_flag);
         if (res.ok() || abort_flag->load()) break;
         if (res.context_overflow) break;
+        // Keyless free use refused (limit reached, or not offered here):
+        // retrying won't help, a key will.
+        if (pc.api_key == "public" && (res.http_status == 401 || res.http_status == 403 || res.http_status == 429 ||
+                                       contains(res.error, "FreeUsageLimit") || contains(to_lower(res.error), "free usage"))) {
+            res.error += "\n\nOpenCode Zen's free models without an account are limited. Connect a free OpenCode key "
+                         "(opencode.ai/auth), which keeps free models at $0, or another provider with /connect.";
+            res.retryable = false;
+            break;
+        }
         if (!res.retryable || attempt >= 5) break;
         // Retry with backoff; drop what was streamed so far.
         int64_t delay = std::min<int64_t>(30000, 2000LL << attempt);
@@ -1636,7 +1704,7 @@ std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const Prov
                 a.text += part.text;
             } else if (part.type == "reasoning") {
                 bool same_provider = starts_with(mi.model, p.id + "/");
-                if (same_provider && ((p.send_reasoning && i > last_user) || (p.api == "anthropic" && !part.signature.empty()))) {
+                if (same_provider && ((p.send_reasoning && i > last_user) || (model_api(p, m) == "anthropic" && !part.signature.empty()))) {
                     a.reasoning += part.text;
                     a.reasoning_signature = part.signature;
                     a.send_reasoning = true;
@@ -1665,7 +1733,7 @@ std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const Prov
             for (const auto& att : st.metadata["attachments"].elements()) {
                 llm::Image img{att["mime"].str(), att["data"].str()};
                 if (!m.images) continue;
-                if (p.api == "anthropic") t.images.push_back(img);
+                if (model_api(p, m) == "anthropic") t.images.push_back(img);
                 else images.push_back(img);
             }
             out.push_back(t);
@@ -1752,7 +1820,7 @@ void Engine::maybe_title(const std::string& id) {
         SessionRt* r = rt(id);
         if (r && !r->info.model.empty() && config_.small_model.empty()) ref = r->info.model;
     }
-    if (!ref.empty() && config_.resolve_model(ref, p, m) && p->has_key()) {
+    if (!ref.empty() && config_.resolve_model(ref, p, m) && p->usable(m) && m.api != "none") {
         llm::Request req;
         req.model = m.id;
         req.system = title_system_prompt();
@@ -1761,7 +1829,7 @@ void Engine::maybe_title(const std::string& id) {
         u.text = "Write a title for a conversation that starts with this message:\n\n" + utf8_truncate(first, 4000);
         req.messages.push_back(u);
         req.max_tokens = m.reasoning ? 2000 : 60;
-        llm::ProviderConfig pc = make_llm_config(*p, &config_);
+        llm::ProviderConfig pc = make_llm_config(*p, m, &config_);
         pc.timeout_sec = 60;
         auto prov = llm::make_provider(pc);
         llm::Result res = prov->chat(req, {}, nullptr);
@@ -1847,7 +1915,7 @@ bool Engine::summarize(const std::string& id, bool automatic, std::string* err) 
         touch(*r, false);
         emit_message(r->info, r->info.messages.back());
     }
-    llm::ProviderConfig pc = make_llm_config(*p, &config_);
+    llm::ProviderConfig pc = make_llm_config(*p, m, &config_);
     auto prov = llm::make_provider(pc);
     llm::Callbacks cb;
     cb.on_text = [&](const std::string& d) {

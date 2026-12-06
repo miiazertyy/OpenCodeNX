@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 
+#include "../core/catalog.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
 #include "../core/updater.hpp"
@@ -648,35 +649,87 @@ void Server::handle(int fd) {
         json(fd, j);
         return;
     }
-    if (m == "GET" && req.path == "/config/providers") {
+    // Downloads models.dev and OpenCode Zen's list now.
+    if (m == "POST" && req.path == "/provider/refresh") {
+        e.start_catalog_refresh(true);
+        json(fd, Json(true));
+        return;
+    }
+    if (m == "GET" && (req.path == "/config/providers" || req.path == "/provider" ||
+                       (parts.size() == 2 && parts[0] == "provider"))) {
+        // With the full catalog there are 300+ providers and ~9,000 models:
+        // the list carries models only for providers you can use now and
+        // the presets; GET /provider/<id> (or ?all=1) gives the rest.
+        bool all_models = req.param("all") == "1";
+        std::string only = parts.size() == 2 && parts[0] == "provider" ? parts[1] : "";
+        auto model_json = [](const ModelInfo& mi) {
+            Json mj = Json::object();
+            mj["id"] = mi.id;
+            mj["name"] = mi.name;
+            mj["context"] = (double)mi.context;
+            mj["output"] = (double)mi.output;
+            mj["reasoning"] = mi.reasoning;
+            mj["images"] = mi.images;
+            mj["tools"] = mi.tools;
+            mj["free"] = mi.free;
+            if (!mi.status.empty()) mj["status"] = mi.status;
+            if (mi.api == "none") mj["supported"] = false;
+            if (mi.cost_input > 0 || mi.cost_output > 0) {
+                mj["cost"]["input"] = mi.cost_input;
+                mj["cost"]["output"] = mi.cost_output;
+            }
+            return mj;
+        };
         Json all = Json::array();
+        Json connected = Json::array();
         for (const auto& p : e.config().providers) {
+            if (!only.empty() && p.id != only) continue;
             Json pj = Json::object();
             pj["id"] = p.id;
             pj["name"] = p.name;
             pj["api"] = p.api;
+            pj["supported"] = p.supported();
             pj["connected"] = p.has_key();
+            pj["keyless"] = p.keyless;
             pj["needs_key"] = p.needs_key;
+            pj["preset"] = p.preset;
             pj["key_url"] = p.key_url;
+            if (!p.doc.empty()) pj["doc"] = p.doc;
+            if (!p.env.empty()) pj["env"] = p.env;
             pj["claude_login"] = p.claude_login;
             pj["auth"] = p.has_oauth() ? "oauth" : (!p.api_key.empty() ? "api" : "");
-            Json models = Json::object();
+            size_t free = 0, listed = 0;
             for (const auto& mi : p.models) {
-                Json mj = Json::object();
-                mj["id"] = mi.id;
-                mj["name"] = mi.name;
-                mj["context"] = (double)mi.context;
-                mj["reasoning"] = mi.reasoning;
-                mj["images"] = mi.images;
-                mj["tools"] = mi.tools;
-                models[mi.id] = mj;
+                if (!e.config().listed(mi)) continue;
+                listed++;
+                if (mi.free) free++;
             }
-            pj["models"] = models;
+            pj["model_count"] = (double)listed;
+            pj["free_count"] = (double)free;
+            bool usable = p.supported() && ((p.has_key() && p.needs_key) || p.keyless || !p.needs_key);
+            if (p.supported() && p.has_key() && p.needs_key) connected.push_back(p.id);
+            if (all_models || !only.empty() || usable) {
+                Json models = Json::object();
+                for (const auto& mi : p.models)
+                    if (e.config().listed(mi)) models[mi.id] = model_json(mi);
+                pj["models"] = models;
+            }
             all.push_back(pj);
+        }
+        if (!only.empty()) {
+            if (all.empty()) error(fd, 404, "unknown provider " + only);
+            else json(fd, all[0]);
+            return;
         }
         Json j = Json::object();
         j["providers"] = all;
+        j["connected"] = connected;
         j["default"] = e.config().effective_model();
+        if (e.config().catalog) {
+            j["catalog"]["updated"] = (double)e.config().catalog->updated_ms;
+            j["catalog"]["zen_updated"] = (double)e.config().catalog->zen_ms;
+        }
+        j["catalog"]["refreshing"] = e.catalog_refreshing();
         json(fd, j);
         return;
     }

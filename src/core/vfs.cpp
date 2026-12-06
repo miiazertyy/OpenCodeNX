@@ -16,7 +16,11 @@
 namespace oc::vfs {
 
 static std::string g_root;
+#if defined(OC_HOST) && defined(OC_ROMFS_DIR)
+static std::string g_romfs = OC_ROMFS_DIR;   // host builds: the repository's romfs folder
+#else
 static std::string g_romfs = "romfs:";
+#endif
 static std::string g_home = "/switch/OpenCodeNX";
 
 void set_root(const std::string& r) {

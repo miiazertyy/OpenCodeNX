@@ -30,6 +30,7 @@ struct ListItem {
     bool has_color = false;
     bool header = false;   // a non-selectable section title
     bool note = false;     // a non-selectable line of explanation
+    std::string badge;     // a small tag after the label ("Free")
     bool fixed() const { return header || note; }
 };
 
@@ -187,6 +188,8 @@ private:
     void open_palette();
     void open_sessions();
     void open_models();
+    void open_provider_browser();
+    void open_provider_models(const std::string& provider_id);
     void open_agents();
     void open_settings();
     void open_themes();

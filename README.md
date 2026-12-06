@@ -25,8 +25,10 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 ---
 
 > [!NOTE]
-> Needs a Switch that can run homebrew, and an API key for a model provider
-> (or an OpenRouter account). Every file the agent changes is snapshotted, so
+> Needs a Switch that can run homebrew. OpenCode Zen's free models work
+> without a key (Zen limits how much you can use them that way; a free
+> OpenCode key lifts that), and every other provider takes an API key or, for
+> OpenRouter, a sign-in. Every file the agent changes is snapshotted, so
 > `/undo` puts a whole turn back. System files are also copied to
 > `/switch/OpenCodeNX/backups/` before they change.
 
@@ -51,7 +53,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 | **Permissions like OpenCode** | Reads are allowed; changes ask. *Allow once*, *Allow always* (for the session) and *Reject with a message* all work. Auto-approve skips system data unless you turn on **Expert mode** |
 | **Undo and redo** | Every write is snapshotted first, so `/undo` reverts a turn together with every file it changed |
 | **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as OpenCode's |
-| **Many providers** | DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, xAI, Gemini, OpenCode Zen, or any OpenAI-compatible server on your network (Ollama, LM Studio, llama.cpp…) |
+| **Every OpenCode model** | The same catalog as OpenCode: every provider and model on [models.dev](https://models.dev) that speaks the OpenAI, Responses or Anthropic API (300+ providers), plus OpenCode Zen's live list with its free models first. It ships inside the app and refreshes once a day. Servers on your network work too (Ollama, LM Studio, llama.cpp…) |
 | **Log in with claude.ai** | Anthropic can use your Claude Pro/Max subscription instead of an API key: pick "Log in with claude.ai", sign in on your phone and paste the code back. Works from the console and the WebUI |
 | **Connect from your phone** | Pick a provider and scan the QR code: your phone opens the key page and sends the key straight to the console. With OpenRouter you just sign in, and OpenCodeNX gets its own key |
 | **Phone & PC** | A WebUI with the same chat, prompts, pickers and settings. Scan the QR code on the home screen to sign a phone in, no password to type |
@@ -149,10 +151,13 @@ Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
 3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
    starting a game) gives it the most memory; applet mode works too.
 
-**Then:** press **+**, open **Providers & API keys**, and pick a provider.
-Send the key from your phone with the QR code, sign in with OpenRouter, log
-in with claude.ai (a Claude Pro/Max subscription), or type it. A DeepSeek key
-is the cheapest way to start.
+**Then:** ask something. Until you connect a provider, OpenCodeNX uses one
+of OpenCode Zen's free models (Big Pickle, marked **Free** in **+ › Models**).
+For more, press **+**, open **Providers & API keys**, and pick a provider:
+send the key from your phone with the QR code, sign in with OpenRouter, log
+in with claude.ai (a Claude Pro/Max subscription), or type it. A free
+OpenCode key keeps the free models at $0, and a DeepSeek key is a cheap way
+to get more.
 
 When a newer version is out, OpenCodeNX says so. **+ › Updates** shows what's
 new: **Update now** downloads and checks it, and it takes its place when you
@@ -172,6 +177,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
+| `cache/models.tsv.gz` | The model catalog from models.dev and OpenCode Zen, refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
 
 ```json
 {

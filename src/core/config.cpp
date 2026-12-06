@@ -1,8 +1,10 @@
 // config.cpp — see config.hpp.
 #include "config.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 
+#include "catalog.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -41,6 +43,7 @@ static ProviderInfo preset(const char* id, const char* name, const char* api, co
     p.models = std::move(models);
     p.needs_key = needs_key;
     p.builtin = true;
+    p.preset = true;
     return p;
 }
 
@@ -80,8 +83,14 @@ std::vector<ProviderInfo> Config::presets() {
         p.headers.emplace_back("X-Title", "OpenCodeNX");
         v.push_back(p);
     }
-    v.push_back(preset("opencode", "OpenCode Zen", "openai", "https://opencode.ai/zen/v1", "OPENCODE_API_KEY",
-                       "opencode.ai/auth", {}));
+    {
+        // Free models work without an account: OpenCode sends the key
+        // "public" when none is set, and so does OpenCodeNX.
+        ProviderInfo p = preset("opencode", "OpenCode Zen", "openai", "https://opencode.ai/zen/v1", "OPENCODE_API_KEY",
+                                "opencode.ai/auth", {});
+        p.keyless = true;
+        v.push_back(p);
+    }
     v.push_back(preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "console.groq.com/keys",
                        {mk("llama-3.3-70b-versatile", "Llama 3.3 70B", 131072, 32768)}));
     v.push_back(preset("mistral", "Mistral", "openai", "https://api.mistral.ai/v1", "MISTRAL_API_KEY",
@@ -177,14 +186,20 @@ std::string Config::effective_model() const {
     auto usable = [&](const std::string& ref) {
         const ProviderInfo* p;
         ModelInfo m;
-        return !ref.empty() && resolve_model(ref, p, m) && p->has_key();
+        return !ref.empty() && resolve_model(ref, p, m) && p->usable(m);
     };
     if (usable(model)) return model;
     for (const auto& r : recent_models)
         if (usable(r)) return r;
     for (const auto& p : providers) {
-        if (!p.has_key() || !p.needs_key) continue;
+        if (!p.has_key() || !p.needs_key || !p.supported()) continue;
         if (!p.models.empty()) return p.id + "/" + p.models[0].id;
+    }
+    // No key anywhere: a free OpenCode Zen model, as OpenCode does.
+    for (const auto& p : providers) {
+        if (!p.keyless || !p.supported()) continue;
+        for (const auto& m : p.models)
+            if (m.free && m.api != "none" && !m.deprecated()) return p.id + "/" + m.id;
     }
     return model;
 }
@@ -192,7 +207,7 @@ std::string Config::effective_model() const {
 std::string Config::effective_small_model() const {
     const ProviderInfo* p;
     ModelInfo m;
-    if (!small_model.empty() && resolve_model(small_model, p, m) && p->has_key()) return small_model;
+    if (!small_model.empty() && resolve_model(small_model, p, m) && p->usable(m)) return small_model;
     return effective_model();
 }
 
@@ -204,6 +219,8 @@ void Config::apply(const Json& j) {
     tls_verify = j["tls_verify"].boolean(tls_verify);
     if (j["autoupdate"].is_bool()) autoupdate = j["autoupdate"].boolean();
     if (j["update"].is_string()) autoupdate = j["update"].str() != "disable";
+    models_refresh = j["models_refresh"].boolean(models_refresh);
+    if (getenv("OPENCODE_DISABLE_MODELS_FETCH")) models_refresh = false;
     snapshots = j["snapshots"].boolean(snapshots);
     const Json& comp = j["compaction"];
     auto_compact = comp["auto"].boolean(auto_compact);
@@ -229,8 +246,86 @@ void Config::apply(const Json& j) {
     if (j["tools"].is_object()) tools_enabled = j["tools"];
 }
 
+static ModelInfo model_from_catalog(const catalog::Model& c) {
+    ModelInfo m;
+    m.id = c.id;
+    m.name = c.name.empty() ? c.id : c.name;
+    if (c.context > 0) m.context = c.context;
+    if (c.output > 0) m.output = c.output;
+    m.cost_input = c.cost_input;
+    m.cost_output = c.cost_output;
+    m.cost_cache_read = c.cost_cache_read;
+    m.cost_cache_write = c.cost_cache_write;
+    m.tools = c.tools;
+    m.images = c.images;
+    m.reasoning = c.reasoning;
+    m.api = c.api;
+    m.base_url = c.base_url;
+    m.status = c.status;
+    m.free = c.free;
+    return m;
+}
+
+void Config::merge_catalog() {
+    if (!catalog) return;
+    // The presets keep their ids (saved keys use them) where models.dev's differ.
+    auto preset_id = [](const std::string& id) -> std::string {
+        if (id == "togetherai") return "together";
+        if (id == "fireworks-ai") return "fireworks";
+        return id;
+    };
+    for (const auto& cp : catalog->providers) {
+        // Deprecated models stay known (sessions that used them keep their
+        // limits and prices); the pickers hide them.
+        std::vector<ModelInfo> models;
+        models.reserve(cp.models.size());
+        for (const auto& cm : cp.models) models.push_back(model_from_catalog(cm));
+        if (ProviderInfo* p = provider(preset_id(cp.id))) {
+            if (!models.empty()) {
+                // A preset model the catalog no longer lists still works with
+                // the API (deepseek-chat): keep it after the catalog's.
+                for (auto& pm : p->models) {
+                    bool known = false;
+                    for (const auto& m : models)
+                        if (m.id == pm.id) known = true;
+                    if (!known) models.push_back(std::move(pm));
+                }
+                p->models = std::move(models);
+            }
+            if (p->npm.empty()) p->npm = cp.npm;
+            if (p->doc.empty()) p->doc = cp.doc;
+            // The catalog knows the current endpoint, except for servers on
+            // your own network, whose address is yours.
+            bool lan = p->id == "ollama" || p->id == "lmstudio";
+            if (!lan && cp.supported() && !cp.base_url.empty()) {
+                p->base_url = cp.base_url;
+                p->api = cp.api;
+            }
+            continue;
+        }
+        ProviderInfo np;
+        np.id = cp.id;
+        np.name = cp.name;
+        np.api = cp.api;
+        np.base_url = cp.base_url;
+        np.env = cp.env;
+        np.npm = cp.npm;
+        np.doc = cp.doc;
+        np.needs_key = !cp.env.empty();
+        np.builtin = true;
+        np.models = std::move(models);
+        providers.push_back(std::move(np));
+    }
+}
+
+void Config::set_catalog(std::shared_ptr<const catalog::Data> c) {
+    catalog = std::move(c);
+    build_providers();
+}
+
 void Config::load_providers() {
     providers = presets();
+    merge_catalog();
     const Json& pj = raw["provider"].is_object() ? raw["provider"] : raw["providers"];
     for (const auto& m : pj.items()) {
         const Json& c = m.second;
@@ -273,6 +368,7 @@ void Config::load_providers() {
                 ModelInfo n;
                 n.id = mm.first;
                 n.name = mm.first;
+                n.custom = true;
                 p->models.push_back(n);
                 mi = &p->models.back();
             }
@@ -346,30 +442,11 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         raw.merge(j);
     }
     apply(raw);
-    load_providers();
-
-    // API keys: auth.json, then environment variables.
-    Json auth;
-    if (load_json_file(auth_path(), auth, errors)) {
-        for (const auto& m : auth.items()) {
-            ProviderInfo* p = provider(m.first);
-            if (!p) continue;
-            if (m.second.is_object() && m.second["type"].str() == "oauth") {
-                p->oauth_access = m.second["access"].str();
-                p->oauth_refresh = m.second["refresh"].str();
-                p->oauth_expires = m.second["expires"].integer();
-                if (p->has_oauth()) p->needs_key = true;
-            } else {
-                std::string key = m.second.is_string() ? m.second.str() : m.second["key"].str();
-                if (!key.empty()) { p->api_key = key; p->needs_key = true; }
-            }
-            if (m.second["baseURL"].is_string()) p->base_url = m.second["baseURL"].str();
-        }
+    if (!catalog) {
+        auto c = std::make_shared<catalog::Data>();
+        if (catalog::load(*c)) catalog = std::move(c);
     }
-    for (auto& p : providers) {
-        if (!p.api_key.empty() || p.env.empty()) continue;
-        if (const char* v = getenv(p.env.c_str())) p.api_key = v;
-    }
+    build_providers();
 
     // UI state.
     Json st;
@@ -390,23 +467,61 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         recent_models.clear();
         for (auto& r : st["recent_models"].elements())
             if (r.is_string()) recent_models.push_back(r.str());
-        for (const auto& pb : st["provider_base_urls"].items()) {
-            ProviderInfo* p = provider(pb.first);
-            if (p && pb.second.is_string()) p->base_url = pb.second.str();
-        }
-        for (const auto& pm : st["provider_models"].items()) {
-            ProviderInfo* p = provider(pm.first);
-            if (!p) continue;
-            for (auto& id : pm.second.elements()) {
-                if (!id.is_string() || p->model(id.str())) continue;
-                ModelInfo mi;
-                mi.id = id.str();
-                mi.name = id.str();
-                p->models.push_back(mi);
-            }
-        }
     }
     return errors.empty();
+}
+
+void Config::build_providers() {
+    std::vector<std::string> ignored;
+    Json st;
+    bool have_state = load_json_file(state_path(), st, ignored);
+    if (have_state) show_deprecated = st["show_deprecated"].boolean(show_deprecated);
+    load_providers();   // presets, the catalog, then the config's "provider"
+
+    // API keys: auth.json, then environment variables.
+    Json auth;
+    std::vector<std::string> auth_errors;
+    bool have_auth = load_json_file(auth_path(), auth, auth_errors);
+    for (const auto& e : auth_errors)
+        if (std::find(errors.begin(), errors.end(), e) == errors.end()) errors.push_back(e);
+    if (have_auth) {
+        for (const auto& m : auth.items()) {
+            ProviderInfo* p = provider(m.first);
+            if (!p) continue;
+            if (m.second.is_object() && m.second["type"].str() == "oauth") {
+                p->oauth_access = m.second["access"].str();
+                p->oauth_refresh = m.second["refresh"].str();
+                p->oauth_expires = m.second["expires"].integer();
+                if (p->has_oauth()) p->needs_key = true;
+            } else {
+                std::string key = m.second.is_string() ? m.second.str() : m.second["key"].str();
+                if (!key.empty()) { p->api_key = key; p->needs_key = true; }
+            }
+            if (m.second["baseURL"].is_string()) p->base_url = m.second["baseURL"].str();
+        }
+    }
+    for (auto& p : providers) {
+        if (!p.api_key.empty() || p.env.empty()) continue;
+        if (const char* v = getenv(p.env.c_str())) p.api_key = v;
+    }
+
+    if (!have_state) return;
+    for (const auto& pb : st["provider_base_urls"].items()) {
+        ProviderInfo* p = provider(pb.first);
+        if (p && pb.second.is_string()) p->base_url = pb.second.str();
+    }
+    for (const auto& pm : st["provider_models"].items()) {
+        ProviderInfo* p = provider(pm.first);
+        if (!p) continue;
+        for (auto& id : pm.second.elements()) {
+            if (!id.is_string() || p->model(id.str())) continue;
+            ModelInfo mi;
+            mi.id = id.str();
+            mi.name = id.str();
+            mi.custom = true;
+            p->models.push_back(mi);
+        }
+    }
 }
 
 bool Config::set_api_key(const std::string& provider_id, const std::string& key, std::string* err) {
@@ -477,15 +592,17 @@ bool Config::save_state(std::string* err) const {
     st["show_thinking"] = show_thinking;
     st["show_details"] = show_details;
     st["font_scale"] = font_scale;
+    st["show_deprecated"] = show_deprecated;
     Json rm = Json::array();
     for (auto& r : recent_models) rm.push_back(r);
     st["recent_models"] = rm;
     Json pm = Json::object();
+    // Only models added by hand: the rest come from the presets and the catalog.
     for (const auto& p : providers) {
-        if (p.builtin && p.models.empty()) continue;
         Json ids = Json::array();
-        for (const auto& m : p.models) ids.push_back(m.id);
-        pm[p.id] = ids;
+        for (const auto& m : p.models)
+            if (m.custom) ids.push_back(m.id);
+        if (!ids.empty()) pm[p.id] = ids;
     }
     st["provider_models"] = pm;
     Json pb = Json::object();

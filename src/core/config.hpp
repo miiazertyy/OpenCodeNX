@@ -1,6 +1,7 @@
 // config.hpp — opencodenx.json (opencode.json-shaped), provider presets,
 // auth.json (API keys) and state.json (what the UI remembers).
 #pragma once
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -10,6 +11,8 @@
 #include "util.hpp"
 
 namespace oc {
+
+namespace catalog { struct Data; }
 
 struct ModelInfo {
     std::string id;            // sent to the provider
@@ -26,12 +29,19 @@ struct ModelInfo {
     double temperature = -1;
     std::string reasoning_effort;
     Json options;              // merged into the request body
+    // From the model catalog (models.dev, OpenCode Zen).
+    std::string api;           // protocol when it differs from the provider's ("none" = not spoken yet)
+    std::string base_url;      // endpoint when it differs from the provider's
+    std::string status;        // "", "alpha", "beta", "deprecated"
+    bool free = false;         // costs nothing
+    bool custom = false;       // added by the user (kept in state.json)
+    bool deprecated() const { return status == "deprecated"; }
 };
 
 struct ProviderInfo {
     std::string id;
     std::string name;
-    std::string api = "openai";       // openai | anthropic
+    std::string api = "openai";       // openai | openai-responses | anthropic; "" = not spoken on the console yet
     std::string base_url;
     std::string api_key;
     std::string env;                  // environment variable holding the key
@@ -40,6 +50,10 @@ struct ProviderInfo {
     bool claude_login = false;        // offers "Log in with claude.ai" (OAuth)
     bool send_reasoning = false;      // echo reasoning_content back (DeepSeek)
     bool builtin = false;
+    bool preset = false;              // one of OpenCodeNX's own presets (shown first)
+    bool keyless = false;             // free models work without a key (OpenCode Zen's "public" key)
+    std::string npm;                  // the AI SDK package OpenCode uses for it
+    std::string doc;                  // its documentation (from models.dev)
     std::vector<std::pair<std::string, std::string>> headers;
     std::vector<ModelInfo> models;
     Json options;
@@ -50,8 +64,17 @@ struct ProviderInfo {
     bool has_oauth() const { return !oauth_refresh.empty() || !oauth_access.empty(); }
     bool oauth_expired() const { return oauth_expires > 0 && now_ms() > oauth_expires - 60000; }
     bool has_key() const { return !needs_key || !api_key.empty() || has_oauth(); }
+    bool supported() const { return !api.empty(); }
+    // Can this model be used right now: a key, or a free model of a keyless provider.
+    bool usable(const ModelInfo& m) const { return supported() && (has_key() || (keyless && m.free)); }
     const ModelInfo* model(const std::string& id) const;
 };
+
+// The protocol a request to this model uses.
+inline const std::string& model_api(const ProviderInfo& p, const ModelInfo& m) { return m.api.empty() ? p.api : m.api; }
+inline const std::string& model_base_url(const ProviderInfo& p, const ModelInfo& m) {
+    return m.base_url.empty() ? p.base_url : m.base_url;
+}
 
 class Config {
 public:
@@ -69,6 +92,7 @@ public:
     std::string theme = "opencode";
     bool tls_verify = true;
     bool autoupdate = true;
+    bool models_refresh = true;       // download the model catalog once a day
     bool snapshots = true;
     bool auto_compact = true;
     int64_t compaction_keep_tokens = 20000;
@@ -94,6 +118,15 @@ public:
     double font_scale = 1.0;
 
     std::string data_dir;             // virtual path, e.g. /switch/OpenCodeNX
+
+    // Every model OpenCode knows (models.dev + OpenCode Zen), merged into
+    // `providers`. Loaded from the SD card or the built-in copy.
+    std::shared_ptr<const catalog::Data> catalog;
+    bool show_deprecated = false;     // list models the catalog marks deprecated
+    bool listed(const ModelInfo& m) const { return show_deprecated || !m.deprecated() || m.custom; }
+    // Swaps in a newer catalog and rebuilds the provider list. Only call it
+    // when nothing holds a reference into `providers` (no agent running).
+    void set_catalog(std::shared_ptr<const catalog::Data> c);
 
     ProviderInfo* provider(const std::string& id);
     const ProviderInfo* provider(const std::string& id) const;
@@ -124,6 +157,8 @@ public:
 private:
     void apply(const Json& j);
     void load_providers();
+    void merge_catalog();
+    void build_providers();   // presets + catalog + config, then keys and UI state
 };
 
 // {env:NAME} and {file:path} substitution inside every string of a JSON tree.

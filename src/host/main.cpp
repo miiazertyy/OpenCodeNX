@@ -24,6 +24,8 @@
 #include <string>
 #include <thread>
 
+#include "core/catalog.hpp"
+#include "core/zip.hpp"
 #include "core/engine.hpp"
 #include "core/http.hpp"
 #include "core/nxsh.hpp"
@@ -63,13 +65,15 @@ struct Options {
 };
 
 void usage() {
-    printf("OpenCodeNX %s — the opencode-style agent for the Nintendo Switch (host build)\n\n", APP_VERSION);
+    printf("OpenCodeNX %s — the OpenCode-style agent for the Nintendo Switch (host build)\n\n", APP_VERSION);
     printf("Usage: opencodenx [options] <command> [args]\n\n"
            "Commands:\n"
            "  run <message>          send one prompt and stream the answer\n"
            "  chat                   interactive session (/help for commands)\n"
            "  serve                  start the HTTP API and WebUI\n"
-           "  models                 list providers and models\n"
+           "  models [--all]         list usable providers and models (--all: the whole catalog)\n"
+           "  models refresh         download models.dev and OpenCode Zen's list to the SD card\n"
+           "  models build FILE      download them and write the catalog shipped in romfs\n"
            "  sessions               list saved sessions\n"
            "  export <session>       print a session as Markdown\n"
            "  sh <script>            run a script in nxsh\n"
@@ -294,12 +298,22 @@ std::string pick_session(Engine& eng, const Options& o) {
     return eng.create_session("", "", o.agent);
 }
 
-void print_models(Engine& eng) {
+void print_models(Engine& eng, bool all) {
+    size_t hidden = 0;
     for (const auto& p : eng.config().providers) {
-        printf("%s%s%s (%s)%s\n", BOLD, p.name.c_str(), RESET, p.id.c_str(), p.has_key() ? "" : "  — no API key");
+        bool any_usable = false;
         for (const auto& m : p.models)
-            printf("  %s/%s  %s%s%s\n", p.id.c_str(), m.id.c_str(), DIM, (m.name + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : "")).c_str(), RESET);
+            if (p.usable(m) && eng.config().listed(m)) any_usable = true;
+        if (!all && !any_usable) { hidden++; continue; }
+        printf("%s%s%s (%s)%s\n", BOLD, p.name.c_str(), RESET, p.id.c_str(),
+               !p.supported() ? "  — not on the console yet" : p.has_key() ? "" : p.keyless ? "  — free models only (no key)" : "  — no API key");
+        for (const auto& m : p.models) {
+            if (!eng.config().listed(m) || (!all && !p.usable(m))) continue;
+            std::string d = m.name + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : "");
+            printf("  %s/%s  %s%s%s%s\n", p.id.c_str(), m.id.c_str(), m.free ? "[Free] " : "", DIM, d.c_str(), RESET);
+        }
     }
+    if (hidden) printf("\n%zu more providers need a key (opencodenx models --all lists them).\n", hidden);
     printf("\nDefault: %s\n", eng.config().effective_model().c_str());
 }
 
@@ -372,7 +386,7 @@ void chat(Engine& eng, Printer& pr, Options& o) {
                 else printf("%s%s%s\n", RED, err.c_str(), RESET);
                 continue;
             }
-            if (cmd == "models") { print_models(eng); continue; }
+            if (cmd == "models") { print_models(eng, args == "--all"); continue; }
             if (cmd == "model") { if (!eng.set_session_model(sid, args)) printf("unknown model\n"); else printf("Model: %s\n", args.c_str()); continue; }
             if (cmd == "agents") {
                 for (const AgentInfo* a : eng.agents().primaries()) printf("%s  %s%s%s\n", a->name.c_str(), DIM, a->description.c_str(), RESET);
@@ -463,7 +477,31 @@ int main(int argc, char** argv) {
     pr.json = o.json;
     eng.subscribe([&](const Event& e) { pr.push(e); });
 
-    if (cmd == "models") { print_models(eng); return 0; }
+    if (cmd == "models" && !o.args.empty() && (o.args[0] == "refresh" || o.args[0] == "build")) {
+        catalog::Data d;
+        if (eng.config().catalog) d = *eng.config().catalog;
+        std::string e;
+        bool ok = catalog::refresh(d, nullptr, &e);
+        if (!e.empty()) fprintf(stderr, "%s%s%s\n", YELLOW, e.c_str(), RESET);
+        if (!ok) return 1;
+        size_t free = 0;
+        for (const auto& p : d.providers)
+            for (const auto& m : p.models)
+                if (m.free && !m.deprecated()) free++;
+        printf("%zu providers, %zu models (%zu free). Saved to %s\n", d.providers.size(), d.model_count(), free,
+               catalog::cache_path().c_str());
+        if (o.args[0] == "build") {
+            if (o.args.size() < 2) { fprintf(stderr, "models build FILE\n"); return 2; }
+            std::string gz;
+            zip::gzip(catalog::encode(d), gz);
+            FILE* f = fopen(o.args[1].c_str(), "wb");
+            if (!f || fwrite(gz.data(), 1, gz.size(), f) != gz.size()) { fprintf(stderr, "cannot write %s\n", o.args[1].c_str()); return 1; }
+            fclose(f);
+            printf("Wrote %s (%zu bytes)\n", o.args[1].c_str(), gz.size());
+        }
+        return 0;
+    }
+    if (cmd == "models") { print_models(eng, !o.args.empty() && o.args[0] == "--all"); return 0; }
     if (cmd == "sessions") {
         for (const auto& s : eng.list_sessions())
             printf("%s  %s  (%s, %zu messages)\n", s.id.c_str(), s.title.c_str(), relative_time(s.updated).c_str(), s.message_count);
@@ -494,8 +532,10 @@ int main(int argc, char** argv) {
         printf("OpenCodeNX server on http://127.0.0.1:%d/ (and %s)\n", o.port, srv.url().c_str());
         if (srv.auth_required()) printf("Sign in a browser with %s (or the code %s)\n", srv.pair_url().c_str(), srv.pairing_code().c_str());
         fflush(stdout);
+        if (eng.config().models_refresh) eng.start_catalog_refresh();
         while (!g_interrupt.load()) {
             pr.drain();   // keep the queue small
+            eng.apply_catalog();
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
         }
         srv.stop();

@@ -27,6 +27,7 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
 add_library(occore STATIC ${CORE_SOURCES} src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core)
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
+target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
 

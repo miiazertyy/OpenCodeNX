@@ -201,6 +201,7 @@ input[type=checkbox]:checked { background: var(--primary); box-shadow: inset 0 0
 .li .sw { width: 9px; height: 9px; flex: none; background: var(--border); }
 .li .ld { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
 .lh { color: var(--primary); font-weight: 700; padding: 10px 10px 4px; }
+.badge { font-size: 11px; font-weight: 700; padding: 0 6px; margin-left: 8px; color: var(--success); background: color-mix(in srgb, var(--success) 18%, transparent); }
 .row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
 .row label { flex: 1; }
 .form { padding: 4px 8px; }
@@ -431,8 +432,9 @@ function modelInfo(ref) {
   const pid = ref.slice(0, i), mid = ref.slice(i + 1);
   const p = S.providers.find(p => p.id === pid);
   if (!p) return { name: mid, provider: pid, context: 0 };
-  const m = p.models[mid] || {};
-  return { name: m.name || mid, provider: p.name, context: m.context || 0, connected: p.connected };
+  const m = (p.models || {})[mid] || {};
+  const usable = p.supported !== false && m.supported !== false && (p.connected || (p.keyless && m.free));
+  return { name: m.name || mid, provider: p.name, context: m.context || 0, connected: usable, free: !!m.free };
 }
 function agentColor(name) {
   const a = S.agents.find(a => a.name === name);
@@ -693,8 +695,8 @@ function render() {
   renderStatus();
 }
 function renderEmpty() {
-  const anyKey = S.providers.some(p => p.connected && p.needs_key);
   const mi = modelInfo(currentModel());
+  const anyKey = S.providers.some(p => p.connected && p.needs_key) || (mi && mi.connected);
   $("#empty").innerHTML = wordmarkSVG() +
     `<div class="sub">an AI coding agent running on your Nintendo Switch${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
     (anyKey ? `<div class="model"><span style="color:${agentColor(S.agent)}">${esc(cap(S.agent))}</span> · ${esc(mi ? mi.name : "no model")} <span style="color:var(--muted)">${esc(mi ? mi.provider : "")}</span></div>`
@@ -1232,25 +1234,24 @@ function confirmBox(title, body) {
     $("#cno").onclick = closeModal;
   });
 }
-function openModels() {
-  const current = currentModel();
-  const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
-  const row = (ref, name, detail, dim) => `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="sw" style="${ref === current ? "background:var(--primary)" : ""}"></span>` +
-    `<span style="${dim ? "color:var(--muted)" : ""}">${esc(name)}</span><span class="ld">${esc(detail)}</span></div>`;
-  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search models"></div><div id="mlist">`;
-  if (recent.length) h += `<div class="lh">Recent</div>` + recent.map(r => { const mi = modelInfo(r); return row(r, mi.name, mi.provider, mi.connected === false); }).join("");
-  for (const p of S.providers) {
-    h += `<div class="lh">${esc(p.name)}${p.connected ? "" : ` <a href="#" data-connect="${esc(p.id)}" style="font-weight:400">connect</a>`}</div>`;
-    for (const m of Object.values(p.models)) {
-      h += row(p.id + "/" + m.id, m.name || m.id, fmtTok(m.context) + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : ""), !p.connected);
-    }
-    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--muted)">Other ${esc(p.name)} model…</span></div>`;
-  }
-  openModal("Models", h + "</div>");
-  const list = $("#mlist");
+function modelDetail(m) {
+  let d = fmtTok(m.context) + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : "");
+  if (!m.free && m.cost) d += ` · $${m.cost.input.toFixed(2)}/$${m.cost.output.toFixed(2)}`;
+  if (m.supported === false) d += " · not on the console yet";
+  else if (m.status === "beta" || m.status === "alpha") d += " · " + m.status;
+  return d;
+}
+function modelRow(ref, m, detail, dim, current) {
+  return `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="sw" style="${ref === current ? "background:var(--primary)" : ""}"></span>` +
+    `<span style="${dim ? "color:var(--muted)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">Free</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
+}
+function bindModelList(list, search) {
   list.onclick = async e => {
     const c = e.target.closest("[data-connect]");
     if (c) { e.preventDefault(); closeModal(); return openConnect(c.dataset.connect); }
+    const pv = e.target.closest("[data-prov]");
+    if (pv) { closeModal(); return openProviderModels(pv.dataset.prov); }
+    if (e.target.closest("[data-allprov]")) { closeModal(); return openProviderBrowser(); }
     const li = e.target.closest(".li");
     if (!li) return;
     if (li.dataset.custom) {
@@ -1259,15 +1260,80 @@ function openModels() {
       if (id) pickModel(li.dataset.custom + "/" + id.trim());
       return;
     }
+    if (!li.dataset.ref) return;
     closeModal();
     pickModel(li.dataset.ref);
   };
-  $("#msearch").oninput = e => {
+  search.oninput = e => {
     const q = e.target.value.toLowerCase();
     list.querySelectorAll(".li").forEach(li => li.style.display = !q || li.textContent.toLowerCase().includes(q) || (li.dataset.ref || "").includes(q) ? "" : "none");
     list.querySelectorAll(".lh").forEach(lh => lh.style.display = q ? "none" : "");
   };
-  $("#msearch").focus();
+  search.focus();
+}
+function openModels() {
+  const current = currentModel();
+  const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search models"></div><div id="mlist">`;
+  if (recent.length) h += `<div class="lh">Recent</div>` + recent.map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
+  // Free models first, as OpenCode shows them: no key needed.
+  for (const p of S.providers) {
+    if (!p.keyless || !p.models) continue;
+    const free = Object.values(p.models).filter(m => m.free && m.supported !== false);
+    if (!free.length) continue;
+    h += `<div class="lh">Free · ${esc(p.name)}${p.connected ? "" : " · no account needed"}</div>`;
+    h += free.map(m => modelRow(p.id + "/" + m.id, m, modelDetail(m), false, current)).join("");
+  }
+  for (const p of S.providers) {
+    if (!p.models || p.supported === false || !(p.connected && (p.needs_key || p.id === "ollama" || p.id === "lmstudio"))) continue;
+    h += `<div class="lh">${esc(p.name)}</div>`;
+    for (const m of Object.values(p.models)) {
+      if (p.keyless && m.free) continue;
+      h += modelRow(p.id + "/" + m.id, m, modelDetail(m), m.supported === false, current);
+    }
+    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--muted)">Other ${esc(p.name)} model…</span></div>`;
+  }
+  const total = S.providers.reduce((n, p) => n + (p.model_count || 0), 0);
+  h += `<div class="lh">More</div><div class="li" data-allprov="1"><span class="sw"></span><span>All providers…</span><span class="ld">${S.providers.length} providers · ${total} models</span></div>`;
+  openModal("Models", h + "</div>");
+  bindModelList($("#mlist"), $("#msearch"));
+}
+function providerRow(p) {
+  let d = `${p.model_count || 0} models` + (p.free_count ? ` · ${p.free_count} free` : "");
+  if (p.supported === false) d += " · not on the console yet";
+  else if (p.connected && p.needs_key) d += " · connected";
+  const color = p.supported === false ? "" : p.connected && p.needs_key ? "background:var(--success)" : "";
+  return `<div class="li" data-prov="${esc(p.id)}"><span class="sw" style="${color}"></span><span style="${p.supported === false ? "color:var(--muted)" : ""}">${esc(p.name)}</span><span class="ld">${esc(d)}</span></div>`;
+}
+function openProviderBrowser() {
+  const conn = S.providers.filter(p => p.supported !== false && p.connected && p.needs_key);
+  const rest = S.providers.filter(p => !conn.includes(p)).sort((a, b) => (a.supported === false) - (b.supported === false) || a.name.localeCompare(b.name));
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search providers"></div><div id="mlist">`;
+  if (conn.length) h += `<div class="lh">Connected</div>` + conn.map(providerRow).join("");
+  h += `<div class="lh">All</div>` + rest.map(providerRow).join("");
+  openModal("All providers", h + "</div>");
+  bindModelList($("#mlist"), $("#msearch"));
+}
+async function openProviderModels(pid) {
+  let p = S.providers.find(p => p.id === pid);
+  if (!p) return;
+  if (p.supported === false) return toast(p.name + " uses its own API, which OpenCodeNX can't speak on the console yet", "warning");
+  if (!p.models) {
+    try {
+      const full = await api("GET", "/provider/" + encodeURIComponent(pid));
+      Object.assign(p, full);
+    } catch (e) { return fail(e); }
+  }
+  const current = currentModel();
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search ${esc(p.name)} models"></div><div id="mlist">`;
+  if (!p.connected && p.needs_key) h += `<div class="li" data-connect="${esc(p.id)}"><span class="sw"></span><span>${p.keyless ? "Free models work now; connect a key for the rest" : "Connect " + esc(p.name)}</span><span class="ld">${esc(p.env || "")}</span></div>`;
+  for (const m of Object.values(p.models)) {
+    const usable = m.supported !== false && (p.connected || (p.keyless && m.free));
+    h += modelRow(p.id + "/" + m.id, m, modelDetail(m), !usable, current);
+  }
+  h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--muted)">Other ${esc(p.name)} model…</span></div>`;
+  openModal(p.name, h + "</div>");
+  bindModelList($("#mlist"), $("#msearch"));
 }
 function openAgents() {
   const prim = S.agents.filter(a => a.mode !== "subagent");
@@ -1345,6 +1411,7 @@ async function claudeLogin(pid) {
 async function connectProvider(pid) {
   const p = S.providers.find(p => p.id === pid);
   if (!p) { toast("Unknown provider " + pid, "error"); return false; }
+  if (p.supported === false) { toast(p.name + " uses its own API, which OpenCodeNX can't speak on the console yet", "warning"); return false; }
   if (p.claude_login) {
     const choice = await new Promise(resolve => {
       openModal(p.name, `<div class="form"><p>How do you want to connect ${esc(p.name)}?</p>` +
@@ -1362,8 +1429,17 @@ async function connectProvider(pid) {
 }
 function openConnect(pid) {
   if (pid) return connectProvider(pid);
-  openModal("Providers & API keys", S.providers.map(p => `<div class="li" data-p="${esc(p.id)}"><span class="sw" style="${p.connected ? "background:var(--success)" : ""}"></span>` +
-    `<span>${esc(p.name)}</span><span class="ld">${!p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : (p.claude_login ? "log in with claude.ai or add a key" : "add a key")}</span></div>`).join(""));
+  const prow = p => `<div class="li" data-p="${esc(p.id)}"><span class="sw" style="${p.supported !== false && (p.connected || !p.needs_key) ? "background:var(--success)" : ""}"></span>` +
+    `<span style="${p.supported === false ? "color:var(--muted)" : ""}">${esc(p.name)}</span><span class="ld">${p.supported === false ? "not on the console yet" : !p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : p.keyless ? "free models work now; add a key for the rest" : (p.claude_login ? "log in with claude.ai or add a key" : "add a key")}</span></div>`;
+  const rest = S.providers.filter(p => !p.preset).sort((a, b) => (a.supported === false) - (b.supported === false) || a.name.localeCompare(b.name));
+  openModal("Providers & API keys", `<div class="search"><input type="text" id="psearch" placeholder="Search providers"></div>` +
+    `<div class="lh">Popular</div>` + S.providers.filter(p => p.preset).map(prow).join("") +
+    (rest.length ? `<div class="lh">All providers (models.dev)</div>` + rest.map(prow).join("") : ""));
+  $("#psearch").oninput = e => {
+    const q = e.target.value.toLowerCase();
+    $("#modal").querySelectorAll("[data-p]").forEach(li => li.style.display = !q || li.textContent.toLowerCase().includes(q) || li.dataset.p.includes(q) ? "" : "none");
+    $("#modal").querySelectorAll(".lh").forEach(lh => lh.style.display = q ? "none" : "");
+  };
   $("#modal").querySelector(".db").onclick = async e => {
     const rm = e.target.closest("[data-rm]");
     if (rm) {

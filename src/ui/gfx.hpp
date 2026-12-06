@@ -26,7 +26,8 @@ const std::vector<Theme>& themes();
 std::string theme_label(const std::string& name);
 const Theme& theme_by_name(const std::string& name);
 
-// A font source: a file path, or a memory buffer (the Switch shared font).
+// A font source: a file path (".ttf", or ".ttf.gz", unpacked into memory
+// once), or a memory buffer (the Switch shared font).
 struct FontSource {
     std::string path;
     const void* data = nullptr;
@@ -94,6 +95,8 @@ private:
     std::vector<FontSource> fallback_src_;
     TTF_Font* main_[3] = {nullptr, nullptr, nullptr};
     std::vector<TTF_Font*> fallbacks_;
+    // Unpacked .ttf.gz files by path: SDL_ttf reads from them while a font is open.
+    std::unordered_map<std::string, std::string> unpacked_;
     std::unordered_map<uint64_t, Glyph> cache_;
     std::vector<SDL_Texture*> pages_;
     int page_w_ = 1024, page_h_ = 1024;

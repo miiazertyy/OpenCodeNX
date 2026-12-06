@@ -19,11 +19,13 @@
 #include <vector>
 
 #include "core/agent.hpp"
+#include "core/catalog.hpp"
 #include "core/diff.hpp"
 #include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
 #include "core/http.hpp"
 #include "core/json.hpp"
+#include "core/llm.hpp"
 #include "core/nxsh.hpp"
 #include "core/permission.hpp"
 #include "core/tools/tools_internal.hpp"
@@ -935,6 +937,280 @@ TEST(claude_oauth_server_flow) {
     srv.stop();
 }
 
+
+// ─────────────────────────────── model catalog ───────────────────────────────
+
+static const char* kModelsDevSample = R"({
+  "deepseek": {"id": "deepseek", "name": "DeepSeek", "npm": "@ai-sdk/openai-compatible", "api": "https://api.deepseek.com",
+    "env": ["DEEPSEEK_API_KEY"], "doc": "https://api-docs.deepseek.com",
+    "models": {"deepseek-chat": {"id": "deepseek-chat", "name": "DeepSeek Chat", "tool_call": true, "reasoning": false,
+      "limit": {"context": 128000, "output": 8192}, "cost": {"input": 0.28, "output": 0.42, "cache_read": 0.028}}}},
+  "anthropic": {"id": "anthropic", "name": "Anthropic", "npm": "@ai-sdk/anthropic", "env": ["ANTHROPIC_API_KEY"],
+    "models": {"claude-x": {"id": "claude-x", "name": "Claude X", "attachment": true, "reasoning": true,
+      "limit": {"context": 200000, "output": 64000}, "cost": {"input": 3, "output": 15}}}},
+  "google": {"id": "google", "name": "Google", "npm": "@ai-sdk/google", "env": ["GOOGLE_API_KEY", "GEMINI_API_KEY"],
+    "models": {"gemini-x": {"id": "gemini-x", "name": "Gemini X", "modalities": {"input": ["text", "image"], "output": ["text"]},
+      "limit": {"context": 1000000, "output": 65536}},
+      "imagen": {"id": "imagen", "name": "Imagen", "modalities": {"input": ["text"], "output": ["image"]}}}},
+  "amazon-bedrock": {"id": "amazon-bedrock", "name": "Amazon Bedrock", "npm": "@ai-sdk/amazon-bedrock", "env": ["AWS_ACCESS_KEY_ID"],
+    "models": {"m": {"id": "m", "name": "M"}}},
+  "opencode": {"id": "opencode", "name": "OpenCode", "npm": "@ai-sdk/openai-compatible", "api": "https://opencode.ai/inference/openai/v1",
+    "env": ["OPENCODE_API_KEY"], "models": {
+      "big-pickle": {"id": "big-pickle", "name": "Big Pickle", "cost": {"input": 0, "output": 0}, "limit": {"context": 200000, "output": 32000}},
+      "gpt-x": {"id": "gpt-x", "name": "GPT X", "cost": {"input": 1, "output": 8},
+        "provider": {"npm": "@ai-sdk/openai", "api": "https://opencode.ai/inference/openai/v1"}},
+      "old-free": {"id": "old-free", "name": "Old Free", "status": "deprecated", "cost": {"input": 0, "output": 0}}}}
+})";
+
+static const char* kZenSample = R"({"object": "list", "data": [
+  {"id": "gpt-x", "name": "GPT X", "type": "chat", "limit": {"context": 400000, "output": 128000},
+   "cost": {"text": {"input": {"price": 1.25, "cache": {"read": 0.125}}, "output": {"price": 10}}},
+   "capabilities": {"tools": {"supported": true}, "reasoning": {"supported": true}},
+   "api": {"responses": {"base_url": "https://opencode.ai/inference/openai/v1"}}, "recommended_api": "responses"},
+  {"id": "tinsel-free", "name": "Tinsel Free", "type": "chat", "limit": {"context": 1000000, "output": 32000},
+   "cost": {"text": {"input": {"price": 0}, "output": {"price": 0}}}, "modalities": {"input": ["text", "image"]},
+   "api": {"chat-completions": {"base_url": "https://opencode.ai/inference/openai/v1"}}, "recommended_api": "chat-completions"},
+  {"id": "claude-z", "name": "Claude Z", "type": "chat",
+   "cost": {"text": {"input": {"price": 3}, "output": {"price": 15}}},
+   "api": {"messages": {"base_url": "https://opencode.ai/inference/anthropic/v1"}}, "recommended_api": "messages"},
+  {"id": "gem-z", "name": "Gem Z", "type": "chat", "api": {"interactions": {"base_url": "https://opencode.ai/inference/google/v1beta"}},
+   "recommended_api": "interactions"},
+  {"id": "embed", "name": "Embed", "type": "embedding"}
+]})";
+
+TEST(catalog_models_dev) {
+    catalog::Data d;
+    std::string err;
+    CHECK(catalog::parse_models_dev(kModelsDevSample, d, &err));
+    CHECK_EQ(d.providers.size(), (size_t)5);
+    const catalog::Provider* ds = d.provider("deepseek");
+    CHECK(ds && ds->api == "openai" && ds->base_url == "https://api.deepseek.com" && ds->env == "DEEPSEEK_API_KEY");
+    CHECK(ds && ds->models.size() == 1 && ds->models[0].cost_input == 0.28 && ds->models[0].context == 128000 && !ds->models[0].free);
+    const catalog::Provider* an = d.provider("anthropic");
+    CHECK(an && an->api == "anthropic" && an->base_url == "https://api.anthropic.com" && an->models[0].images && an->models[0].reasoning);
+    // Gemini through its OpenAI-compatible endpoint; image generators are left out.
+    const catalog::Provider* g = d.provider("google");
+    CHECK(g && g->api == "openai" && contains(g->base_url, "generativelanguage.googleapis.com"));
+    CHECK(g && g->models.size() == 1 && g->models[0].images);
+    const catalog::Provider* br = d.provider("amazon-bedrock");
+    CHECK(br && !br->supported());
+    const catalog::Provider* oc = d.provider("opencode");
+    CHECK(oc && oc->models.size() == 3);
+    const catalog::Model* gx = nullptr;
+    for (const auto& m : oc->models)
+        if (m.id == "gpt-x") gx = &m;
+    CHECK(gx && gx->api == "openai-responses");   // OpenAI's own SDK on an OpenAI-compatible provider
+    CHECK(oc && oc->models[0].free);
+    // The compact form keeps everything, gzipped or not.
+    std::string text = catalog::encode(d), gz, back_text;
+    CHECK(zip::gzip(text, gz) && zip::gunzip(gz, back_text) && back_text == text);
+    catalog::Data back;
+    CHECK(catalog::decode(text, back, &err));
+    CHECK_EQ(back.model_count(), d.model_count());
+    CHECK(back.provider("opencode") && back.provider("opencode")->models[1].api == oc->models[1].api);
+    CHECK(back.provider("deepseek") && back.provider("deepseek")->models[0].cost_cache_read == 0.028);
+    CHECK(!catalog::decode("hello", back));
+}
+
+TEST(catalog_zen_live_list) {
+    catalog::Data d;
+    catalog::parse_models_dev(kModelsDevSample, d);
+    std::vector<catalog::Model> zen;
+    CHECK(catalog::parse_zen(kZenSample, zen));
+    CHECK_EQ(zen.size(), (size_t)4);   // the embedding model is not a chat model
+    catalog::apply_zen(d, zen, 1234);
+    const catalog::Provider* oc = d.provider("opencode");
+    CHECK(oc && oc->models.size() == 4 && d.zen_ms == 1234);
+    // Free first; models Zen no longer serves are gone.
+    CHECK(oc && oc->models[0].id == "tinsel-free" && oc->models[0].free && oc->models[0].images);
+    bool old = false;
+    for (const auto& m : oc->models) {
+        if (m.id == "old-free" || m.id == "big-pickle") old = true;
+        if (m.id == "gpt-x") CHECK(m.api == "openai-responses" && m.cost_output == 10 && m.reasoning && m.base_url.empty());
+        if (m.id == "claude-z") CHECK(m.api == "anthropic" && m.base_url == "https://opencode.ai/inference/anthropic/v1");
+        if (m.id == "gem-z") CHECK(m.api == "none");
+    }
+    CHECK(!old);
+}
+
+TEST(catalog_merged_into_providers) {
+    // The built-in copy (romfs/models.tsv.gz) is merged into the presets.
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    const Config& c = e.config();
+    CHECK(c.catalog != nullptr);
+    if (!c.catalog) return;
+    CHECK(c.providers.size() > 300);
+    size_t models = 0;
+    for (const auto& p : c.providers) models += p.models.size();
+    CHECK(models > 5000);
+    const ProviderInfo* oc = c.provider("opencode");
+    CHECK(oc && oc->name == "OpenCode Zen" && oc->keyless && oc->preset);
+    int free = 0;
+    for (const auto& m : oc->models)
+        if (m.free) {
+            free++;
+            CHECK(oc->usable(m));   // no key needed
+        }
+    CHECK(free > 0);
+    // Presets keep their ids and keys; unsupported providers stay listed.
+    CHECK(c.provider("together") && !c.provider("togetherai"));
+    const ProviderInfo* br = c.provider("amazon-bedrock");
+    CHECK(br && !br->supported());
+    // Nothing deprecated unless asked for.
+    // Deprecated models stay known but are not listed; preset models the
+    // catalog dropped (deepseek-chat) are kept.
+    bool any_deprecated = false, listed_deprecated = false;
+    for (const auto& p : c.providers)
+        for (const auto& m : p.models) {
+            any_deprecated |= m.deprecated();
+            listed_deprecated |= m.deprecated() && c.listed(m);
+        }
+    CHECK(any_deprecated && !listed_deprecated);
+    const ProviderInfo* ds = c.provider("deepseek");
+    CHECK(ds && ds->model("deepseek-chat") && ds->model("deepseek-chat")->name == "DeepSeek Chat");
+    // A paid model of a keyless provider still needs a key.
+    for (const auto& m : oc->models)
+        if (!m.free && oc->api_key.empty()) { CHECK(!oc->usable(m)); break; }
+    // state.json keeps only models added by hand.
+    std::string st;
+    CHECK(c.save_state());
+    vfs::read_file(c.state_path(), st);
+    CHECK(st.size() < 4096);
+}
+
+// A one-shot HTTP server that answers with a canned body and keeps the request.
+struct OneShotServer {
+    int fd = -1, port = 0;
+    std::string request, response;
+    std::thread th;
+    bool start(const std::string& resp) {
+        response = resp;
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        for (int p = 47600; p < 47650; p++) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(fd, (sockaddr*)&a, sizeof a) == 0) { port = p; break; }
+        }
+        if (!port || listen(fd, 1) != 0) return false;
+        th = std::thread([this] {
+            int c = accept(fd, nullptr, nullptr);
+            if (c < 0) return;
+            char buf[8192];
+            size_t want = std::string::npos;
+            while (request.size() < want) {
+                ssize_t n = recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                request.append(buf, (size_t)n);
+                size_t h = request.find("\r\n\r\n");
+                if (h != std::string::npos && want == std::string::npos) {
+                    size_t cl = to_lower(request).find("content-length:");
+                    want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(request.c_str() + cl + 15));
+                }
+            }
+            std::string out = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: " +
+                              std::to_string(response.size()) + "\r\n\r\n" + response;
+            if (send(c, out.data(), out.size(), 0) < 0) {}
+            close(c);
+        });
+        return true;
+    }
+    ~OneShotServer() {
+        if (th.joinable()) th.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
+TEST(responses_api_stream) {
+    std::string sse =
+        "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"r1\"}}\n\n"
+        "event: response.reasoning_summary_text.delta\ndata: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking\"}\n\n"
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n"
+        "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\" there\"}\n\n"
+        "event: response.output_item.added\ndata: {\"type\":\"response.output_item.added\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_9\",\"name\":\"read\",\"arguments\":\"\"}}\n\n"
+        "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":2,\"delta\":\"{\\\"path\\\":\"}\n\n"
+        "event: response.function_call_arguments.delta\ndata: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":2,\"delta\":\"\\\"/a\\\"}\"}\n\n"
+        "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":2,\"item\":{\"type\":\"function_call\",\"call_id\":\"call_9\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"/a\\\"}\"}}\n\n"
+        "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":30,\"input_tokens_details\":{\"cached_tokens\":100},\"output_tokens_details\":{\"reasoning_tokens\":12}}}}\n\n";
+    OneShotServer srv;
+    CHECK(srv.start(sse));
+    llm::ProviderConfig pc;
+    pc.api = "openai-responses";
+    pc.base_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+    pc.api_key = "public";
+    auto prov = llm::make_provider(pc);
+    llm::Request req;
+    req.model = "tinsel-free";
+    req.system = "Be brief.";
+    llm::Message u;
+    u.role = llm::Role::User;
+    u.text = "hi";
+    req.messages.push_back(u);
+    llm::Message a;
+    a.role = llm::Role::Assistant;
+    a.text = "Earlier answer";
+    a.tool_calls.push_back({"call_1", "list", "{}"});
+    req.messages.push_back(a);
+    llm::Message t;
+    t.role = llm::Role::Tool;
+    t.tool_call_id = "call_1";
+    t.text = "a.txt";
+    req.messages.push_back(t);
+    req.tools.push_back({"read", "Read a file", Json::parse_or("{\"type\":\"object\"}")});
+    req.max_tokens = 1000;
+    std::string streamed;
+    int tool_starts = 0;
+    llm::Callbacks cb;
+    cb.on_text = [&](const std::string& d) { streamed += d; };
+    cb.on_tool_start = [&](int, const std::string&, const std::string&) { tool_starts++; };
+    llm::Result r = prov->chat(req, cb, nullptr);
+    CHECK(r.ok());
+    CHECK_EQ(r.text, std::string("Hello there"));
+    CHECK_EQ(streamed, std::string("Hello there"));
+    CHECK_EQ(r.reasoning, std::string("Thinking"));
+    CHECK(r.tool_calls.size() == 1 && r.tool_calls[0].id == "call_9" && r.tool_calls[0].name == "read" &&
+          r.tool_calls[0].arguments == "{\"path\":\"/a\"}");
+    CHECK_EQ(tool_starts, 1);
+    CHECK_EQ(r.finish_reason, std::string("tool_calls"));
+    CHECK(r.usage.input == 120 && r.usage.output == 30 && r.usage.cache_read == 100 && r.usage.reasoning == 12);
+    // The request: POST /v1/responses, the "public" key, instructions, items.
+    CHECK(contains(srv.request, "POST /v1/responses "));
+    CHECK(contains(srv.request, "Authorization: Bearer public"));
+    size_t h = srv.request.find("\r\n\r\n");
+    Json body = Json::parse_or(h == std::string::npos ? "" : srv.request.substr(h + 4));
+    CHECK_EQ(body["instructions"].str(), std::string("Be brief."));
+    CHECK(body["stream"].boolean() && !body["store"].boolean(true));
+    CHECK_EQ(body["max_output_tokens"].integer(), (int64_t)1000);
+    const Json& in = body["input"];
+    CHECK(in.size() == 4);
+    CHECK_EQ(in[0]["content"][0]["type"].str(), std::string("input_text"));
+    CHECK_EQ(in[1]["role"].str(), std::string("assistant"));
+    CHECK(in[2]["type"].str() == "function_call" && in[2]["call_id"].str() == "call_1");
+    CHECK(in[3]["type"].str() == "function_call_output" && in[3]["output"].str() == "a.txt");
+    CHECK(body["tools"][0]["name"].str() == "read" && body["tools"][0]["type"].str() == "function");
+}
+
+TEST(responses_api_failure) {
+    OneShotServer srv;
+    CHECK(srv.start("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Free usage limit reached\"}}}\n\n"));
+    llm::ProviderConfig pc;
+    pc.api = "openai-responses";
+    pc.base_url = "http://127.0.0.1:" + std::to_string(srv.port);
+    auto prov = llm::make_provider(pc);
+    llm::Request req;
+    req.model = "x";
+    llm::Message u;
+    u.role = llm::Role::User;
+    u.text = "hi";
+    req.messages.push_back(u);
+    llm::Result r = prov->chat(req, {}, nullptr);
+    CHECK(!r.ok() && contains(r.error, "Free usage limit") && r.finish_reason == "error");
+}
+
 #ifdef OC_SOURCE_DIR
 // Where it means the app or the project, the name is written "OpenCode".
 // Lowercase is only for ids and names that must stay so: "opencode" in
@@ -950,9 +1226,11 @@ static std::vector<std::string> lowercase_name_uses(const std::string& text) {
     while ((pos = text.find("opencode", pos)) != std::string::npos) {
         char before = pos ? text[pos - 1] : ' ';
         char after = pos + 8 < text.size() ? text[pos + 8] : ' ';
-        bool ok = word(before) || word(after) || before == '.' || before == '/' || before == '-' ||
-                  after == '.' || after == '-' || after == '/' || (before == '"' && after == '"') || after == ':' ||
-                  before == '`';
+        // "opencode-anthropic-oauth" is a package name; "opencode-style" is prose.
+        bool prose_hyphen = after == '-' && text.compare(pos + 9, 5, "style") == 0;
+        bool ok = !prose_hyphen && (word(before) || word(after) || before == '.' || before == '/' || before == '-' ||
+                                    after == '.' || after == '-' || after == '/' || (before == '"' && after == '"') ||
+                                    after == ':' || before == '`');
         if (!ok) {
             line += (int)std::count(text.begin() + (long)counted, text.begin() + (long)pos, '\n');
             counted = pos;
@@ -969,6 +1247,7 @@ static std::vector<std::string> lowercase_name_uses(const std::string& text) {
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);
+    CHECK(lowercase_name_uses("an opencode-style agent").size() == 1);
     CHECK(lowercase_name_uses("\"opencode\" opencode.json opencode.ai `opencode` opencodenx OPENCODE_API_KEY "
                               "THEMES.opencode { opencode: 1 } opencode-anthropic-oauth .opencode/").empty());
     namespace fs = std::filesystem;

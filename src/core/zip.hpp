@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace oc::zip {
@@ -39,5 +40,9 @@ private:
 
 // A safe relative path from an archive name: no "..", no absolute paths.
 std::string sanitize_entry_path(const std::string& name);
+
+// gzip a buffer, or unpack a gzip (or zlib) buffer up to max_out bytes.
+bool gzip(std::string_view in, std::string& out);
+bool gunzip(std::string_view in, std::string& out, size_t max_out = 64u << 20);
 
 }  // namespace oc::zip

@@ -97,7 +97,7 @@ struct Result {
 
 struct ProviderConfig {
     std::string id;
-    std::string api = "openai";    // openai | anthropic
+    std::string api = "openai";    // openai (Chat Completions) | openai-responses | anthropic
     std::string base_url;
     std::string api_key;
     std::vector<std::pair<std::string, std::string>> headers;

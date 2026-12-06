@@ -2,8 +2,10 @@
 #include "gfx.hpp"
 
 #include <algorithm>
+#include <cstdio>
 
 #include "core/util.hpp"
+#include "core/zip.hpp"
 
 namespace oc::ui {
 
@@ -60,8 +62,21 @@ static void set_color(SDL_Renderer* r, uint32_t c, uint8_t a = 255) {
 
 TTF_Font* Gfx::open(const FontSource& s, int px) {
     if (s.data) return TTF_OpenFontRW(SDL_RWFromConstMem(s.data, (int)s.size), 1, px);
-    if (!s.path.empty()) return TTF_OpenFont(s.path.c_str(), px);
-    return nullptr;
+    if (s.path.empty()) return nullptr;
+    if (s.path.size() < 3 || s.path.compare(s.path.size() - 3, 3, ".gz") != 0) return TTF_OpenFont(s.path.c_str(), px);
+    auto it = unpacked_.find(s.path);
+    if (it == unpacked_.end()) {
+        std::string gz, ttf;
+        if (FILE* f = fopen(s.path.c_str(), "rb")) {
+            char buf[64 * 1024];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) gz.append(buf, n);
+            fclose(f);
+        }
+        if (gz.empty() || !zip::gunzip(gz, ttf, 32u << 20)) return nullptr;
+        it = unpacked_.emplace(s.path, std::move(ttf)).first;
+    }
+    return TTF_OpenFontRW(SDL_RWFromConstMem(it->second.data(), (int)it->second.size()), 1, px);
 }
 
 bool Gfx::init(SDL_Renderer* r, int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
@@ -119,6 +134,7 @@ bool Gfx::set_size(int px) {
 void Gfx::shutdown() {
     free_fonts();
     clear_cache();
+    unpacked_.clear();
 }
 
 const Gfx::Glyph& Gfx::glyph(uint32_t cp, uint8_t style) {

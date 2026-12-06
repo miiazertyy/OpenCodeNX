@@ -1,4 +1,4 @@
-// permission.hpp — opencode-style permission rules.
+// permission.hpp — OpenCode-style permission rules.
 //
 // A rule is {action, resource, effect}. '*' and '?' are wildcards. The LAST
 // matching rule wins. A request with several resources is denied if any is

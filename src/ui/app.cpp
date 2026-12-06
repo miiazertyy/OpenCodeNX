@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <ctime>
+#include <set>
 
 #include "core/util.hpp"
 #include "core/claude_oauth.hpp"
@@ -142,6 +143,11 @@ void App::save_state() {
 
 void App::update() {
     frame_ms_ = now_ms();
+    // A newer model catalog arrived: it is swapped in between turns.
+    if (eng_.apply_catalog()) {
+        layout_gen_++;
+        dirty_ = true;
+    }
     {
         // Flings and overscrolls.
         float dt = tick_ms_ ? (float)(frame_ms_ - tick_ms_) / 1000.0f : 0.0f;
@@ -944,9 +950,12 @@ void App::draw_home() {
     bool any_key = false;
     for (const auto& p : eng_.config().providers)
         if (p.needs_key && p.has_key()) any_key = true;
-    if (!any_key) {
+    const ProviderInfo* cur_p = nullptr;
+    ModelInfo cur_m;
+    bool free_ready = eng_.config().resolve_model(model_ref_, cur_p, cur_m) && cur_p->usable(cur_m);
+    if (!any_key && !free_ready) {
         center("No API key yet: press + and pick \"Providers & API keys\"", th.warning, kBold);
-        center("(DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
+        center("(OpenCode Zen, DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
     } else {
         std::string an = capitalize(agent_), ml = " · " + model_label(model_ref_);
         int tw = g_.width(an) + g_.width(ml);
@@ -1292,8 +1301,14 @@ void App::draw_list(ListModal& l) {
             tx += 20;
         }
         int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), inner / 2);
-        g_.text(tx, ry + 4, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), sel ? kBold : kRegular,
-                inner - (tx - x) - dw - 24);
+        int bw = it.badge.empty() ? 0 : g_.width(it.badge) + 12;
+        int lx = g_.text(tx, ry + 4, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), sel ? kBold : kRegular,
+                         inner - (tx - x) - dw - bw - 24);
+        if (bw) {
+            // A square tag, as OpenCode marks free models.
+            g_.fill(lx + 10, ry + 5, bw, lh, blend(th.success, th.bg, 0.78f));
+            g_.text(lx + 16, ry + 4, it.badge, th.success, kBold);
+        }
         if (!it.detail.empty()) g_.text(x + inner - dw - 4, ry + 4, it.detail, th.muted, kRegular, dw);
         int hy0 = std::max(ry, y), hy1 = std::min(ry + row_h - 2, y + view_h);
         if (hy1 > hy0)
@@ -2090,7 +2105,7 @@ void App::send(const std::string& text) {
         open_connect();
         return;
     }
-    if (!p->has_key()) {
+    if (!p->usable(mi)) {
         toast("Add an API key for " + p->name + " first", th_->warning);
         open_connect(p->id);
         return;
@@ -2278,7 +2293,11 @@ void App::pick_model(const std::string& ref) {
         toast("Unknown model " + ref + " (use provider/model)", th_->error);
         return;
     }
-    if (!p->has_key()) {
+    if (!p->supported() || m.api == "none") {
+        toast((m.name.empty() ? m.id : m.name) + " uses an API OpenCodeNX can't speak on the console yet", th_->warning);
+        return;
+    }
+    if (!p->usable(m)) {
         open_connect(p->id, ref);
         return;
     }
@@ -2290,6 +2309,21 @@ void App::pick_model(const std::string& ref) {
     toast("Model: " + (m.name.empty() ? m.id : m.name) + " (" + p->name + ")", th_->success);
 }
 
+// "200K · reasoning · vision · $3/$15" for a model row.
+static std::string model_detail(const ModelInfo& m) {
+    std::string d = fmt_tokens(m.context);
+    if (m.reasoning) d += " · reasoning";
+    if (m.images) d += " · vision";
+    if (!m.free && (m.cost_input > 0 || m.cost_output > 0)) {
+        char b[48];
+        snprintf(b, sizeof b, " · $%.2f/$%.2f", m.cost_input, m.cost_output);
+        d += b;
+    }
+    if (m.api == "none") d += " · not on the console yet";
+    else if (m.status == "beta" || m.status == "alpha") d += " · " + m.status;
+    return d;
+}
+
 void App::open_models() {
     ListModal l;
     l.title = "Models";
@@ -2297,52 +2331,77 @@ void App::open_models() {
     const auto& cfg = eng_.config();
     std::string current = model_ref_;
     int sel = -1;
-    auto add = [&](const std::string& ref, const std::string& label, const std::string& detail, bool dim) {
+    std::set<std::string> shown;
+    auto add = [&](const ProviderInfo& p, const ModelInfo& m, const std::string& detail) {
         ListItem it;
-        it.id = ref;
-        it.label = label;
+        it.id = p.id + "/" + m.id;
+        it.label = m.name.empty() ? m.id : m.name;
         it.detail = detail;
         it.has_color = true;
-        it.color = ref == current ? th_->primary : dim ? th_->element : th_->border;
-        if (ref == current && sel < 0) sel = (int)l.items.size();
+        bool usable = p.usable(m) && m.api != "none";
+        it.color = it.id == current ? th_->primary : usable ? th_->border : th_->element;
+        if (m.free) it.badge = "Free";
+        if (it.id == current && sel < 0) sel = (int)l.items.size();
         l.items.push_back(it);
     };
-    if (!cfg.recent_models.empty()) {
+    auto header = [&](const std::string& label) {
         ListItem h;
-        h.label = "Recent";
+        h.label = label;
         h.header = true;
         l.items.push_back(h);
+    };
+    if (!cfg.recent_models.empty()) {
+        header("Recent");
         for (size_t i = 0; i < cfg.recent_models.size() && i < 5; i++) {
-            const std::string& r = cfg.recent_models[i];
             const ProviderInfo* p = nullptr;
             ModelInfo m;
-            if (!cfg.resolve_model(r, p, m)) continue;
-            add(r, m.name.empty() ? m.id : m.name, p->name, !p->has_key());
+            if (!cfg.resolve_model(cfg.recent_models[i], p, m)) continue;
+            add(*p, m, p->name);
         }
     }
+    // Free models first, as OpenCode shows them: they work without a key.
     for (const auto& p : cfg.providers) {
-        ListItem h;
-        h.label = p.name + (p.has_key() ? "" : "  · no API key (X to connect)");
-        h.header = true;
-        l.items.push_back(h);
+        if (!p.keyless || !p.supported()) continue;
+        bool any = false;
         for (const auto& m : p.models) {
-            std::string d = fmt_tokens(m.context);
-            if (m.reasoning) d += " · reasoning";
-            if (m.images) d += " · vision";
-            if (m.cost_input > 0 || m.cost_output > 0) {
-                char b[48];
-                snprintf(b, sizeof b, " · $%.2f/$%.2f", m.cost_input, m.cost_output);
-                d += b;
-            }
-            add(p.id + "/" + m.id, m.name.empty() ? m.id : m.name, d, !p.has_key());
+            if (!cfg.listed(m)) continue;
+            if (!m.free || m.api == "none") continue;
+            if (!any) header("Free · " + p.name + (p.has_key() ? "" : " · no account needed"));
+            any = true;
+            add(p, m, model_detail(m));
+        }
+        if (any) shown.insert(p.id + "/free");
+    }
+    // Then every connected provider's models.
+    for (const auto& p : cfg.providers) {
+        if (!p.supported() || !(p.has_key() && (p.needs_key || p.id == "ollama" || p.id == "lmstudio"))) continue;
+        header(p.name);
+        for (const auto& m : p.models) {
+            if (!cfg.listed(m)) continue;
+            if (p.keyless && m.free && shown.count(p.id + "/free")) continue;
+            add(p, m, model_detail(m));
         }
         ListItem c;
         c.id = "custom:" + p.id;
         c.label = "Other " + p.name + " model…";
         l.items.push_back(c);
+        shown.insert(p.id);
     }
+    // Everything else lives one level down.
+    header("More");
+    size_t total = 0;
+    for (const auto& p : cfg.providers) total += p.models.size();
+    ListItem all;
+    all.id = "providers:";
+    all.label = "All providers…";
+    all.detail = std::to_string(cfg.providers.size()) + " providers · " + std::to_string(total) + " models";
+    l.items.push_back(all);
     if (sel >= 0) l.sel = sel;
     l.on_pick = [this](const ListItem& it) {
+        if (it.id == "providers:") {
+            open_provider_browser();
+            return;
+        }
         if (starts_with(it.id, "custom:")) {
             std::string pid = it.id.substr(7);
             ask_text("Model id (as the provider's API names it)", "", false, [this, pid](const std::string& t) {
@@ -2356,9 +2415,105 @@ void App::open_models() {
     l.on_x = [this](const ListItem& it) {
         std::string ref = starts_with(it.id, "custom:") ? it.id.substr(7) + "/" : it.id;
         size_t s = ref.find('/');
-        if (s == std::string::npos) return;
+        if (s == std::string::npos || s == 0) return;
         open_connect(ref.substr(0, s));
     };
+    push_list(std::move(l));
+}
+
+// Every provider in the catalog, then its models.
+void App::open_provider_browser() {
+    ListModal l;
+    l.title = "All providers";
+    l.tag = "providers";
+    const auto& cfg = eng_.config();
+    auto row = [&](const ProviderInfo& p) {
+        ListItem it;
+        it.id = p.id;
+        it.label = p.name;
+        size_t n = 0, free = 0;
+        for (const auto& m : p.models) {
+            if (!cfg.listed(m)) continue;
+            n++;
+            if (m.free) free++;
+        }
+        std::string d = std::to_string(n) + (n == 1 ? " model" : " models");
+        if (free) d += " · " + std::to_string(free) + " free";
+        if (!p.supported()) d += " · not on the console yet";
+        else if (p.has_key() && p.needs_key) d += " · connected";
+        it.detail = d;
+        it.has_color = true;
+        it.color = !p.supported() ? th_->element : p.has_key() && p.needs_key ? th_->success : th_->border;
+        l.items.push_back(it);
+    };
+    ListItem h;
+    h.header = true;
+    h.label = "Connected";
+    l.items.push_back(h);
+    for (const auto& p : cfg.providers)
+        if (p.supported() && p.has_key() && p.needs_key) row(p);
+    h.label = "All";
+    l.items.push_back(h);
+    std::vector<const ProviderInfo*> rest;
+    for (const auto& p : cfg.providers)
+        if (!(p.supported() && p.has_key() && p.needs_key)) rest.push_back(&p);
+    std::stable_sort(rest.begin(), rest.end(), [](const ProviderInfo* a, const ProviderInfo* b) {
+        if (a->supported() != b->supported()) return a->supported();
+        return to_lower(a->name) < to_lower(b->name);
+    });
+    for (const auto* p : rest) row(*p);
+    l.on_pick = [this](const ListItem& it) { open_provider_models(it.id); };
+    l.x_label = "Connect";
+    l.on_x = [this](const ListItem& it) { open_connect(it.id); };
+    push_list(std::move(l));
+}
+
+void App::open_provider_models(const std::string& pid) {
+    const auto& cfg = eng_.config();
+    const ProviderInfo* p = cfg.provider(pid);
+    if (!p) return;
+    if (!p->supported()) {
+        toast(p->name + " uses its own API, which OpenCodeNX can't speak on the console yet", th_->warning);
+        return;
+    }
+    ListModal l;
+    l.title = p->name;
+    l.tag = "provider_models";
+    if (!p->has_key() && p->needs_key) {
+        ListItem n;
+        n.note = true;
+        n.label = p->keyless ? "Free models work without a key; the rest need one (X to connect)."
+                             : "Needs an API key: X to connect" + (p->env.empty() ? std::string() : " (or set " + p->env + ")") + ".";
+        l.items.push_back(n);
+    }
+    for (const auto& m : p->models) {
+        if (!cfg.listed(m)) continue;
+        ListItem it;
+        it.id = p->id + "/" + m.id;
+        it.label = m.name.empty() ? m.id : m.name;
+        it.detail = model_detail(m);
+        it.has_color = true;
+        it.color = it.id == model_ref_ ? th_->primary : p->usable(m) && m.api != "none" ? th_->border : th_->element;
+        if (m.free) it.badge = "Free";
+        if (it.id == model_ref_) l.sel = (int)l.items.size();
+        l.items.push_back(it);
+    }
+    ListItem c;
+    c.id = "custom:" + p->id;
+    c.label = "Other " + p->name + " model…";
+    l.items.push_back(c);
+    l.on_pick = [this](const ListItem& it) {
+        if (starts_with(it.id, "custom:")) {
+            std::string id = it.id.substr(7);
+            ask_text("Model id (as the provider's API names it)", "", false, [this, id](const std::string& t) {
+                if (!trim(t).empty()) pick_model(id + "/" + trim(t));
+            });
+            return;
+        }
+        pick_model(it.id);
+    };
+    l.x_label = "Connect";
+    l.on_x = [this, pid](const ListItem&) { open_connect(pid); };
     push_list(std::move(l));
 }
 
@@ -2563,7 +2718,7 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
                 // Use this provider when the current model has no key.
                 const ProviderInfo* cur = nullptr;
                 ModelInfo m;
-                bool ok = c.resolve_model(model_ref_, cur, m) && cur->has_key();
+                bool ok = c.resolve_model(model_ref_, cur, m) && cur->usable(m);
                 if (!ok && pp && !pp->models.empty()) pick_model(pid + "/" + pp->models[0].id);
             }
             layout_gen_++;
@@ -2617,23 +2772,47 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
     ListModal l;
     l.title = "Providers & API keys";
     l.tag = "connect";
-    for (const auto& p : cfg.providers) {
+    auto row = [&](const ProviderInfo& p) {
         ListItem it;
         it.id = p.id;
         it.label = p.name;
-        it.detail = !p.needs_key ? "no key needed"
+        it.detail = !p.supported() ? "not on the console yet"
+                    : !p.needs_key ? "no key needed"
                     : p.has_oauth() ? "connected (claude.ai login)"
                     : p.has_key() ? "connected"
+                    : p.keyless ? "free models work now; add a key for the rest"
                     : (p.claude_login ? "add a key or log in with claude.ai" : "add a key");
         it.has_color = true;
-        it.color = !p.needs_key || p.has_key() ? th_->success : th_->border;
+        it.color = !p.supported() ? th_->element : !p.needs_key || p.has_key() ? th_->success : th_->border;
         l.items.push_back(it);
-    }
+    };
+    auto header = [&](const std::string& t) {
+        ListItem h;
+        h.header = true;
+        h.label = t;
+        l.items.push_back(h);
+    };
+    header("Popular");
+    for (const auto& p : cfg.providers)
+        if (p.preset) row(p);
+    std::vector<const ProviderInfo*> rest;
+    for (const auto& p : cfg.providers)
+        if (!p.preset) rest.push_back(&p);
+    std::stable_sort(rest.begin(), rest.end(), [](const ProviderInfo* a, const ProviderInfo* b) {
+        if (a->supported() != b->supported()) return a->supported();
+        return to_lower(a->name) < to_lower(b->name);
+    });
+    if (!rest.empty()) header("All providers (models.dev)");
+    for (const auto* p : rest) row(*p);
     l.close_on_pick = false;
     l.on_pick = [this, choose, ask_key](const ListItem& it) {
         const ProviderInfo* p = eng_.config().provider(it.id);
         if (!p) {
             toast("Unknown provider " + it.id, th_->error);
+            return;
+        }
+        if (!p->supported()) {
+            toast(p->name + " uses its own API, which OpenCodeNX can't speak on the console yet", th_->warning);
             return;
         }
         if (p->claude_login) {
@@ -2769,7 +2948,7 @@ void App::start_claude_login(const std::string& pid) {
         toast("Connected " + name + " with your claude.ai account", th_->success);
         const ProviderInfo* mp = nullptr;
         ModelInfo m;
-        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->has_key();
+        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->usable(m);
         if (!ok && !cur->models.empty()) pick_model(pid + "/" + cur->models[0].id);
         layout_gen_++;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();
@@ -3104,7 +3283,7 @@ void App::open_phone_connect(const std::string& provider, bool openrouter_signin
         // Use this provider when the current model has no key.
         const ProviderInfo* mp = nullptr;
         ModelInfo m;
-        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->has_key();
+        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->usable(m);
         if (!ok && !cur->models.empty()) pick_model(pid + "/" + cur->models[0].id);
         layout_gen_++;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();

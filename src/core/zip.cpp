@@ -199,4 +199,46 @@ bool Reader::extract_all(const std::string& dest_dir, std::vector<std::string>* 
     return true;
 }
 
+// ─────────────────────────────── gzip ───────────────────────────────
+
+bool gzip(std::string_view in, std::string& out) {
+    z_stream zs{};
+    if (deflateInit2(&zs, 9, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
+    out.resize(deflateBound(&zs, (uLong)in.size()) + 32);
+    zs.next_in = (Bytef*)in.data();
+    zs.avail_in = (uInt)in.size();
+    zs.next_out = (Bytef*)&out[0];
+    zs.avail_out = (uInt)out.size();
+    int r = deflate(&zs, Z_FINISH);
+    out.resize(zs.total_out);
+    deflateEnd(&zs);
+    return r == Z_STREAM_END;
+}
+
+bool gunzip(std::string_view in, std::string& out, size_t max_out) {
+    z_stream zs{};
+    if (inflateInit2(&zs, 15 + 32) != Z_OK) return false;   // gzip or zlib header
+    zs.next_in = (Bytef*)in.data();
+    zs.avail_in = (uInt)in.size();
+    out.clear();
+    char buf[64 * 1024];
+    int r;
+    do {
+        zs.next_out = (Bytef*)buf;
+        zs.avail_out = sizeof buf;
+        r = inflate(&zs, Z_NO_FLUSH);
+        if (r != Z_OK && r != Z_STREAM_END) {
+            inflateEnd(&zs);
+            return false;
+        }
+        out.append(buf, sizeof buf - zs.avail_out);
+        if (out.size() > max_out) {
+            inflateEnd(&zs);
+            return false;
+        }
+    } while (r != Z_STREAM_END && (zs.avail_in > 0 || zs.avail_out == 0));
+    inflateEnd(&zs);
+    return r == Z_STREAM_END;
+}
+
 }  // namespace oc::zip
