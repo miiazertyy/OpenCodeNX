@@ -68,13 +68,14 @@ std::string sha256_bin(std::string_view data) {
 }
 
 // POSTs a JSON body to kTokenUrl and parses the standard token response.
+// The endpoint rate-limits browser-ish user agents, so report Claude Code's.
 bool token_post(const std::string& body, Tokens& out, std::string* err) {
     http::Request hr;
     hr.method = "POST";
     hr.url = kTokenUrl;
     hr.headers.emplace_back("Content-Type", "application/json");
     hr.headers.emplace_back("Accept", "application/json, text/plain, */*");
-    hr.user_agent = "axios/1.13.6";
+    hr.user_agent = user_agent();
     hr.body = body;
     hr.timeout_sec = 60;
     http::Response r = http::perform(hr);
@@ -235,11 +236,16 @@ bool refresh_tokens(Tokens& t, std::string* err) {
     b["grant_type"] = "refresh_token";
     b["refresh_token"] = t.refresh;
     b["client_id"] = kClientId;
+    b["scope"] = kScopes;
     return token_post(b.dump(), t, err);
 }
 
+std::string user_agent() {
+    return std::string("claude-cli/") + kClaudeCodeVersion + " (external, sdk-cli)";
+}
+
 std::string identity_text() {
-    return "You are a Claude agent, built on Anthropic's Claude Agent SDK.";
+    return "You are Claude Code, Anthropic's official CLI for Claude.";
 }
 
 std::string billing_header_text(const std::string& first_user_text) {

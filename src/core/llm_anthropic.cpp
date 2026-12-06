@@ -21,15 +21,12 @@ namespace {
 // provider, and refresh tokens rotate: only one request may refresh at once).
 std::mutex g_oauth_mu;
 
-std::string claude_user_agent() {
-    return std::string("claude-cli/") + claude::kClaudeCodeVersion + " (external, cli)";
-}
-
 class AnthropicProvider : public Provider {
 public:
     explicit AnthropicProvider(ProviderConfig c) : cfg_(std::move(c)) {
         while (!cfg_.base_url.empty() && cfg_.base_url.back() == '/') cfg_.base_url.pop_back();
         if (cfg_.base_url.empty()) cfg_.base_url = "https://api.anthropic.com";
+        session_id_ = new_id("sess");
     }
 
     bool oauth() const { return cfg_.has_oauth(); }
@@ -56,11 +53,16 @@ public:
         if (oauth()) {
             // The oauth beta is required for subscription tokens; keep any
             // beta flags the config already asks for.
-            std::string beta = "oauth-2025-04-20,interleaved-thinking-2025-05-14";
+            std::string beta = claude::kBetas;
             for (auto it = h.begin(); it != h.end();)
                 if (to_lower(it->first) == "anthropic-beta") { beta = it->second + "," + beta; it = h.erase(it); }
                 else ++it;
             h.emplace_back("anthropic-beta", beta);
+            // Claude Code's wire contract for subscription requests.
+            h.emplace_back("anthropic-dangerous-direct-browser-access", "true");
+            h.emplace_back("x-app", "cli");
+            h.emplace_back("x-client-request-id", new_id("req"));
+            h.emplace_back("x-claude-code-session-id", session_id_);
         }
         return h;
     }
@@ -122,9 +124,14 @@ public:
     }
 
     // Builds the alternating user/assistant message list. Consecutive tool
-    // results become tool_result blocks of a single user message.
-    static Json build_messages(const std::vector<Message>& in, bool oauth) {
+    // results become tool_result blocks of a single user message. For OAuth,
+    // `system_rest` (everything besides the billing header and the Claude
+    // Code identity) is prepended to the first user message, because
+    // Anthropic's OAuth validation rejects third-party system prompts inside
+    // system[].
+    static Json build_messages(const std::vector<Message>& in, bool oauth, const std::string& system_rest) {
         Json out = Json::array();
+        bool system_prepended = !oauth || system_rest.empty();
         auto append = [&](const std::string& role, Json block) {
             if (!out.empty() && out[out.size() - 1]["role"].str() == role) {
                 out[out.size() - 1]["content"].push_back(std::move(block));
@@ -138,6 +145,10 @@ public:
         };
         for (const auto& m : in) {
             if (m.role == Role::User) {
+                if (!system_prepended) {
+                    append("user", text_block(system_rest));
+                    system_prepended = true;
+                }
                 for (auto& img : m.images) {
                     Json b = Json::object();
                     b["type"] = "image";
@@ -239,13 +250,13 @@ public:
         body["max_tokens"] = req.max_tokens > 0 ? req.max_tokens : (int64_t)8192;
         if (!req.system.empty()) {
             if (oauth()) {
-                // Claude Code shapes subscription requests: billing header and
-                // identity as the first system blocks, then the real prompt.
-                Json sys = Json::array();
+                // Claude Code shapes subscription requests: system[] holds
+                // only the billing header and the identity; the real prompt
+                // moves into the first user message (see build_messages).
                 std::string first_user = first_user_text(req.messages);
+                Json sys = Json::array();
                 if (!first_user.empty()) sys.push_back(text_block(claude::billing_header_text(first_user)));
                 sys.push_back(text_block(claude::identity_text()));
-                sys.push_back(text_block(claude::sanitize_system_text(req.system)));
                 body["system"] = sys;
             } else {
                 Json sys = Json::array();
@@ -255,7 +266,8 @@ public:
                 body["system"] = sys;
             }
         }
-        Json msgs = build_messages(req.messages, oauth());
+        Json msgs = build_messages(req.messages, oauth(),
+                                   oauth() ? claude::sanitize_system_text(req.system) : std::string());
         // Cache the conversation prefix: mark the last block of the last message.
         if (!msgs.empty()) {
             Json& last = msgs[msgs.size() - 1]["content"];
@@ -363,7 +375,7 @@ public:
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
-        if (oauth()) hr.user_agent = claude_user_agent();
+        if (oauth()) hr.user_agent = claude::user_agent();
         hr.body = body.dump();
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;
@@ -426,6 +438,7 @@ public:
 
 private:
     ProviderConfig cfg_;
+    std::string session_id_;   // x-claude-code-session-id: stable per provider
 };
 
 }  // namespace

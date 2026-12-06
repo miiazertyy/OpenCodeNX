@@ -186,10 +186,11 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 
 Instead of an Anthropic API key you can use your **Claude Pro/Max
 subscription**. In **Providers & API keys** pick Anthropic, then **Log in
-with claude.ai**: the app shows a link, you sign in with your Claude account
-on a phone or PC, and paste the code back. The WebUI does the same with
-copy-paste (handy, because the link is long). The login is saved in
-`auth.json` as an OAuth credential and refreshes itself when it expires.
+with claude.ai**: scan the QR code with your phone, tap the link, sign in
+with your Claude account, and paste the code back on the phone — nothing to
+type on the Switch. The WebUI offers the same flow with copy-paste, and a
+typed-link fallback exists for phones that cannot scan. The login is saved
+in `auth.json` as an OAuth credential and refreshes itself when it expires.
 
 Claude Code's own login is meant for Anthropic's apps — OpenCodeNX uses the
 same public sign-in flow as the community opencode plugins, and like them it

@@ -1432,6 +1432,7 @@ async function handleLinks(first) {
   }
   if (first) { connect(); input.focus(); }
   if (q.get("code") && q.get("state")) { await ready; finishOpenRouter(q.get("code"), q.get("state")); }
+  else if (h.get("claude") === "1" && h.get("connect")) { await ready; claudeLogin(h.get("connect")); }
   else if (h.get("connect")) { await ready; connectProvider(h.get("connect")); }
   else if (h.get("signin") === "openrouter") { await ready; openRouterSignIn(); }
 }

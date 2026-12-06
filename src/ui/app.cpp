@@ -2693,38 +2693,88 @@ void App::start_claude_login(const std::string& pid) {
         toast("This provider does not offer a claude.ai login", th_->error);
         return;
     }
-    claude::LoginStart start = claude::begin_login();
-    std::string body = "1. On a phone or PC, open:\n\n**" + start.url + "**\n\n"
-        "2. Sign in with your Claude account (Pro or Max).\n"
-        "3. The browser shows an authentication code. Paste it here — codes expire within about a minute, so be quick.\n\n"
-        "Tip: the WebUI makes this much easier: open it on your phone and copy-paste both the link and the code.";
-    if (server_ && server_->running()) body += "\n\n" + server_->url();
-    confirm("Log in with claude.ai", body, [this, pid, start] {
-        ask_text("Paste the code or address", "", false, [this, pid, start](const std::string& t) {
-            std::string pasted = trim(t);
-            if (pasted.empty()) return;
-            claude_busy_ = true;
-            toast("Logging in with claude.ai…", th_->info);
-            platform::spawn_thread([this, pid, start, pasted] {
-                claude::Tokens tok;
-                std::string err;
-                bool ok = claude::complete_login(start, pasted, tok, &err);
-                if (ok) {
-                    std::string serr;
-                    ok = eng_.config().set_oauth(pid, tok.access, tok.refresh, tok.expires_at, &serr);
-                    if (!ok) err = serr;
-                }
-                claude_busy_ = false;
-                const ProviderInfo* pp = eng_.config().provider(pid);
-                if (ok) {
-                    toast("Connected " + (pp ? pp->name : pid) + " with your claude.ai account", th_->success);
-                    layout_gen_++;
-                } else {
-                    toast("claude.ai login failed: " + err, th_->error);
-                }
-            });
-        }, false);
-    });
+    if (server_ && !server_->running()) {
+        std::string err;
+        if (!server_->start(eng_.config().server_port, eng_.config().server_password, &err)) {
+            toast("Web UI: " + err, th_->error);
+            return;
+        }
+    }
+    std::string name = p->name;
+    // The QR path needs no typing: the phone opens the authorize link and
+    // pastes the code there, which is what actually avoids the code expiring
+    // or being mistyped (the usual causes of "invalid_grant").
+    ListModal l;
+    l.title = "Log in with claude.ai";
+    l.tag = "claude-login";
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    l.items = {note("1. Scan the code with your phone's camera."),
+               note("2. On the phone, tap the link and sign in with your"),
+               note("Claude account (Pro or Max)."),
+               note("3. Copy the code the browser shows and paste it on the"),
+               note("phone. Nothing to type on the Switch.")};
+    if (server_ && server_->running()) l.items.push_back(note("Or open", server_->url()));
+    ListItem paste;
+    paste.id = "paste";
+    paste.label = "I typed the link: paste the code here";
+    l.items.push_back(paste);
+    std::string extra = "connect=" + pid + "&claude=1";
+    l.qr = [this, extra] { return server_ && server_->running() ? server_->pair_url(extra) : std::string(); };
+    l.qr_caption = "Scan with your phone";
+    l.on_pick = [this, pid](const ListItem& it) {
+        if (it.id != "paste") return;
+        // Fallback for a phone that cannot scan: the typed-link path.
+        claude::LoginStart start = claude::begin_login();
+        std::string body = "1. On a phone or PC, open:\n\n**" + start.url + "**\n\n"
+            "2. Sign in with your Claude account (Pro or Max).\n"
+            "3. The browser shows an authentication code. Paste it here — codes expire within about a minute, so be quick.";
+        confirm("Log in with claude.ai (typed link)", body, [this, pid, start] {
+            ask_text("Paste the code or address", "", false, [this, pid, start](const std::string& t) {
+                std::string pasted = trim(t);
+                if (pasted.empty()) return;
+                claude_busy_ = true;
+                toast("Logging in with claude.ai…", th_->info);
+                platform::spawn_thread([this, pid, start, pasted] {
+                    claude::Tokens tok;
+                    std::string err;
+                    bool ok = claude::complete_login(start, pasted, tok, &err);
+                    if (ok) {
+                        std::string serr;
+                        ok = eng_.config().set_oauth(pid, tok.access, tok.refresh, tok.expires_at, &serr);
+                        if (!ok) err = serr;
+                    }
+                    claude_busy_ = false;
+                    const ProviderInfo* pp = eng_.config().provider(pid);
+                    if (ok) {
+                        toast("Connected " + (pp ? pp->name : pid) + " with your claude.ai account", th_->success);
+                        layout_gen_++;
+                    } else {
+                        toast("claude.ai login failed: " + err, th_->error);
+                    }
+                });
+            }, false);
+        });
+    };
+    // The phone posts the code to the server: watch for the login to land.
+    l.tick = [this, pid, name] {
+        const ProviderInfo* cur = eng_.config().provider(pid);
+        if (!cur || !cur->has_oauth()) return;
+        if (!modals_.empty() && modals_.back().list.tag == "claude-login") modals_.pop_back();
+        toast("Connected " + name + " with your claude.ai account", th_->success);
+        const ProviderInfo* mp = nullptr;
+        ModelInfo m;
+        bool ok = eng_.config().resolve_model(model_ref_, mp, m) && mp->has_key();
+        if (!ok && !cur->models.empty()) pick_model(pid + "/" + cur->models[0].id);
+        layout_gen_++;
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();
+    };
+    push_list(std::move(l));
 }
 
 void App::open_commands() {
