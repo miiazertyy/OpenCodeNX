@@ -1,6 +1,12 @@
 // test_main.cpp — unit tests for the portable core (no network needed).
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
+#include <thread>
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <algorithm>
 #include <functional>
 #include <type_traits>
@@ -17,6 +23,7 @@
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
 #include "platform/platform.hpp"
+#include "server/server.hpp"
 
 using namespace oc;
 
@@ -338,6 +345,75 @@ TEST(engine_template) {
     bool has_init = false;
     for (const auto& c : e.commands()) has_init |= c.name == "init";
     CHECK(has_init);
+}
+
+// One HTTP request to the local server; returns the response body.
+static std::string http(int port, const std::string& method, const std::string& path, const std::string& body) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return ""; }
+    std::string req = method + " " + path + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+                      "Content-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    if (send(fd, req.data(), req.size(), 0) < 0) { close(fd); return ""; }
+    std::string out;
+    char buf[4096];
+    for (ssize_t n; (n = recv(fd, buf, sizeof buf, 0)) > 0;) out.append(buf, (size_t)n);
+    close(fd);
+    size_t h = out.find("\r\n\r\n");
+    return h == std::string::npos ? out : out.substr(h + 4);
+}
+
+// The reply routes must hand the engine the reply the client sent (a mutable
+// request body once lost "reply" when the "response" fallback added a key).
+TEST(server_permission_reply) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    Server srv(e);
+    int port = 0;
+    for (int p = 47391; p < 47411 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    std::string sid = e.create_session();
+    struct Case { std::string route, body; bool ok; std::string why; };
+    std::vector<Case> cases = {
+        {"/permission/%s/reply", "{\"reply\":\"once\",\"message\":\"\"}", true, ""},
+        {"/permission/%s/reply", "{\"reply\":\"reject\",\"message\":\"use the other file\"}", false, "rejected: use the other file"},
+        {"/session/" + sid + "/permissions/%s", "{\"response\":\"once\"}", true, ""},
+        {"/permission/%s/reply", "{\"reply\":\"always\"}", true, ""},
+    };
+    for (const auto& c : cases) {
+        ToolContext ctx;
+        ctx.engine = &e;
+        ctx.session_id = sid;
+        ctx.agent = "build";
+        PermissionNeed need;
+        need.action = "edit";
+        need.resources = {"/atmosphere/config/system_settings.ini"};
+        bool ok = false;
+        std::string why;
+        std::thread t([&] { ok = e.check_permission(ctx, "edit", need, &why); });
+        std::string id;
+        for (int i = 0; i < 200 && id.empty(); i++) {
+            auto pend = e.pending_permissions(sid);
+            if (!pend.empty()) id = pend[0].id;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(!id.empty());
+        std::string route = c.route;
+        route.replace(route.find("%s"), 2, id);
+        CHECK_EQ(http(port, "POST", route, c.body), std::string("true"));
+        t.join();
+        CHECK_EQ(ok, c.ok);
+        CHECK_EQ(why, c.why);
+    }
+    // "always" was remembered for the session.
+    CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), "edit", {"/atmosphere/config/system_settings.ini"}), Effect::Allow);
+    srv.stop();
+    e.delete_session(sid);
 }
 
 int main(int argc, char** argv) {

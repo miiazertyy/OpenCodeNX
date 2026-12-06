@@ -50,7 +50,10 @@ public:
     std::string str(const std::string& def = "") const { return type_ == Type::String ? s_ : def; }
     const std::string& string_ref() const;   // empty string when not a string
 
-    // Object access. Non-const operator[] turns a null into an object.
+    // Object access. Non-const operator[] turns a null into an object and
+    // appends a missing key, which can move the other members: a reference
+    // from j["a"] dies when j["b"] adds a key. Read through a const Json&
+    // (as in j["a"].str(j["b"].str())) unless you mean to write.
     Json& operator[](const std::string& key);
     Json& operator[](const char* key) { return (*this)[std::string(key)]; }
     const Json& operator[](const std::string& key) const;

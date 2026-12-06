@@ -289,7 +289,7 @@ void Server::handle(int fd) {
     Engine& e = engine_;
     const std::string& m = req.method;
     auto parts = split(req.path, '/', false);
-    Json body = req.body.empty() ? Json::object() : Json::parse_or(req.body, Json::object());
+    const Json body = req.body.empty() ? Json::object() : Json::parse_or(req.body, Json::object());
 
     // ── WebUI ──
     if (m == "GET" && (req.path == "/" || req.path == "/index.html")) {
@@ -358,6 +358,38 @@ void Server::handle(int fd) {
         j["model"] = e.config().effective_model();
         j["small_model"] = e.config().effective_small_model();
         j["default_agent"] = e.config().default_agent;
+        j["theme"] = e.config().theme;
+        j["auto_approve"] = e.config().auto_approve;
+        j["show_thinking"] = e.config().show_thinking;
+        j["show_details"] = e.config().show_details;
+        Json rm = Json::array();
+        for (const auto& r : e.config().recent_models) rm.push_back(r);
+        j["recent_models"] = rm;
+        json(fd, j);
+        return;
+    }
+    // UI settings shared with the console (state.json): default model, theme, toggles.
+    if ((m == "PATCH" || m == "POST") && req.path == "/config") {
+        Config& c = e.config();
+        std::string mr = model_ref(body["model"]);
+        if (!mr.empty()) {
+            const ProviderInfo* p = nullptr;
+            ModelInfo mi;
+            if (!c.resolve_model(mr, p, mi)) { error(fd, 400, "unknown model " + mr); return; }
+            c.remember_model(mr);
+        }
+        if (body["theme"].is_string()) c.theme = body["theme"].str();
+        if (body["auto_approve"].is_bool()) c.auto_approve = body["auto_approve"].boolean();
+        if (body["show_thinking"].is_bool()) c.show_thinking = body["show_thinking"].boolean();
+        if (body["show_details"].is_bool()) c.show_details = body["show_details"].boolean();
+        std::string err;
+        if (!c.save_state(&err)) { error(fd, 500, err); return; }
+        Json j = Json::object();
+        j["model"] = c.effective_model();
+        j["theme"] = c.theme;
+        j["auto_approve"] = c.auto_approve;
+        j["show_thinking"] = c.show_thinking;
+        j["show_details"] = c.show_details;
         json(fd, j);
         return;
     }
