@@ -1,8 +1,12 @@
 // llm_anthropic.cpp — Anthropic Messages API with streaming, tools, thinking
 // blocks and prompt caching. Also works with Anthropic-compatible endpoints
-// (e.g. DeepSeek's /anthropic).
+// (e.g. DeepSeek's /anthropic), and with a Claude.ai login (Pro/Max
+// subscription OAuth): Bearer token, the oauth beta flags, Claude Code's
+// billing header and "mcp_" PascalCase tool names.
 #include <map>
+#include <mutex>
 
+#include "claude_oauth.hpp"
 #include "http.hpp"
 #include "llm.hpp"
 #include "util.hpp"
@@ -13,12 +17,22 @@ std::unique_ptr<Provider> make_openai_provider(const ProviderConfig& cfg);
 
 namespace {
 
+// Serializes token refreshes across threads (each request builds its own
+// provider, and refresh tokens rotate: only one request may refresh at once).
+std::mutex g_oauth_mu;
+
+std::string claude_user_agent() {
+    return std::string("claude-cli/") + claude::kClaudeCodeVersion + " (external, cli)";
+}
+
 class AnthropicProvider : public Provider {
 public:
     explicit AnthropicProvider(ProviderConfig c) : cfg_(std::move(c)) {
         while (!cfg_.base_url.empty() && cfg_.base_url.back() == '/') cfg_.base_url.pop_back();
         if (cfg_.base_url.empty()) cfg_.base_url = "https://api.anthropic.com";
     }
+
+    bool oauth() const { return cfg_.has_oauth(); }
 
     std::string endpoint(const std::string& path) const {
         // Accept both ".../v1" and the bare host as base URL.
@@ -30,9 +44,74 @@ public:
         std::vector<std::pair<std::string, std::string>> h;
         h.emplace_back("Content-Type", "application/json");
         h.emplace_back("anthropic-version", "2023-06-01");
-        if (!cfg_.api_key.empty()) h.emplace_back("x-api-key", cfg_.api_key);
-        for (auto& x : cfg_.headers) h.push_back(x);
+        if (oauth()) {
+            h.emplace_back("Authorization", "Bearer " + cfg_.oauth_access);
+        } else if (!cfg_.api_key.empty()) {
+            h.emplace_back("x-api-key", cfg_.api_key);
+        }
+        for (auto& x : cfg_.headers) {
+            if (oauth() && to_lower(x.first) == "x-api-key") continue;
+            h.push_back(x);
+        }
+        if (oauth()) {
+            // The oauth beta is required for subscription tokens; keep any
+            // beta flags the config already asks for.
+            std::string beta = "oauth-2025-04-20,interleaved-thinking-2025-05-14";
+            for (auto it = h.begin(); it != h.end();)
+                if (to_lower(it->first) == "anthropic-beta") { beta = it->second + "," + beta; it = h.erase(it); }
+                else ++it;
+            h.emplace_back("anthropic-beta", beta);
+        }
         return h;
+    }
+
+    // Makes sure a fresh access token is available. Returns false (and leaves
+    // an error in *err_out) when the login can no longer be refreshed.
+    bool ensure_token(std::string* err_out) {
+        if (!oauth()) return true;
+        if (!cfg_.oauth_expired()) return true;
+        return refresh(false, err_out);
+    }
+
+    // Refreshes the token. `force` refreshes even when not yet expired
+    // (after a 401). Serialized across threads; on a rotated-refresh failure
+    // the freshest stored credential is re-read and retried once.
+    bool refresh(bool force, std::string* err_out) {
+        std::lock_guard<std::mutex> g(g_oauth_mu);
+        std::string a, r;
+        int64_t e = 0;
+        if (cfg_.on_oauth_reload && cfg_.on_oauth_reload(a, r, e) && !a.empty()) {
+            cfg_.oauth_access = a;
+            cfg_.oauth_refresh = r;
+            cfg_.oauth_expires = e;
+        }
+        if (!force && !cfg_.oauth_expired()) return true;
+        claude::Tokens t{cfg_.oauth_access, cfg_.oauth_refresh, cfg_.oauth_expires};
+        std::string err;
+        if (claude::refresh_tokens(t, &err)) {
+            cfg_.oauth_access = t.access;
+            cfg_.oauth_refresh = t.refresh;
+            cfg_.oauth_expires = t.expires_at;
+            if (cfg_.on_oauth_saved) cfg_.on_oauth_saved(t.access, t.refresh, t.expires_at);
+            return true;
+        }
+        // Another request may have rotated the refresh token just now.
+        a.clear(); r.clear(); e = 0;
+        if (cfg_.on_oauth_reload && cfg_.on_oauth_reload(a, r, e) && !a.empty()) {
+            cfg_.oauth_access = a;
+            cfg_.oauth_refresh = r;
+            cfg_.oauth_expires = e;
+            if (!force && !cfg_.oauth_expired()) return true;
+        }
+        if (err_out) *err_out = "claude.ai login expired: " + trim(err) +
+                                ". Log in again from Providers & API keys (claude.ai).";
+        return false;
+    }
+
+    static std::string first_user_text(const std::vector<Message>& in) {
+        for (const auto& m : in)
+            if (m.role == Role::User) return m.text;
+        return "";
     }
 
     static Json text_block(const std::string& t) {
@@ -44,7 +123,7 @@ public:
 
     // Builds the alternating user/assistant message list. Consecutive tool
     // results become tool_result blocks of a single user message.
-    static Json build_messages(const std::vector<Message>& in) {
+    static Json build_messages(const std::vector<Message>& in, bool oauth) {
         Json out = Json::array();
         auto append = [&](const std::string& role, Json block) {
             if (!out.empty() && out[out.size() - 1]["role"].str() == role) {
@@ -83,7 +162,7 @@ public:
                     Json b = Json::object();
                     b["type"] = "tool_use";
                     b["id"] = tc.id;
-                    b["name"] = tc.name;
+                    b["name"] = oauth ? claude::prefix_tool_name(tc.name) : tc.name;
                     Json input = Json::parse_or(tc.arguments.empty() ? std::string("{}") : tc.arguments, Json::object());
                     if (!input.is_object()) input = Json::object();
                     b["input"] = input;
@@ -126,18 +205,57 @@ public:
     }
 
     Result chat(const Request& req, const Callbacks& cb, const std::atomic<bool>* cancel) override {
+        if (oauth()) {
+            std::string err;
+            if (!ensure_token(&err)) {
+                Result res;
+                res.error = err;
+                res.finish_reason = "error";
+                return res;
+            }
+        }
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Result res = chat_once(req, cb, cancel);
+            // A 401 mid-request means the token expired or was rotated while
+            // streaming: refresh once and retry.
+            if (oauth() && attempt == 0 && (res.http_status == 401 || res.http_status == 403) &&
+                res.finish_reason != "cancelled") {
+                std::string err;
+                if (!refresh(true, &err) || cfg_.oauth_access.empty()) return res;
+                continue;
+            }
+            return res;
+        }
+        Result res;   // unreachable
+        res.error = "authentication failed";
+        res.finish_reason = "error";
+        return res;
+    }
+
+    Result chat_once(const Request& req, const Callbacks& cb, const std::atomic<bool>* cancel) {
         Result res;
         Json body = Json::object();
         body["model"] = req.model;
         body["max_tokens"] = req.max_tokens > 0 ? req.max_tokens : (int64_t)8192;
         if (!req.system.empty()) {
-            Json sys = Json::array();
-            Json b = text_block(req.system);
-            b["cache_control"]["type"] = "ephemeral";
-            sys.push_back(b);
-            body["system"] = sys;
+            if (oauth()) {
+                // Claude Code shapes subscription requests: billing header and
+                // identity as the first system blocks, then the real prompt.
+                Json sys = Json::array();
+                std::string first_user = first_user_text(req.messages);
+                if (!first_user.empty()) sys.push_back(text_block(claude::billing_header_text(first_user)));
+                sys.push_back(text_block(claude::identity_text()));
+                sys.push_back(text_block(claude::sanitize_system_text(req.system)));
+                body["system"] = sys;
+            } else {
+                Json sys = Json::array();
+                Json b = text_block(req.system);
+                b["cache_control"]["type"] = "ephemeral";
+                sys.push_back(b);
+                body["system"] = sys;
+            }
         }
-        Json msgs = build_messages(req.messages);
+        Json msgs = build_messages(req.messages, oauth());
         // Cache the conversation prefix: mark the last block of the last message.
         if (!msgs.empty()) {
             Json& last = msgs[msgs.size() - 1]["content"];
@@ -149,7 +267,7 @@ public:
             Json tools = Json::array();
             for (auto& t : req.tools) {
                 Json tj = Json::object();
-                tj["name"] = t.name;
+                tj["name"] = oauth() ? claude::prefix_tool_name(t.name) : t.name;
                 tj["description"] = t.description;
                 tj["input_schema"] = t.parameters;
                 tools.push_back(tj);
@@ -193,6 +311,7 @@ public:
                 if (b.type == "tool_use") {
                     b.id = cbk["id"].str();
                     b.name = cbk["name"].str();
+                    if (oauth()) b.name = claude::unprefix_tool_name(b.name);
                     b.tool_index = tool_count++;
                     if (cb.on_tool_start) cb.on_tool_start(b.tool_index, b.id, b.name);
                     res.streamed_anything = true;
@@ -240,10 +359,11 @@ public:
 
         http::Request hr;
         hr.method = "POST";
-        hr.url = endpoint("/messages");
+        hr.url = endpoint(oauth() ? "/messages?beta=true" : "/messages");
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
+        if (oauth()) hr.user_agent = claude_user_agent();
         hr.body = body.dump();
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;

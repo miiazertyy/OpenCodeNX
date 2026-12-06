@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "json.hpp"
+#include "util.hpp"
 
 namespace oc::llm {
 
@@ -102,6 +103,17 @@ struct ProviderConfig {
     std::vector<std::pair<std::string, std::string>> headers;
     long timeout_sec = 600;        // whole request
     long idle_timeout_sec = 180;   // no bytes for this long → abort
+    // Claude.ai OAuth (claude.ai login): a Bearer token refreshed by the
+    // provider. on_oauth_saved persists a rotation; on_oauth_reload re-reads
+    // the freshest credential (after another thread rotated it).
+    std::string oauth_access;
+    std::string oauth_refresh;
+    int64_t oauth_expires = 0;     // unix ms
+    std::function<void(const std::string& access, const std::string& refresh, int64_t expires_at)> on_oauth_saved;
+    std::function<bool(std::string& access, std::string& refresh, int64_t& expires_at)> on_oauth_reload;
+    bool has_oauth() const { return !oauth_refresh.empty() || !oauth_access.empty(); }
+    // Refresh a bit early so requests never leave with a token about to die.
+    bool oauth_expired() const { return oauth_expires > 0 && now_ms() > oauth_expires - 60000; }
 };
 
 class Provider {

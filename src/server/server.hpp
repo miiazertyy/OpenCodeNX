@@ -10,6 +10,8 @@
 #include <string>
 #include <vector>
 
+#include "core/claude_oauth.hpp"
+
 namespace oc {
 
 class Engine;
@@ -68,6 +70,11 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> accepting_{false};   // the accept thread is still running
     std::atomic<int> connections_{0};
+
+    // Pending claude.ai logins started from the WebUI, one per provider.
+    // The timestamp lets a stale one (user walked away) be replaced.
+    std::mutex login_mu_;
+    std::map<std::string, std::pair<claude::LoginStart, int64_t>> pending_login_;
 };
 
 }  // namespace oc

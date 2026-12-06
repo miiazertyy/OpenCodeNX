@@ -52,6 +52,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 | **Undo and redo** | Every write is snapshotted first, so `/undo` reverts a turn together with every file it changed |
 | **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as opencode's |
 | **Many providers** | DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, xAI, Gemini, opencode Zen, or any OpenAI-compatible server on your network (Ollama, LM Studio, llama.cpp…) |
+| **Log in with claude.ai** | Anthropic can use your Claude Pro/Max subscription instead of an API key: pick "Log in with claude.ai", sign in on your phone and paste the code back. Works from the console and the WebUI |
 | **Connect from your phone** | Pick a provider and scan the QR code: your phone opens the key page and sends the key straight to the console. With OpenRouter you just sign in, and OpenCodeNX gets its own key |
 | **Phone & PC** | A WebUI with the same chat, prompts, pickers and settings. Scan the QR code on the home screen to sign a phone in, no password to type |
 | **Updates** | Checks GitHub for a new release, shows what's new and installs it itself, checked against GitHub's SHA-256 first |
@@ -149,8 +150,9 @@ Prompts work like opencode's: `/command` runs a command (`/new`, `/undo`,
    starting a game) gives it the most memory; applet mode works too.
 
 **Then:** press **+**, open **Providers & API keys**, and pick a provider.
-Send the key from your phone with the QR code, sign in with OpenRouter, or
-type it. A DeepSeek key is the cheapest way to start.
+Send the key from your phone with the QR code, sign in with OpenRouter, log
+in with claude.ai (a Claude Pro/Max subscription), or type it. A DeepSeek key
+is the cheapest way to start.
 
 When a newer version is out, OpenCodeNX says so. **+ › Updates** shows what's
 new: **Update now** downloads and checks it, and it takes its place when you
@@ -165,7 +167,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | File | Holds |
 |---|---|
 | `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses opencode's keys, and an `opencode.json` is read too |
-| `auth.json` | API keys, kept apart from the config the way opencode does it |
+| `auth.json` | API keys and the claude.ai login, kept apart from the config the way opencode does it |
 | `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their opencode counterparts |
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
@@ -179,6 +181,20 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
   "permission": { "edit": { "/switch/*": "allow" } }
 }
 ```
+
+## Claude.ai login
+
+Instead of an Anthropic API key you can use your **Claude Pro/Max
+subscription**. In **Providers & API keys** pick Anthropic, then **Log in
+with claude.ai**: the app shows a link, you sign in with your Claude account
+on a phone or PC, and paste the code back. The WebUI does the same with
+copy-paste (handy, because the link is long). The login is saved in
+`auth.json` as an OAuth credential and refreshes itself when it expires.
+
+Claude Code's own login is meant for Anthropic's apps — OpenCodeNX uses the
+same public sign-in flow as the community opencode plugins, and like them it
+may stop working if Anthropic changes their OAuth setup. If you prefer, an
+Anthropic API key works exactly as before.
 
 ---
 

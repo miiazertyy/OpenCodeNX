@@ -191,6 +191,7 @@ private:
     void open_settings();
     void open_themes();
     void open_connect(const std::string& provider = "", const std::string& then_model = "");
+    void start_claude_login(const std::string& provider_id);
     void open_commands();
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
@@ -317,6 +318,7 @@ private:
 
     int sub_ = 0;
     std::atomic<bool> dirty_{true};
+    std::atomic<bool> claude_busy_{false};   // a claude.ai login exchange is running
     bool quit_ = false;
 };
 

@@ -7,6 +7,7 @@
 #include <ctime>
 
 #include "core/util.hpp"
+#include "core/claude_oauth.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "core/updater.hpp"
@@ -2569,8 +2570,48 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
             if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "connect") open_connect();
         }, true);
     };
+    auto choose = [this, ask_key](const std::string& pid, const std::string& model) {
+        const ProviderInfo* p = eng_.config().provider(pid);
+        if (!p) {
+            toast("Unknown provider " + pid, th_->error);
+            return;
+        }
+        if (!p->claude_login) {
+            ask_key(pid, model);
+            return;
+        }
+        // Anthropic: log in with a claude.ai account (Pro/Max) or enter a key.
+        ListModal l;
+        l.title = p->name;
+        l.tag = "claude_choice";
+        ListItem cl;
+        cl.id = "claude";
+        cl.label = "Log in with claude.ai";
+        cl.detail = "Uses your Claude Pro/Max subscription, no API key";
+        cl.has_color = true;
+        cl.color = th_->success;
+        l.items.push_back(cl);
+        if (server_) {
+            ListItem ph;
+            ph.id = "phone";
+            ph.label = "Send the key from your phone";
+            ph.detail = "scan a QR code";
+            l.items.push_back(ph);
+        }
+        ListItem k;
+        k.id = "key";
+        k.label = "Enter an API key";
+        k.detail = p->key_url.empty() ? "" : p->key_url;
+        l.items.push_back(k);
+        l.on_pick = [this, pid, model, ask_key](const ListItem& it) {
+            if (it.id == "key") ask_key(pid, model);
+            else if (it.id == "phone") open_phone_connect(pid, false);
+            else start_claude_login(pid);
+        };
+        push_list(std::move(l));
+    };
     if (!provider.empty()) {
-        ask_key(provider, then_model);
+        choose(provider, then_model);
         return;
     }
     ListModal l;
@@ -2580,15 +2621,26 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
         ListItem it;
         it.id = p.id;
         it.label = p.name;
-        it.detail = !p.needs_key ? "no key needed" : p.has_key() ? "connected" : "add a key";
+        it.detail = !p.needs_key ? "no key needed"
+                    : p.has_oauth() ? "connected (claude.ai login)"
+                    : p.has_key() ? "connected"
+                    : (p.claude_login ? "add a key or log in with claude.ai" : "add a key");
         it.has_color = true;
         it.color = !p.needs_key || p.has_key() ? th_->success : th_->border;
         l.items.push_back(it);
     }
     l.close_on_pick = false;
-    l.on_pick = [this, ask_key](const ListItem& it) {
+    l.on_pick = [this, choose, ask_key](const ListItem& it) {
         const ProviderInfo* p = eng_.config().provider(it.id);
-        if (!p || !server_) {
+        if (!p) {
+            toast("Unknown provider " + it.id, th_->error);
+            return;
+        }
+        if (p->claude_login) {
+            choose(it.id, "");
+            return;
+        }
+        if (!server_) {
             ask_key(it.id, "");
             return;
         }
@@ -2622,12 +2674,57 @@ void App::open_connect(const std::string& provider, const std::string& then_mode
     l.x_label = "Remove key";
     l.on_x = [this](const ListItem& it) {
         std::string id = it.id;
-        confirm("Remove the API key?", "The key for **" + it.label + "** will be deleted from auth.json.", [this, id] {
+        confirm("Remove the credential?", "The saved credential (API key or claude.ai login) for **" + it.label +
+                "** will be deleted from auth.json.", [this, id] {
             eng_.config().remove_api_key(id);
             open_connect();
         });
     };
     push_list(std::move(l));
+}
+
+void App::start_claude_login(const std::string& pid) {
+    if (claude_busy_) {
+        toast("A claude.ai login is already in progress", th_->info);
+        return;
+    }
+    const ProviderInfo* p = eng_.config().provider(pid);
+    if (!p || !p->claude_login) {
+        toast("This provider does not offer a claude.ai login", th_->error);
+        return;
+    }
+    claude::LoginStart start = claude::begin_login();
+    std::string body = "1. On a phone or PC, open:\n\n**" + start.url + "**\n\n"
+        "2. Sign in with your Claude account (Pro or Max).\n"
+        "3. The browser shows an authentication code. Paste it here — codes expire within about a minute, so be quick.\n\n"
+        "Tip: the WebUI makes this much easier: open it on your phone and copy-paste both the link and the code.";
+    if (server_ && server_->running()) body += "\n\n" + server_->url();
+    confirm("Log in with claude.ai", body, [this, pid, start] {
+        ask_text("Paste the code or address", "", false, [this, pid, start](const std::string& t) {
+            std::string pasted = trim(t);
+            if (pasted.empty()) return;
+            claude_busy_ = true;
+            toast("Logging in with claude.ai…", th_->info);
+            platform::spawn_thread([this, pid, start, pasted] {
+                claude::Tokens tok;
+                std::string err;
+                bool ok = claude::complete_login(start, pasted, tok, &err);
+                if (ok) {
+                    std::string serr;
+                    ok = eng_.config().set_oauth(pid, tok.access, tok.refresh, tok.expires_at, &serr);
+                    if (!ok) err = serr;
+                }
+                claude_busy_ = false;
+                const ProviderInfo* pp = eng_.config().provider(pid);
+                if (ok) {
+                    toast("Connected " + (pp ? pp->name : pid) + " with your claude.ai account", th_->success);
+                    layout_gen_++;
+                } else {
+                    toast("claude.ai login failed: " + err, th_->error);
+                }
+            });
+        }, false);
+    });
 }
 
 void App::open_commands() {

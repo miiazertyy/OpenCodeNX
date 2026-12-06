@@ -16,7 +16,9 @@
 
 #include "core/agent.hpp"
 #include "core/diff.hpp"
+#include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
+#include "core/http.hpp"
 #include "core/json.hpp"
 #include "core/nxsh.hpp"
 #include "core/permission.hpp"
@@ -610,8 +612,8 @@ TEST(scroll_finger_that_stopped_does_not_fling) {
 }
 
 // One HTTP request to the local server; returns the response body.
-static std::string http(int port, const std::string& method, const std::string& path, const std::string& body,
-                        const std::string& token = "", int* status = nullptr) {
+static std::string http_call(int port, const std::string& method, const std::string& path, const std::string& body,
+                             const std::string& token = "", int* status = nullptr) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -671,7 +673,7 @@ TEST(server_permission_reply) {
         CHECK(!id.empty());
         std::string route = c.route;
         route.replace(route.find("%s"), 2, id);
-        CHECK_EQ(http(port, "POST", route, c.body), std::string("true"));
+        CHECK_EQ(http_call(port, "POST", route, c.body), std::string("true"));
         t.join();
         CHECK_EQ(ok, c.ok);
         CHECK_EQ(why, c.why);
@@ -695,23 +697,23 @@ TEST(server_pairing) {
     CHECK(port != 0);
     if (!port) return;
     int st = 0;
-    http(port, "GET", "/session", "", "", &st);
+    http_call(port, "GET", "/session", "", "", &st);
     CHECK_EQ(st, 401);
-    http(port, "GET", "/", "", "", &st);
+    http_call(port, "GET", "/", "", "", &st);
     CHECK_EQ(st, 200);
-    http(port, "POST", "/pair", "{\"code\":\"AAAA-AAAA\"}", "", &st);
+    http_call(port, "POST", "/pair", "{\"code\":\"AAAA-AAAA\"}", "", &st);
     CHECK_EQ(st, 403);
     std::string code = srv.pairing_code();
     CHECK_EQ(code.size(), (size_t)9);
     CHECK(srv.pair_url().find("#pair=" + code.substr(0, 4) + code.substr(5)) != std::string::npos);
     std::string lower = to_lower(code.substr(0, 4)) + " " + code.substr(5);   // typed loosely
-    Json r = Json::parse_or(http(port, "POST", "/pair", "{\"code\":\"" + lower + "\",\"name\":\"Phone\"}", "", &st), Json::object());
+    Json r = Json::parse_or(http_call(port, "POST", "/pair", "{\"code\":\"" + lower + "\",\"name\":\"Phone\"}", "", &st), Json::object());
     CHECK_EQ(st, 200);
     std::string token = r["token"].str();
     CHECK_EQ(token.size(), (size_t)48);
-    http(port, "GET", "/session", "", token, &st);
+    http_call(port, "GET", "/session", "", token, &st);
     CHECK_EQ(st, 200);
-    http(port, "POST", "/pair", "{\"code\":\"" + code + "\"}", "", &st);
+    http_call(port, "POST", "/pair", "{\"code\":\"" + code + "\"}", "", &st);
     CHECK_EQ(st, 403);   // one use
     CHECK(srv.pairing_code() != code);
     auto devs = srv.devices();
@@ -724,7 +726,7 @@ TEST(server_pairing) {
         CHECK(again.token_valid(token));
         CHECK(srv.remove_device(devs[0].id));
     }
-    http(port, "GET", "/session", "", token, &st);
+    http_call(port, "GET", "/session", "", token, &st);
     CHECK_EQ(st, 401);
     // Guessing renews the code.
     std::string c2 = srv.pairing_code();
@@ -779,6 +781,148 @@ TEST(updater_versions_and_releases) {
     vfs::remove_tree("/upd");
     set_self_path("\"sdmc:/switch/OpenCodeNX/OpenCodeNX.nro\"");
     CHECK_EQ(self_path(), std::string("/switch/OpenCodeNX/OpenCodeNX.nro"));
+}
+
+// ───────────────────────── claude.ai login (OAuth) ─────────────────────────
+
+TEST(claude_oauth_begin) {
+    claude::LoginStart ls = claude::begin_login();
+    CHECK_EQ(ls.verifier.size(), (size_t)64);
+    CHECK(!ls.state.empty());
+    CHECK_EQ(ls.redirect_uri, std::string(claude::kCallbackUrl));
+    CHECK(starts_with(ls.url, "https://claude.ai/oauth/authorize?"));
+    CHECK(contains(ls.url, "client_id=" + oc::http::url_encode(claude::kClientId)));
+    CHECK(contains(ls.url, "response_type=code"));
+    CHECK(contains(ls.url, "code_challenge_method=S256"));
+    CHECK(contains(ls.url, "state=" + ls.state));
+    CHECK(contains(ls.url, "scope="));
+    // The challenge must be base64url(SHA-256(verifier)).
+    Sha256 sh;
+    sh.update(ls.verifier.data(), ls.verifier.size());
+    sh.hex();   // finalizes; sh.h now holds the digest
+    std::string raw(32, '\0');
+    for (int i = 0; i < 8; i++) {
+        raw[i * 4] = (char)(sh.h[i] >> 24);
+        raw[i * 4 + 1] = (char)(sh.h[i] >> 16);
+        raw[i * 4 + 2] = (char)(sh.h[i] >> 8);
+        raw[i * 4 + 3] = (char)sh.h[i];
+    }
+    std::string b64 = base64_encode(raw);
+    while (!b64.empty() && b64.back() == '=') b64.pop_back();
+    for (auto& ch : b64) {
+        if (ch == '+') ch = '-';
+        else if (ch == '/') ch = '_';
+    }
+    size_t p = ls.url.find("code_challenge=");
+    CHECK(p != std::string::npos);
+    std::string challenge = ls.url.substr(p + 15);
+    size_t amp = challenge.find('&');
+    if (amp != std::string::npos) challenge = challenge.substr(0, amp);
+    CHECK_EQ(challenge, b64);
+}
+
+TEST(claude_oauth_parse) {
+    std::string code, state;
+    CHECK(claude::parse_pasted_code("https://platform.claude.com/oauth/code/callback?code=AAA123&state=ST", code, state));
+    CHECK_EQ(code, std::string("AAA123"));
+    CHECK_EQ(state, std::string("ST"));
+    CHECK(claude::parse_pasted_code("code=BBB&state=ST2", code, state));
+    CHECK_EQ(code, std::string("BBB"));
+    CHECK_EQ(state, std::string("ST2"));
+    CHECK(claude::parse_pasted_code("  CCC456  ", code, state));
+    CHECK_EQ(code, std::string("CCC456"));
+    CHECK_EQ(state, std::string(""));
+    CHECK(claude::parse_pasted_code("DDD 0123456789abcdef0123456789abcdef", code, state));
+    CHECK_EQ(code, std::string("DDD"));
+    CHECK_EQ(state, std::string("0123456789abcdef0123456789abcdef"));
+    CHECK(!claude::parse_pasted_code("   ", code, state));
+    // state appears before code in a URL: code must still be found.
+    CHECK(claude::parse_pasted_code("state=X&code=EEE", code, state));
+    CHECK_EQ(code, std::string("EEE"));
+    // Percent-encoding inside the pasted URL is decoded.
+    CHECK(claude::parse_pasted_code("https://x/cb?code=AAA%2B%3D%3D&state=ST", code, state));
+    CHECK_EQ(code, std::string("AAA+=="));
+    // Whitespace (line-wrapped pastes) is dropped from the code.
+    CHECK(claude::parse_pasted_code("AAA\n123 456", code, state));
+    CHECK_EQ(code, std::string("AAA123456"));
+    // A label like "Authentication code: ABC" yields just the code.
+    CHECK(claude::parse_pasted_code("Authentication code: ABC789", code, state));
+    CHECK_EQ(code, std::string("ABC789"));
+    // A URL with no code param is rejected, not treated as the code itself.
+    CHECK(!claude::parse_pasted_code("https://claude.ai/oauth/authorize?client_id=x", code, state));
+}
+
+TEST(claude_oauth_tool_names) {
+    CHECK_EQ(claude::prefix_tool_name("read"), std::string("mcp_Read"));
+    CHECK_EQ(claude::prefix_tool_name("Bash"), std::string("mcp_Bash"));
+    CHECK_EQ(claude::prefix_tool_name("mcp_Read"), std::string("mcp_Read"));
+    CHECK_EQ(claude::prefix_tool_name(""), std::string(""));
+    CHECK_EQ(claude::unprefix_tool_name("mcp_Read"), std::string("read"));
+    CHECK_EQ(claude::unprefix_tool_name("mcp_todowrite"), std::string("todowrite"));
+    CHECK_EQ(claude::unprefix_tool_name("read"), std::string("read"));
+    CHECK_EQ(claude::unprefix_tool_name("mcp_"), std::string(""));
+}
+
+TEST(claude_oauth_billing) {
+    std::string h = claude::billing_header_text("hello world");
+    CHECK(starts_with(h, "x-anthropic-billing-header: cc_version=" + std::string(claude::kClaudeCodeVersion) + "."));
+    CHECK(contains(h, "; cc_entrypoint=sdk-cli; cch="));
+    CHECK_EQ(h.substr(h.find("cch=") + 4, 5), sha256_hex("hello world").substr(0, 5));
+    CHECK(ends_with(h, ";"));
+}
+
+TEST(claude_oauth_sanitize) {
+    std::string t = claude::sanitize_system_text(
+        "You are OpenCodeNX, an AI agent that runs on a Switch.\n"
+        "Here is some useful information about the environment you are running in:");
+    CHECK(!contains(t, "You are OpenCodeNX, an AI agent"));
+    CHECK(contains(t, "You are an AI agent"));
+    CHECK(!contains(t, "useful information about the environment"));
+    CHECK(contains(t, "Environment context you are running in:"));
+}
+
+TEST(claude_oauth_auth_json) {
+    // set_oauth / remove_api_key round-trips through auth.json, and the
+    // provider reports connected while the login exists.
+    Config c;
+    c.load("/switch/OpenCodeNX", "/");
+    std::string err;
+    CHECK(c.set_oauth("anthropic", "acc", "ref", 123456, &err));
+    const ProviderInfo* p = c.provider("anthropic");
+    CHECK(p != nullptr);
+    CHECK(p->has_oauth());
+    CHECK(p->has_key());
+    Config c2;
+    c2.load("/switch/OpenCodeNX", "/");
+    const ProviderInfo* p2 = c2.provider("anthropic");
+    CHECK(p2 != nullptr && p2->has_oauth());
+    CHECK_EQ(p2->oauth_access, std::string("acc"));
+    CHECK_EQ(p2->oauth_refresh, std::string("ref"));
+    CHECK_EQ(p2->oauth_expires, 123456LL);
+    c2.remove_api_key("anthropic");
+    CHECK(!c2.provider("anthropic")->has_oauth());
+}
+
+TEST(claude_oauth_server_flow) {
+    // The WebUI endpoints hand out an authorize URL and reject a completion
+    // with no login pending (the real exchange needs the network).
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47411; p < 47431 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    std::string begin = http_call(port, "POST", "/auth/anthropic/claude", "{}");
+    CHECK(contains(begin, "claude.ai/oauth/authorize"));
+    CHECK(contains(begin, "\"url\""));
+    // Completing with no login pending (this provider never started one)
+    // must not touch the network.
+    CHECK(contains(http_call(port, "POST", "/auth/google/claude/complete", "{\"code\":\"x\"}"), "no login in progress"));
+    CHECK(contains(http_call(port, "POST", "/auth/deepseek/claude", "{}"), "does not offer"));
+    srv.stop();
 }
 
 int main(int argc, char** argv) {

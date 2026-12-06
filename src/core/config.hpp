@@ -7,6 +7,7 @@
 
 #include "json.hpp"
 #include "permission.hpp"
+#include "util.hpp"
 
 namespace oc {
 
@@ -36,12 +37,19 @@ struct ProviderInfo {
     std::string env;                  // environment variable holding the key
     std::string key_url;              // where to get a key (shown in /connect)
     bool needs_key = true;
+    bool claude_login = false;        // offers "Log in with claude.ai" (OAuth)
     bool send_reasoning = false;      // echo reasoning_content back (DeepSeek)
     bool builtin = false;
     std::vector<std::pair<std::string, std::string>> headers;
     std::vector<ModelInfo> models;
     Json options;
-    bool has_key() const { return !needs_key || !api_key.empty(); }
+    // Claude.ai OAuth credential (auth.json "type": "oauth").
+    std::string oauth_access;
+    std::string oauth_refresh;
+    int64_t oauth_expires = 0;        // unix ms
+    bool has_oauth() const { return !oauth_refresh.empty() || !oauth_access.empty(); }
+    bool oauth_expired() const { return oauth_expires > 0 && now_ms() > oauth_expires - 60000; }
+    bool has_key() const { return !needs_key || !api_key.empty() || has_oauth(); }
     const ModelInfo* model(const std::string& id) const;
 };
 
@@ -99,6 +107,9 @@ public:
 
     bool set_api_key(const std::string& provider_id, const std::string& key, std::string* err = nullptr);
     bool remove_api_key(const std::string& provider_id);
+    // Claude.ai OAuth credential ("type": "oauth" in auth.json).
+    bool set_oauth(const std::string& provider_id, const std::string& access, const std::string& refresh,
+                   int64_t expires_at, std::string* err = nullptr);
     bool save_state(std::string* err = nullptr) const;
     void remember_model(const std::string& ref);
     // Writes a key into opencodenx.json (comments in that file are lost).

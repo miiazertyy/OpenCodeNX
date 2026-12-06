@@ -658,6 +658,8 @@ void Server::handle(int fd) {
             pj["connected"] = p.has_key();
             pj["needs_key"] = p.needs_key;
             pj["key_url"] = p.key_url;
+            pj["claude_login"] = p.claude_login;
+            pj["auth"] = p.has_oauth() ? "oauth" : (!p.api_key.empty() ? "api" : "");
             Json models = Json::object();
             for (const auto& mi : p.models) {
                 Json mj = Json::object();
@@ -687,6 +689,51 @@ void Server::handle(int fd) {
     }
     if (parts.size() == 2 && parts[0] == "auth" && m == "DELETE") {
         json(fd, Json(e.config().remove_api_key(parts[1])));
+        return;
+    }
+    // Claude.ai login (OAuth): start returns the authorization URL, complete
+    // exchanges the code the user pastes and stores the credential.
+    if (parts.size() == 3 && parts[0] == "auth" && parts[2] == "claude" && m == "POST") {
+        if (!e.config().provider(parts[1]) || !e.config().provider(parts[1])->claude_login) {
+            error(fd, 400, "this provider does not offer a claude.ai login");
+            return;
+        }
+        claude::LoginStart start;
+        {
+            std::lock_guard<std::mutex> g(login_mu_);
+            auto it = pending_login_.find(parts[1]);
+            // Reuse a login still in flight: a fresh start would invalidate
+            // the code the user is about to paste from the open browser tab.
+            if (it != pending_login_.end() && it->second.second > now_ms() - 15 * 60 * 1000) {
+                start = it->second.first;
+            } else {
+                start = claude::begin_login();
+                pending_login_[parts[1]] = {start, now_ms()};
+            }
+        }
+        Json j = Json::object();
+        j["url"] = start.url;
+        j["state"] = start.state;
+        json(fd, j);
+        return;
+    }
+    if (parts.size() == 4 && parts[0] == "auth" && parts[2] == "claude" && parts[3] == "complete" && m == "POST") {
+        claude::LoginStart start;
+        {
+            std::lock_guard<std::mutex> g(login_mu_);
+            auto it = pending_login_.find(parts[1]);
+            if (it == pending_login_.end()) { error(fd, 400, "no login in progress — start one first"); return; }
+            start = it->second.first;
+            pending_login_.erase(it);
+        }
+        claude::Tokens t;
+        std::string err;
+        if (!claude::complete_login(start, body["code"].str(), t, &err)) { error(fd, 400, err); return; }
+        if (!e.config().set_oauth(parts[1], t.access, t.refresh, t.expires_at, &err)) { error(fd, 500, err); return; }
+        Json j = Json::object();
+        j["ok"] = true;
+        j["expires"] = (double)t.expires_at;
+        json(fd, j);
         return;
     }
     if (m == "GET" && req.path == "/agent") {

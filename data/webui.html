@@ -1274,7 +1274,7 @@ function openAgents() {
     `<span class="ld">${esc((a.description || "").slice(0, 70))}</span></div>`).join(""));
   $("#modal").querySelectorAll("[data-a]").forEach(el => el.onclick = () => { closeModal(); setAgent(el.dataset.a); });
 }
-async function connectProvider(pid) {
+async function enterApiKey(pid) {
   const p = S.providers.find(p => p.id === pid);
   if (!p) { toast("Unknown provider " + pid, "error"); return false; }
   const key = await new Promise(resolve => {
@@ -1303,16 +1303,72 @@ async function connectProvider(pid) {
     return true;
   } catch (e) { fail(e); return false; }
 }
+async function claudeLogin(pid) {
+  const p = S.providers.find(p => p.id === pid);
+  let r;
+  try { r = await api("POST", "/auth/" + pid + "/claude", {}); }
+  catch (e) { fail(e); return false; }
+  const code = await new Promise(resolve => {
+    openModal("Log in with claude.ai", `<div class="form">
+      <p>1. Open this link (here or on any device) and sign in with your Claude account:</p>
+      <p style="word-break:break-all"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a></p>
+      <p>2. After you authorize, the browser shows a page with an authentication code. Copy it and paste it here — codes expire within about a minute:</p>
+      <input type="text" id="ccode" placeholder="code or address" autocomplete="off">
+      <div class="btns" style="margin-top:12px"><button class="btn pri" id="cok">Log in</button><button class="btn" id="ccancel">Cancel</button></div>
+      <p style="color:var(--muted);font-size:12px">Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.</p></div>`, () => resolve(null));
+    const f = $("#ccode");
+    f.focus();
+    const ok = () => { modalResolve = null; closeModal(); resolve(f.value); };
+    $("#cok").onclick = ok;
+    $("#ccancel").onclick = closeModal;
+    f.onkeydown = e => { if (e.key === "Enter") ok(); };
+  });
+  if (!code || !code.trim()) return false;
+  try {
+    await api("POST", "/auth/" + pid + "/claude/complete", { code: code.trim() });
+    p.connected = true;
+    toast("Connected " + p.name + " with your claude.ai account", "success");
+    const prov = await api("GET", "/config/providers");
+    S.providers = prov.providers || S.providers;
+    S.config.model = prov.default || S.config.model;
+    renderEmpty(); renderStatus();
+    return true;
+  } catch (e) {
+    toast(e.message || String(e), "error");
+    if (await confirmBox("claude.ai login failed", "The code was rejected (wrong, used, or expired). Codes expire within about a minute. Start over?")) {
+      return claudeLogin(pid);
+    }
+    return false;
+  }
+}
+async function connectProvider(pid) {
+  const p = S.providers.find(p => p.id === pid);
+  if (!p) { toast("Unknown provider " + pid, "error"); return false; }
+  if (p.claude_login) {
+    const choice = await new Promise(resolve => {
+      openModal(p.name, `<div class="form"><p>How do you want to connect ${esc(p.name)}?</p>` +
+        `<div class="btns"><button class="btn pri" id="cclaude">Log in with claude.ai</button>` +
+        `<button class="btn" id="ckey">Enter an API key</button></div>` +
+        `<p style="color:var(--muted);font-size:12px">"Log in with claude.ai" uses your Claude Pro/Max subscription — no API key needed.</p></div>`, () => resolve(null));
+      $("#cclaude").onclick = () => { modalResolve = null; closeModal(); resolve("claude"); };
+      $("#ckey").onclick = () => { modalResolve = null; closeModal(); resolve("key"); };
+    });
+    if (choice === "key") return enterApiKey(pid);
+    if (choice === "claude") return claudeLogin(pid);
+    return false;
+  }
+  return enterApiKey(pid);
+}
 function openConnect(pid) {
   if (pid) return connectProvider(pid);
   openModal("Providers & API keys", S.providers.map(p => `<div class="li" data-p="${esc(p.id)}"><span class="sw" style="${p.connected ? "background:var(--success)" : ""}"></span>` +
-    `<span>${esc(p.name)}</span><span class="ld">${!p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : "add a key"}</span></div>`).join(""));
+    `<span>${esc(p.name)}</span><span class="ld">${!p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : (p.claude_login ? "log in with claude.ai or add a key" : "add a key")}</span></div>`).join(""));
   $("#modal").querySelector(".db").onclick = async e => {
     const rm = e.target.closest("[data-rm]");
     if (rm) {
       e.preventDefault(); e.stopPropagation();
       closeModal();
-      if (await confirmBox("Remove the API key?", "The key will be deleted from auth.json.")) {
+      if (await confirmBox("Remove the credential?", "The saved credential (API key or claude.ai login) will be deleted from auth.json.")) {
         await api("DELETE", "/auth/" + rm.dataset.rm).catch(fail);
         const prov = await api("GET", "/config/providers"); S.providers = prov.providers || S.providers; renderEmpty(); renderStatus();
       }

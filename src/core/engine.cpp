@@ -846,6 +846,36 @@ bool Engine::run_loop(const std::string& id, std::string* err) {
 
 // ─────────────────────────────── one model call ───────────────────────────────
 
+// Builds the provider config for an LLM call. Claude.ai logins (OAuth) carry
+// their token plus the callbacks that persist and re-read it, so the provider
+// can refresh it in the background and stay consistent across threads.
+static llm::ProviderConfig make_llm_config(const ProviderInfo& p, Config* cfg) {
+    llm::ProviderConfig pc;
+    pc.id = p.id;
+    pc.api = p.api;
+    pc.base_url = p.base_url;
+    pc.api_key = p.api_key;
+    pc.headers = p.headers;
+    if (p.has_oauth()) {
+        pc.oauth_access = p.oauth_access;
+        pc.oauth_refresh = p.oauth_refresh;
+        pc.oauth_expires = p.oauth_expires;
+        pc.on_oauth_saved = [cfg, id = p.id](const std::string& access, const std::string& refresh, int64_t expires_at) {
+            if (cfg) cfg->set_oauth(id, access, refresh, expires_at);
+        };
+        pc.on_oauth_reload = [cfg, id = p.id](std::string& access, std::string& refresh, int64_t& expires_at) {
+            if (!cfg) return false;
+            const ProviderInfo* p = cfg->provider(id);
+            if (!p || !p->has_oauth()) return false;
+            access = p->oauth_access;
+            refresh = p->oauth_refresh;
+            expires_at = p->oauth_expires;
+            return true;
+        };
+    }
+    return pc;
+}
+
 bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model, int step_no,
                   bool last_step, bool& keep_going, std::string* err) {
     keep_going = false;
@@ -884,12 +914,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     }
     (void)step_no;
 
-    llm::ProviderConfig pc;
-    pc.id = provider.id;
-    pc.api = provider.api;
-    pc.base_url = provider.base_url;
-    pc.api_key = provider.api_key;
-    pc.headers = provider.headers;
+    llm::ProviderConfig pc = make_llm_config(provider, &config_);
     auto llm_provider = llm::make_provider(pc);
 
     // Streaming state.
@@ -1003,7 +1028,9 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         m->completed = now_ms();
         m->tokens = res.usage;
         m->finish = aborted ? "aborted" : res.finish_reason;
-        double cost = (model.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
+        // Claude.ai subscriptions are flat-rate: no API cost to add up.
+        double cost = provider.has_oauth() ? 0.0 :
+                       (model.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
                        model.cost_output * (double)res.usage.output + model.cost_cache_read * (double)res.usage.cache_read +
                        model.cost_cache_write * (double)res.usage.cache_write) / 1e6;
         m->cost = cost;
@@ -1734,12 +1761,7 @@ void Engine::maybe_title(const std::string& id) {
         u.text = "Write a title for a conversation that starts with this message:\n\n" + utf8_truncate(first, 4000);
         req.messages.push_back(u);
         req.max_tokens = m.reasoning ? 2000 : 60;
-        llm::ProviderConfig pc;
-        pc.id = p->id;
-        pc.api = p->api;
-        pc.base_url = p->base_url;
-        pc.api_key = p->api_key;
-        pc.headers = p->headers;
+        llm::ProviderConfig pc = make_llm_config(*p, &config_);
         pc.timeout_sec = 60;
         auto prov = llm::make_provider(pc);
         llm::Result res = prov->chat(req, {}, nullptr);
@@ -1825,12 +1847,7 @@ bool Engine::summarize(const std::string& id, bool automatic, std::string* err) 
         touch(*r, false);
         emit_message(r->info, r->info.messages.back());
     }
-    llm::ProviderConfig pc;
-    pc.id = p->id;
-    pc.api = p->api;
-    pc.base_url = p->base_url;
-    pc.api_key = p->api_key;
-    pc.headers = p->headers;
+    llm::ProviderConfig pc = make_llm_config(*p, &config_);
     auto prov = llm::make_provider(pc);
     llm::Callbacks cb;
     cb.on_text = [&](const std::string& d) {

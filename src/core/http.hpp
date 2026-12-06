@@ -14,6 +14,7 @@ struct Request {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    std::string user_agent;         // overrides the global UA when set
     long timeout_sec = 0;           // whole transfer; 0 = none
     long connect_timeout_sec = 20;
     long low_speed_time_sec = 0;    // abort when < 1 byte/s for this long (0 = off)

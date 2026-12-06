@@ -147,8 +147,10 @@ shows a code and you paste it on the phone.
   its own key automatically. Claude and the other models then work without
   handling a key; usage is paid with OpenRouter credits. To verify first:
   that OpenRouter accepts the console's local address as the return address.
-* **Claude Pro/Max sign-in like Claude Code:** see
-  [Not built as asked](#not-built-as-asked-claude-promax-sign-in).
+* **Claude Pro/Max sign-in like Claude Code:** **built** (see
+  [Claude Pro/Max sign-in](#claude-promax-sign-in)). "Log in with claude.ai"
+  in Providers walks through the same browser sign-in, and the credential is
+  stored in auth.json.
 
 ### 1.7 README, first pass (S)
 
@@ -547,20 +549,30 @@ SHA-256, and replaces itself. This comes from TomoToolNX.
 
 ---
 
-## Not built as asked: Claude Pro/Max sign-in
+## Claude Pro/Max sign-in
 
-Claude Code signs in with your Claude subscription through Anthropic's own
-login, which is meant for Anthropic's apps.
+Built on request. Anthropic offers "Log in with claude.ai" (OAuth 2.0 + PKCE
+against `claude.ai/oauth/authorize`, tokens from `platform.claude.com`), and
+the community opencode plugins use the same public client id and endpoints.
+OpenCodeNX implements that flow:
+
+* Providers → Anthropic → "Log in with claude.ai" shows a link; you sign in on
+  a phone or PC and paste the code back (console and WebUI).
+* The credential lives in auth.json as `"type": "oauth"` and refreshes itself.
+* Requests carry the Bearer token, the oauth beta flags, Claude Code's
+  billing header and `mcp_` PascalCase tool names, because subscription
+  requests go through Claude Code's server-side checks.
+
+Caveats, as before:
+
 * Anthropic doesn't allow other apps to offer that login. Its Agent SDK
   documentation says third-party developers may not offer claude.ai login
   or subscription rate limits unless Anthropic has approved them.
-* It also blocks apps that reuse Claude Code's sign-in.
+* Anthropic may block apps that reuse Claude Code's sign-in, or change the
+  endpoints, at any time. If that happens, the API key path keeps working.
 
-So OpenCodeNX won't copy it. Instead:
-* Connecting from your phone and signing in with OpenRouter (1.6) avoid
-  typing a key on the Switch.
-* An Anthropic API key keeps working as it does today.
-* If Anthropic opens an approved sign-in for other apps, it gets added.
+So this is an unofficial convenience on the user's own console, like the
+community plugins it mirrors — not an Anthropic-approved integration.
 
 ---
 

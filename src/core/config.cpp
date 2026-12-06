@@ -56,11 +56,15 @@ std::vector<ProviderInfo> Config::presets() {
         p.send_reasoning = true;
         v.push_back(p);
     }
-    v.push_back(preset("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY",
-                       "console.anthropic.com/settings/keys",
-                       {mk("claude-sonnet-5-5", "Claude Sonnet 5.5", 200000, 32000, true, true),
-                        mk("claude-opus-5-5", "Claude Opus 5.5", 200000, 32000, true, true),
-                        mk("claude-haiku-5-5", "Claude Haiku 5.5", 200000, 16000, true, false)}));
+    {
+        ProviderInfo p = preset("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY",
+                                "console.anthropic.com/settings/keys",
+                                {mk("claude-sonnet-5-5", "Claude Sonnet 5.5", 200000, 32000, true, true),
+                                 mk("claude-opus-5-5", "Claude Opus 5.5", 200000, 32000, true, true),
+                                 mk("claude-haiku-5-5", "Claude Haiku 5.5", 200000, 16000, true, false)});
+        p.claude_login = true;   // "Log in with claude.ai" (Pro/Max subscription, no API key)
+        v.push_back(p);
+    }
     v.push_back(preset("openai", "OpenAI", "openai", "https://api.openai.com/v1", "OPENAI_API_KEY",
                        "platform.openai.com/api-keys",
                        {mk("gpt-5", "GPT-5", 400000, 128000, true, true), mk("gpt-5-mini", "GPT-5 mini", 400000, 128000, true, true),
@@ -256,6 +260,7 @@ void Config::load_providers() {
         if (c["env"].is_array() && !c["env"].empty()) p->env = c["env"][0].str();
         if (c["send_reasoning"].is_bool()) p->send_reasoning = c["send_reasoning"].boolean();
         if (c["needs_key"].is_bool()) p->needs_key = c["needs_key"].boolean();
+        if (c["claude_login"].is_bool()) p->claude_login = c["claude_login"].boolean();
         for (const auto& h : c["headers"].items()) p->headers.emplace_back(h.first, h.second.str());
         for (const auto& h : opt["headers"].items()) p->headers.emplace_back(h.first, h.second.str());
         p->options = opt;
@@ -349,8 +354,15 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         for (const auto& m : auth.items()) {
             ProviderInfo* p = provider(m.first);
             if (!p) continue;
-            std::string key = m.second.is_string() ? m.second.str() : m.second["key"].str();
-            if (!key.empty()) { p->api_key = key; p->needs_key = true; }
+            if (m.second.is_object() && m.second["type"].str() == "oauth") {
+                p->oauth_access = m.second["access"].str();
+                p->oauth_refresh = m.second["refresh"].str();
+                p->oauth_expires = m.second["expires"].integer();
+                if (p->has_oauth()) p->needs_key = true;
+            } else {
+                std::string key = m.second.is_string() ? m.second.str() : m.second["key"].str();
+                if (!key.empty()) { p->api_key = key; p->needs_key = true; }
+            }
             if (m.second["baseURL"].is_string()) p->base_url = m.second["baseURL"].str();
         }
     }
@@ -409,12 +421,37 @@ bool Config::set_api_key(const std::string& provider_id, const std::string& key,
     return true;
 }
 
+bool Config::set_oauth(const std::string& provider_id, const std::string& access, const std::string& refresh,
+                       int64_t expires_at, std::string* err) {
+    Json auth = Json::object();
+    std::vector<std::string> ignored;
+    load_json_file(auth_path(), auth, ignored);
+    if (!auth.is_object()) auth = Json::object();
+    auth[provider_id]["type"] = "oauth";
+    auth[provider_id]["access"] = access;
+    auth[provider_id]["refresh"] = refresh;
+    auth[provider_id]["expires"] = expires_at;
+    if (!vfs::write_file_atomic(auth_path(), auth.dump(2) + "\n", err)) return false;
+    if (ProviderInfo* p = provider(provider_id)) {
+        p->oauth_access = access;
+        p->oauth_refresh = refresh;
+        p->oauth_expires = expires_at;
+        p->needs_key = true;
+    }
+    return true;
+}
+
 bool Config::remove_api_key(const std::string& provider_id) {
     Json auth;
     std::vector<std::string> ignored;
     if (!load_json_file(auth_path(), auth, ignored)) return false;
     auth.erase(provider_id);
-    if (ProviderInfo* p = provider(provider_id)) p->api_key.clear();
+    if (ProviderInfo* p = provider(provider_id)) {
+        p->api_key.clear();
+        p->oauth_access.clear();
+        p->oauth_refresh.clear();
+        p->oauth_expires = 0;
+    }
     return vfs::write_file_atomic(auth_path(), auth.dump(2) + "\n");
 }
 
