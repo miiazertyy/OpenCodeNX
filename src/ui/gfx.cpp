@@ -2,7 +2,6 @@
 #include "gfx.hpp"
 
 #include <algorithm>
-#include <cmath>
 
 #include "core/util.hpp"
 
@@ -218,32 +217,11 @@ void Gfx::rect(int x, int y, int w, int h, uint32_t color) {
 void Gfx::hline(int x, int y, int w, uint32_t color) { fill(x, y, w, 1, color); }
 void Gfx::vline(int x, int y, int h, uint32_t color) { fill(x, y, 1, h, color); }
 
-void Gfx::round_fill(int x, int y, int w, int h, int radius, uint32_t color, uint8_t alpha) {
-    radius = std::min({radius, w / 2, h / 2});
-    if (radius <= 0) { fill(x, y, w, h, color, alpha); return; }
-    fill(x, y + radius, w, h - 2 * radius, color, alpha);
-    for (int i = 0; i < radius; i++) {
-        float dy = (float)(radius - i) - 0.5f;
-        int dx = radius - (int)std::lround(std::sqrt((float)(radius * radius) - dy * dy));
-        fill(x + dx, y + i, w - 2 * dx, 1, color, alpha);
-        fill(x + dx, y + h - 1 - i, w - 2 * dx, 1, color, alpha);
-    }
-}
-
 void Gfx::clip(int x, int y, int w, int h) {
     SDL_Rect rc{x, y, w, h};
     SDL_RenderSetClipRect(r_, &rc);
 }
 
 void Gfx::unclip() { SDL_RenderSetClipRect(r_, nullptr); }
-
-int Gfx::button_hint(int x, int y, const char* button, const std::string& label, uint32_t fg, uint32_t key_bg, uint32_t key_fg) {
-    int bw = width(button, kBold) + 10;
-    round_fill(x, y + 2, bw, line_h_ - 4, (line_h_ - 4) / 2, key_bg);
-    text(x + 5, y, button, key_fg, kBold);
-    x += bw + 6;
-    x = text(x, y, label, fg);
-    return x + 16;
-}
 
 }  // namespace oc::ui

@@ -229,7 +229,7 @@ private:
     Json q_answers_;
 
     // Cached status values.
-    std::string agent_ = "build", model_ref_, title_;
+    std::string agent_ = "build", model_ref_, title_, cwd_ = "/";
     int64_t ctx_tokens_ = 0, ctx_limit_ = 0;
     double cost_ = 0;
     bool busy_ = false;

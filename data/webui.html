@@ -1,1 +1,1253 @@
-<!doctype html><title>OpenCodeNX</title><p>WebUI placeholder</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#0a0a0a">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>OpenCodeNX</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 300'%3E%3Cpath d='M180 240H60V120H180V240Z' fill='%234B4B4B'/%3E%3Cpath d='M180 60H60V240H180V60ZM240 300H0V0H240V300Z' fill='%23EEEEEE'/%3E%3C/svg%3E">
+<style>
+:root {
+  --bg: #0a0a0a; --panel: #141414; --element: #1e1e1e; --border: #3c3c3c; --text: #eeeeee; --muted: #808080;
+  --primary: #fab283; --secondary: #5c9cf5; --accent: #9d7cd8; --error: #e06c75; --warning: #f5a742; --success: #7fd88f;
+  --info: #56b6c2; --add: #4fd6be; --add-bg: #1c2b26; --del: #e06c75; --del-bg: #2c1a1d; --heading: #9d7cd8; --code: #7fd88f;
+  --link: #5c9cf5; --quote: #e5c07b;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --side: 280px;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font: 14px/1.55 var(--mono); }
+body { overflow: hidden; -webkit-text-size-adjust: 100%; }
+button, input, textarea, select { font: inherit; color: inherit; }
+button { cursor: pointer; background: none; border: 0; padding: 0; }
+a { color: var(--link); }
+::selection { background: color-mix(in srgb, var(--primary) 35%, transparent); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-thumb { background: var(--border); }
+::-webkit-scrollbar-track { background: transparent; }
+
+#app { display: flex; height: 100%; height: 100dvh; }
+#side { width: var(--side); flex: none; background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; min-height: 0; }
+#side .brand { padding: 16px 16px 12px; display: flex; align-items: center; gap: 10px; }
+#side .brand svg { height: 18px; width: auto; display: block; }
+#newbtn { margin: 0 12px 10px; padding: 9px 12px; border: 1px solid var(--border); text-align: left; color: var(--text); background: var(--element); }
+#newbtn:hover { border-color: var(--primary); }
+#sessearch { margin: 0 12px 8px; padding: 7px 10px; border: 1px solid var(--border); background: var(--bg); outline: none; }
+#sessions { flex: 1; overflow-y: auto; padding: 0 8px 8px; min-height: 0; }
+.sess { display: flex; align-items: center; gap: 8px; padding: 8px 10px; cursor: pointer; position: relative; }
+.sess:hover { background: var(--element); }
+.sess.on { background: var(--element); box-shadow: inset 3px 0 0 var(--primary); }
+.sess .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sess .d { color: var(--muted); font-size: 11px; }
+.sess .dot { width: 7px; height: 7px; background: var(--warning); flex: none; animation: pulse 1s infinite alternate; }
+.sess .acts { display: none; gap: 2px; }
+.sess:hover .acts { display: flex; }
+.sess .acts button { color: var(--muted); padding: 2px 5px; }
+.sess .acts button:hover { color: var(--text); background: var(--border); }
+#side .foot { border-top: 1px solid var(--border); padding: 10px 12px; display: flex; gap: 8px; align-items: center; color: var(--muted); font-size: 12px; }
+#side .foot button { color: var(--muted); padding: 4px 8px; border: 1px solid var(--border); }
+#side .foot button:hover { color: var(--text); border-color: var(--muted); }
+#conn { width: 8px; height: 8px; background: var(--error); display: inline-block; }
+#conn.ok { background: var(--success); }
+
+main { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+#top { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--panel); min-height: 48px; }
+#top .title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+#top button { color: var(--muted); padding: 4px 8px; }
+#top button:hover { color: var(--text); background: var(--element); }
+#menubtn { display: none; font-size: 18px; }
+
+#chat { flex: 1; overflow-y: auto; min-height: 0; scroll-behavior: auto; }
+#msgs { max-width: 920px; margin: 0 auto; padding: 18px 20px 30px; }
+.msg { margin: 0 0 14px; }
+.user { background: var(--panel); border-left: 3px solid var(--primary); padding: 12px 16px; white-space: pre-wrap; word-wrap: break-word; }
+.user .att { color: var(--muted); font-size: 12px; margin-top: 6px; white-space: normal; }
+.user .att img { max-height: 120px; display: block; margin-top: 4px; }
+.asst { padding: 0 2px 0 19px; }
+.part { margin: 8px 0; }
+.md { word-wrap: break-word; }
+.md p { margin: 0 0 10px; }
+.md p:last-child { margin-bottom: 0; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { color: var(--heading); font-size: 1em; margin: 14px 0 8px; }
+.md code { background: var(--element); color: var(--code); padding: 1px 5px; }
+.md pre.code { background: var(--panel); border: 1px solid var(--element); padding: 12px 14px; overflow-x: auto; margin: 8px 0; position: relative; }
+.md pre.code code { background: none; padding: 0; color: var(--text); }
+.md pre.code[data-lang] { padding-top: 28px; }
+.md pre.code[data-lang]::before { content: attr(data-lang); position: absolute; top: 6px; right: 12px; font-size: 11px; color: var(--muted); }
+.md blockquote { margin: 8px 0; padding: 0 0 0 12px; border-left: 2px solid var(--border); color: var(--quote); font-style: italic; }
+.md ul, .md ol { margin: 4px 0 10px; padding-left: 22px; }
+.md ul { list-style: square; }
+.md li::marker { color: var(--primary); }
+.md li.task { list-style: none; margin-left: -18px; }
+.md table { border-collapse: collapse; margin: 8px 0; display: block; overflow-x: auto; }
+.md th, .md td { border: 1px solid var(--border); padding: 4px 10px; text-align: left; }
+.md th { background: var(--panel); }
+.md hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
+.reason { color: var(--muted); border-left: 2px solid var(--border); padding-left: 12px; }
+.reason summary { cursor: pointer; font-style: italic; list-style: none; }
+.reason summary::-webkit-details-marker { display: none; }
+.reason .md code { color: var(--muted); }
+.tool { color: var(--muted); }
+.tool .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
+.tool .ic { color: var(--muted); font-weight: 700; width: 1.1em; flex: none; }
+.tool.run .ic { color: var(--warning); animation: pulse .8s infinite alternate; }
+.tool.err .ic { color: var(--error); }
+.tool .lb { color: var(--text); font-weight: 600; }
+.tool .ar { color: var(--muted); word-break: break-all; }
+.tool .ex { color: var(--muted); font-style: italic; }
+.tool.err .ex, .tool .er { color: var(--error); }
+.tool .er { white-space: pre-wrap; margin: 4px 0 0 1.6em; }
+.tool .body { margin: 6px 0 0 1.6em; }
+.shell { background: var(--panel); padding: 10px 14px; }
+.shell .cmd { color: var(--text); white-space: pre-wrap; word-break: break-all; }
+.shell .cmd b { color: var(--muted); }
+.shell pre { margin: 8px 0 0; white-space: pre-wrap; word-break: break-all; color: var(--muted); max-height: 320px; overflow-y: auto; }
+pre.diff { margin: 0; background: var(--panel); padding: 6px 0; overflow-x: auto; font-size: 13px; max-height: 480px; overflow-y: auto; }
+pre.diff span { display: block; padding: 0 12px; white-space: pre; min-height: 1.55em; }
+pre.diff .a { color: var(--add); background: var(--add-bg); }
+pre.diff .d { color: var(--del); background: var(--del-bg); }
+pre.diff .h { color: var(--info); }
+pre.diff .c { color: var(--muted); }
+.todos div { padding: 1px 0; }
+.todos .completed, .todos .cancelled { color: var(--muted); text-decoration: line-through; }
+.todos .in_progress { color: var(--text); }
+.foot { color: var(--muted); font-size: 13px; margin-top: 10px; }
+.errbox { border-left: 3px solid var(--error); background: var(--del-bg); color: var(--error); padding: 8px 12px; white-space: pre-wrap; margin: 8px 0; }
+.divider { text-align: center; color: var(--muted); font-style: italic; margin: 16px 0; }
+
+#empty { max-width: 720px; margin: 0 auto; padding: 12vh 20px 20px; text-align: center; }
+#empty svg { width: min(460px, 86%); height: auto; }
+#empty .sub { color: var(--muted); margin: 18px 0 6px; }
+#empty .model { margin: 8px 0 22px; }
+#empty .tips { text-align: left; display: inline-block; color: var(--muted); }
+#empty .tips div { margin: 4px 0; }
+#empty .tips b { color: var(--text); font-weight: 600; display: inline-block; min-width: 6.5em; }
+#empty .warn { color: var(--warning); margin: 14px 0; }
+
+#dock { max-width: 920px; width: 100%; margin: 0 auto; padding: 0 20px; }
+.card { background: var(--panel); border: 1px solid var(--warning); border-left-width: 3px; padding: 14px 16px; margin: 8px 0; }
+.card.q { border-color: var(--secondary); }
+.card .ct { color: var(--warning); font-weight: 700; }
+.card.q .ct { color: var(--secondary); }
+.card .cs { font-weight: 600; margin: 6px 0 8px; word-break: break-all; }
+.card .cb { max-height: 40vh; overflow: auto; margin-bottom: 10px; }
+.card .pat { color: var(--muted); font-size: 12px; margin-bottom: 10px; word-break: break-all; }
+.btns { display: flex; gap: 8px; flex-wrap: wrap; }
+.btn { padding: 7px 14px; border: 1px solid var(--border); background: var(--element); color: var(--text); }
+.btn:hover { border-color: var(--muted); }
+.btn.pri { background: var(--primary); color: var(--bg); border-color: var(--primary); font-weight: 700; }
+.btn.warn { color: var(--error); }
+.opt { display: flex; gap: 10px; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid transparent; margin: 3px 0; }
+.opt:hover, .opt.on { background: var(--element); border-color: var(--border); }
+.opt .od { color: var(--muted); }
+.qin { display: flex; gap: 8px; margin-top: 8px; }
+.qin input { flex: 1; }
+
+#composer { max-width: 920px; width: 100%; margin: 0 auto; padding: 6px 20px 10px; position: relative; }
+#box { display: flex; flex-direction: column; gap: 8px; background: var(--element); border-left: 3px solid var(--primary); padding: 12px 12px 10px 18px; }
+#box .row1 { display: flex; align-items: flex-end; gap: 8px; }
+#info { display: flex; align-items: center; flex-wrap: wrap; color: var(--muted); min-height: 1.55em; row-gap: 4px; }
+#info > *, #busy > * { white-space: nowrap; flex: none; }
+#info .sep { white-space: pre; }
+#agent { color: var(--primary); }
+#model { color: var(--text); }
+#model:hover, #agent:hover { text-decoration: underline; }
+#prov { color: var(--muted); margin-left: 1ch; }
+.hint { color: var(--muted); }
+.hint b { color: var(--text); font-weight: 700; margin-right: 1ch; }
+button.hint:hover { color: var(--text); }
+#input { flex: 1; resize: none; border: 0; outline: none; background: transparent; max-height: 40vh; min-height: 1.55em; line-height: 1.55; padding: 0; }
+#input::placeholder { color: var(--muted); }
+#box .row1 button { width: 34px; height: 34px; flex: none; color: var(--muted); display: grid; place-items: center; font-size: 16px; }
+#box .row1 button:hover { color: var(--text); background: var(--border); }
+#send.stop { color: var(--error); }
+#atts { display: flex; gap: 6px; flex-wrap: wrap; }
+#atts:empty { display: none; }
+.chip { background: var(--element); border: 1px solid var(--border); padding: 2px 8px; font-size: 12px; display: flex; gap: 6px; align-items: center; }
+.chip button { color: var(--muted); }
+#ac { position: absolute; bottom: 100%; left: 20px; right: 20px; background: var(--panel); border: 1px solid var(--border); max-height: 280px; overflow-y: auto; display: none; z-index: 5; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+#ac div { padding: 6px 12px; cursor: pointer; display: flex; gap: 12px; }
+#ac div.on, #ac div:hover { background: var(--element); }
+#ac div span:last-child { color: var(--muted); margin-left: auto; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#status { display: flex; align-items: center; gap: 18px; padding: 2px 20px 8px; padding-bottom: max(8px, env(safe-area-inset-bottom)); font-size: 13px; color: var(--muted); max-width: 920px; width: 100%; margin: 0 auto; flex-wrap: wrap; }
+#busy { margin-left: auto; display: none; align-items: center; gap: 14px; }
+#busy.on { display: flex; }
+.spin { display: flex; gap: 3px; }
+.spin i { width: 7px; height: 7px; background: var(--primary); opacity: .1; animation: scan 1.2s infinite; }
+.spin i:nth-child(2) { animation-delay: .1s } .spin i:nth-child(3) { animation-delay: .2s } .spin i:nth-child(4) { animation-delay: .3s }
+.spin i:nth-child(5) { animation-delay: .4s } .spin i:nth-child(6) { animation-delay: .5s } .spin i:nth-child(7) { animation-delay: .6s } .spin i:nth-child(8) { animation-delay: .7s }
+@keyframes scan { 0%, 100% { opacity: .1 } 15% { opacity: 1 } 40% { opacity: .3 } }
+@keyframes pulse { from { opacity: .35 } to { opacity: 1 } }
+
+#modal { position: fixed; inset: 0; background: rgba(0,0,0,.6); display: none; align-items: flex-start; justify-content: center; padding: 8vh 16px 16px; z-index: 20; }
+#modal.on { display: flex; }
+.dlg { background: var(--panel); border: 1px solid var(--border); width: min(640px, 100%); max-height: 84vh; display: flex; flex-direction: column; box-shadow: 0 20px 60px rgba(0,0,0,.5); }
+.dlg .dh { display: flex; align-items: center; padding: 14px 18px 8px; font-weight: 700; }
+.dlg .dh button { margin-left: auto; color: var(--muted); }
+.dlg .db { overflow-y: auto; padding: 4px 10px 14px; }
+input[type=checkbox] { appearance: none; -webkit-appearance: none; width: 16px; height: 16px; margin: 0; border: 1px solid var(--border); background: var(--bg); cursor: pointer; flex: none; }
+input[type=checkbox]:checked { background: var(--primary); box-shadow: inset 0 0 0 3px var(--bg); border-color: var(--primary); }
+.dlg input[type=text], .dlg input[type=password], .card input, .dlg select { width: 100%; padding: 8px 10px; border: 1px solid var(--border); background: var(--bg); outline: none; }
+.dlg input:focus, .card input:focus { border-color: var(--primary); }
+.dlg .search { padding: 0 8px 8px; }
+.li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; cursor: pointer; }
+.li:hover, .li.on { background: var(--element); }
+.li .sw { width: 9px; height: 9px; flex: none; background: var(--border); }
+.li .ld { margin-left: auto; color: var(--muted); font-size: 12px; text-align: right; }
+.lh { color: var(--primary); font-weight: 700; padding: 10px 10px 4px; }
+.row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; }
+.row label { flex: 1; }
+.form { padding: 4px 8px; }
+.form p { color: var(--muted); margin: 4px 0 10px; }
+
+#toasts { position: fixed; right: 16px; bottom: 90px; display: flex; flex-direction: column; gap: 8px; z-index: 30; max-width: min(460px, calc(100% - 32px)); }
+.toast { background: var(--element); border-left: 3px solid var(--primary); padding: 10px 14px; box-shadow: 0 6px 24px rgba(0,0,0,.4); word-wrap: break-word; }
+
+@media (max-width: 760px) {
+  #side { position: fixed; z-index: 15; inset: 0 auto 0 0; transform: translateX(-100%); transition: transform .2s; width: min(86vw, 320px); }
+  #side.open { transform: none; box-shadow: 0 0 60px rgba(0,0,0,.6); }
+  #menubtn { display: block; }
+  #msgs, #dock, #composer { padding-left: 12px; padding-right: 12px; }
+  #status { padding-left: 12px; padding-right: 12px; gap: 10px; }
+  .asst { padding-left: 4px; }
+  #top .wide { display: none; }
+}
+</style>
+</head>
+<body>
+<div id="app">
+  <aside id="side">
+    <div class="brand" id="brand"></div>
+    <button id="newbtn">+ New session</button>
+    <input id="sessearch" type="text" placeholder="Search sessions">
+    <div id="sessions"></div>
+    <div class="foot"><span id="conn" title="Live connection"></span><span id="conntext">connecting…</span><span style="flex:1"></span><button id="setbtn" title="Settings">Settings</button></div>
+  </aside>
+  <main>
+    <header id="top">
+      <button id="menubtn" aria-label="Sessions">☰</button>
+      <div class="title" id="title">OpenCodeNX</div>
+      <button id="undobtn" title="Undo the last message and its file changes">Undo</button>
+      <button id="redobtn" title="Redo">Redo</button>
+      <button id="compactbtn" class="wide" title="Summarize the session to free context">Compact</button>
+      <button id="exportbtn" class="wide" title="Download as Markdown">Export</button>
+    </header>
+    <div id="chat"><div id="empty"></div><div id="msgs"></div></div>
+    <div id="dock"></div>
+    <div id="composer">
+      <div id="ac"></div>
+      <div id="box">
+        <div id="atts"></div>
+        <div class="row1">
+          <textarea id="input" rows="1" placeholder="Ask anything…  @file  /command  !shell"></textarea>
+          <button id="attach" title="Attach an image, or upload a file to the SD card">+</button>
+          <button id="send" title="Send (Enter)">➤</button>
+        </div>
+        <div id="info">
+          <button id="agent" title="Switch agent (Tab)">Build</button><span class="sep"> · </span><button id="model" title="Switch model (Ctrl+K)">…</button><span id="prov"></span>
+          <span id="busy"><span class="spin"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span><span id="busytext"></span><button class="hint" id="stopbtn"><b>esc</b>interrupt</button></span>
+        </div>
+      </div>
+      <input id="file" type="file" multiple hidden>
+    </div>
+    <footer id="status">
+      <span id="cwd">sdmc:/</span>
+      <span id="auto" style="color:var(--warning);display:none">auto-approve</span>
+      <span style="flex:1"></span>
+      <span id="ctx"></span>
+      <span id="cost"></span>
+      <button class="hint" id="hagent"><b>tab</b>agents</button>
+      <button class="hint" id="hmodels"><b>ctrl+k</b>models</button>
+    </footer>
+  </main>
+</div>
+<div id="modal"></div>
+<div id="toasts"></div>
+<script>
+"use strict";
+// ─── Themes (same palettes as the console UI) ───────────────────────────────
+const THEMES = {
+  opencode:   ["#0a0a0a","#141414","#1e1e1e","#3c3c3c","#eeeeee","#808080","#fab283","#5c9cf5","#9d7cd8","#e06c75","#f5a742","#7fd88f","#56b6c2","#4fd6be","#1c2b26","#e06c75","#2c1a1d","#9d7cd8","#7fd88f","#5c9cf5","#e5c07b"],
+  tokyonight: ["#1a1b26","#1f2335","#292e42","#3b4261","#c0caf5","#737aa2","#7aa2f7","#bb9af7","#ff9e64","#f7768e","#e0af68","#9ece6a","#7dcfff","#9ece6a","#20303b","#f7768e","#37222c","#bb9af7","#9ece6a","#7dcfff","#e0af68"],
+  catppuccin: ["#1e1e2e","#181825","#313244","#45475a","#cdd6f4","#7f849c","#cba6f7","#89b4fa","#f5c2e7","#f38ba8","#fab387","#a6e3a1","#94e2d5","#a6e3a1","#24312b","#f38ba8","#3a2430","#cba6f7","#a6e3a1","#89b4fa","#f9e2af"],
+  gruvbox:    ["#282828","#32302f","#3c3836","#504945","#ebdbb2","#928374","#fe8019","#83a598","#d3869b","#fb4934","#fabd2f","#b8bb26","#8ec07c","#b8bb26","#32361a","#fb4934","#3c1f1e","#fabd2f","#b8bb26","#83a598","#d3869b"],
+  nord:       ["#2e3440","#3b4252","#434c5e","#4c566a","#eceff4","#8a93a6","#88c0d0","#81a1c1","#b48ead","#bf616a","#ebcb8b","#a3be8c","#8fbcbb","#a3be8c","#354239","#bf616a","#45343a","#88c0d0","#a3be8c","#81a1c1","#ebcb8b"],
+  matrix:     ["#000000","#050f05","#0a1a0a","#145214","#5dff5d","#2e8b2e","#00ff41","#39ff14","#7fff00","#ff3c3c","#d4ff00","#00ff41","#5dff5d","#00ff41","#062b06","#ff3c3c","#2b0606","#7fff00","#39ff14","#00ff41","#9dff9d"],
+  light:      ["#fafafa","#f0f0f0","#e6e6e6","#cccccc","#1a1a1a","#6e6e6e","#d9730d","#3b7dd8","#8a5cd1","#d1383d","#b5730d","#2e8b3e","#1c8c99","#2e8b3e","#dff3e3","#d1383d","#f8e0e1","#8a5cd1","#2e8b3e","#3b7dd8","#9a6b00"],
+};
+const VARS = ["bg","panel","element","border","text","muted","primary","secondary","accent","error","warning","success","info","add","add-bg","del","del-bg","heading","code","link","quote"];
+function applyTheme(name) {
+  const t = THEMES[name] || THEMES.opencode;
+  VARS.forEach((v, i) => document.documentElement.style.setProperty("--" + v, t[i]));
+  document.querySelector('meta[name="theme-color"]').content = t[1];
+  S.theme = THEMES[name] ? name : "opencode";
+  renderBrand();
+}
+const css = v => getComputedStyle(document.documentElement).getPropertyValue("--" + v).trim();
+
+// The opencode wordmark is pixel art on a grid (from the brand SVGs); "nx" in the accent colour.
+const WORDMARK = [
+  ".................................w...........",
+  "gggg.gggg.gggg.ggg..wwww.wwww.wwww.wwww.nnn..x..x",
+  "g..g.g..g.g..g.g..g.w....w..w.w..w.w..w.n..n.x..x",
+  "gssg.gssg.gggg.gssg.wsss.wssw.wssw.wwww.nssn..xx.",
+  "gssg.gssg.gsss.gssg.wsss.wssw.wssw.wsss.nssn.x..x",
+  "gggg.gggg.gggg.gssg.wwww.wwww.wwww.wwww.nssn.x..x",
+  ".....g...........................................",
+];
+function wordmarkSVG() {
+  const fill = { g: "color-mix(in srgb, var(--muted) 55%, var(--text))", w: "var(--text)", s: "color-mix(in srgb, var(--text) 28%, var(--bg))",
+                 n: "var(--primary)", x: "var(--primary)", t: "color-mix(in srgb, var(--primary) 40%, var(--bg))" };
+  let r = "";
+  WORDMARK.forEach((row, y) => [...row].forEach((ch, x) => {
+    if (ch === ".") return;
+    const k = ch === "s" && x >= 40 ? "t" : ch;
+    r += `<rect x="${x}" y="${y}" width="1.02" height="1.02" style="fill:${fill[k]}"/>`;
+  }));
+  return `<svg viewBox="0 0 49 7" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="opencode nx">${r}</svg>`;
+}
+function renderBrand() { $("#brand").innerHTML = wordmarkSVG(); renderEmpty(); }
+
+// ─── State ──────────────────────────────────────────────────────────────────
+const $ = s => document.querySelector(s);
+const S = {
+  sid: localStorage.getItem("oc.sid") || "", sessions: [], msgs: [], busy: {}, retry: {}, perms: [], questions: [],
+  config: {}, providers: [], agents: [], commands: [], agent: "build", app: {}, theme: "opencode", atts: [], turnStart: 0,
+};
+let PW = localStorage.getItem("oc.pw") || "";
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+const cap = s => (s || "").charAt(0).toUpperCase() + (s || "").slice(1);
+
+async function api(method, path, body) {
+  const headers = {};
+  if (PW) headers.Authorization = "Bearer " + PW;
+  if (body !== undefined && !(body instanceof Blob) && typeof body !== "string") headers["Content-Type"] = "application/json";
+  const r = await fetch(path, { method, headers, body: body === undefined ? undefined : (body instanceof Blob || typeof body === "string") ? body : JSON.stringify(body) });
+  if (r.status === 401) {
+    const p = await promptText("Password", "This OpenCodeNX asks for a password (server.password in opencodenx.json).", "", true);
+    if (p == null) throw new Error("password required");
+    PW = p; localStorage.setItem("oc.pw", p); connect();
+    return api(method, path, body);
+  }
+  if (r.status === 204) return null;
+  const ct = r.headers.get("content-type") || "";
+  const data = ct.includes("json") ? await r.json() : await r.text();
+  if (!r.ok) throw new Error((data && data.error) || r.statusText);
+  return data;
+}
+function toast(msg, color) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = msg;
+  if (color) t.style.borderLeftColor = css(color) || color;
+  $("#toasts").appendChild(t);
+  setTimeout(() => t.remove(), 4000);
+}
+const fail = e => toast(e.message || String(e), "error");
+
+// ─── Models / agents ────────────────────────────────────────────────────────
+function modelInfo(ref) {
+  if (!ref) return null;
+  const i = ref.indexOf("/");
+  const pid = ref.slice(0, i), mid = ref.slice(i + 1);
+  const p = S.providers.find(p => p.id === pid);
+  if (!p) return { name: mid, provider: pid, context: 0 };
+  const m = p.models[mid] || {};
+  return { name: m.name || mid, provider: p.name, context: m.context || 0, connected: p.connected };
+}
+function agentColor(name) {
+  const a = S.agents.find(a => a.name === name);
+  if (a && a.color) {
+    if (a.color[0] === "#") return a.color;
+    if (VARS.includes(a.color)) return css(a.color);
+  }
+  const pal = ["primary", "secondary", "accent", "success", "warning", "info"];
+  const prim = S.agents.filter(a => a.mode !== "subagent");
+  const i = prim.findIndex(a => a.name === name);
+  return css(i < 0 ? "accent" : pal[i % pal.length]);
+}
+const cur = () => S.sessions.find(s => s.id === S.sid);
+function currentModel() { const s = cur(); return (s && s.model) || S.config.model || ""; }
+
+// ─── Markdown ───────────────────────────────────────────────────────────────
+function inline(s) {
+  return String(s).split(/(`[^`\n]+`)/).map(p => {
+    if (p.length > 1 && p[0] === "`" && p[p.length - 1] === "`") return "<code>" + esc(p.slice(1, -1)) + "</code>";
+    let h = esc(p);
+    h = h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    h = h.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>");
+    h = h.replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>");
+    h = h.replace(/(^|[^\w])_([^_\s][^_]*?)_(?!\w)/g, "$1<em>$2</em>");
+    h = h.replace(/~~([^~]+)~~/g, "<del>$1</del>");
+    h = h.replace(/(^|\s)(https?:\/\/[^\s<]+[^\s<.,;:!?)])/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
+    return h;
+  }).join("");
+}
+function md(src) {
+  const L = String(src || "").replace(/\r\n?/g, "\n").split("\n");
+  let out = "", i = 0;
+  const para = [];
+  const flush = () => { if (para.length) { out += "<p>" + inline(para.join("\n")).replace(/\n/g, "<br>") + "</p>"; para.length = 0; } };
+  const listRe = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/;
+  while (i < L.length) {
+    const l = L[i], t = l.trim();
+    let m;
+    if ((m = t.match(/^(```+|~~~+)\s*([\w+#.-]*)/))) {
+      flush();
+      const fence = m[1], lang = m[2], buf = [];
+      i++;
+      while (i < L.length && !L[i].trim().startsWith(fence)) buf.push(L[i++]);
+      i++;
+      out += `<pre class="code"${lang ? ` data-lang="${esc(lang)}"` : ""}><code>${esc(buf.join("\n"))}</code></pre>`;
+      continue;
+    }
+    if (!t) { flush(); i++; continue; }
+    if ((m = t.match(/^(#{1,6})\s+(.*)$/))) { flush(); out += `<h${m[1].length}>${inline(m[2])}</h${m[1].length}>`; i++; continue; }
+    if (/^([-*_])(\s*\1){2,}$/.test(t)) { flush(); out += "<hr>"; i++; continue; }
+    if (t[0] === ">") {
+      flush();
+      const buf = [];
+      while (i < L.length && L[i].trim()[0] === ">") buf.push(L[i++].trim().replace(/^>\s?/, ""));
+      out += "<blockquote>" + md(buf.join("\n")) + "</blockquote>";
+      continue;
+    }
+    if (t[0] === "|" && i + 1 < L.length && /^\|?\s*:?-{2,}/.test(L[i + 1].trim())) {
+      flush();
+      const cells = r => r.trim().replace(/^\||\|$/g, "").split("|").map(c => inline(c.trim()));
+      out += "<table><tr>" + cells(t).map(c => "<th>" + c + "</th>").join("") + "</tr>";
+      i += 2;
+      while (i < L.length && L[i].trim()[0] === "|") out += "<tr>" + cells(L[i++]).map(c => "<td>" + c + "</td>").join("") + "</tr>";
+      out += "</table>";
+      continue;
+    }
+    if ((m = l.match(listRe))) {
+      flush();
+      const ordered = /\d/.test(m[2]);
+      out += ordered ? "<ol>" : "<ul>";
+      while (i < L.length) {
+        const mm = L[i].match(listRe);
+        if (!mm) {
+          if (L[i].trim() && /^\s{2,}/.test(L[i])) { out = out.replace(/<\/li>$/, "<br>" + inline(L[i].trim()) + "</li>"); i++; continue; }
+          break;
+        }
+        const depth = Math.floor(mm[1].replace(/\t/g, "  ").length / 2);
+        let body = mm[3], cls = "";
+        const style = depth ? ` style="margin-left:${depth * 1.4}em"` : "";
+        if (/^\[[ xX]\]\s/.test(body)) { cls = ' class="task"'; body = (body[1] === " " ? "□ " : "✓ ") + body.slice(4); }
+        out += `<li${cls}${style}>${inline(body)}</li>`;
+        i++;
+      }
+      out += ordered ? "</ol>" : "</ul>";
+      continue;
+    }
+    para.push(t);
+    i++;
+  }
+  flush();
+  return out;
+}
+function diffHTML(text, max) {
+  const lines = String(text || "").replace(/\n+$/, "").split("\n").filter(l => !l.startsWith("---") && !l.startsWith("+++") && !l.startsWith("Index:") && !/^=+$/.test(l));
+  const shown = max ? lines.slice(0, max) : lines;
+  let h = shown.map(l => {
+    const c = l.startsWith("@@") ? "h" : l[0] === "+" ? "a" : l[0] === "-" ? "d" : "c";
+    return `<span class="${c}">${esc(l) || " "}</span>`;
+  }).join("");
+  if (max && lines.length > max) h += `<span class="c">… ${lines.length - max} more lines</span>`;
+  return `<pre class="diff">${h}</pre>`;
+}
+
+// ─── Tool cards ─────────────────────────────────────────────────────────────
+function toolHTML(p) {
+  const st = p.state || {}, inp = st.input || {}, md_ = st.metadata || {}, tool = p.tool;
+  const running = st.status === "pending" || st.status === "running", failed = st.status === "error";
+  const details = S.config.show_details !== false;
+  let icon = "▪", label = cap(tool), arg = st.title || "", extra = "", body = "";
+  const q = s => `"${s}"`;
+  switch (tool) {
+    case "read":
+      icon = "→"; label = "Read"; arg = inp.filePath || arg;
+      if (inp.offset || inp.limit) extra = `[${inp.offset ? "offset=" + inp.offset : ""}${inp.offset && inp.limit ? ", " : ""}${inp.limit ? "limit=" + inp.limit : ""}]`;
+      break;
+    case "write": case "edit": case "patch":
+      icon = "←"; label = { write: "Write", edit: "Edit", patch: "Patch" }[tool];
+      if (tool !== "patch") arg = inp.filePath || arg;
+      if (md_.added !== undefined) extra = `+${md_.added} -${md_.removed}`;
+      if (details && md_.diff) body = diffHTML(md_.diff, 80);
+      break;
+    case "list": icon = "→"; label = "List"; arg = inp.path || arg || "."; if (md_.entries !== undefined) extra = md_.entries + " entries"; break;
+    case "glob": case "grep":
+      icon = "*"; label = tool === "glob" ? "Glob" : "Grep"; arg = q(inp.pattern || arg) + (inp.path ? " in " + inp.path : "");
+      if (md_.count !== undefined) extra = md_.count + " files";
+      if (md_.matches !== undefined) extra = md_.matches + " matches";
+      break;
+    case "shell": {
+      const out = md_.output || (!running ? st.output || "" : "");
+      const exit = md_.exit !== undefined && md_.exit !== 0 ? `<div class="ex" style="color:var(--error)">exit ${md_.exit}</div>` : "";
+      const lines = out.replace(/\s+$/, "").split("\n");
+      const tail = details ? lines.slice(-60) : lines.slice(-8);
+      const more = lines.length > tail.length ? `… ${lines.length - tail.length} earlier lines\n` : "";
+      return `<div class="part tool shell${running ? " run" : ""}${failed ? " err" : ""}"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}${running ? ' <span class="ex">…</span>' : ""}</div>` +
+        (inp.description && !details ? `<div class="ex">${esc(inp.description)}</div>` : "") +
+        (out ? `<pre>${esc(more + tail.join("\n"))}</pre>` : "") + exit + (failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "") + "</div>";
+    }
+    case "webfetch": icon = "%"; label = "WebFetch"; arg = inp.url || arg; break;
+    case "websearch": icon = "◇"; label = "Search"; arg = q(inp.query || arg); break;
+    case "todowrite": case "todoread": {
+      const todos = md_.todos || inp.todos || [];
+      if (todos.length) {
+        const mark = { completed: "✓", in_progress: "■", cancelled: "✗" };
+        return `<div class="part tool"><div class="h"><span class="ic" style="color:var(--accent)">◈</span><span class="lb">Todos</span></div><div class="body todos">` +
+          todos.map(t => `<div class="${esc(t.status)}">${mark[t.status] || "□"} ${esc(t.content)}</div>`).join("") + "</div></div>";
+      }
+      icon = "◈"; label = "Todos"; break;
+    }
+    case "task": {
+      icon = "◆"; label = cap(md_.agent || inp.subagent_type || "general") + " Task"; arg = inp.description || arg;
+      if (running) extra = "working…";
+      else if (details && st.output) {
+        const m = st.output.match(/<task_result>([\s\S]*?)<\/task_result>/);
+        body = `<div class="md" style="color:var(--muted)">${md((m ? m[1] : st.output).trim().slice(0, 4000))}</div>`;
+      }
+      break;
+    }
+    case "question": {
+      icon = "?"; label = "Asked"; const n = (inp.questions || []).length; arg = n + (n === 1 ? " question" : " questions");
+      if (md_.answers) extra = "→ " + md_.answers.map(a => (a || []).join(", ")).join(" | ");
+      break;
+    }
+    case "skill": icon = "◈"; label = "Skill"; arg = inp.name || arg; break;
+    case "sysinfo": icon = "◈"; label = "System info"; arg = ""; break;
+    case "titles": icon = "◈"; label = "Installed games"; arg = inp.search || ""; break;
+    case "homebrew": icon = "◈"; label = "Homebrew"; arg = (inp.action || "list") + (inp.name ? " " + inp.name : ""); break;
+    case "appstore": icon = "↓"; label = "App Store"; arg = (inp.action || "") + " " + (inp.package || inp.query || ""); if (running && st.title) extra = st.title; break;
+    case "github_install": icon = "↓"; label = "GitHub"; arg = inp.repo || arg; if (running && st.title) extra = st.title; break;
+    case "power": icon = "▲"; label = "Power"; arg = inp.action || ""; break;
+  }
+  if (running && !extra) extra = "…";
+  return `<div class="part tool${running ? " run" : ""}${failed ? " err" : ""}"><div class="h"><span class="ic">${esc(icon)}</span><span class="lb">${esc(label)}</span>` +
+    `<span class="ar">${esc(arg)}</span>${extra ? `<span class="ex">${esc(extra)}</span>` : ""}</div>` +
+    (body ? `<div class="body">${body}</div>` : "") + (failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "") + "</div>";
+}
+
+// ─── Messages ───────────────────────────────────────────────────────────────
+function fmtDur(ms) { return ms < 60000 ? (ms / 1000).toFixed(1) + "s" : Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s"; }
+function fmtTok(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(1) + "K" : String(n); }
+function relTime(ms) {
+  const d = (Date.now() - ms) / 1000;
+  if (d < 60) return "now";
+  if (d < 3600) return Math.floor(d / 60) + "m ago";
+  if (d < 86400) return Math.floor(d / 3600) + "h ago";
+  return Math.floor(d / 86400) + "d ago";
+}
+function msgHTML(m, idx) {
+  const info = m.info, parts = m.parts || [];
+  if (info.role === "user") {
+    if (info.synthetic) return "";
+    const vis = parts.filter(p => !p.synthetic);
+    if (!vis.length) return "";
+    const text = vis.filter(p => p.type === "text").map(p => p.text).join("\n");
+    const files = vis.filter(p => p.type === "file").map(p =>
+      `<div class="att">▪ ${esc(p.path || "attachment")} ${esc(p.mime || "")}${p.data && (p.mime || "").startsWith("image/") ? `<img src="data:${esc(p.mime)};base64,${p.data}" alt="">` : ""}</div>`).join("");
+    return `<div class="user" style="border-left-color:${agentColor(info.agent)}">${esc(text)}${files}</div>`;
+  }
+  if (info.summary) {
+    return `<div class="divider">── Session compacted ──</div>` + (S.config.show_details !== false ? `<div class="asst md" style="color:var(--muted)">${md(parts.map(p => p.text || "").join("\n"))}</div>` : "");
+  }
+  let h = "";
+  parts.forEach((p, pi) => {
+    if (p.synthetic) return;
+    if (p.type === "text" && (p.text || "").trim()) h += `<div class="part md">${md(p.text)}</div>`;
+    else if (p.type === "reasoning" && (p.text || "").trim()) {
+      const streaming = !info.time.completed && pi === parts.length - 1;
+      if (S.config.show_thinking === false) { if (streaming) h += `<div class="part reason"><i>Thinking…</i></div>`; return; }
+      h += `<details class="part reason"${streaming ? " open" : ""}><summary>Thinking${streaming ? "…" : ""}</summary><div class="md">${md(p.text)}</div></details>`;
+    } else if (p.type === "tool") h += toolHTML(p);
+    else if (p.type === "file") h += `<div class="part tool"><span class="ic">▪</span> ${esc(p.path)} <span class="ex">${esc(p.mime)}</span></div>`;
+  });
+  if (info.error && info.error !== "Aborted") h += `<div class="errbox">${esc(info.error)}</div>`;
+  const next = S.msgs[idx + 1];
+  // The footer closes a turn: not while the session is still working on it.
+  if ((!next || next.info.role === "user") && info.time.completed && !(!next && S.busy[S.sid])) {
+    let start = info.time.created;
+    for (let j = idx - 1; j >= 0; j--) if (S.msgs[j].info.role === "user") { start = S.msgs[j].info.time.created; break; }
+    const mi = modelInfo(info.model);
+    h += `<div class="foot"><span style="color:${agentColor(info.agent)}">${esc(cap(info.agent))}</span>` +
+      (mi ? ` · ${esc(mi.name)}` : "") + (info.time.completed > start ? ` · ${fmtDur(info.time.completed - start)}` : "") +
+      (info.finish === "aborted" || info.error === "Aborted" ? ' · <span style="color:var(--warning)">interrupted</span>' : "") + "</div>";
+  }
+  return h ? `<div class="asst">${h}</div>` : "";
+}
+let renderQueued = false;
+const dirtyMsgs = new Set();
+let fullRender = true;
+function queueRender(id) {
+  if (id) dirtyMsgs.add(id); else fullRender = true;
+  if (renderQueued) return;
+  renderQueued = true;
+  requestAnimationFrame(render);
+}
+function nearBottom() { const c = $("#chat"); return c.scrollHeight - c.scrollTop - c.clientHeight < 80; }
+function render() {
+  renderQueued = false;
+  const follow = nearBottom();
+  const box = $("#msgs");
+  if (fullRender) {
+    box.innerHTML = S.msgs.map((m, i) => `<div class="msg" id="m-${m.info.id}">${msgHTML(m, i)}</div>`).join("");
+    fullRender = false;
+    dirtyMsgs.clear();
+  } else {
+    for (const id of dirtyMsgs) {
+      const i = S.msgs.findIndex(m => m.info.id === id);
+      if (i < 0) continue;
+      let el = document.getElementById("m-" + id);
+      if (!el) { el = document.createElement("div"); el.className = "msg"; el.id = "m-" + id; box.appendChild(el); }
+      el.innerHTML = msgHTML(S.msgs[i], i);
+      // The previous message's footer depends on what follows it.
+      if (i > 0) { const prev = document.getElementById("m-" + S.msgs[i - 1].info.id); if (prev) prev.innerHTML = msgHTML(S.msgs[i - 1], i - 1); }
+    }
+    dirtyMsgs.clear();
+  }
+  const any = S.msgs.some(m => !m.info.synthetic);
+  $("#empty").style.display = any ? "none" : "";
+  if (follow) $("#chat").scrollTop = $("#chat").scrollHeight;
+  renderStatus();
+}
+function renderEmpty() {
+  const anyKey = S.providers.some(p => p.connected && p.needs_key);
+  const mi = modelInfo(currentModel());
+  $("#empty").innerHTML = wordmarkSVG() +
+    `<div class="sub">an AI coding agent running on your Nintendo Switch${S.app.version ? " · v" + esc(S.app.version) : ""}</div>` +
+    (anyKey ? `<div class="model"><span style="color:${agentColor(S.agent)}">${esc(cap(S.agent))}</span> · ${esc(mi ? mi.name : "no model")} <span style="color:var(--muted)">${esc(mi ? mi.provider : "")}</span></div>`
+            : `<div class="warn">No API key yet. <a href="#" onclick="openConnect();return false">Connect a provider</a> to start.</div>`) +
+    `<div class="tips"><div><b>@path</b> attach a file from the SD card</div><div><b>/command</b> /new /undo /models /compact /init …</div>` +
+    `<div><b>!command</b> run a shell command on the console</div><div><b>Tab</b> switch agent (build ⇄ plan)</div>` +
+    `<div><b>+</b> attach an image or upload a file to the SD</div></div>`;
+}
+function renderSessions() {
+  const q = $("#sessearch").value.toLowerCase();
+  const list = S.sessions.filter(s => !s.parentID && (!q || (s.title || "").toLowerCase().includes(q))).sort((a, b) => b.time.updated - a.time.updated);
+  $("#sessions").innerHTML = list.map(s => `<div class="sess${s.id === S.sid ? " on" : ""}" data-id="${esc(s.id)}">` +
+    (S.busy[s.id] ? '<span class="dot"></span>' : "") + `<span class="t">${esc(s.title || s.id)}<br><span class="d">${relTime(s.time.updated)}</span></span>` +
+    `<span class="acts"><button data-act="rename" title="Rename">✎</button><button data-act="delete" title="Delete">✕</button></span></div>`).join("") ||
+    '<div style="color:var(--muted);padding:10px">No sessions yet.</div>';
+}
+function renderStatus() {
+  const s = cur();
+  const agent = (s && s.agent) || S.agent;
+  const a = $("#agent");
+  a.textContent = cap(agent);
+  a.style.color = agentColor(agent);
+  $("#box").style.borderLeftColor = agentColor(agent);
+  const ref = currentModel(), mi = modelInfo(ref);
+  $("#model").textContent = mi ? mi.name : "pick a model";
+  $("#prov").textContent = mi ? mi.provider : "";
+  $("#cwd").textContent = "sdmc:" + ((s && s.cwd) || "/");
+  let tokens = 0;
+  for (let i = S.msgs.length - 1; i >= 0; i--) {
+    const t = S.msgs[i].info.tokens;
+    if (S.msgs[i].info.role === "assistant" && t && t.input + t.output > 0) { tokens = t.input + t.output; break; }
+  }
+  $("#ctx").textContent = tokens ? fmtTok(tokens) + (mi && mi.context ? ` (${Math.round(100 * tokens / mi.context)}%)` : "") : "";
+  $("#cost").textContent = s && s.cost > 0 ? "$" + s.cost.toFixed(s.cost < 0.01 ? 4 : 2) : "";
+  $("#auto").style.display = S.config.auto_approve ? "" : "none";
+  const busy = !!S.busy[S.sid];
+  $("#busy").classList.toggle("on", busy);
+  const send = $("#send");
+  send.classList.toggle("stop", false);
+  send.textContent = "➤";
+  $("#busytext").textContent = S.retry[S.sid] || (S.turnStart ? fmtDur(Date.now() - S.turnStart) : "");
+  $("#title").textContent = s ? s.title : "OpenCodeNX";
+  document.title = s ? s.title + " · OpenCodeNX" : "OpenCodeNX";
+}
+setInterval(() => { if (S.busy[S.sid]) renderStatus(); }, 500);
+
+// ─── Permissions and questions ──────────────────────────────────────────────
+let qState = {};
+function renderDock() {
+  const dock = $("#dock");
+  const p = S.perms[0], q = S.questions[0];
+  if (p) {
+    const md_ = p.metadata || {};
+    let body = "";
+    if (md_.diff) body = diffHTML(md_.diff);
+    else if (md_.command) body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(md_.command)}</div>${md_.description ? `<div class="ex">${esc(md_.description)}</div>` : ""}</div>`;
+    const pats = (p.patterns || []).filter(x => x !== "*" && !(md_.diff && p.patterns.length === 1));
+    const always = (p.always || []).filter(x => x !== "*");
+    dock.innerHTML = `<div class="card"><div class="ct">△ Permission required${p.sessionID !== S.sid ? ' <span class="ex" style="color:var(--muted);font-weight:400">(another session or a subagent)</span>' : ""}</div>` +
+      `<div class="cs">${esc(p.title || p.tool + " " + p.permission)}</div>${body ? `<div class="cb">${body}</div>` : ""}` +
+      (pats.length ? `<div class="pat">${pats.map(esc).join("<br>")}</div>` : "") +
+      (always.length ? `<div class="pat"><i>"Always" allows:</i> ${always.map(esc).join(", ")}</div>` : "") +
+      `<div class="btns"><button class="btn pri" data-r="once">Allow once</button><button class="btn" data-r="always">Allow always</button>` +
+      `<button class="btn warn" data-r="reject">Reject</button><button class="btn" data-r="msg">Reject with a message…</button></div></div>`;
+    dock.querySelectorAll("[data-r]").forEach(b => b.onclick = async () => {
+      let r = b.dataset.r, message = "";
+      if (r === "msg") { message = await promptText("Tell the agent what to do instead", "", "", false, true); if (message == null) return; r = "reject"; }
+      api("POST", `/permission/${p.id}/reply`, { reply: r, message }).catch(fail).finally(loadRequests);
+    });
+    return;
+  }
+  if (q) {
+    if (qState.id !== q.id) qState = { id: q.id, idx: 0, answers: [], sel: [] };
+    const qq = q.questions[qState.idx] || {};
+    const multi = !!qq.multiple;
+    dock.innerHTML = `<div class="card q"><div class="ct">? ${esc(qq.header || "Question")}${q.questions.length > 1 ? ` (${qState.idx + 1}/${q.questions.length})` : ""}</div>` +
+      `<div class="cs md" style="font-weight:400">${md(qq.question || "")}</div>` +
+      (qq.options || []).map((o, i) => `<button class="opt${qState.sel.includes(o.label) ? " on" : ""}" data-i="${i}"><span>${multi ? (qState.sel.includes(o.label) ? "■" : "□") : "□"}</span>` +
+        `<span><span>${esc(o.label)}</span>${o.description ? `<br><span class="od">${esc(o.description)}</span>` : ""}</span></button>`).join("") +
+      `<div class="qin"><input type="text" id="qcustom" placeholder="Or type your own answer"><button class="btn" id="qsend">${multi ? "Submit" : "Send"}</button>` +
+      `<button class="btn warn" id="qdismiss">Dismiss</button></div></div>`;
+    const answer = sel => {
+      qState.answers.push(sel); qState.idx++; qState.sel = [];
+      if (qState.idx >= q.questions.length) api("POST", `/question/${q.id}/reply`, { answers: qState.answers }).catch(fail).finally(loadRequests);
+      else renderDock();
+    };
+    dock.querySelectorAll(".opt").forEach(b => b.onclick = () => {
+      const label = qq.options[+b.dataset.i].label;
+      if (!multi) return answer([label]);
+      qState.sel = qState.sel.includes(label) ? qState.sel.filter(x => x !== label) : [...qState.sel, label];
+      renderDock();
+    });
+    $("#qsend").onclick = () => { const t = $("#qcustom").value.trim(); if (t) answer([t]); else if (multi) answer(qState.sel); };
+    $("#qcustom").onkeydown = e => { if (e.key === "Enter") $("#qsend").click(); };
+    $("#qdismiss").onclick = () => api("POST", `/question/${q.id}/reject`).catch(fail).finally(loadRequests);
+    return;
+  }
+  dock.innerHTML = "";
+}
+async function loadRequests() {
+  try {
+    const [p, q] = await Promise.all([api("GET", "/permission"), api("GET", "/question")]);
+    S.perms = p || []; S.questions = q || [];
+  } catch (e) { /* offline */ }
+  renderDock();
+}
+
+// ─── Data loading ───────────────────────────────────────────────────────────
+async function loadAll() {
+  const [app, config, prov, agents, cmds, sessions] = await Promise.all([
+    api("GET", "/app"), api("GET", "/config"), api("GET", "/config/providers"), api("GET", "/agent"), api("GET", "/command"), api("GET", "/session"),
+  ]);
+  S.app = app; S.config = config; S.providers = prov.providers || []; S.agents = agents || []; S.commands = cmds || [];
+  S.sessions = sessions || [];
+  S.sessions.forEach(s => S.busy[s.id] = s.busy);
+  if (!S.agent || !S.agents.find(a => a.name === S.agent)) S.agent = config.default_agent || "build";
+  applyTheme(config.theme || "opencode");
+  renderSessions();
+  if (S.sid && !S.sessions.find(s => s.id === S.sid)) S.sid = "";
+  await openSession(S.sid);
+  loadRequests();
+}
+async function openSession(id) {
+  S.sid = id || "";
+  localStorage.setItem("oc.sid", S.sid);
+  S.msgs = [];
+  if (S.sid) {
+    try {
+      S.msgs = await api("GET", `/session/${S.sid}/message`);
+      const s = cur();
+      if (s) S.agent = s.agent;
+    } catch (e) { fail(e); S.sid = ""; }
+  }
+  computeTurnStart();
+  renderSessions();
+  renderEmpty();
+  queueRender();
+  $("#chat").scrollTop = 1e9;
+  $("#side").classList.remove("open");
+}
+function computeTurnStart() {
+  S.turnStart = 0;
+  for (let i = S.msgs.length - 1; i >= 0; i--) if (S.msgs[i].info.role === "user" && !S.msgs[i].info.synthetic) { S.turnStart = S.msgs[i].info.time.created; break; }
+}
+async function ensureSession() {
+  if (S.sid && cur()) return S.sid;
+  const s = await api("POST", "/session", { agent: S.agent });
+  // The session.created event can arrive before this response.
+  if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: Date.now(), updated: Date.now() } }, s));
+  S.sid = s.id;
+  localStorage.setItem("oc.sid", s.id);
+  S.msgs = [];
+  renderSessions();
+  return s.id;
+}
+
+// ─── Live events ────────────────────────────────────────────────────────────
+let es = null;
+function connect() {
+  if (es) es.close();
+  es = new EventSource("/event" + (PW ? "?password=" + encodeURIComponent(PW) : ""));
+  es.onmessage = ev => { try { onEvent(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
+  es.onerror = () => { $("#conn").classList.remove("ok"); $("#conntext").textContent = "reconnecting…"; };
+}
+function findMsg(id) { return S.msgs.find(m => m.info.id === id); }
+function onEvent(e) {
+  const p = e.properties || {};
+  switch (e.type) {
+    case "server.connected":
+      $("#conn").classList.add("ok");
+      $("#conntext").textContent = "connected";
+      loadAll().catch(fail);
+      break;
+    case "session.created": case "session.updated": {
+      const info = p.info;
+      const i = S.sessions.findIndex(s => s.id === info.id);
+      if (i >= 0) S.sessions[i] = Object.assign(S.sessions[i], info); else S.sessions.push(info);
+      renderSessions();
+      if (info.id === S.sid) renderStatus();
+      break;
+    }
+    case "session.deleted": {
+      const id = (p.info && p.info.id) || p.sessionID;
+      S.sessions = S.sessions.filter(s => s.id !== id);
+      if (id === S.sid) openSession("");
+      renderSessions();
+      break;
+    }
+    case "session.status":
+    case "session.idle": {
+      const was = !!S.busy[p.sessionID];
+      const idle = e.type === "session.idle" || p.status === "idle";
+      S.busy[p.sessionID] = !idle;
+      S.retry[p.sessionID] = p.status === "retry" ? `retry ${p.attempt}: ${(p.message || "").slice(0, 80)}` : "";
+      // The last message's footer depends on whether the turn is over.
+      if (p.sessionID === S.sid && was !== !idle && S.msgs.length) queueRender(S.msgs[S.msgs.length - 1].info.id);
+      renderSessions(); renderStatus();
+      break;
+    }
+    case "session.error":
+      toast(p.error || "error", "error");
+      break;
+    case "message.updated": {
+      const info = p.info;
+      if (info.sessionID !== S.sid) break;
+      const m = findMsg(info.id);
+      if (m) m.info = info; else { S.msgs.push({ info, parts: [] }); if (info.role === "user") computeTurnStart(); }
+      queueRender(info.id);
+      break;
+    }
+    case "message.removed":
+      if (p.sessionID !== S.sid) break;
+      S.msgs = S.msgs.filter(m => m.info.id !== p.messageID);
+      queueRender();
+      break;
+    case "message.part.updated": {
+      const part = p.part;
+      if (part.sessionID !== S.sid) break;
+      let m = findMsg(part.messageID);
+      if (!m) { m = { info: { id: part.messageID, role: "assistant", time: { created: Date.now() } }, parts: [] }; S.msgs.push(m); }
+      const i = m.parts.findIndex(x => x.id === part.id);
+      if (i >= 0) m.parts[i] = part; else m.parts.push(part);
+      queueRender(m.info.id);
+      break;
+    }
+    case "message.part.delta": {
+      if (p.sessionID !== S.sid) break;
+      const m = findMsg(p.messageID);
+      const part = m && m.parts.find(x => x.id === p.partID);
+      if (part) { part[p.field] = (part[p.field] || "") + p.delta; queueRender(m.info.id); }
+      break;
+    }
+    case "permission.asked": case "permission.replied": case "question.asked": case "question.replied":
+      loadRequests();
+      if (e.type === "permission.asked" && document.hidden && navigator.vibrate) navigator.vibrate(200);
+      break;
+    case "todo.updated": {
+      const s = S.sessions.find(s => s.id === p.sessionID);
+      if (s) s.todos = p.todos;
+      break;
+    }
+  }
+}
+
+// ─── Composer ───────────────────────────────────────────────────────────────
+const input = $("#input");
+const CLIENT_CMDS = [
+  ["new", "Start a new session"], ["sessions", "Show sessions"], ["models", "Switch model"], ["agents", "Switch agent"],
+  ["undo", "Undo the last message and its file changes"], ["redo", "Redo"], ["compact", "Summarize to free context"],
+  ["export", "Download as Markdown"], ["rename", "Rename the session"], ["connect", "Providers & API keys"],
+  ["theme", "Change the theme"], ["settings", "Settings"], ["thinking", "Toggle showing thinking"], ["details", "Toggle tool details"],
+];
+function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; }
+input.addEventListener("input", () => { autosize(); updateAC(); });
+let ac = { items: [], sel: 0, kind: "" };
+let acTimer = null;
+function updateAC() {
+  const v = input.value, pos = input.selectionStart;
+  const before = v.slice(0, pos);
+  if (/^\/[\w-]*$/.test(before)) {
+    const q = before.slice(1).toLowerCase();
+    const all = CLIENT_CMDS.concat(S.commands.filter(c => !CLIENT_CMDS.find(x => x[0] === c.name)).map(c => [c.name, c.description || ""]));
+    showAC(all.filter(c => c[0].startsWith(q)).map(c => ({ label: "/" + c[0], detail: c[1], insert: "/" + c[0] + " " })), "cmd");
+    return;
+  }
+  const m = before.match(/(^|\s)@([^\s]*)$/);
+  if (m) {
+    clearTimeout(acTimer);
+    acTimer = setTimeout(async () => {
+      try {
+        const files = await api("GET", "/find/file?query=" + encodeURIComponent(m[2]));
+        showAC((files || []).slice(0, 30).map(f => ({ label: "@" + f, detail: "", insert: "@" + f + " ", at: m[2].length + 1 })), "file");
+      } catch (e) { hideAC(); }
+    }, 150);
+    return;
+  }
+  hideAC();
+}
+function showAC(items, kind) {
+  ac = { items, sel: 0, kind };
+  const box = $("#ac");
+  if (!items.length) return hideAC();
+  box.innerHTML = items.map((it, i) => `<div class="${i === 0 ? "on" : ""}" data-i="${i}"><span>${esc(it.label)}</span><span>${esc(it.detail)}</span></div>`).join("");
+  box.style.display = "block";
+  box.querySelectorAll("div").forEach(d => d.onmousedown = ev => { ev.preventDefault(); pickAC(+d.dataset.i); });
+}
+function hideAC() { $("#ac").style.display = "none"; ac.items = []; }
+function pickAC(i) {
+  const it = ac.items[i];
+  if (!it) return;
+  const pos = input.selectionStart, v = input.value;
+  if (ac.kind === "cmd") input.value = it.insert + v.slice(pos);
+  else {
+    const start = pos - it.at;
+    input.value = v.slice(0, start) + it.insert + v.slice(pos);
+    input.selectionStart = input.selectionEnd = start + it.insert.length;
+  }
+  hideAC(); autosize(); input.focus();
+}
+input.addEventListener("keydown", e => {
+  if (ac.items.length) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      ac.sel = (ac.sel + (e.key === "ArrowDown" ? 1 : -1) + ac.items.length) % ac.items.length;
+      $("#ac").querySelectorAll("div").forEach((d, i) => d.classList.toggle("on", i === ac.sel));
+      return;
+    }
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickAC(ac.sel); return; }
+    if (e.key === "Escape") { hideAC(); return; }
+  }
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); return; }
+  if (e.key === "Tab" && !input.value) { e.preventDefault(); cycleAgent(e.shiftKey ? -1 : 1); return; }
+  if (e.key === "Escape" && S.busy[S.sid]) { abort(); return; }
+  if (e.key === "ArrowUp" && !input.value && history.length) { e.preventDefault(); input.value = history[history.length - 1]; autosize(); }
+});
+const history = JSON.parse(localStorage.getItem("oc.history") || "[]");
+async function submit() {
+  const text = input.value.trim();
+  if (!text && !S.atts.length) return;
+  if (text) { history.push(text); while (history.length > 50) history.shift(); localStorage.setItem("oc.history", JSON.stringify(history)); }
+  hideAC();
+  if (text.startsWith("/")) {
+    const sp = text.indexOf(" ");
+    const name = (sp < 0 ? text.slice(1) : text.slice(1, sp)), args = sp < 0 ? "" : text.slice(sp + 1).trim();
+    input.value = ""; autosize();
+    return runCommand(name, args).catch(fail);
+  }
+  try {
+    const sid = await ensureSession();
+    if (text.startsWith("!")) {
+      input.value = ""; autosize();
+      await api("POST", `/session/${sid}/shell`, { command: text.slice(1).trim() });
+      return;
+    }
+    const parts = [{ type: "text", text }].concat(S.atts.map(a => ({ type: "file", mime: a.mime, filename: a.name, url: a.url })));
+    const mi = modelInfo(currentModel());
+    if (mi && mi.connected === false) { toast("Add an API key for " + mi.provider + " first", "warning"); return openConnect(); }
+    input.value = ""; autosize();
+    S.atts = []; renderAtts();
+    S.busy[sid] = true; S.turnStart = Date.now(); renderStatus();
+    await api("POST", `/session/${sid}/prompt_async`, { parts, agent: S.agent });
+    $("#chat").scrollTop = 1e9;
+  } catch (e) { fail(e); input.value = input.value || text; autosize(); }
+}
+async function runCommand(name, args) {
+  switch (name) {
+    case "new": case "clear": return openSession("");
+    case "sessions": return $("#side").classList.add("open");
+    case "models": case "model": return args ? pickModel(args) : openModels();
+    case "agents": case "agent": return args ? setAgent(args) : openAgents();
+    case "undo": return undo();
+    case "redo": return redo();
+    case "compact": case "summarize": return compact();
+    case "export": return exportMd();
+    case "rename": return rename(S.sid, args);
+    case "connect": case "auth": case "login": return openConnect(args);
+    case "theme": case "themes": return args ? setConfig({ theme: args }) : openSettings();
+    case "settings": return openSettings();
+    case "thinking": return setConfig({ show_thinking: S.config.show_thinking === false });
+    case "details": return setConfig({ show_details: S.config.show_details === false });
+  }
+  const sid = await ensureSession();
+  await api("POST", `/session/${sid}/command`, { command: name, arguments: args });
+}
+function abort() { if (S.sid) api("POST", `/session/${S.sid}/abort`).catch(fail); }
+$("#send").onclick = submit;
+$("#stopbtn").onclick = abort;
+
+// Attachments: images go inline to vision models; other files are uploaded to the SD card.
+$("#attach").onclick = () => $("#file").click();
+$("#file").onchange = async e => {
+  for (const f of e.target.files) {
+    try {
+      if (f.type.startsWith("image/") && f.size < 8 * 1024 * 1024) {
+        const url = await new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsDataURL(f); });
+        S.atts.push({ name: f.name, mime: f.type, url });
+      } else {
+        const path = "/switch/OpenCodeNX/uploads/" + f.name.replace(/[^\w.+-]/g, "_");
+        await api("PUT", "/file?path=" + encodeURIComponent(path), f);
+        input.value += (input.value && !input.value.endsWith(" ") ? " " : "") + "@" + path + " ";
+        autosize();
+        toast("Uploaded to " + path, "success");
+      }
+    } catch (err) { fail(err); }
+  }
+  e.target.value = "";
+  renderAtts();
+};
+function renderAtts() {
+  $("#atts").innerHTML = S.atts.map((a, i) => `<span class="chip">▪ ${esc(a.name)}<button data-i="${i}">✕</button></span>`).join("");
+  $("#atts").querySelectorAll("button").forEach(b => b.onclick = () => { S.atts.splice(+b.dataset.i, 1); renderAtts(); });
+}
+input.addEventListener("paste", async e => {
+  const items = [...(e.clipboardData || {}).items || []].filter(i => i.type.startsWith("image/"));
+  if (!items.length) return;
+  e.preventDefault();
+  for (const it of items) {
+    const f = it.getAsFile();
+    const url = await new Promise(res => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(f); });
+    S.atts.push({ name: "pasted-image." + (f.type.split("/")[1] || "png"), mime: f.type, url });
+  }
+  renderAtts();
+});
+
+// ─── Actions ────────────────────────────────────────────────────────────────
+async function undo() {
+  if (!S.sid) return;
+  try {
+    const r = await api("POST", `/session/${S.sid}/revert`);
+    if (r && r.prompt) { input.value = r.prompt; autosize(); }
+    toast("Undid the last message and its file changes", "success");
+    openSession(S.sid);
+  } catch (e) { fail(e); }
+}
+async function redo() { if (!S.sid) return; try { await api("POST", `/session/${S.sid}/unrevert`); input.value = ""; openSession(S.sid); } catch (e) { fail(e); } }
+async function compact() {
+  if (!S.sid) return;
+  toast("Compacting…", "info");
+  try { await api("POST", `/session/${S.sid}/summarize`); toast("Session compacted", "success"); openSession(S.sid); } catch (e) { fail(e); }
+}
+async function exportMd() {
+  if (!S.sid) return;
+  try {
+    const text = await api("GET", `/session/${S.sid}/export`);
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/markdown" }));
+    a.download = ((cur() || {}).title || "session").replace(/[^\w-]+/g, "-").slice(0, 60) + ".md";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) { fail(e); }
+}
+async function rename(id, title) {
+  if (!id) return;
+  const s = S.sessions.find(s => s.id === id);
+  if (!title) title = await promptText("Rename session", "", s ? s.title : "");
+  if (title) api("PATCH", `/session/${id}`, { title }).catch(fail);
+}
+async function setAgent(name) {
+  S.agent = name;
+  if (S.sid) await api("PATCH", `/session/${S.sid}`, { agent: name }).catch(fail);
+  renderStatus(); renderEmpty();
+}
+function cycleAgent(dir) {
+  const prim = S.agents.filter(a => a.mode !== "subagent");
+  if (!prim.length) return;
+  const s = cur();
+  const curName = (s && s.agent) || S.agent;
+  const i = prim.findIndex(a => a.name === curName);
+  const next = prim[((i + dir) % prim.length + prim.length) % prim.length];
+  setAgent(next.name);
+  toast(cap(next.name) + (next.description ? ": " + next.description.slice(0, 90) : ""), agentColor(next.name));
+}
+async function setConfig(patch) {
+  try {
+    const r = await api("PATCH", "/config", patch);
+    Object.assign(S.config, r);
+    if (patch.theme) applyTheme(r.theme);
+    queueRender(); renderEmpty();
+  } catch (e) { fail(e); }
+}
+async function pickModel(ref) {
+  const mi = modelInfo(ref);
+  if (mi && mi.connected === false) {
+    const pid = ref.slice(0, ref.indexOf("/"));
+    if (!(await connectProvider(pid))) return;
+  }
+  try {
+    if (S.sid) await api("PATCH", `/session/${S.sid}`, { model: ref });
+    await setConfig({ model: ref });
+    const s = cur(); if (s) s.model = ref;
+    toast("Model: " + (modelInfo(ref) || {}).name, "success");
+    renderStatus(); renderEmpty();
+  } catch (e) { fail(e); }
+}
+$("#agent").onclick = () => cycleAgent(1);
+$("#model").onclick = () => openModels();
+$("#hagent").onclick = () => cycleAgent(1);
+$("#hmodels").onclick = () => openModels();
+$("#undobtn").onclick = undo;
+$("#redobtn").onclick = redo;
+$("#compactbtn").onclick = compact;
+$("#exportbtn").onclick = exportMd;
+$("#newbtn").onclick = () => { openSession(""); input.focus(); };
+$("#setbtn").onclick = () => openSettings();
+$("#menubtn").onclick = () => $("#side").classList.toggle("open");
+$("#sessearch").oninput = renderSessions;
+$("#sessions").onclick = e => {
+  const row = e.target.closest(".sess");
+  if (!row) return;
+  const id = row.dataset.id, act = e.target.dataset && e.target.dataset.act;
+  if (act === "rename") return rename(id);
+  if (act === "delete") return confirmBox("Delete session?", "It will be removed from the SD card with its history.").then(ok => ok && api("DELETE", `/session/${id}`).catch(fail));
+  openSession(id);
+};
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "k") { e.preventDefault(); openModels(); }
+  if (e.key === "Escape" && $("#modal").classList.contains("on")) closeModal();
+});
+
+// ─── Dialogs ────────────────────────────────────────────────────────────────
+let modalResolve = null;
+function openModal(title, html, onClose) {
+  const m = $("#modal");
+  m.innerHTML = `<div class="dlg"><div class="dh">${esc(title)}<button id="mclose">✕</button></div><div class="db">${html}</div></div>`;
+  m.classList.add("on");
+  $("#mclose").onclick = closeModal;
+  m.onclick = e => { if (e.target === m) closeModal(); };
+  modalResolve = onClose || null;
+}
+function closeModal() { $("#modal").classList.remove("on"); if (modalResolve) { const r = modalResolve; modalResolve = null; r(null); } }
+function promptText(title, hint, value, secret, multiline) {
+  return new Promise(resolve => {
+    openModal(title, `<div class="form">${hint ? `<p>${esc(hint)}</p>` : ""}<input type="${secret ? "password" : "text"}" id="ptext" value="${esc(value || "")}" autocomplete="off">` +
+      `<div class="btns" style="margin-top:12px"><button class="btn pri" id="pok">OK</button><button class="btn" id="pcancel">Cancel</button></div></div>`, resolve);
+    const f = $("#ptext");
+    f.focus(); f.select();
+    const ok = () => { modalResolve = null; closeModal(); resolve(f.value); };
+    $("#pok").onclick = ok;
+    $("#pcancel").onclick = closeModal;
+    f.onkeydown = e => { if (e.key === "Enter") ok(); };
+    void multiline;
+  });
+}
+function confirmBox(title, body) {
+  return new Promise(resolve => {
+    openModal(title, `<div class="form"><p>${esc(body)}</p><div class="btns"><button class="btn pri" id="cyes">Yes</button><button class="btn" id="cno">No</button></div></div>`, () => resolve(false));
+    $("#cyes").onclick = () => { modalResolve = null; closeModal(); resolve(true); };
+    $("#cno").onclick = closeModal;
+  });
+}
+function openModels() {
+  const current = currentModel();
+  const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
+  const row = (ref, name, detail, dim) => `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="sw" style="${ref === current ? "background:var(--primary)" : ""}"></span>` +
+    `<span style="${dim ? "color:var(--muted)" : ""}">${esc(name)}</span><span class="ld">${esc(detail)}</span></div>`;
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search models"></div><div id="mlist">`;
+  if (recent.length) h += `<div class="lh">Recent</div>` + recent.map(r => { const mi = modelInfo(r); return row(r, mi.name, mi.provider, mi.connected === false); }).join("");
+  for (const p of S.providers) {
+    h += `<div class="lh">${esc(p.name)}${p.connected ? "" : ` <a href="#" data-connect="${esc(p.id)}" style="font-weight:400">connect</a>`}</div>`;
+    for (const m of Object.values(p.models)) {
+      h += row(p.id + "/" + m.id, m.name || m.id, fmtTok(m.context) + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : ""), !p.connected);
+    }
+    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--muted)">Other ${esc(p.name)} model…</span></div>`;
+  }
+  openModal("Models", h + "</div>");
+  const list = $("#mlist");
+  list.onclick = async e => {
+    const c = e.target.closest("[data-connect]");
+    if (c) { e.preventDefault(); closeModal(); return openConnect(c.dataset.connect); }
+    const li = e.target.closest(".li");
+    if (!li) return;
+    if (li.dataset.custom) {
+      closeModal();
+      const id = await promptText("Model id", "As the provider's API names it.", "");
+      if (id) pickModel(li.dataset.custom + "/" + id.trim());
+      return;
+    }
+    closeModal();
+    pickModel(li.dataset.ref);
+  };
+  $("#msearch").oninput = e => {
+    const q = e.target.value.toLowerCase();
+    list.querySelectorAll(".li").forEach(li => li.style.display = !q || li.textContent.toLowerCase().includes(q) || (li.dataset.ref || "").includes(q) ? "" : "none");
+    list.querySelectorAll(".lh").forEach(lh => lh.style.display = q ? "none" : "");
+  };
+  $("#msearch").focus();
+}
+function openAgents() {
+  const prim = S.agents.filter(a => a.mode !== "subagent");
+  openModal("Agents", prim.map(a => `<div class="li" data-a="${esc(a.name)}"><span class="sw" style="background:${agentColor(a.name)}"></span><span>${esc(cap(a.name))}</span>` +
+    `<span class="ld">${esc((a.description || "").slice(0, 70))}</span></div>`).join(""));
+  $("#modal").querySelectorAll("[data-a]").forEach(el => el.onclick = () => { closeModal(); setAgent(el.dataset.a); });
+}
+async function connectProvider(pid) {
+  const p = S.providers.find(p => p.id === pid);
+  if (!p) { toast("Unknown provider " + pid, "error"); return false; }
+  const key = await promptText("API key for " + p.name, p.key_url ? "Get one at " + p.key_url + ". It is saved in auth.json on the SD card." : "It is saved in auth.json on the SD card.", "", true);
+  if (!key || !key.trim()) return false;
+  try {
+    await api("PUT", "/auth/" + pid, { key: key.trim() });
+    p.connected = true;
+    toast("Connected " + p.name, "success");
+    const prov = await api("GET", "/config/providers");
+    S.providers = prov.providers || S.providers;
+    S.config.model = prov.default || S.config.model;
+    renderEmpty(); renderStatus();
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+function openConnect(pid) {
+  if (pid) return connectProvider(pid);
+  openModal("Providers & API keys", S.providers.map(p => `<div class="li" data-p="${esc(p.id)}"><span class="sw" style="${p.connected ? "background:var(--success)" : ""}"></span>` +
+    `<span>${esc(p.name)}</span><span class="ld">${!p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : "add a key"}</span></div>`).join(""));
+  $("#modal").querySelector(".db").onclick = async e => {
+    const rm = e.target.closest("[data-rm]");
+    if (rm) {
+      e.preventDefault(); e.stopPropagation();
+      closeModal();
+      if (await confirmBox("Remove the API key?", "The key will be deleted from auth.json.")) {
+        await api("DELETE", "/auth/" + rm.dataset.rm).catch(fail);
+        const prov = await api("GET", "/config/providers"); S.providers = prov.providers || S.providers; renderEmpty(); renderStatus();
+      }
+      return;
+    }
+    const li = e.target.closest("[data-p]");
+    if (li) { closeModal(); connectProvider(li.dataset.p); }
+  };
+}
+function openSettings() {
+  const c = S.config;
+  const tog = (id, label, on) => `<div class="row"><label for="${id}">${label}</label><input type="checkbox" id="${id}"${on ? " checked" : ""}></div>`;
+  openModal("Settings", `<div class="row"><label>Theme</label><select id="stheme" style="width:auto">${Object.keys(THEMES).map(t => `<option${t === S.theme ? " selected" : ""}>${t}</option>`).join("")}</select></div>` +
+    tog("sauto", "Auto-approve permissions <span style='color:var(--muted)'>(not power or loops)</span>", c.auto_approve) +
+    tog("sthink", "Show thinking", c.show_thinking !== false) + tog("sdetail", "Show tool details (diffs, output)", c.show_details !== false) +
+    `<div class="row"><label>Model</label><button class="btn" id="smodel">${esc((modelInfo(currentModel()) || {}).name || "pick")}</button></div>` +
+    `<div class="row"><label>Providers & API keys</label><button class="btn" id="sconnect">Open</button></div>` +
+    `<div class="row" style="color:var(--muted);font-size:12px"><label>${esc(S.app.name || "OpenCodeNX")} ${esc(S.app.version || "")} on ${esc(S.app.platform || "")}<br>Data: ${esc(S.app.data_dir || "")}</label></div>`);
+  $("#stheme").onchange = e => setConfig({ theme: e.target.value });
+  $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked }).then(renderStatus);
+  $("#sthink").onchange = e => setConfig({ show_thinking: e.target.checked });
+  $("#sdetail").onchange = e => setConfig({ show_details: e.target.checked });
+  $("#smodel").onclick = () => { closeModal(); openModels(); };
+  $("#sconnect").onclick = () => { closeModal(); openConnect(); };
+}
+
+// ─── Start ──────────────────────────────────────────────────────────────────
+applyTheme("opencode");
+renderEmpty();
+connect();
+input.focus();
+</script>
+</body>
+</html>

@@ -1,0 +1,45 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  switch:
+    name: Switch NRO
+    runs-on: ubuntu-latest
+    container: devkitpro/devkita64:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build OpenCodeNX.nro
+        run: make -j"$(nproc)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCodeNX
+          path: OpenCodeNX.nro
+          if-no-files-found: error
+
+  host:
+    name: Host CLI, UI preview and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libsdl2-dev libsdl2-ttf-dev
+      - name: Configure
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build -j"$(nproc)"
+      - name: Unit tests
+        run: ./build/oc_tests
+      - name: UI preview renders
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: |
+          mkdir -p sdcard
+          ./build/opencodenx-ui --root sdcard --romfs romfs --no-server --screenshot home.png
+          test -s home.png

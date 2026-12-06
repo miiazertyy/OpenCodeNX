@@ -83,8 +83,8 @@ SHA-256, `swkbd` for text, and devkitPro's official Docker image in CI.
 | `shell` / `bash` | `shell` (nxsh) | ✅ | Built-in interpreter, timeout, truncated output (full output kept in a file). 📋 `background: true`. |
 | `webfetch` (markdown/text/html) | `webfetch` | ✅ | HTML → Markdown/text converter, 5 MiB limit, 120 s max. |
 | `websearch` | `websearch` | ✅ | Exa's keyless endpoint (like opencode), DuckDuckGo fallback, Brave/Tavily with a key (`websearch.provider`). |
-| `todowrite` / `todoread` | `todowrite` / `todoread` | ✅ | `todo.updated` events; 🚧 todo panel in the console UI and the WebUI. |
-| `question` | `question` | ✅ | Multiple choice, multi-select, free-form answer always allowed. Answered from the CLI, the API, 🚧 console and WebUI dialogs. |
+| `todowrite` / `todoread` | `todowrite` / `todoread` | ✅ | `todo.updated` events; checklist in the console UI and the WebUI. |
+| `question` | `question` | ✅ | Multiple choice, multi-select, free-form answer always allowed. Answered from the CLI, the API, and the console and WebUI dialogs. |
 | `skill` | `skill` | ✅ | Loads `SKILL.md` from the skills folders. |
 | `subagent` / `task` | `task` | ✅ | Runs a child session (`general`/`explore`/custom) and returns its result. 📋 Background children with follow-ups. |
 | `generate_image` | — | 📋 | Through an image-model provider, saved to `/switch/OpenCodeNX/images/`. |
@@ -99,7 +99,7 @@ SHA-256, `swkbd` for text, and devkitPro's official Docker image in CI.
 ### Switch-only tools
 
 The tools below work on the host build against a simulated console (fake
-titles, simulated power actions). 🚧 The libnx platform layer is in progress.
+titles, simulated power actions). The libnx platform layer (`src/switch/`) does it for real on the console.
 
 | Tool | What it does | Status |
 |---|---|---|
@@ -133,7 +133,7 @@ titles, simulated power actions). 🚧 The libnx platform layer is in progress.
 | hidden `title`, `summary`, `compaction` | `title`, `compaction` | ✅ |
 | Custom agents in Markdown (`agents/*.md` + frontmatter) | `/switch/OpenCodeNX/agents/*.md` (`description`, `mode`, `model`, `temperature`, `steps`, `tools`, `permission`, `color`, `hidden`, `disabled`) | ✅ |
 | Custom agents in JSON (`agent`/`agents` key) | same | ✅ |
-| Agent cycling (Tab/Shift+Tab) | **L / R** | 🚧 (console UI) |
+| Agent cycling (Tab/Shift+Tab) | **L / R** (Tab in the WebUI) | ✅ |
 | `steps` limit (last step forces a text answer) | same | ✅ |
 | Per-agent model, temperature, prompt | same | ✅ |
 | `default_agent` | same | ✅ |
@@ -149,28 +149,28 @@ command palette; everything is also reachable there.
 | Command | Action | Status |
 |---|---|---|
 | `/new` | New session | ✅ |
-| `/sessions` (**Y**) | Session list: open, rename, delete, fork | ✅ CLI/API, 🚧 console UI |
-| `/models` | Model picker (built-in providers + your config + live `/models` list) | ✅ CLI/API, 🚧 console UI |
-| `/agents` | Agent picker (**L/R** cycle) | 🚧 console UI |
+| `/sessions` (**Y**) | Session list: open, rename, delete, fork | ✅ |
+| `/models` | Model picker (built-in providers + your config + live `/models` list) | ✅ (live list in the picker 📋) |
+| `/agents` | Agent picker (**L/R** cycle) | ✅ |
 | `/undo` / `/redo` | Revert the last turn and every file it changed / restore it | ✅ |
 | `/compact` | Summarise the conversation to free context | ✅ |
 | `/export` | Session → Markdown file on the SD card | ✅ |
 | `/init` | Creates `AGENTS.md` describing this console's setup (CFW, folders, homebrew) | ✅ |
-| `/help` (**−**) | Controls and commands | 🚧 console UI |
-| `/themes` | opencode, tokyonight, catppuccin, gruvbox, nord, matrix… | 🚧 console UI |
-| `/details` | Show/hide tool output | 🚧 console UI |
-| `/thinking` | Show/hide reasoning | 🚧 console UI |
+| `/help` (**−**) | Controls and commands | ✅ |
+| `/themes` | opencode, tokyonight, catppuccin, gruvbox, nord, matrix… | ✅ |
+| `/details` | Show/hide tool output | ✅ |
+| `/thinking` | Show/hide reasoning | ✅ |
 | `/rename`, `/fork`, `/delete` | Session management | ✅ |
-| `/connect` | Enter an API key for a provider (swkbd, or paste from the WebUI) | 🚧 console UI |
+| `/connect` | Enter an API key for a provider (swkbd, or paste from the WebUI) | ✅ |
 | `/btw <q>` | Side question with session context, not added to history | 📋 |
 | `/share` | Upload the session (as a GitHub gist, with your token) | 📋 |
 | `/mcps` | MCP servers | 📋 |
 | `/editor` | ❌ no external editor; the WebUI is the "big keyboard" | ❌ |
 | Custom commands (`commands/*.md`, `$ARGUMENTS`, `$1..$n`, `` !`cmd` `` via nxsh, `agent`, `model`, `subtask`) | same | ✅ |
 | `!command` prompt (shell mode) | runs nxsh directly, output stays in the session | ✅ |
-| `@file` mentions (with `#20-45` ranges) | file picker (**ZL+A**) or typed `@path` | ✅ typed `@path`, 🚧 picker |
-| Prompt history (Up/Down) | dpad on the input box / ↑↓ on a USB keyboard | 📋 |
-| Interrupt (Esc) | **B** while running (with confirm) | 🚧 console UI |
+| `@file` mentions (with `#20-45` ranges) | file picker (**ZL+A**) or typed `@path` | ✅ typed `@path`, WebUI autocomplete; 🚧 console picker |
+| Prompt history (Up/Down) | dpad ←/→ on the input box / ↑ in the WebUI | ✅ |
+| Interrupt (Esc) | **B** while running (Esc in the WebUI) | ✅ |
 | Queue/steer while busy | prompts typed while busy are queued | 📋 |
 
 **Controller map** (shown with **−**): **A** type a prompt · **B** back / stop ·
@@ -205,7 +205,7 @@ opencode V2 rules, plus the V1 shorthand:
   and boot files (`payload.bin`, `boot.dat`, `hbmenu.nro`…) asks; `/Nintendo`
   is refused outright by the tools. Write commands in nxsh (`rm mv cp …`) ask.
   `install`, `uninstall`, `power` and `launch` ask. ✅
-* **Auto-approve** (opencode's "yolo"; never for `power`): ✅ engine and CLI `--yes`, 🚧 console Settings toggle.
+* **Auto-approve** (opencode's "yolo"; never for `power`): ✅ engine, CLI `--yes`, console and WebUI Settings toggle.
 * `policies` (hard deny that nothing overrides). 📋
 
 ---
@@ -252,7 +252,7 @@ the same shape as `opencode.json`:
 | `tools` (enable/disable tools globally) | ✅ |
 | `compaction` (`auto`) ✅, `keep.tokens` 📋 (old tool outputs are pruned past ~40k tokens) | 🚧 |
 | `server` (`enabled`, `port`, `password`) | ✅ |
-| `tls_verify`, `snapshots`, `tool_output` ✅; `theme`, `autoupdate` (read, used by the console UI) 🚧 | 🚧 |
+| `tls_verify`, `snapshots`, `tool_output` ✅; `theme` ✅; `autoupdate` 📋 | 🚧 |
 | `skills` (extra folders) | ✅ |
 | `mcp` | 📋 |
 | `formatter`, `lsp` → built-in checkers | 📋 |
@@ -273,7 +273,7 @@ the same shape as `opencode.json`:
 * Live model list from each provider's `/models`. 🚧 (provider API done, picker 📋)
 * `provider/model` references; per-agent and per-command models. ✅
 * Retries with backoff on 429/5xx and network errors (5 attempts, 2 s → 30 s). ✅
-* Token and cost tracking per message and session ✅; context-window gauge 🚧 (console UI).
+* Token and cost tracking per message and session ✅; context-window gauge ✅ (console and WebUI status lines).
 * models.dev catalog download for limits and prices. 📋
 * OAuth sign-ins (Copilot, ChatGPT, Claude): ❌ for now (no browser on
   device). 📋 Device-code flows are possible later (show the code and a QR).
@@ -287,7 +287,7 @@ the same shape as `opencode.json`:
 |---|---|
 | Multiple sessions, persisted on the SD card | ✅ |
 | Automatic titles (small model) | ✅ |
-| Streaming text and reasoning, tool cards with live status | ✅ engine/CLI, 🚧 console UI |
+| Streaming text and reasoning, tool cards with live status | ✅ |
 | Undo/redo of turns **and the files they changed** (snapshots before every write/edit/patch/rm/mv) | ✅ |
 | Auto-compaction near the context limit + `/compact` (summary + old tool output pruning) | ✅ |
 | Retry on "context too long" after compacting | ✅ |
@@ -338,8 +338,8 @@ opencode is a client/server app; OpenCodeNX does the same on the console:
   `PUT|DELETE /auth/:provider`, `GET|PUT /file`, `GET /file/list`, `GET /find/file`. ✅
 * **WebUI** (one gzipped HTML file in the NRO): chat with Markdown, tool
   cards, diffs, permission/question prompts, session list, model/agent
-  pickers and API-key entry, and a real keyboard. 🚧 📋 A QR code on the
-  console opens it.
+  pickers and API-key entry, settings, attachments, and a real keyboard. ✅
+  📋 A QR code on the console opens it.
 * **Password** (`server.password`, HTTP Basic, like `OPENCODE_SERVER_PASSWORD`) ✅
 * **Host CLI**: `opencodenx run "…"` (non-interactive, for scripts/CI),
   `opencodenx` (interactive chat, slash commands, `!shell`), `opencodenx
@@ -366,17 +366,17 @@ opencode is a client/server app; OpenCodeNX does the same on the console:
 
 | Feature | Status |
 |---|---|
-| opencode-style dark TUI look, monospace font with fallback to the system font for CJK/symbols | 🚧 |
-| Markdown: headings, bold/italic, inline code, code blocks, lists, quotes, rules | 🚧 |
-| Diff rendering for edits (green/red) | 🚧 |
-| Software keyboard (`swkbd`), USB keyboard, touch | 🚧 |
-| Themes | 🚧 |
-| Status bar: agent, model, tokens, context %, cost, server address, battery, time | 🚧 |
-| Toasts | 🚧 |
-| CPU boost while the model streams (`appletSetCpuBoostMode`) | 📋 |
-| Don't sleep while working (`appletSetAutoSleepDisabled`) | 🚧 |
+| opencode-style dark TUI look (square panels, text key hints), JetBrains Mono with fallback to the system font for CJK/symbols | ✅ |
+| Markdown: headings, bold/italic, inline code, code blocks, lists, quotes, rules | ✅ |
+| Diff rendering for edits (green/red) | ✅ |
+| Software keyboard (`swkbd`), USB keyboard, touch | ✅ |
+| Themes | ✅ |
+| Status bar: agent, model, tokens, context %, cost, server address, battery, time | ✅ |
+| Toasts | ✅ |
+| CPU boost while the model streams (`appletSetCpuBoostMode`) | ✅ |
+| Don't sleep while working (`appletSetAutoSleepDisabled`) | ✅ |
 | Self-updater from GitHub releases with SHA-256 check (from TomoToolNX) | 📋 |
-| Title-override (full RAM) detection and warning in applet mode | 🚧 |
+| Title-override (full RAM) detection (`sysinfo`) ✅, warning in applet mode 📋 | 🚧 |
 | Sounds, haptics | 📋 |
 | Languages (i18n) | 📋 |
 | QR code for the WebUI | 📋 |
@@ -388,10 +388,10 @@ opencode is a client/server app; OpenCodeNX does the same on the console:
 1. **M1: core + host CLI** ✅. JSON/HTTP/config/providers, agent loop, all
    file tools, nxsh, permissions, sessions, undo/redo, compaction. Tested
    end-to-end against DeepSeek.
-2. **M2: Switch app** 🚧. SDL2 chat UI, dialogs, palettes, swkbd, Switch
+2. **M2: Switch app** ✅. SDL2 chat UI, dialogs, palettes, swkbd, Switch
    tools (sysinfo/titles/homebrew/appstore/github_install/power). Builds as
    an NRO in CI.
-3. **M3: server + WebUI** 🚧. Remote control from phone/PC (API ✅, WebUI 🚧).
+3. **M3: server + WebUI** ✅. Remote control from phone/PC (API and WebUI).
 4. **M4: coding on the console** 📋. Lua runtime, diagnostics,
    formatters, built-in skills, `doctor` agent.
 5. **M5: ecosystem** 📋. MCP, plugins, share, models.dev, self-updater,

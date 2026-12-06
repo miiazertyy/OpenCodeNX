@@ -232,7 +232,7 @@ void markdown(const LayoutCtx& ctx, const std::string& md, uint32_t fg, const Li
         std::string bullet;
         std::string body;
         if ((t[0] == '-' || t[0] == '*' || t[0] == '+') && t.size() > 1 && t[1] == ' ') {
-            bullet = "• ";
+            bullet = "▪ ";
             body = t.substr(2);
             if (starts_with(body, "[ ] ")) { bullet = "□ "; body = body.substr(4); }
             else if (starts_with(body, "[x] ") || starts_with(body, "[X] ")) { bullet = "✓ "; body = body.substr(4); }
