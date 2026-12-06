@@ -138,7 +138,7 @@ cmake -S . -B build && cmake --build build -j8
 
 `--root` points the virtual SD card at a folder, so nothing outside it is
 touched. [PLAN.md](PLAN.md) maps every opencode feature to the Switch and
-tracks what's done.
+tracks what's done, and [PLAN-0.2.md](PLAN-0.2.md) is what comes next.
 
 ## Credits
 

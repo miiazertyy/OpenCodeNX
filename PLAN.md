@@ -7,6 +7,9 @@
 > configs, and explains what it did. You can use it from the couch with a
 > controller, or from your phone/PC browser over WiFi.
 
+> **Next:** [PLAN-0.2.md](PLAN-0.2.md) is the plan for the next round
+> (keyboard, speed, folders, commands, web, multitasking, live console control).
+
 This document maps **every feature of [opencode](https://opencode.ai)** onto
 the Switch, then adds what only makes sense on a console. Each item has a
 status:
