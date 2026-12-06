@@ -788,7 +788,8 @@ TEST(updater_versions_and_releases) {
 TEST(claude_oauth_begin) {
     claude::LoginStart ls = claude::begin_login();
     CHECK_EQ(ls.verifier.size(), (size_t)64);
-    CHECK(!ls.state.empty());
+    // The state doubles as the PKCE verifier (the current opencode plugin's shape).
+    CHECK_EQ(ls.state, ls.verifier);
     CHECK_EQ(ls.redirect_uri, std::string(claude::kCallbackUrl));
     CHECK(starts_with(ls.url, "https://claude.ai/oauth/authorize?"));
     CHECK(contains(ls.url, "client_id=" + oc::http::url_encode(claude::kClientId)));
@@ -796,6 +797,7 @@ TEST(claude_oauth_begin) {
     CHECK(contains(ls.url, "code_challenge_method=S256"));
     CHECK(contains(ls.url, "state=" + ls.state));
     CHECK(contains(ls.url, "scope="));
+    CHECK(!contains(ls.url, "org:create_api_key"));
     // The challenge must be base64url(SHA-256(verifier)).
     Sha256 sh;
     sh.update(ls.verifier.data(), ls.verifier.size());
@@ -850,25 +852,29 @@ TEST(claude_oauth_parse) {
     CHECK_EQ(code, std::string("ABC789"));
     // A URL with no code param is rejected, not treated as the code itself.
     CHECK(!claude::parse_pasted_code("https://claude.ai/oauth/authorize?client_id=x", code, state));
+    // A trailing fragment is dropped.
+    CHECK(claude::parse_pasted_code("code=FFF#fragment", code, state));
+    CHECK_EQ(code, std::string("FFF"));
 }
 
 TEST(claude_oauth_tool_names) {
-    CHECK_EQ(claude::prefix_tool_name("read"), std::string("mcp_Read"));
-    CHECK_EQ(claude::prefix_tool_name("Bash"), std::string("mcp_Bash"));
-    CHECK_EQ(claude::prefix_tool_name("mcp_Read"), std::string("mcp_Read"));
-    CHECK_EQ(claude::prefix_tool_name(""), std::string(""));
-    CHECK_EQ(claude::unprefix_tool_name("mcp_Read"), std::string("read"));
-    CHECK_EQ(claude::unprefix_tool_name("mcp_todowrite"), std::string("todowrite"));
-    CHECK_EQ(claude::unprefix_tool_name("read"), std::string("read"));
-    CHECK_EQ(claude::unprefix_tool_name("mcp_"), std::string(""));
-}
-
-TEST(claude_oauth_billing) {
-    std::string h = claude::billing_header_text("hello world");
-    CHECK(starts_with(h, "x-anthropic-billing-header: cc_version=" + std::string(claude::kClaudeCodeVersion) + "."));
-    CHECK(contains(h, "; cc_entrypoint=sdk-cli; cch="));
-    CHECK_EQ(h.substr(h.find("cch=") + 4, 5), sha256_hex("hello world").substr(0, 5));
-    CHECK(ends_with(h, ";"));
+    CHECK_EQ(claude::to_cc_tool_name("read"), std::string("Read"));
+    CHECK_EQ(claude::to_cc_tool_name("shell"), std::string("Bash"));
+    CHECK_EQ(claude::to_cc_tool_name("todowrite"), std::string("TodoWrite"));
+    CHECK_EQ(claude::to_cc_tool_name("question"), std::string("AskUserQuestion"));
+    CHECK_EQ(claude::to_cc_tool_name("sysinfo"), std::string("Sysinfo"));
+    CHECK_EQ(claude::to_cc_tool_name(""), std::string(""));
+    CHECK_EQ(claude::from_cc_tool_name("Read"), std::string("read"));
+    CHECK_EQ(claude::from_cc_tool_name("Bash"), std::string("shell"));
+    CHECK_EQ(claude::from_cc_tool_name("TodoWrite"), std::string("todowrite"));
+    CHECK_EQ(claude::from_cc_tool_name("AskUserQuestion"), std::string("question"));
+    CHECK_EQ(claude::from_cc_tool_name("Sysinfo"), std::string("sysinfo"));
+    CHECK_EQ(claude::from_cc_tool_name(""), std::string(""));
+    // Round-trips.
+    for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
+                          "todoread", "task", "skill", "webfetch", "websearch", "sysinfo", "power",
+                          "homebrew", "appstore", "github_install", "titles"})
+        CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
 
 TEST(claude_oauth_sanitize) {

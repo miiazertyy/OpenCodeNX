@@ -110,12 +110,6 @@ public:
         return false;
     }
 
-    static std::string first_user_text(const std::vector<Message>& in) {
-        for (const auto& m : in)
-            if (m.role == Role::User) return m.text;
-        return "";
-    }
-
     static Json text_block(const std::string& t) {
         Json b = Json::object();
         b["type"] = "text";
@@ -124,14 +118,9 @@ public:
     }
 
     // Builds the alternating user/assistant message list. Consecutive tool
-    // results become tool_result blocks of a single user message. For OAuth,
-    // `system_rest` (everything besides the billing header and the Claude
-    // Code identity) is prepended to the first user message, because
-    // Anthropic's OAuth validation rejects third-party system prompts inside
-    // system[].
-    static Json build_messages(const std::vector<Message>& in, bool oauth, const std::string& system_rest) {
+    // results become tool_result blocks of a single user message.
+    static Json build_messages(const std::vector<Message>& in, bool oauth) {
         Json out = Json::array();
-        bool system_prepended = !oauth || system_rest.empty();
         auto append = [&](const std::string& role, Json block) {
             if (!out.empty() && out[out.size() - 1]["role"].str() == role) {
                 out[out.size() - 1]["content"].push_back(std::move(block));
@@ -145,10 +134,6 @@ public:
         };
         for (const auto& m : in) {
             if (m.role == Role::User) {
-                if (!system_prepended) {
-                    append("user", text_block(system_rest));
-                    system_prepended = true;
-                }
                 for (auto& img : m.images) {
                     Json b = Json::object();
                     b["type"] = "image";
@@ -173,7 +158,7 @@ public:
                     Json b = Json::object();
                     b["type"] = "tool_use";
                     b["id"] = tc.id;
-                    b["name"] = oauth ? claude::prefix_tool_name(tc.name) : tc.name;
+                    b["name"] = oauth ? claude::to_cc_tool_name(tc.name) : tc.name;
                     Json input = Json::parse_or(tc.arguments.empty() ? std::string("{}") : tc.arguments, Json::object());
                     if (!input.is_object()) input = Json::object();
                     b["input"] = input;
@@ -250,13 +235,12 @@ public:
         body["max_tokens"] = req.max_tokens > 0 ? req.max_tokens : (int64_t)8192;
         if (!req.system.empty()) {
             if (oauth()) {
-                // Claude Code shapes subscription requests: system[] holds
-                // only the billing header and the identity; the real prompt
-                // moves into the first user message (see build_messages).
-                std::string first_user = first_user_text(req.messages);
+                // The current opencode plugins keep only the Claude Code
+                // identity as the first system block; the real prompt stays
+                // in system[] after it.
                 Json sys = Json::array();
-                if (!first_user.empty()) sys.push_back(text_block(claude::billing_header_text(first_user)));
                 sys.push_back(text_block(claude::identity_text()));
+                sys.push_back(text_block(claude::sanitize_system_text(req.system)));
                 body["system"] = sys;
             } else {
                 Json sys = Json::array();
@@ -266,8 +250,7 @@ public:
                 body["system"] = sys;
             }
         }
-        Json msgs = build_messages(req.messages, oauth(),
-                                   oauth() ? claude::sanitize_system_text(req.system) : std::string());
+        Json msgs = build_messages(req.messages, oauth());
         // Cache the conversation prefix: mark the last block of the last message.
         if (!msgs.empty()) {
             Json& last = msgs[msgs.size() - 1]["content"];
@@ -279,7 +262,7 @@ public:
             Json tools = Json::array();
             for (auto& t : req.tools) {
                 Json tj = Json::object();
-                tj["name"] = oauth() ? claude::prefix_tool_name(t.name) : t.name;
+                tj["name"] = oauth() ? claude::to_cc_tool_name(t.name) : t.name;
                 tj["description"] = t.description;
                 tj["input_schema"] = t.parameters;
                 tools.push_back(tj);
@@ -323,7 +306,7 @@ public:
                 if (b.type == "tool_use") {
                     b.id = cbk["id"].str();
                     b.name = cbk["name"].str();
-                    if (oauth()) b.name = claude::unprefix_tool_name(b.name);
+                    if (oauth()) b.name = claude::from_cc_tool_name(b.name);
                     b.tool_index = tool_count++;
                     if (cb.on_tool_start) cb.on_tool_start(b.tool_index, b.id, b.name);
                     res.streamed_anything = true;
@@ -371,7 +354,7 @@ public:
 
         http::Request hr;
         hr.method = "POST";
-        hr.url = endpoint(oauth() ? "/messages?beta=true" : "/messages");
+        hr.url = endpoint("/messages");
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);

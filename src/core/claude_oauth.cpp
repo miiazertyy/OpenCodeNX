@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #include "http.hpp"
 #include "json.hpp"
@@ -24,8 +26,6 @@ namespace oc::claude {
 namespace {
 
 const char* kVerifierAlphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-const char* kSalt = "59cf53e54c78";   // Claude Code's billing-header salt
-const int kPositions[3] = {4, 7, 20};
 
 std::string random_string(size_t n) {
     std::string out;
@@ -33,12 +33,6 @@ std::string random_string(size_t n) {
     size_t alpha = strlen(kVerifierAlphabet);
     for (size_t i = 0; i < n; i++) out += kVerifierAlphabet[random_u64() % alpha];
     return out;
-}
-
-std::string random_state() {
-    char b[33];
-    snprintf(b, sizeof b, "%016llx%016llx", (unsigned long long)random_u64(), (unsigned long long)random_u64());
-    return b;
 }
 
 // base64url without padding, as PKCE requires.
@@ -67,44 +61,63 @@ std::string sha256_bin(std::string_view data) {
     return out;
 }
 
-// POSTs a JSON body to kTokenUrl and parses the standard token response.
-// The endpoint rate-limits browser-ish user agents, so report Claude Code's.
-bool token_post(const std::string& body, Tokens& out, std::string* err) {
+// Form-encodes a key/value list, the way the token endpoint expects it.
+std::string form_encode(const std::vector<std::pair<std::string, std::string>>& kv) {
+    std::string out;
+    for (auto& p : kv) {
+        if (!out.empty()) out += '&';
+        out += http::url_encode(p.first) + "=" + http::url_encode(p.second);
+    }
+    return out;
+}
+
+// POSTs a form body to kTokenUrl and parses the standard token response.
+// The endpoint rate-limits other user agents and answers 429 when busy:
+// report Claude Code's UA and retry a couple of times.
+bool token_post(const std::vector<std::pair<std::string, std::string>>& form, Tokens& out, std::string* err) {
     http::Request hr;
     hr.method = "POST";
     hr.url = kTokenUrl;
-    hr.headers.emplace_back("Content-Type", "application/json");
-    hr.headers.emplace_back("Accept", "application/json, text/plain, */*");
+    hr.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
     hr.user_agent = user_agent();
-    hr.body = body;
+    hr.body = form_encode(form);
     hr.timeout_sec = 60;
-    http::Response r = http::perform(hr);
-    if (!r.ok()) {
-        std::string msg = r.error;
-        if (msg.empty()) {
-            Json j = Json::parse_or(r.body);
-            msg = j["error"].str(j["error_description"].str());
-            if (msg.empty()) msg = r.body;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        http::Response r = http::perform(hr);
+        if (r.status == 429 && attempt < 2) {
+            // 2s, then 4s, then give up.
+            std::this_thread::sleep_for(std::chrono::milliseconds(2000 * (attempt + 1)));
+            continue;
         }
-        if (err) *err = "token endpoint: HTTP " + std::to_string(r.status) + (msg.empty() ? "" : " — " + trim(msg));
-        return false;
+        if (!r.ok()) {
+            std::string msg = r.error;
+            if (msg.empty()) {
+                Json j = Json::parse_or(r.body);
+                msg = j["error"].str(j["error_description"].str());
+                if (msg.empty()) msg = r.body;
+            }
+            if (err) *err = "token endpoint: HTTP " + std::to_string(r.status) + (msg.empty() ? "" : " — " + trim(msg));
+            return false;
+        }
+        Json j;
+        std::string perr;
+        if (!Json::parse(r.body, j, &perr, false)) {
+            if (err) *err = "token endpoint returned invalid JSON";
+            return false;
+        }
+        std::string access = j["access_token"].str();
+        std::string refresh = j["refresh_token"].str();
+        if (access.empty()) {
+            if (err) *err = "token endpoint: " + j["error"].str(j["error_description"].str("no access_token"));
+            return false;
+        }
+        out.access = access;
+        if (!refresh.empty()) out.refresh = refresh;
+        out.expires_at = now_ms() + j["expires_in"].integer() * 1000;
+        return true;
     }
-    Json j;
-    std::string perr;
-    if (!Json::parse(r.body, j, &perr, false)) {
-        if (err) *err = "token endpoint returned invalid JSON";
-        return false;
-    }
-    std::string access = j["access_token"].str();
-    std::string refresh = j["refresh_token"].str();
-    if (access.empty()) {
-        if (err) *err = "token endpoint: " + j["error"].str(j["error_description"].str("no access_token"));
-        return false;
-    }
-    out.access = access;
-    if (!refresh.empty()) out.refresh = refresh;
-    out.expires_at = now_ms() + j["expires_in"].integer() * 1000;
-    return true;
+    if (err) *err = "token endpoint: still rate limited after retries";
+    return false;
 }
 
 }  // namespace
@@ -141,6 +154,9 @@ bool parse_pasted_code(const std::string& in, std::string& code, std::string& st
     state.clear();
     std::string s = trim(in);
     if (s.empty()) return false;
+    // The platform page can append a fragment after the code: drop it.
+    size_t hash = s.find('#');
+    if (hash != std::string::npos) s = s.substr(0, hash);
     // Strip a trailing ')' or ',' that users pick up when copying.
     while (!s.empty() && (s.back() == ')' || s.back() == ',' || s.back() == '.' || s.back() == ';')) s.pop_back();
 
@@ -162,17 +178,17 @@ bool parse_pasted_code(const std::string& in, std::string& code, std::string& st
         return false;   // it looked like a URL but had no code
     }
     if (pick(s)) return true;
-    // "code state" pasted as two tokens: the state we generate is always
-    // exactly 32 hex characters, so only split on that shape (a line-wrapped
-    // code with a space in it stays one code).
+    // "code state" pasted as two tokens: the state we generate is the PKCE
+    // verifier itself (43 base64url characters), so only split on a
+    // state-shaped second token (a line-wrapped code stays one code).
     auto parts = split(s, ' ', false);
-    auto is_hex32 = [](const std::string& t) {
-        if (t.size() != 32) return false;
+    auto is_state = [](const std::string& t) {
+        if (t.size() < 32 || t.size() > 128) return false;
         for (char c : t)
-            if (!isxdigit((unsigned char)c)) return false;
+            if (!isalnum((unsigned char)c) && c != '-' && c != '_' && c != '.' && c != '~') return false;
         return true;
     };
-    if (parts.size() == 2 && parts[0].find('=') == std::string::npos && is_hex32(parts[1])) {
+    if (parts.size() == 2 && parts[0].find('=') == std::string::npos && is_state(parts[1])) {
         code = parts[0];
         state = parts[1];
         return true;
@@ -189,7 +205,9 @@ LoginStart begin_login() {
     LoginStart s;
     std::string verifier = random_string(64);
     s.verifier = verifier;
-    s.state = random_state();
+    // The current opencode plugin uses the PKCE verifier itself as the state
+    // value; follow it exactly.
+    s.state = verifier;
     s.redirect_uri = kCallbackUrl;
     std::string challenge = base64url(sha256_bin(verifier));
     s.url = std::string(kAuthorizeUrl) + "?code=true"
@@ -213,14 +231,15 @@ bool complete_login(const LoginStart& start, const std::string& pasted, Tokens& 
         if (err) *err = "That code belongs to a different login. Start again.";
         return false;
     }
-    Json b = Json::object();
-    b["code"] = code;
-    b["state"] = start.state;
-    b["grant_type"] = "authorization_code";
-    b["client_id"] = kClientId;
-    b["redirect_uri"] = start.redirect_uri;
-    b["code_verifier"] = start.verifier;
-    if (token_post(b.dump(), out, err)) return true;
+    std::vector<std::pair<std::string, std::string>> form = {
+        {"grant_type", "authorization_code"},
+        {"code", code},
+        {"code_verifier", start.verifier},
+        {"client_id", kClientId},
+        {"redirect_uri", start.redirect_uri},
+        {"state", start.state},
+    };
+    if (token_post(form, out, err)) return true;
     // "invalid_grant" almost always means the code was mistyped, already
     // used, or expired (they live for about a minute): say so clearly.
     if (err && contains(to_lower(*err), "invalid_grant")) {
@@ -232,38 +251,20 @@ bool complete_login(const LoginStart& start, const std::string& pasted, Tokens& 
 }
 
 bool refresh_tokens(Tokens& t, std::string* err) {
-    Json b = Json::object();
-    b["grant_type"] = "refresh_token";
-    b["refresh_token"] = t.refresh;
-    b["client_id"] = kClientId;
-    b["scope"] = kScopes;
-    return token_post(b.dump(), t, err);
+    std::vector<std::pair<std::string, std::string>> form = {
+        {"grant_type", "refresh_token"},
+        {"refresh_token", t.refresh},
+        {"client_id", kClientId},
+    };
+    return token_post(form, t, err);
 }
 
 std::string user_agent() {
-    return std::string("claude-cli/") + kClaudeCodeVersion + " (external, sdk-cli)";
+    return std::string("claude-cli/") + kClaudeCodeVersion + " (external, cli)";
 }
 
 std::string identity_text() {
     return "You are Claude Code, Anthropic's official CLI for Claude.";
-}
-
-std::string billing_header_text(const std::string& first_user_text) {
-    // cch: first 5 hex chars of SHA-256 of the first user message text.
-    std::string cch = sha256_hex(first_user_text).substr(0, 5);
-    // Version suffix: 3 hex chars hashed from three sampled characters.
-    std::string chars;
-    for (int pos : kPositions)
-        chars += pos < (int)first_user_text.size() ? first_user_text[pos] : '0';
-    std::string suffix = sha256_hex(std::string(kSalt) + chars + kClaudeCodeVersion).substr(0, 3);
-    std::string out = "x-anthropic-billing-header: cc_version=";
-    out += kClaudeCodeVersion;
-    out += ".";
-    out += suffix;
-    out += "; cc_entrypoint=sdk-cli; cch=";
-    out += cch;
-    out += ";";
-    return out;
 }
 
 std::string sanitize_system_text(std::string text) {
@@ -274,17 +275,37 @@ std::string sanitize_system_text(std::string text) {
     return text;
 }
 
-std::string prefix_tool_name(const std::string& name) {
-    if (name.empty() || starts_with(name, "mcp_")) return name;
-    std::string out = "mcp_";
-    out += (char)toupper((unsigned char)name[0]);
-    out += name.substr(1);
+// Claude Code's canonical tool names (pi-mono/cchistory style, no mcp_).
+// Our names that don't match keep PascalCase; the reverse map restores them.
+static const std::pair<const char*, const char*> kCcToolNames[] = {
+    {"read", "Read"},
+    {"write", "Write"},
+    {"edit", "Edit"},
+    {"shell", "Bash"},
+    {"glob", "Glob"},
+    {"grep", "Grep"},
+    {"question", "AskUserQuestion"},
+    {"todowrite", "TodoWrite"},
+    {"todoread", "TodoRead"},
+    {"task", "Task"},
+    {"skill", "Skill"},
+    {"webfetch", "WebFetch"},
+    {"websearch", "WebSearch"},
+};
+
+std::string to_cc_tool_name(const std::string& name) {
+    std::string lower = to_lower(name);
+    for (auto& kv : kCcToolNames)
+        if (lower == kv.first) return kv.second;
+    std::string out = name;
+    if (!out.empty()) out[0] = (char)toupper((unsigned char)out[0]);
     return out;
 }
 
-std::string unprefix_tool_name(const std::string& name) {
-    if (!starts_with(name, "mcp_")) return name;
-    std::string out = name.substr(4);
+std::string from_cc_tool_name(const std::string& name) {
+    for (auto& kv : kCcToolNames)
+        if (name == kv.second) return kv.first;
+    std::string out = name;
     if (!out.empty()) out[0] = (char)tolower((unsigned char)out[0]);
     return out;
 }
