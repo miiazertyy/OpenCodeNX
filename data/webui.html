@@ -281,6 +281,7 @@ const THEMES = {
   matrix:     ["#000000","#050f05","#0a1a0a","#145214","#5dff5d","#2e8b2e","#00ff41","#39ff14","#7fff00","#ff3c3c","#d4ff00","#00ff41","#5dff5d","#00ff41","#062b06","#ff3c3c","#2b0606","#7fff00","#39ff14","#00ff41","#9dff9d"],
   light:      ["#fafafa","#f0f0f0","#e6e6e6","#cccccc","#1a1a1a","#6e6e6e","#d9730d","#3b7dd8","#8a5cd1","#d1383d","#b5730d","#2e8b3e","#1c8c99","#2e8b3e","#dff3e3","#d1383d","#f8e0e1","#8a5cd1","#2e8b3e","#3b7dd8","#9a6b00"],
 };
+const THEME_LABELS = { opencode: "OpenCode", tokyonight: "Tokyo Night", catppuccin: "Catppuccin", gruvbox: "Gruvbox", nord: "Nord", matrix: "Matrix", light: "Light" };
 const VARS = ["bg","panel","element","border","text","muted","primary","secondary","accent","error","warning","success","info","add","add-bg","del","del-bg","heading","code","link","quote"];
 function applyTheme(name) {
   const t = THEMES[name] || THEMES.opencode;
@@ -291,7 +292,7 @@ function applyTheme(name) {
 }
 const css = v => getComputedStyle(document.documentElement).getPropertyValue("--" + v).trim();
 
-// The opencode wordmark is pixel art on a grid (from the brand SVGs); "nx" in the accent colour.
+// The OpenCode wordmark is pixel art on a grid (from the brand SVGs); "nx" in the accent colour.
 const WORDMARK = [
   ".................................w...........",
   "gggg.gggg.gggg.ggg..wwww.wwww.wwww.wwww.nnn..x..x",
@@ -310,7 +311,7 @@ function wordmarkSVG() {
     const k = ch === "s" && x >= 40 ? "t" : ch;
     r += `<rect x="${x}" y="${y}" width="1.02" height="1.02" style="fill:${fill[k]}"/>`;
   }));
-  return `<svg viewBox="0 0 49 7" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="opencode nx">${r}</svg>`;
+  return `<svg viewBox="0 0 49 7" xmlns="http://www.w3.org/2000/svg" shape-rendering="crispEdges" role="img" aria-label="OpenCodeNX">${r}</svg>`;
 }
 function renderBrand() { $("#brand").innerHTML = wordmarkSVG(); renderEmpty(); }
 
@@ -1381,7 +1382,7 @@ function openConnect(pid) {
 function openSettings() {
   const c = S.config;
   const tog = (id, label, on) => `<div class="row"><label for="${id}">${label}</label><input type="checkbox" id="${id}"${on ? " checked" : ""}></div>`;
-  openModal("Settings", `<div class="row"><label>Theme</label><select id="stheme" style="width:auto">${Object.keys(THEMES).map(t => `<option${t === S.theme ? " selected" : ""}>${t}</option>`).join("")}</select></div>` +
+  openModal("Settings", `<div class="row"><label>Theme</label><select id="stheme" style="width:auto">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select></div>` +
     tog("sauto", "Auto-approve permissions <span style='color:var(--muted)'>(not power or loops)</span>", c.auto_approve) +
     tog("sexpert", "Expert mode <span style='color:var(--muted)'>(auto-approve also covers system data)</span>", c.expert_mode) +
     tog("sthink", "Show thinking", c.show_thinking !== false) + tog("sdetail", "Show tool details (diffs, output)", c.show_details !== false) +

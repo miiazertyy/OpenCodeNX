@@ -4,7 +4,7 @@
 
 # OpenCodeNX
 
-**[opencode](https://opencode.ai), but on your Nintendo Switch.**
+**[OpenCode](https://opencode.ai), but on your Nintendo Switch.**
 
 An AI agent that runs as homebrew on the console. Ask it for something and it
 does it *on the Switch*: it reads and edits files on the SD card, fixes broken
@@ -35,7 +35,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 > [Open an issue](https://github.com/miiazertyy/OpenCodeNX/issues/new).
 
 > OpenCodeNX is an unofficial, fan-made port. It is not affiliated with or
-> endorsed by the opencode project. The opencode name and logo belong to
+> endorsed by the OpenCode project. The OpenCode name and logo belong to
 > their owners. Nintendo Switch is a trademark of Nintendo.
 
 ---
@@ -44,14 +44,14 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 
 | | |
 |---|---|
-| **Chat with an agent** | It works with tools, like opencode: `read`, `write`, `edit`, `patch`, `list`, `glob`, `grep`, todos, questions, skills and subagents. Replies stream in, with the reasoning, tokens and cost |
+| **Chat with an agent** | It works with tools, like OpenCode: `read`, `write`, `edit`, `patch`, `list`, `glob`, `grep`, todos, questions, skills and subagents. Replies stream in, with the reasoning, tokens and cost |
 | **A shell on the console** | `nxsh`, built in: pipes, redirects, variables, loops, about 80 commands (`grep`, `find`, `sed`, `jq`, `unzip`, `curl`, `wget`…), and `sh` / `bash` scripts with arguments. `!ls /switch` runs a command from the prompt |
 | **The Switch itself** | `sysinfo` (firmware, Atmosphère, emuMMC or sysMMC, storage, battery), installed `titles`, `homebrew` (list and launch NROs), the Homebrew App Store, `github_install` for GitHub releases, and `power` |
 | **System data** | The agent works on `/atmosphere`, `/bootloader`, `/Nintendo`, `/emuMMC` and the boot files too. Those writes ask first with a red prompt and the diff, and the old files are backed up |
-| **Permissions like opencode** | Reads are allowed; changes ask. *Allow once*, *Allow always* (for the session) and *Reject with a message* all work. Auto-approve skips system data unless you turn on **Expert mode** |
+| **Permissions like OpenCode** | Reads are allowed; changes ask. *Allow once*, *Allow always* (for the session) and *Reject with a message* all work. Auto-approve skips system data unless you turn on **Expert mode** |
 | **Undo and redo** | Every write is snapshotted first, so `/undo` reverts a turn together with every file it changed |
-| **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as opencode's |
-| **Many providers** | DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, xAI, Gemini, opencode Zen, or any OpenAI-compatible server on your network (Ollama, LM Studio, llama.cpp…) |
+| **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as OpenCode's |
+| **Many providers** | DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, xAI, Gemini, OpenCode Zen, or any OpenAI-compatible server on your network (Ollama, LM Studio, llama.cpp…) |
 | **Log in with claude.ai** | Anthropic can use your Claude Pro/Max subscription instead of an API key: pick "Log in with claude.ai", sign in on your phone and paste the code back. Works from the console and the WebUI |
 | **Connect from your phone** | Pick a provider and scan the QR code: your phone opens the key page and sends the key straight to the console. With OpenRouter you just sign in, and OpenCodeNX gets its own key |
 | **Phone & PC** | A WebUI with the same chat, prompts, pickers and settings. Scan the QR code on the home screen to sign a phone in, no password to type |
@@ -132,7 +132,7 @@ Nothing else needed, and nothing else on the network.
 In a permission prompt: **A** allows once, **X** allows always, **B**
 rejects, and **Y** rejects with a message for the agent.
 
-Prompts work like opencode's: `/command` runs a command (`/new`, `/undo`,
+Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
 `/compact`, `/models`, `/export`…), `!ls /switch` runs a shell command, and
 `@/path/to/file` attaches a file.
 
@@ -166,9 +166,9 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 
 | File | Holds |
 |---|---|
-| `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses opencode's keys, and an `opencode.json` is read too |
-| `auth.json` | API keys and the claude.ai login, kept apart from the config the way opencode does it |
-| `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their opencode counterparts |
+| `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses OpenCode's keys, and an `opencode.json` is read too |
+| `auth.json` | API keys and the claude.ai login, kept apart from the config the way OpenCode does it |
+| `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their OpenCode counterparts |
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
@@ -193,7 +193,7 @@ typed-link fallback exists for phones that cannot scan. The login is saved
 in `auth.json` as an OAuth credential and refreshes itself when it expires.
 
 Claude Code's own login is meant for Anthropic's apps — OpenCodeNX uses the
-same public sign-in flow as the community opencode plugins, and like them it
+same public sign-in flow as the community OpenCode plugins, and like them it
 may stop working if Anthropic changes their OAuth setup. If you prefer, an
 Anthropic API key works exactly as before.
 
@@ -254,7 +254,7 @@ touched.
 
 | | |
 |---|---|
-| [opencode](https://opencode.ai) | The design, tools, agents and look this port follows |
+| [OpenCode](https://opencode.ai) | The design, tools, agents and look this port follows |
 | [TomoToolNX](https://github.com/miiazertyy/TomoToolNX) | The app structure, the embedded server and WebUI approach, Phone & PC and the updater |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |

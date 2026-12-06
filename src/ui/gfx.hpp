@@ -22,6 +22,8 @@ struct Theme {
 };
 
 const std::vector<Theme>& themes();
+// The name shown to people ("OpenCode", "Tokyo Night"); the id stays lowercase.
+std::string theme_label(const std::string& name);
 const Theme& theme_by_name(const std::string& name);
 
 // A font source: a file path, or a memory buffer (the Switch shared font).

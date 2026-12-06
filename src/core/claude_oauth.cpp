@@ -1,7 +1,7 @@
 // claude_oauth.cpp — see claude_oauth.hpp.
 //
 // This is the same flow Claude Code uses for its browser login ("Log in with
-// claude.ai"), as implemented by the opencode ecosystem plugins:
+// claude.ai"), as implemented by the OpenCode ecosystem plugins:
 //  1. Build an authorization URL for claude.ai with PKCE.
 //  2. The user opens it in a browser and signs in with their Claude account.
 //  3. The browser lands on platform.claude.com/oauth/code/callback?code=...&state=...
@@ -205,7 +205,7 @@ LoginStart begin_login() {
     LoginStart s;
     std::string verifier = random_string(64);
     s.verifier = verifier;
-    // The current opencode plugin uses the PKCE verifier itself as the state
+    // The current OpenCode plugin uses the PKCE verifier itself as the state
     // value; follow it exactly.
     s.state = verifier;
     s.redirect_uri = kCallbackUrl;

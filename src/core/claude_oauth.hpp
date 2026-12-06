@@ -11,7 +11,7 @@ namespace oc::claude {
 
 // The OAuth client id of Claude Code's public client (used by the claude.ai
 // login flow). Anthropic does not hand out new client ids for this flow, so
-// every community client (opencode plugins etc.) shares this one.
+// every community client (OpenCode plugins etc.) shares this one.
 constexpr const char* kClientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
 constexpr const char* kAuthorizeUrl = "https://claude.ai/oauth/authorize";
 constexpr const char* kCallbackUrl = "https://platform.claude.com/oauth/code/callback";
@@ -24,7 +24,7 @@ constexpr const char* kScopes =
 // Claude Code release). Used for the user-agent.
 constexpr const char* kClaudeCodeVersion = "2.1.337";
 
-// Beta flags subscription requests must carry (the current opencode plugin's set).
+// Beta flags subscription requests must carry (the current OpenCode plugin's set).
 constexpr const char* kBetas =
     "claude-code-20250219,oauth-2025-04-20,interleaved-thinking-2025-05-14,"
     "prompt-caching-scope-2026-01-05";

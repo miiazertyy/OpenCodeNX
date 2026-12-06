@@ -29,6 +29,17 @@ const std::vector<Theme>& themes() {
     return t;
 }
 
+std::string theme_label(const std::string& name) {
+    static const std::pair<const char*, const char*> labels[] = {
+        {"opencode", "OpenCode"}, {"tokyonight", "Tokyo Night"}, {"catppuccin", "Catppuccin"},
+        {"gruvbox", "Gruvbox"},   {"nord", "Nord"},              {"matrix", "Matrix"},
+        {"light", "Light"},
+    };
+    for (const auto& l : labels)
+        if (name == l.first) return l.second;
+    return name;
+}
+
 const Theme& theme_by_name(const std::string& name) {
     for (const auto& t : themes())
         if (name == t.name) return t;

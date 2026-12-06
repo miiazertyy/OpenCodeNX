@@ -101,7 +101,7 @@ const char* tool_action(const std::string& tool) {
     return nullptr;   // the tool's own name
 }
 
-// opencode semantics: a tool is hidden when the last rule matching its
+// OpenCode semantics: a tool is hidden when the last rule matching its
 // action denies everything ("*").
 bool disabled_by_rules(const Ruleset& rules, const std::string& action) {
     for (auto it = rules.rbegin(); it != rules.rend(); ++it) {

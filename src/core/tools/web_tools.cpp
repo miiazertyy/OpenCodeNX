@@ -194,7 +194,7 @@ bool search_duckduckgo(const std::string& query, size_t limit, const std::atomic
     return true;
 }
 
-// Exa's public MCP endpoint (the same keyless search opencode uses).
+// Exa's public MCP endpoint (the same keyless search OpenCode uses).
 bool search_exa(const std::string& query, size_t limit, const std::atomic<bool>* cancel, std::string& text, std::string& err) {
     Json body = Json::object();
     body["jsonrpc"] = "2.0";

@@ -9,6 +9,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
 #include <functional>
 #include <type_traits>
 #include <string>
@@ -788,7 +792,7 @@ TEST(updater_versions_and_releases) {
 TEST(claude_oauth_begin) {
     claude::LoginStart ls = claude::begin_login();
     CHECK_EQ(ls.verifier.size(), (size_t)64);
-    // The state doubles as the PKCE verifier (the current opencode plugin's shape).
+    // The state doubles as the PKCE verifier (the current OpenCode plugin's shape).
     CHECK_EQ(ls.state, ls.verifier);
     CHECK_EQ(ls.redirect_uri, std::string(claude::kCallbackUrl));
     CHECK(starts_with(ls.url, "https://claude.ai/oauth/authorize?"));
@@ -930,6 +934,68 @@ TEST(claude_oauth_server_flow) {
     CHECK(contains(http_call(port, "POST", "/auth/deepseek/claude", "{}"), "does not offer"));
     srv.stop();
 }
+
+#ifdef OC_SOURCE_DIR
+// Where it means the app or the project, the name is written "OpenCode".
+// Lowercase is only for ids and names that must stay so: "opencode" in
+// quotes (the provider and theme ids), JS keys (opencode: ...), file names
+// (opencode.json, .opencode/), web addresses (opencode.ai), package names
+// (opencode-...), env variables (OPENCODE_...) and OpenCodeNX's own names.
+static std::vector<std::string> lowercase_name_uses(const std::string& text) {
+    std::vector<std::string> bad;
+    auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+    size_t pos = 0;
+    int line = 1;
+    size_t counted = 0;
+    while ((pos = text.find("opencode", pos)) != std::string::npos) {
+        char before = pos ? text[pos - 1] : ' ';
+        char after = pos + 8 < text.size() ? text[pos + 8] : ' ';
+        bool ok = word(before) || word(after) || before == '.' || before == '/' || before == '-' ||
+                  after == '.' || after == '-' || after == '/' || (before == '"' && after == '"') || after == ':' ||
+                  before == '`';
+        if (!ok) {
+            line += (int)std::count(text.begin() + (long)counted, text.begin() + (long)pos, '\n');
+            counted = pos;
+            size_t ls = text.rfind('\n', pos);
+            ls = ls == std::string::npos ? 0 : ls + 1;
+            size_t le = text.find('\n', pos);
+            bad.push_back(std::to_string(line) + ": " + text.substr(ls, std::min<size_t>(le - ls, 120)));
+        }
+        pos += 8;
+    }
+    return bad;
+}
+
+TEST(name_written_opencode) {
+    CHECK(lowercase_name_uses("like opencode does").size() == 1);
+    CHECK(lowercase_name_uses("opencode's tools").size() == 1);
+    CHECK(lowercase_name_uses("\"opencode\" opencode.json opencode.ai `opencode` opencodenx OPENCODE_API_KEY "
+                              "THEMES.opencode { opencode: 1 } opencode-anthropic-oauth .opencode/").empty());
+    namespace fs = std::filesystem;
+    const fs::path root = OC_SOURCE_DIR;
+    std::vector<fs::path> files = {root / "README.md", root / "data" / "webui.html"};
+    for (const char* dir : {"src", "tests"})
+        for (const auto& e : fs::recursive_directory_iterator(root / dir)) {
+            auto ext = e.path().extension().string();
+            if (e.is_regular_file() && (ext == ".cpp" || ext == ".hpp" || ext == ".h") &&
+                e.path().filename() != "test_main.cpp" && e.path().string().find("qrcodegen") == std::string::npos)
+                files.push_back(e.path());
+        }
+    int scanned = 0;
+    for (const auto& f : files) {
+        std::ifstream in(f, std::ios::binary);
+        if (!in) continue;
+        std::stringstream ss;
+        ss << in.rdbuf();
+        scanned++;
+        for (const auto& b : lowercase_name_uses(ss.str())) {
+            printf("  write \"OpenCode\": %s:%s\n", f.lexically_relative(root).string().c_str(), b.c_str());
+            CHECK(false);
+        }
+    }
+    CHECK(scanned > 20);
+}
+#endif
 
 int main(int argc, char** argv) {
     char tmpl[] = "/tmp/oc_test_XXXXXX";

@@ -80,7 +80,7 @@ std::vector<ProviderInfo> Config::presets() {
         p.headers.emplace_back("X-Title", "OpenCodeNX");
         v.push_back(p);
     }
-    v.push_back(preset("opencode", "opencode Zen", "openai", "https://opencode.ai/zen/v1", "OPENCODE_API_KEY",
+    v.push_back(preset("opencode", "OpenCode Zen", "openai", "https://opencode.ai/zen/v1", "OPENCODE_API_KEY",
                        "opencode.ai/auth", {}));
     v.push_back(preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "console.groq.com/keys",
                        {mk("llama-3.3-70b-versatile", "Llama 3.3 70B", 131072, 32768)}));
@@ -246,7 +246,7 @@ void Config::load_providers() {
         }
         if (c["name"].is_string()) p->name = c["name"].str();
         if (c["api"].is_string()) p->api = c["api"].str();
-        // opencode's "npm" field names the SDK package; map the common ones.
+        // OpenCode's "npm" field names the SDK package; map the common ones.
         std::string npm = c["npm"].str(c["package"].str());
         if (contains(npm, "anthropic")) p->api = "anthropic";
         else if (!npm.empty()) p->api = "openai";

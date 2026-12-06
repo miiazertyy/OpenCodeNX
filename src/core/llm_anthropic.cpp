@@ -235,7 +235,7 @@ public:
         body["max_tokens"] = req.max_tokens > 0 ? req.max_tokens : (int64_t)8192;
         if (!req.system.empty()) {
             if (oauth()) {
-                // The current opencode plugins keep only the Claude Code
+                // The current OpenCode plugins keep only the Claude Code
                 // identity as the first system block; the real prompt stays
                 // in system[] after it.
                 Json sys = Json::array();

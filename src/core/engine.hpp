@@ -23,7 +23,7 @@
 
 namespace oc {
 
-// Bus event, shaped like opencode's: {"type": "...", "properties": {...}}.
+// Bus event, shaped like OpenCode's: {"type": "...", "properties": {...}}.
 //   session.created / session.updated / session.deleted
 //   session.status       {sessionID, status: idle|busy|retry, attempt, message, next}
 //   session.error        {sessionID, error}

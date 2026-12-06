@@ -45,6 +45,7 @@ target_link_libraries(opencodenx PRIVATE occore)
 
 add_executable(oc_tests tests/test_main.cpp)
 target_link_libraries(oc_tests PRIVATE occore)
+target_compile_definitions(oc_tests PRIVATE OC_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 enable_testing()
 add_test(NAME core COMMAND oc_tests)
 

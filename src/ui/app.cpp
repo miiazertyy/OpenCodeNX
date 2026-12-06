@@ -70,7 +70,7 @@ Run run(const std::string& text, uint32_t fg, uint8_t style = 0) {
     return r;
 }
 
-// The opencode wordmark and logo mark are pixel art on a square grid (from
+// The OpenCode wordmark and logo mark are pixel art on a square grid (from
 // the official brand SVGs): g = "open" grey, w = "code" white, s = the inner
 // shadow. "nx" is drawn in the same style in the theme's accent colour.
 const char* kWordmark[7] = {
@@ -739,7 +739,7 @@ void App::add_hit(int x, int y, int w, int h, std::function<void()> fn) {
     hits_.push_back({SDL_Rect{x, y, w, h}, std::move(fn)});
 }
 
-// Key hints look like opencode's ("ctrl+p commands"): the key in bright
+// Key hints look like OpenCode's ("ctrl+p commands"): the key in bright
 // text, the action in muted text, no badges.
 int App::hint(int x, int y, const char* btn, const std::string& label, std::function<void()> fn) {
     int x0 = x;
@@ -1040,7 +1040,7 @@ void App::draw_input() {
     }
     add_hit(bx, by, bw, bh - lh - 12, [this] { edit_prompt(); });
 
-    // "Build · Model Provider", as in opencode's prompt.
+    // "Build · Model Provider", as in OpenCode's prompt.
     int iy = by + bh - lh - 10;
     int x = tx;
     x = g_.text(x, iy, capitalize(agent_), ac);
@@ -1099,7 +1099,7 @@ void App::draw_status() {
     int y = y0 + 4;
     int cw = g_.char_w();
 
-    // Left: where the agent works, like opencode's "~/project:branch".
+    // Left: where the agent works, like OpenCode's "~/project:branch".
     int x = g_.text(22, y, "sdmc:" + cwd_, th.muted);
     if (eng_.config().auto_approve) x = g_.text(x + cw * 3, y, "auto-approve", th.warning);
 
@@ -2423,7 +2423,7 @@ void App::open_settings() {
                item("thinking", "Show thinking", onoff(cfg.show_thinking)),
                item("details", "Show tool details (diffs, output)", onoff(cfg.show_details)),
                item("perf", "Performance overlay", onoff(cfg.perf_overlay)),
-               item("theme", "Theme", th_->name),
+               item("theme", "Theme", theme_label(th_->name)),
                item("font", "Text size", pct),
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
@@ -2521,7 +2521,7 @@ void App::open_themes() {
     for (const auto& t : themes()) {
         ListItem it;
         it.id = t.name;
-        it.label = t.name;
+        it.label = theme_label(t.name);
         it.has_color = true;
         it.color = t.primary;
         if (t.name == std::string(th_->name)) {

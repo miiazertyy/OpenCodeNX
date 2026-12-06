@@ -13,7 +13,7 @@ void register_web_tools(ToolRegistry& reg);
 void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 
-// edit: replace old_s by new_s using opencode's chain of fallback matchers.
+// edit: replace old_s by new_s using OpenCode's chain of fallback matchers.
 bool apply_edit(const std::string& content, const std::string& old_s, const std::string& new_s, bool replace_all, std::string& out,
                 std::string& err);
 

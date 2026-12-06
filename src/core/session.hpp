@@ -1,4 +1,4 @@
-// session.hpp — sessions, messages and parts (opencode's data model), stored
+// session.hpp — sessions, messages and parts (OpenCode's data model), stored
 // as one JSON file per session on the SD card.
 #pragma once
 #include <cstdint>
