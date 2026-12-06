@@ -1,0 +1,226 @@
+// engine.hpp — the agent runtime: sessions, the prompt loop, permissions,
+// questions, subagents, undo/redo, compaction, titles, commands and events.
+//
+// One Engine per app. Every public method is thread-safe. Prompts run on a
+// worker thread (platform::spawn_thread); the UI, the CLI and the HTTP server
+// observe progress through events and read state with with_session().
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "agent.hpp"
+#include "config.hpp"
+#include "json.hpp"
+#include "llm.hpp"
+#include "session.hpp"
+#include "tools/tool.hpp"
+
+namespace oc {
+
+// Bus event, shaped like opencode's: {"type": "...", "properties": {...}}.
+//   session.created / session.updated / session.deleted
+//   session.status       {sessionID, status: idle|busy|retry, attempt, message, next}
+//   session.error        {sessionID, error}
+//   session.idle         {sessionID}
+//   message.updated      {info: message without parts}
+//   message.removed      {sessionID, messageID}
+//   message.part.updated {part, sessionID, messageID}
+//   message.part.delta   {sessionID, messageID, partID, field, delta}
+//   permission.asked / permission.replied
+//   question.asked / question.replied
+//   todo.updated         {sessionID, todos}
+//   file.edited          {file}
+struct Event {
+    std::string type;
+    Json properties;
+    Json to_json() const;
+};
+
+struct PermissionRequest {
+    std::string id;
+    std::string session_id, message_id, call_id, tool;
+    std::string action;
+    std::vector<std::string> resources;
+    std::vector<std::string> always;
+    std::string title;
+    Json metadata;
+    int64_t created = 0;
+    Json to_json() const;
+};
+
+struct QuestionRequest {
+    std::string id;
+    std::string session_id, message_id, call_id;
+    Json questions;   // [{question, header, options:[{label, description}], multiple}]
+    int64_t created = 0;
+    Json to_json() const;
+};
+
+struct SkillInfo {
+    std::string name, description, path, dir;
+};
+
+struct CommandInfo {
+    std::string name, description, template_text, agent, model, source;
+    bool subtask = false;
+    bool builtin = false;
+};
+
+struct PromptInput {
+    std::string session_id;
+    std::string text;
+    std::string agent;              // empty: the session's agent
+    std::string model;              // provider/model; empty: agent/session/config
+    std::vector<Part> files;        // extra file parts (images, attachments)
+    bool synthetic = false;         // hidden in the UI
+};
+
+class Engine {
+public:
+    Engine();
+    ~Engine();
+
+    // data_dir: virtual app folder (/switch/OpenCodeNX). project_dir: where
+    // project config and AGENTS.md are looked up ("/" on the console).
+    bool init(const std::string& data_dir, const std::string& project_dir, std::string* err = nullptr);
+    void reload();   // config, agents, commands, skills
+
+    Config& config() { return config_; }
+    const AgentRegistry& agents() const { return agents_; }
+    ToolRegistry& tools() { return tools_; }
+    const std::string& data_dir() const { return data_dir_; }
+    const std::string& project_dir() const { return project_dir_; }
+
+    // ── Events ──
+    int subscribe(std::function<void(const Event&)> fn);
+    void unsubscribe(int id);
+    void emit(const std::string& type, Json properties);
+
+    // ── Sessions ──
+    std::string create_session(const std::string& parent_id = "", const std::string& title = "", const std::string& agent = "");
+    std::vector<SessionSummary> list_sessions(bool include_children = false);
+    bool has_session(const std::string& id);
+    // Runs fn with the session locked (no copy). Returns false when unknown.
+    bool with_session(const std::string& id, const std::function<void(const SessionInfo&)>& fn);
+    bool session_copy(const std::string& id, SessionInfo& out);
+    uint64_t session_version(const std::string& id);   // bumped on every change
+    bool delete_session(const std::string& id);
+    bool rename_session(const std::string& id, const std::string& title);
+    bool set_session_agent(const std::string& id, const std::string& agent);
+    bool set_session_model(const std::string& id, const std::string& model);
+    bool set_session_cwd(const std::string& id, const std::string& cwd);
+    std::string fork_session(const std::string& id, const std::string& up_to_message_id = "");
+    std::vector<std::string> children(const std::string& id);
+
+    // ── Prompting ──
+    // Queues a prompt; runs it on a worker thread. False if the session is
+    // unknown. When the session is busy the prompt waits its turn.
+    bool prompt(const PromptInput& in, std::string* err = nullptr);
+    // Same, in the calling thread; returns the last assistant text.
+    bool prompt_sync(const PromptInput& in, std::string* out_text = nullptr, std::string* err = nullptr);
+    bool busy(const std::string& session_id);
+    void abort(const std::string& session_id);
+    void wait_idle(const std::string& session_id);
+    // `!command`: runs nxsh directly and records the result in the session.
+    bool run_shell(const std::string& session_id, const std::string& command, std::string* err = nullptr);
+    // Custom or built-in template command (/init, /review, commands/*.md).
+    bool run_command(const std::string& session_id, const std::string& name, const std::string& args, std::string* err = nullptr);
+    std::vector<CommandInfo> commands() const;
+    // Expands $ARGUMENTS, $1..$n, !`cmd` and @file in a command template.
+    std::string expand_template(const std::string& tpl, const std::string& args, const std::string& cwd);
+
+    // ── Permissions / questions ──
+    std::vector<PermissionRequest> pending_permissions(const std::string& session_id = "");
+    // reply: "once", "always" or "reject". message: feedback for the model.
+    bool reply_permission(const std::string& id, const std::string& reply, const std::string& message = "");
+    std::vector<QuestionRequest> pending_questions(const std::string& session_id = "");
+    // answers: one array of selected labels (or free text) per question.
+    bool reply_question(const std::string& id, const Json& answers);
+    bool reject_question(const std::string& id);
+
+    // ── History ──
+    // Reverts the last user turn and every file it changed. prompt_text gets
+    // the reverted prompt so the UI can put it back in the input box.
+    bool undo(const std::string& session_id, std::string* err = nullptr, std::string* prompt_text = nullptr);
+    bool redo(const std::string& session_id, std::string* err = nullptr);
+    bool compact(const std::string& session_id, std::string* err = nullptr);
+    std::string export_markdown(const std::string& session_id);
+    bool export_to_file(const std::string& session_id, std::string& vpath, std::string* err = nullptr);
+
+    // ── Used by tools ──
+    void mark_file_read(const std::string& session_id, const std::string& vpath);
+    bool check_file_fresh(const std::string& session_id, const std::string& vpath, std::string& err);
+    std::string tool_output_path(const std::string& call_id) const;
+    bool set_todos(const std::string& session_id, const std::vector<Todo>& todos);
+    std::vector<Todo> todos(const std::string& session_id);
+    bool ask_question(ToolContext& ctx, const Json& questions, Json& answers, std::string* err);
+    bool run_subagent(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
+                      std::string& child_id, std::string& output, std::string* err);
+    std::vector<SkillInfo> skills() const;
+    bool model_supports_images(const std::string& session_id);
+    // Rules for an agent: defaults, config, agent, then session approvals.
+    Ruleset rules_for(const std::string& session_id, const std::string& agent);
+
+    // Resolved model for a session (+ agent override).
+    bool resolve(const std::string& session_id, const std::string& agent_override, const std::string& model_override,
+                 const ProviderInfo*& provider, ModelInfo& model, std::string* err);
+
+    std::string system_prompt(const SessionInfo& s, const AgentInfo& agent, const ModelInfo& model);
+
+private:
+    struct Waiter;
+    struct SessionRt;
+
+    SessionRt* rt(const std::string& id);   // loads from disk; mu_ held
+    void touch(SessionRt& r, bool save = true);
+    void emit_session(const SessionInfo& s, const char* type = "session.updated");
+    void emit_message(const SessionInfo& s, const MessageInfo& m);
+    void emit_part(const SessionInfo& s, const MessageInfo& m, const Part& p);
+
+    void worker(const std::string& session_id);
+    bool run_loop(const std::string& session_id, std::string* err);
+    bool run_turn(const std::string& session_id, const PromptInput& in, std::string* out_text, std::string* err);
+    bool step(const std::string& session_id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model,
+              int step_no, bool last_step, bool& keep_going, std::string* err);
+    void execute_tool(const std::string& session_id, const std::string& message_id, const std::string& part_id,
+                      const AgentInfo& agent, bool& halt);
+    bool check_permission(ToolContext& ctx, const std::string& tool, const PermissionNeed& need, std::string* why);
+    std::vector<llm::Message> build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
+    std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);
+    void maybe_title(const std::string& session_id);
+    bool summarize(const std::string& session_id, bool automatic, std::string* err);
+    bool needs_compaction(const SessionInfo& s, const ModelInfo& m);
+    void record_snapshot(const std::string& session_id, const std::string& message_id, const std::string& vpath);
+    void load_commands();
+    void load_skills();
+    std::string instructions_text(const SessionInfo& s);
+
+    Config config_;
+    AgentRegistry agents_;
+    ToolRegistry tools_;
+    SessionStore store_;
+    std::string data_dir_, project_dir_;
+    std::vector<CommandInfo> commands_;
+    std::vector<SkillInfo> skills_;
+
+    std::recursive_mutex mu_;
+    std::condition_variable_any cv_;
+    std::map<std::string, std::unique_ptr<SessionRt>> sessions_;
+    std::vector<PermissionRequest> permissions_;
+    std::map<std::string, std::string> permission_replies_;   // id -> reply
+    std::map<std::string, std::string> permission_messages_;
+    std::vector<QuestionRequest> questions_;
+    std::map<std::string, Json> question_replies_;           // id -> answers (null = rejected)
+
+    std::mutex sub_mu_;
+    std::map<int, std::function<void(const Event&)>> subscribers_;
+    int next_sub_ = 1;
+};
+
+}  // namespace oc

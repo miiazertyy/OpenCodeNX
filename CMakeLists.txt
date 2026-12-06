@@ -1,0 +1,60 @@
+# Host build (Linux/macOS): the portable core, the `opencodenx` CLI, the
+# desktop preview of the Switch UI and the unit tests. The Switch NRO itself is
+# built with the devkitPro Makefile next to this file.
+cmake_minimum_required(VERSION 3.16)
+project(OpenCodeNX CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE RelWithDebInfo)
+endif()
+
+find_package(CURL REQUIRED)
+find_package(ZLIB REQUIRED)
+find_package(Threads REQUIRED)
+
+if(NOT DEFINED APP_VERSION)
+  set(APP_VERSION "0.0.0-dev")
+endif()
+
+file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
+  src/core/*.cpp
+  src/core/tools/*.cpp
+  src/server/*.cpp
+)
+
+add_library(occore STATIC ${CORE_SOURCES} src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core)
+target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
+target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
+
+# Embed the WebUI into the host build as well.
+set(WEBUI_SRC ${CMAKE_SOURCE_DIR}/data/webui.html)
+set(WEBUI_GEN ${CMAKE_BINARY_DIR}/generated/webui_data.cpp)
+add_custom_command(
+  OUTPUT ${WEBUI_GEN}
+  COMMAND ${CMAKE_COMMAND} -DIN=${WEBUI_SRC} -DOUT=${WEBUI_GEN} -P ${CMAKE_SOURCE_DIR}/tools/embed_webui.cmake
+  DEPENDS ${WEBUI_SRC} ${CMAKE_SOURCE_DIR}/tools/embed_webui.cmake
+)
+target_sources(occore PRIVATE ${WEBUI_GEN})
+
+add_executable(opencodenx src/host/main.cpp)
+target_link_libraries(opencodenx PRIVATE occore)
+
+add_executable(oc_tests tests/test_main.cpp)
+target_link_libraries(oc_tests PRIVATE occore)
+enable_testing()
+add_test(NAME core COMMAND oc_tests)
+
+# Desktop preview of the Switch interface (SDL2), for screenshots and testing.
+find_package(PkgConfig)
+if(PkgConfig_FOUND)
+  pkg_check_modules(SDL2 IMPORTED_TARGET sdl2 SDL2_ttf)
+endif()
+file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
+if(SDL2_FOUND AND UI_SOURCES)
+  add_executable(opencodenx-ui ${UI_SOURCES})
+  target_link_libraries(opencodenx-ui PRIVATE occore PkgConfig::SDL2)
+endif()

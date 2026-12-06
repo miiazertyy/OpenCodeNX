@@ -1,0 +1,360 @@
+// test_main.cpp — unit tests for the portable core (no network needed).
+#include <cstdio>
+#include <cstdlib>
+#include <algorithm>
+#include <functional>
+#include <type_traits>
+#include <string>
+#include <vector>
+
+#include "core/diff.hpp"
+#include "core/engine.hpp"
+#include "core/json.hpp"
+#include "core/nxsh.hpp"
+#include "core/permission.hpp"
+#include "core/tools/tools_internal.hpp"
+#include "core/util.hpp"
+#include "core/vfs.hpp"
+#include "core/zip.hpp"
+#include "platform/platform.hpp"
+
+using namespace oc;
+
+static int g_fail = 0, g_pass = 0;
+static std::vector<std::pair<const char*, std::function<void()>>>& tests() {
+    static std::vector<std::pair<const char*, std::function<void()>>> t;
+    return t;
+}
+struct Reg {
+    Reg(const char* n, std::function<void()> f) { tests().push_back({n, f}); }
+};
+#define TEST(name) static void name(); static Reg reg_##name(#name, name); static void name()
+#define CHECK(cond) do { if (cond) g_pass++; else { g_fail++; fprintf(stderr, "  FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define CHECK_EQ(a, b) do { auto _a = (a); auto _b = (b); if (_a == _b) g_pass++; else { g_fail++; fprintf(stderr, "  FAIL %s:%d: %s == %s\n    got: [%s]\n    want: [%s]\n", __FILE__, __LINE__, #a, #b, to_s(_a).c_str(), to_s(_b).c_str()); } } while (0)
+
+static std::string to_s(const std::string& s) { return s; }
+static std::string to_s(const char* s) { return s; }
+template <typename T, typename = std::enable_if_t<std::is_arithmetic_v<T> && !std::is_same_v<T, bool>>>
+static std::string to_s(T v) { return std::to_string(v); }
+static std::string to_s(bool v) { return v ? "true" : "false"; }
+static std::string to_s(Effect e) { return effect_name(e); }
+
+static std::string sh(const std::string& script, int* code = nullptr) {
+    nxsh::Options o;
+    o.cwd = "/";
+    o.env["HOME"] = "/switch/OpenCodeNX";
+    nxsh::Result r = nxsh::run(script, o);
+    if (code) *code = r.exit_code;
+    return r.output;
+}
+
+// ───────────────────────────── JSON ─────────────────────────────
+
+TEST(json_roundtrip) {
+    Json j;
+    std::string err;
+    CHECK(Json::parse(R"({"a": 1, "b": [true, null, "x\né"], "c": {"d": 2.5}})", j, &err));
+    CHECK_EQ(j["a"].integer(), 1LL);
+    CHECK_EQ(j["b"][2].str(), std::string("x\n\xc3\xa9"));
+    CHECK_EQ(j["c"]["d"].number(), 2.5);
+    Json k;
+    CHECK(Json::parse(j.dump(), k));
+    CHECK(j == k);
+    CHECK_EQ(Json::parse_or("[1,2,3]").size(), (size_t)3);
+}
+
+TEST(json_jsonc) {
+    Json j;
+    CHECK(Json::parse("{\n// comment\n\"a\": 1, /* block */ \"b\": [1,2,],\n}", j, nullptr, true));
+    CHECK_EQ(j["b"].size(), (size_t)2);
+    CHECK(!Json::parse("{\"a\": 1,}", j, nullptr, false));
+}
+
+TEST(json_order_and_merge) {
+    Json a = Json::parse_or(R"({"z":1,"a":{"x":1,"y":2}})");
+    Json b = Json::parse_or(R"({"a":{"y":3,"w":4},"n":5})");
+    a.merge(b);
+    CHECK_EQ(a.dump(), std::string(R"({"z":1,"a":{"x":1,"y":3,"w":4},"n":5})"));
+}
+
+// ───────────────────────────── util ─────────────────────────────
+
+TEST(util_glob) {
+    CHECK(glob_match("**/*.nro", "switch/app/app.nro"));
+    CHECK(glob_match("**/*.nro", "app.nro"));
+    CHECK(glob_match("*.{ini,json}", "system_settings.ini"));
+    CHECK(!glob_match("*.ini", "dir/system_settings.ini"));
+    CHECK(glob_match("atmosphere/contents/*/cheats/*.txt", "atmosphere/contents/0100000000010000/cheats/abc.txt"));
+    CHECK(glob_match("file?.txt", "file1.txt"));
+    CHECK(glob_match("[a-c]*", "beta"));
+    CHECK(wildcard_match("rm *", "rm -rf /switch"));
+    CHECK(wildcard_match("/atmosphere/*", "/atmosphere/config/x.ini"));
+}
+
+TEST(util_utf8_and_hash) {
+    CHECK_EQ(utf8_truncate("h\xc3\xa9llo", 2), std::string("h"));
+    CHECK(utf8_valid("Atmosph\xc3\xa8re"));
+    CHECK(!utf8_valid("\xff\xfe"));
+    CHECK_EQ(sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CHECK_EQ(md5_hex("abc"), std::string("900150983cd24fb0d6963f7d28e17f72"));
+    CHECK_EQ(base64_decode(base64_encode("hello world!")), std::string("hello world!"));
+    CHECK_EQ(human_bytes(1536), std::string("1.5 KB"));
+}
+
+TEST(vfs_normalize) {
+    CHECK_EQ(vfs::normalize("/switch", "app/../x.nro"), std::string("/switch/x.nro"));
+    CHECK_EQ(vfs::normalize("/", "sdmc:/atmosphere"), std::string("/atmosphere"));
+    CHECK_EQ(vfs::normalize("/a/b", "/../../c"), std::string("/c"));
+    CHECK_EQ(vfs::normalize("/", "~/sessions"), std::string("/switch/OpenCodeNX/sessions"));
+}
+
+// ───────────────────────────── nxsh ─────────────────────────────
+
+TEST(nxsh_basics) {
+    CHECK_EQ(sh("echo hello world"), std::string("hello world\n"));
+    CHECK_EQ(sh("X=5; echo $((X * 2 + 1))"), std::string("11\n"));
+    CHECK_EQ(sh("echo a b c | wc -w"), std::string("3\n"));
+    CHECK_EQ(sh("false || echo ok && echo yes"), std::string("ok\nyes\n"));
+    CHECK_EQ(sh("for i in 1 2 3; do echo -n $i; done; echo"), std::string("123\n"));
+    CHECK_EQ(sh("if test 1 -eq 2; then echo a; elif [ x = x ]; then echo b; else echo c; fi"), std::string("b\n"));
+    CHECK_EQ(sh("echo $(echo inner)"), std::string("inner\n"));
+    CHECK_EQ(sh("echo \"${UNSET:-default}\""), std::string("default\n"));
+    CHECK_EQ(sh("printf '%s-%d\\n' abc 42"), std::string("abc-42\n"));
+    int code = 0;
+    sh("exit 3", &code);
+    CHECK_EQ(code, 3);
+}
+
+TEST(nxsh_files) {
+    sh("rm -rf /t; mkdir -p /t/sub");
+    CHECK_EQ(sh("cd /t && echo 'b\na\nc' > f.txt && sort f.txt | head -n 2"), std::string("a\nb\n"));
+    CHECK_EQ(sh("cat /t/f.txt | grep -c ."), std::string("3\n"));
+    CHECK_EQ(sh("echo x >> /t/f.txt; tail -n 1 /t/f.txt"), std::string("x\n"));
+    CHECK_EQ(sh("sed -i 's/a/A/' /t/f.txt; grep A /t/f.txt"), std::string("A\n"));
+    CHECK_EQ(sh("cp /t/f.txt /t/sub/g.txt && ls /t/sub"), std::string("g.txt\n"));
+    CHECK_EQ(sh("find /t -name '*.txt' | sort"), std::string("/t/f.txt\n/t/sub/g.txt\n"));
+    CHECK_EQ(sh("mv /t/sub/g.txt /t/h.txt; ls /t/sub | wc -l"), std::string("0\n"));
+    CHECK_EQ(sh("i=0; while read line; do i=$((i+1)); done < /t/f.txt; echo $i"), std::string("4\n"));
+    CHECK_EQ(sh("echo hi 2>&1 > /dev/null; echo done"), std::string("done\n"));
+    sh("rm -rf /t");
+    CHECK(!vfs::exists("/t"));
+}
+
+TEST(nxsh_analyze) {
+    nxsh::Analysis a = nxsh::analyze("cat x | grep y > /tmp/out.txt && rm -rf /switch/old", "/");
+    CHECK_EQ(a.commands.size(), (size_t)3);
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/tmp/out.txt") != a.write_paths.end());
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/switch/old") != a.write_paths.end());
+    nxsh::Analysis b = nxsh::analyze("echo $(rm /x)", "/");
+    CHECK(std::find(b.write_paths.begin(), b.write_paths.end(), "/x") != b.write_paths.end());
+}
+
+TEST(nxsh_denied_write) {
+    nxsh::Options o;
+    o.cwd = "/";
+    o.before_write = [](const std::string& p) {
+        if (starts_with(p, "/protected")) throw nxsh::Denied{"no writes to " + p};
+    };
+    nxsh::Result r = nxsh::run("echo a > /ok.txt; echo b > /protected.txt; echo after", o);
+    CHECK_EQ(r.exit_code, 126);
+    CHECK(vfs::exists("/ok.txt"));
+    CHECK(!vfs::exists("/protected.txt"));
+    CHECK(r.output.find("after") == std::string::npos);
+    vfs::remove_file("/ok.txt");
+}
+
+// ───────────────────────────── permissions ─────────────────────────────
+
+TEST(permissions_last_match_wins) {
+    Ruleset r = default_rules();
+    CHECK_EQ(evaluate(r, "read", "/anything"), Effect::Allow);
+    CHECK_EQ(evaluate(r, "edit", "/switch/app/config.ini"), Effect::Allow);
+    CHECK_EQ(evaluate(r, "edit", "/atmosphere/config/system_settings.ini"), Effect::Ask);
+    CHECK_EQ(evaluate(r, "shell", "ls -la"), Effect::Allow);
+    CHECK_EQ(evaluate(r, "shell", "rm -rf /x"), Effect::Ask);
+    CHECK_EQ(evaluate(r, "power", "reboot"), Effect::Ask);
+    r.push_back({"edit", "/atmosphere/*", Effect::Allow});
+    CHECK_EQ(evaluate(r, "edit", "/atmosphere/config/system_settings.ini"), Effect::Allow);
+    r.push_back({"shell", "*", Effect::Deny});
+    CHECK_EQ(evaluate_all(r, "shell", {"ls", "cat x"}), Effect::Deny);
+    Ruleset p;
+    parse_rules(Json::parse_or(R"({"edit": "deny", "shell": {"*": "ask", "ls *": "allow"}})"), p);
+    CHECK_EQ(evaluate(p, "edit", "/x"), Effect::Deny);
+    CHECK_EQ(evaluate(p, "shell", "ls -l"), Effect::Allow);
+    CHECK_EQ(evaluate(p, "bash", "rm x"), Effect::Ask);
+}
+
+// ───────────────────────────── edit / patch / diff ─────────────────────────────
+
+TEST(edit_matchers) {
+    std::string out, err;
+    std::string src = "[atmosphere]\n    enable_dns_mitm = u8!0x0\n    debugmode = u8!0x1\n";
+    CHECK(apply_edit(src, "enable_dns_mitm = u8!0x0", "enable_dns_mitm = u8!0x1", false, out, err));
+    CHECK(out.find("enable_dns_mitm = u8!0x1") != std::string::npos);
+    // Indentation differs: the line-trimmed matcher finds it.
+    CHECK(apply_edit(src, "enable_dns_mitm = u8!0x0\ndebugmode = u8!0x1", "x = 1", false, out, err));
+    CHECK_EQ(out, std::string("[atmosphere]\nx = 1\n"));
+    // Ambiguous.
+    CHECK(!apply_edit("a\na\n", "a", "b", false, out, err));
+    CHECK(apply_edit("a\na\n", "a", "b", true, out, err));
+    CHECK_EQ(out, std::string("b\nb\n"));
+    CHECK(!apply_edit("abc", "zzz", "y", false, out, err));
+    CHECK(!apply_edit("abc", "abc", "abc", false, out, err));
+}
+
+TEST(patch_apply) {
+    std::string text =
+        "*** Begin Patch\n*** Update File: /x.ini\n@@ [section]\n key=1\n-old=2\n+new=3\n*** Add File: /y.txt\n+hello\n+world\n*** Delete File: /z\n*** End Patch\n";
+    std::vector<PatchOp> ops;
+    std::string err;
+    CHECK(parse_patch(text, ops, err));
+    CHECK_EQ(ops.size(), (size_t)3);
+    CHECK_EQ(ops[1].content, std::string("hello\nworld\n"));
+    std::string out;
+    CHECK(apply_hunks("[section]\nkey=1\nold=2\nend\n", ops[0].hunks, out, err));
+    CHECK_EQ(out, std::string("[section]\nkey=1\nnew=3\nend\n"));
+}
+
+TEST(diff_unified) {
+    DiffStats st;
+    std::string d = unified_diff("a\nb\nc\n", "a\nB\nc\nd\n", "x", "x", 3, &st);
+    CHECK_EQ(st.added, 2);
+    CHECK_EQ(st.removed, 1);
+    CHECK(d.find("-b\n+B\n") != std::string::npos);
+    CHECK_EQ(unified_diff("same", "same", "a", "b"), std::string(""));
+}
+
+// ───────────────────────────── html ─────────────────────────────
+
+TEST(html_markdown) {
+    std::string md = html_to_markdown(
+        "<html><head><title>T</title><style>x{}</style></head><body><h1>Hello</h1><p>Some <b>bold</b> and <a href=\"/docs\">a link</a>.</p>"
+        "<ul><li>one</li><li>two</li></ul><pre>code\n  here</pre><script>alert(1)</script></body></html>",
+        "https://example.com/page");
+    CHECK(md.find("# Hello") != std::string::npos);
+    CHECK(md.find("**bold**") != std::string::npos);
+    CHECK(md.find("[a link](https://example.com/docs)") != std::string::npos);
+    CHECK(md.find("- one\n- two") != std::string::npos);
+    CHECK(md.find("```\ncode\n  here\n```") != std::string::npos);
+    CHECK(md.find("alert") == std::string::npos);
+    CHECK_EQ(html_title("<title> A &amp; B </title>"), std::string("A & B"));
+}
+
+// ───────────────────────────── engine (offline) ─────────────────────────────
+
+TEST(engine_tools_offline) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::string sid = e.create_session();
+    CHECK(e.has_session(sid));
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = sid;
+    ctx.agent = "build";
+    std::vector<std::string> snaps;
+    ctx.snapshot = [&](const std::string& p) { snaps.push_back(p); };
+    Tool* write = e.tools().get("write");
+    Tool* edit = e.tools().get("edit");
+    Tool* read = e.tools().get("read");
+    Tool* glob = e.tools().get("glob");
+    Tool* grep = e.tools().get("grep");
+    CHECK(write && edit && read && glob && grep);
+    Json in = Json::object();
+    in["filePath"] = "/test/a.ini";
+    in["content"] = "[x]\nk = 1\n";
+    ToolResult r = write->execute(in, ctx);
+    CHECK(!r.error);
+    CHECK_EQ(snaps.size(), (size_t)1);
+    // Editing without reading after an outside change is refused.
+    vfs::write_file("/test/b.ini", "v=1\n");
+    Json ein = Json::object();
+    ein["filePath"] = "/test/b.ini";
+    ein["oldString"] = "v=1";
+    ein["newString"] = "v=2";
+    CHECK(edit->execute(ein, ctx).error);
+    Json rin = Json::object();
+    rin["filePath"] = "/test/b.ini";
+    CHECK(read->execute(rin, ctx).output.find("v=1") != std::string::npos);
+    CHECK(!edit->execute(ein, ctx).error);
+    std::string data;
+    vfs::read_file("/test/b.ini", data);
+    CHECK_EQ(data, std::string("v=2\n"));
+    Json gin = Json::object();
+    gin["pattern"] = "*.ini";
+    gin["path"] = "/test";
+    CHECK(glob->execute(gin, ctx).output.find("/test/a.ini") != std::string::npos);
+    Json grin = Json::object();
+    grin["pattern"] = "k = \\d";
+    grin["path"] = "/test";
+    CHECK(grep->execute(grin, ctx).output.find("Line 2") != std::string::npos);
+    // Permissions for a protected path.
+    Json pin = Json::object();
+    pin["filePath"] = "/atmosphere/config/system_settings.ini";
+    pin["content"] = "x";
+    auto needs = write->permissions(pin, ctx);
+    CHECK_EQ(needs.size(), (size_t)1);
+    CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), needs[0].action, needs[0].resources), Effect::Ask);
+    CHECK_EQ(evaluate_all(e.rules_for(sid, "plan"), needs[0].action, needs[0].resources), Effect::Deny);
+    vfs::remove_tree("/test");
+    CHECK(e.delete_session(sid));
+}
+
+TEST(engine_undo_redo) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::string sid = e.create_session();
+    vfs::write_file("/u.txt", "before\n");
+    // Fake a turn: a user message, an assistant message, a snapshot, a change.
+    {
+        SessionInfo s;
+        e.session_copy(sid, s);
+    }
+    // Use the shell path: run_shell records snapshots and a turn.
+    std::string err;
+    CHECK(e.run_shell(sid, "echo after > /u.txt; echo new > /n.txt", &err));
+    std::string data;
+    vfs::read_file("/u.txt", data);
+    CHECK_EQ(data, std::string("after\n"));
+    std::string prompt;
+    CHECK(e.undo(sid, &err, &prompt));
+    vfs::read_file("/u.txt", data);
+    CHECK_EQ(data, std::string("before\n"));
+    CHECK(!vfs::exists("/n.txt"));
+    CHECK_EQ(prompt, std::string("!echo after > /u.txt; echo new > /n.txt"));
+    CHECK(e.redo(sid, &err));
+    vfs::read_file("/u.txt", data);
+    CHECK_EQ(data, std::string("after\n"));
+    CHECK(vfs::exists("/n.txt"));
+    vfs::remove_file("/u.txt");
+    vfs::remove_file("/n.txt");
+    e.delete_session(sid);
+}
+
+TEST(engine_template) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    CHECK_EQ(e.expand_template("Fix $1 then $2: $ARGUMENTS", "a \"b c\"", "/"), std::string("Fix a then b c: a \"b c\""));
+    CHECK_EQ(e.expand_template("Files: !`echo hi`", "", "/"), std::string("Files: hi"));
+    bool has_init = false;
+    for (const auto& c : e.commands()) has_init |= c.name == "init";
+    CHECK(has_init);
+}
+
+int main(int argc, char** argv) {
+    char tmpl[] = "/tmp/oc_test_XXXXXX";
+    const char* root = mkdtemp(tmpl);
+    if (!root) return 2;
+    vfs::set_root(root);
+    vfs::set_home("/switch/OpenCodeNX");
+    platform::init();
+    std::string only = argc > 1 ? argv[1] : "";
+    for (auto& t : tests()) {
+        if (!only.empty() && std::string(t.first).find(only) == std::string::npos) continue;
+        int before = g_fail;
+        t.second();
+        printf("%s %s\n", g_fail == before ? "ok  " : "FAIL", t.first);
+    }
+    printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
+    if (system((std::string("rm -rf ") + root).c_str()) != 0) {}
+    return g_fail ? 1 : 0;
+}

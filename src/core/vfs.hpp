@@ -1,0 +1,84 @@
+// vfs.hpp — the SD card as a Unix-like tree.
+//
+// Tools and the model only ever see virtual paths: absolute, '/'-separated,
+// rooted at the SD card ("/switch/foo.nro", "/atmosphere/config"). The VFS maps
+// them to real paths: on the Switch "/x" → "sdmc:/x"; on the host it maps into
+// a sandbox directory so development never touches the real filesystem.
+// "romfs:/..." (the app's read-only bundle) is mapped too.
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace oc::vfs {
+
+void set_root(const std::string& real_root);       // "sdmc:" on Switch, a folder on host
+const std::string& root();
+void set_romfs(const std::string& real_romfs);     // "romfs:" on Switch, a folder on host
+
+// Joins cwd + path and collapses ".", ".." and repeated slashes. Accepts
+// "sdmc:/x" (→ "/x"), "~" (→ the app's data folder) and "romfs:/x".
+std::string normalize(const std::string& cwd, const std::string& path);
+std::string real(const std::string& vpath);
+bool is_romfs(const std::string& vpath);
+
+std::string dirname(const std::string& p);
+std::string basename(const std::string& p);
+std::string extension(const std::string& p);       // ".txt" (lower case) or ""
+std::string join(const std::string& a, const std::string& b);
+// The app's own data folder, e.g. "/switch/OpenCodeNX".
+void set_home(const std::string& vhome);
+const std::string& home();
+
+struct Stat {
+    bool exists = false;
+    bool is_dir = false;
+    uint64_t size = 0;
+    int64_t mtime = 0;   // seconds
+};
+Stat stat(const std::string& vpath);
+bool exists(const std::string& vpath);
+bool is_dir(const std::string& vpath);
+bool is_file(const std::string& vpath);
+
+bool read_file(const std::string& vpath, std::string& out, size_t max_bytes = (size_t)-1, std::string* err = nullptr);
+bool write_file(const std::string& vpath, std::string_view data, bool append = false, std::string* err = nullptr);
+// Writes to "<path>.tmp" then renames over the target (a crash leaves the old file).
+bool write_file_atomic(const std::string& vpath, std::string_view data, std::string* err = nullptr);
+bool mkdirs(const std::string& vpath, std::string* err = nullptr);
+bool remove_file(const std::string& vpath, std::string* err = nullptr);
+bool remove_tree(const std::string& vpath, std::string* err = nullptr);
+bool rename(const std::string& from, const std::string& to, std::string* err = nullptr);
+bool copy_file(const std::string& from, const std::string& to, std::string* err = nullptr);
+bool copy_tree(const std::string& from, const std::string& to, std::string* err = nullptr);
+
+struct Entry {
+    std::string name;
+    bool is_dir = false;
+    uint64_t size = 0;
+    int64_t mtime = 0;
+};
+bool list_dir(const std::string& vpath, std::vector<Entry>& out, std::string* err = nullptr);
+
+// Depth-first walk. The callback gets the virtual path and the entry; return
+// false from it to skip descending into that directory. max_depth < 0: no limit.
+// Stops early (and returns false) when `stop` returns true.
+struct WalkOptions {
+    int max_depth = -1;
+    bool skip_hidden = false;
+    std::vector<std::string> skip_dirs;   // names, e.g. "Nintendo"
+    size_t max_entries = 200000;
+};
+bool walk(const std::string& vpath, const WalkOptions& opt,
+          const std::function<bool(const std::string& vpath, const Entry& e)>& cb);
+
+bool disk_space(const std::string& vpath, uint64_t& total, uint64_t& free_bytes);
+
+// True when the data looks like a binary file (NUL bytes / invalid UTF-8).
+bool looks_binary(std::string_view data);
+
+std::string errno_string();
+
+}  // namespace oc::vfs

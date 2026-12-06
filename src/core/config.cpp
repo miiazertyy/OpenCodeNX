@@ -1,0 +1,468 @@
+// config.cpp — see config.hpp.
+#include "config.hpp"
+
+#include <cstdlib>
+
+#include "util.hpp"
+#include "vfs.hpp"
+
+namespace oc {
+
+const ModelInfo* ProviderInfo::model(const std::string& mid) const {
+    for (const auto& m : models)
+        if (m.id == mid) return &m;
+    return nullptr;
+}
+
+static ModelInfo mk(const char* id, const char* name, int64_t ctx, int64_t out, bool images = false, bool reasoning = false,
+                    double cin = 0, double cout = 0, double ccache = 0) {
+    ModelInfo m;
+    m.id = id;
+    m.name = name;
+    m.context = ctx;
+    m.output = out;
+    m.images = images;
+    m.reasoning = reasoning;
+    m.cost_input = cin;
+    m.cost_output = cout;
+    m.cost_cache_read = ccache;
+    return m;
+}
+
+static ProviderInfo preset(const char* id, const char* name, const char* api, const char* url, const char* env,
+                           const char* key_url, std::vector<ModelInfo> models, bool needs_key = true) {
+    ProviderInfo p;
+    p.id = id;
+    p.name = name;
+    p.api = api;
+    p.base_url = url;
+    p.env = env;
+    p.key_url = key_url;
+    p.models = std::move(models);
+    p.needs_key = needs_key;
+    p.builtin = true;
+    return p;
+}
+
+std::vector<ProviderInfo> Config::presets() {
+    std::vector<ProviderInfo> v;
+    {
+        ProviderInfo p = preset("deepseek", "DeepSeek", "openai", "https://api.deepseek.com", "DEEPSEEK_API_KEY",
+                                "platform.deepseek.com/api_keys",
+                                {mk("deepseek-chat", "DeepSeek Chat", 128000, 8192),
+                                 mk("deepseek-reasoner", "DeepSeek Reasoner", 128000, 32768, false, true),
+                                 mk("deepseek-flash", "DeepSeek Flash", 1000000, 64000, true, true),
+                                 mk("deepseek-v4-pro", "DeepSeek V4 Pro", 1000000, 64000, false, true)});
+        p.send_reasoning = true;
+        v.push_back(p);
+    }
+    v.push_back(preset("anthropic", "Anthropic", "anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY",
+                       "console.anthropic.com/settings/keys",
+                       {mk("claude-sonnet-5-5", "Claude Sonnet 5.5", 200000, 32000, true, true),
+                        mk("claude-opus-5-5", "Claude Opus 5.5", 200000, 32000, true, true),
+                        mk("claude-haiku-5-5", "Claude Haiku 5.5", 200000, 16000, true, false)}));
+    v.push_back(preset("openai", "OpenAI", "openai", "https://api.openai.com/v1", "OPENAI_API_KEY",
+                       "platform.openai.com/api-keys",
+                       {mk("gpt-5", "GPT-5", 400000, 128000, true, true), mk("gpt-5-mini", "GPT-5 mini", 400000, 128000, true, true),
+                        mk("gpt-4.1", "GPT-4.1", 1000000, 32768, true)}));
+    v.push_back(preset("google", "Google Gemini", "openai", "https://generativelanguage.googleapis.com/v1beta/openai",
+                       "GEMINI_API_KEY", "aistudio.google.com/apikey",
+                       {mk("gemini-2.5-flash", "Gemini 2.5 Flash", 1000000, 65536, true, true),
+                        mk("gemini-2.5-pro", "Gemini 2.5 Pro", 1000000, 65536, true, true)}));
+    {
+        ProviderInfo p = preset("openrouter", "OpenRouter", "openai", "https://openrouter.ai/api/v1", "OPENROUTER_API_KEY",
+                                "openrouter.ai/keys", {});
+        p.headers.emplace_back("HTTP-Referer", "https://github.com/miiazertyy/OpenCodeNX");
+        p.headers.emplace_back("X-Title", "OpenCodeNX");
+        v.push_back(p);
+    }
+    v.push_back(preset("opencode", "opencode Zen", "openai", "https://opencode.ai/zen/v1", "OPENCODE_API_KEY",
+                       "opencode.ai/auth", {}));
+    v.push_back(preset("groq", "Groq", "openai", "https://api.groq.com/openai/v1", "GROQ_API_KEY", "console.groq.com/keys",
+                       {mk("llama-3.3-70b-versatile", "Llama 3.3 70B", 131072, 32768)}));
+    v.push_back(preset("mistral", "Mistral", "openai", "https://api.mistral.ai/v1", "MISTRAL_API_KEY",
+                       "console.mistral.ai/api-keys",
+                       {mk("mistral-large-latest", "Mistral Large", 128000, 8192), mk("codestral-latest", "Codestral", 256000, 8192)}));
+    v.push_back(preset("xai", "xAI", "openai", "https://api.x.ai/v1", "XAI_API_KEY", "console.x.ai",
+                       {mk("grok-4", "Grok 4", 256000, 16384, true, true)}));
+    v.push_back(preset("together", "Together AI", "openai", "https://api.together.xyz/v1", "TOGETHER_API_KEY",
+                       "api.together.ai/settings/api-keys", {}));
+    v.push_back(preset("fireworks", "Fireworks", "openai", "https://api.fireworks.ai/inference/v1", "FIREWORKS_API_KEY",
+                       "fireworks.ai/account/api-keys", {}));
+    v.push_back(preset("cerebras", "Cerebras", "openai", "https://api.cerebras.ai/v1", "CEREBRAS_API_KEY",
+                       "cloud.cerebras.ai", {}));
+    v.push_back(preset("ollama", "Ollama (LAN)", "openai", "http://192.168.1.2:11434/v1", "", "", {}, false));
+    v.push_back(preset("lmstudio", "LM Studio (LAN)", "openai", "http://192.168.1.2:1234/v1", "", "", {}, false));
+    return v;
+}
+
+Json Config::default_config_json() {
+    Json j = Json::object();
+    j["$schema"] = "https://raw.githubusercontent.com/miiazertyy/OpenCodeNX/main/schema.json";
+    j["model"] = "deepseek/deepseek-chat";
+    j["theme"] = "opencode";
+    j["server"]["enabled"] = true;
+    j["server"]["port"] = 4096;
+    j["server"]["password"] = "";
+    j["permission"] = Json::object();
+    return j;
+}
+
+void substitute_variables(Json& j, const std::string& config_dir) {
+    if (j.is_string()) {
+        std::string s = j.str();
+        if (s.find('{') == std::string::npos) return;
+        std::string out;
+        size_t i = 0;
+        while (i < s.size()) {
+            size_t open = s.find('{', i);
+            if (open == std::string::npos) { out += s.substr(i); break; }
+            out += s.substr(i, open - i);
+            size_t close = s.find('}', open);
+            if (close == std::string::npos) { out += s.substr(open); break; }
+            std::string inner = s.substr(open + 1, close - open - 1);
+            if (starts_with(inner, "env:")) {
+                const char* v = getenv(inner.substr(4).c_str());
+                out += v ? v : "";
+            } else if (starts_with(inner, "file:")) {
+                std::string path = vfs::normalize(config_dir, inner.substr(5));
+                std::string content;
+                if (vfs::read_file(path, content, 1 << 20)) out += trim(content);
+            } else {
+                out += s.substr(open, close - open + 1);
+            }
+            i = close + 1;
+        }
+        j = Json(out);
+    } else if (j.is_array()) {
+        for (auto& e : j.elements()) substitute_variables(e, config_dir);
+    } else if (j.is_object()) {
+        for (auto& m : j.items()) substitute_variables(m.second, config_dir);
+    }
+}
+
+ProviderInfo* Config::provider(const std::string& id) {
+    for (auto& p : providers)
+        if (p.id == id) return &p;
+    return nullptr;
+}
+
+const ProviderInfo* Config::provider(const std::string& id) const {
+    for (const auto& p : providers)
+        if (p.id == id) return &p;
+    return nullptr;
+}
+
+bool Config::resolve_model(const std::string& ref, const ProviderInfo*& p, ModelInfo& m) const {
+    size_t slash = ref.find('/');
+    if (slash == std::string::npos) return false;
+    std::string pid = ref.substr(0, slash), mid = ref.substr(slash + 1);
+    p = provider(pid);
+    if (!p || mid.empty()) return false;
+    const ModelInfo* known = p->model(mid);
+    if (known) m = *known;
+    else {
+        m = ModelInfo();
+        m.id = mid;
+        m.name = mid;
+    }
+    return true;
+}
+
+std::string Config::effective_model() const {
+    auto usable = [&](const std::string& ref) {
+        const ProviderInfo* p;
+        ModelInfo m;
+        return !ref.empty() && resolve_model(ref, p, m) && p->has_key();
+    };
+    if (usable(model)) return model;
+    for (const auto& r : recent_models)
+        if (usable(r)) return r;
+    for (const auto& p : providers) {
+        if (!p.has_key() || !p.needs_key) continue;
+        if (!p.models.empty()) return p.id + "/" + p.models[0].id;
+    }
+    return model;
+}
+
+std::string Config::effective_small_model() const {
+    const ProviderInfo* p;
+    ModelInfo m;
+    if (!small_model.empty() && resolve_model(small_model, p, m) && p->has_key()) return small_model;
+    return effective_model();
+}
+
+void Config::apply(const Json& j) {
+    if (j["model"].is_string()) model = j["model"].str();
+    if (j["small_model"].is_string()) small_model = j["small_model"].str();
+    if (j["default_agent"].is_string()) default_agent = j["default_agent"].str();
+    if (j["theme"].is_string()) theme = j["theme"].str();
+    tls_verify = j["tls_verify"].boolean(tls_verify);
+    if (j["autoupdate"].is_bool()) autoupdate = j["autoupdate"].boolean();
+    if (j["update"].is_string()) autoupdate = j["update"].str() != "disable";
+    snapshots = j["snapshots"].boolean(snapshots);
+    const Json& comp = j["compaction"];
+    auto_compact = comp["auto"].boolean(auto_compact);
+    compaction_keep_tokens = comp["keep"]["tokens"].integer(compaction_keep_tokens);
+    const Json& srv = j["server"];
+    server_enabled = srv["enabled"].boolean(server_enabled);
+    server_port = (int)srv["port"].integer(server_port);
+    if (srv["password"].is_string()) server_password = srv["password"].str();
+    const Json& to = j["tool_output"];
+    tool_max_lines = to["max_lines"].integer(tool_max_lines);
+    tool_max_bytes = to["max_bytes"].integer(tool_max_bytes);
+    max_steps = (int)j["max_steps"].integer(max_steps);
+    if (j["instructions"].is_array()) {
+        instructions.clear();
+        for (auto& s : j["instructions"].elements())
+            if (s.is_string()) instructions.push_back(s.str());
+    }
+    if (j["skills"].is_array()) {
+        skill_paths.clear();
+        for (auto& s : j["skills"].elements())
+            if (s.is_string()) skill_paths.push_back(s.str());
+    }
+    if (j["tools"].is_object()) tools_enabled = j["tools"];
+}
+
+void Config::load_providers() {
+    providers = presets();
+    const Json& pj = raw["provider"].is_object() ? raw["provider"] : raw["providers"];
+    for (const auto& m : pj.items()) {
+        const Json& c = m.second;
+        ProviderInfo* p = provider(m.first);
+        if (!p) {
+            ProviderInfo np;
+            np.id = m.first;
+            np.name = m.first;
+            np.api = "openai";
+            np.needs_key = false;
+            providers.push_back(np);
+            p = &providers.back();
+        }
+        if (c["name"].is_string()) p->name = c["name"].str();
+        if (c["api"].is_string()) p->api = c["api"].str();
+        // opencode's "npm" field names the SDK package; map the common ones.
+        std::string npm = c["npm"].str(c["package"].str());
+        if (contains(npm, "anthropic")) p->api = "anthropic";
+        else if (!npm.empty()) p->api = "openai";
+        const Json& opt = c["options"].is_object() ? c["options"] : c["settings"];
+        if (opt["baseURL"].is_string()) p->base_url = opt["baseURL"].str();
+        if (opt["apiKey"].is_string() && !opt["apiKey"].str().empty()) {
+            p->api_key = opt["apiKey"].str();
+            p->needs_key = true;
+        }
+        if (c["env"].is_string()) p->env = c["env"].str();
+        if (c["env"].is_array() && !c["env"].empty()) p->env = c["env"][0].str();
+        if (c["send_reasoning"].is_bool()) p->send_reasoning = c["send_reasoning"].boolean();
+        if (c["needs_key"].is_bool()) p->needs_key = c["needs_key"].boolean();
+        for (const auto& h : c["headers"].items()) p->headers.emplace_back(h.first, h.second.str());
+        for (const auto& h : opt["headers"].items()) p->headers.emplace_back(h.first, h.second.str());
+        p->options = opt;
+        for (const auto& mm : c["models"].items()) {
+            const Json& mc = mm.second;
+            ModelInfo* mi = nullptr;
+            for (auto& x : p->models)
+                if (x.id == mm.first) mi = &x;
+            if (!mi) {
+                ModelInfo n;
+                n.id = mm.first;
+                n.name = mm.first;
+                p->models.push_back(n);
+                mi = &p->models.back();
+            }
+            if (mc["id"].is_string()) mi->id = mc["id"].str();
+            if (mc["modelID"].is_string()) mi->id = mc["modelID"].str();
+            if (mc["name"].is_string()) mi->name = mc["name"].str();
+            mi->context = mc["limit"]["context"].integer(mi->context);
+            mi->output = mc["limit"]["output"].integer(mi->output);
+            mi->cost_input = mc["cost"]["input"].number(mi->cost_input);
+            mi->cost_output = mc["cost"]["output"].number(mi->cost_output);
+            mi->cost_cache_read = mc["cost"]["cache_read"].number(mi->cost_cache_read);
+            mi->cost_cache_write = mc["cost"]["cache_write"].number(mi->cost_cache_write);
+            mi->tools = mc["tool_call"].boolean(mc["capabilities"]["tools"].boolean(mi->tools));
+            mi->images = mc["attachment"].boolean(mc["capabilities"]["images"].boolean(mi->images));
+            mi->reasoning = mc["reasoning"].boolean(mi->reasoning);
+            mi->temperature = mc["temperature"].number(mi->temperature);
+            if (mc["reasoning_effort"].is_string()) mi->reasoning_effort = mc["reasoning_effort"].str();
+            if (mc["options"].is_object()) mi->options = mc["options"];
+        }
+    }
+}
+
+static bool load_json_file(const std::string& path, Json& out, std::vector<std::string>& errors) {
+    if (!vfs::is_file(path)) return false;
+    std::string text, err;
+    if (!vfs::read_file(path, text, 4 << 20, &err)) {
+        errors.push_back(path + ": " + err);
+        return false;
+    }
+    if (!Json::parse(text, out, &err, true)) {
+        errors.push_back(path + ": " + err);
+        return false;
+    }
+    return true;
+}
+
+bool Config::load(const std::string& dir, const std::string& project_dir) {
+    data_dir = dir;
+    errors.clear();
+    raw = Json::object();
+    permissions.clear();
+
+    std::vector<std::pair<std::string, std::string>> files;   // path, its folder
+    for (const char* name : {"opencode.json", "opencodenx.jsonc", "opencodenx.json"})
+        files.emplace_back(dir + "/" + name, dir);
+    // Project configs from the SD root down to the working directory.
+    std::vector<std::string> chain;
+    std::string cur = project_dir.empty() ? "/" : project_dir;
+    for (;;) {
+        chain.insert(chain.begin(), cur);
+        if (cur == "/") break;
+        cur = vfs::dirname(cur);
+    }
+    for (const auto& d : chain) {
+        if (d == dir) continue;
+        files.emplace_back(vfs::join(d, "opencodenx.json"), d);
+        files.emplace_back(vfs::join(d, ".opencodenx/opencodenx.json"), vfs::join(d, ".opencodenx"));
+    }
+    if (const char* env = getenv("OPENCODENX_CONFIG")) {
+        std::string p = vfs::normalize("/", env);
+        files.emplace_back(p, vfs::dirname(p));
+    }
+
+    for (const auto& f : files) {
+        Json j;
+        if (!load_json_file(f.first, j, errors)) continue;
+        if (!j.is_object()) { errors.push_back(f.first + ": not a JSON object"); continue; }
+        substitute_variables(j, f.second);
+        if (j.has("permission")) parse_rules(j["permission"], permissions);
+        if (j.has("permissions")) parse_rules(j["permissions"], permissions);
+        raw.merge(j);
+    }
+    apply(raw);
+    load_providers();
+
+    // API keys: auth.json, then environment variables.
+    Json auth;
+    if (load_json_file(auth_path(), auth, errors)) {
+        for (const auto& m : auth.items()) {
+            ProviderInfo* p = provider(m.first);
+            if (!p) continue;
+            std::string key = m.second.is_string() ? m.second.str() : m.second["key"].str();
+            if (!key.empty()) { p->api_key = key; p->needs_key = true; }
+            if (m.second["baseURL"].is_string()) p->base_url = m.second["baseURL"].str();
+        }
+    }
+    for (auto& p : providers) {
+        if (!p.api_key.empty() || p.env.empty()) continue;
+        if (const char* v = getenv(p.env.c_str())) p.api_key = v;
+    }
+
+    // UI state.
+    Json st;
+    if (load_json_file(state_path(), st, errors)) {
+        if (st["model"].is_string() && !raw.has("model_locked")) {
+            // A model picked in the UI wins over the config default.
+            std::string m = st["model"].str();
+            if (!m.empty()) model = m;
+        }
+        if (st["theme"].is_string()) theme = st["theme"].str();
+        auto_approve = st["auto_approve"].boolean(auto_approve);
+        show_thinking = st["show_thinking"].boolean(show_thinking);
+        show_details = st["show_details"].boolean(show_details);
+        font_scale = st["font_scale"].number(font_scale);
+        recent_models.clear();
+        for (auto& r : st["recent_models"].elements())
+            if (r.is_string()) recent_models.push_back(r.str());
+        for (const auto& pb : st["provider_base_urls"].items()) {
+            ProviderInfo* p = provider(pb.first);
+            if (p && pb.second.is_string()) p->base_url = pb.second.str();
+        }
+        for (const auto& pm : st["provider_models"].items()) {
+            ProviderInfo* p = provider(pm.first);
+            if (!p) continue;
+            for (auto& id : pm.second.elements()) {
+                if (!id.is_string() || p->model(id.str())) continue;
+                ModelInfo mi;
+                mi.id = id.str();
+                mi.name = id.str();
+                p->models.push_back(mi);
+            }
+        }
+    }
+    return errors.empty();
+}
+
+bool Config::set_api_key(const std::string& provider_id, const std::string& key, std::string* err) {
+    Json auth = Json::object();
+    std::vector<std::string> ignored;
+    load_json_file(auth_path(), auth, ignored);
+    if (!auth.is_object()) auth = Json::object();
+    auth[provider_id]["type"] = "api";
+    auth[provider_id]["key"] = key;
+    if (!vfs::write_file_atomic(auth_path(), auth.dump(2) + "\n", err)) return false;
+    if (ProviderInfo* p = provider(provider_id)) { p->api_key = key; p->needs_key = true; }
+    return true;
+}
+
+bool Config::remove_api_key(const std::string& provider_id) {
+    Json auth;
+    std::vector<std::string> ignored;
+    if (!load_json_file(auth_path(), auth, ignored)) return false;
+    auth.erase(provider_id);
+    if (ProviderInfo* p = provider(provider_id)) p->api_key.clear();
+    return vfs::write_file_atomic(auth_path(), auth.dump(2) + "\n");
+}
+
+void Config::remember_model(const std::string& ref) {
+    model = ref;
+    std::vector<std::string> r = {ref};
+    for (auto& x : recent_models)
+        if (x != ref && r.size() < 10) r.push_back(x);
+    recent_models = r;
+}
+
+bool Config::save_state(std::string* err) const {
+    Json st = Json::object();
+    std::vector<std::string> ignored;
+    load_json_file(state_path(), st, ignored);
+    if (!st.is_object()) st = Json::object();
+    st["model"] = model;
+    st["theme"] = theme;
+    st["auto_approve"] = auto_approve;
+    st["show_thinking"] = show_thinking;
+    st["show_details"] = show_details;
+    st["font_scale"] = font_scale;
+    Json rm = Json::array();
+    for (auto& r : recent_models) rm.push_back(r);
+    st["recent_models"] = rm;
+    Json pm = Json::object();
+    for (const auto& p : providers) {
+        if (p.builtin && p.models.empty()) continue;
+        Json ids = Json::array();
+        for (const auto& m : p.models) ids.push_back(m.id);
+        pm[p.id] = ids;
+    }
+    st["provider_models"] = pm;
+    Json pb = Json::object();
+    for (const auto& p : providers)
+        if (p.id == "ollama" || p.id == "lmstudio") pb[p.id] = p.base_url;
+    st["provider_base_urls"] = pb;
+    return vfs::write_file_atomic(state_path(), st.dump(2) + "\n", err);
+}
+
+bool Config::save_config_value(const std::string& key, const Json& value, std::string* err) {
+    Json j = Json::object();
+    std::vector<std::string> ignored;
+    load_json_file(config_path(), j, ignored);
+    if (!j.is_object()) j = Json::object();
+    Json* cur = &j;
+    auto parts = split(key, '.', false);
+    for (size_t i = 0; i + 1 < parts.size(); i++) cur = &(*cur)[parts[i]];
+    (*cur)[parts.back()] = value;
+    if (!vfs::write_file_atomic(config_path(), j.dump(2) + "\n", err)) return false;
+    return true;
+}
+
+}  // namespace oc

@@ -1,0 +1,2315 @@
+// engine.cpp — see engine.hpp.
+#include "engine.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstring>
+#include <deque>
+#include <set>
+#include <thread>
+
+#include "../platform/platform.hpp"
+#include "http.hpp"
+#include "nxsh.hpp"
+#include "util.hpp"
+#include "vfs.hpp"
+
+namespace oc {
+
+using Lock = std::unique_lock<std::recursive_mutex>;
+
+struct Engine::SessionRt {
+    SessionInfo info;
+    uint64_t version = 1;
+    std::atomic<bool> abort{false};
+    std::deque<PromptInput> queue;
+    bool worker_running = false;
+    bool busy = false;
+    std::map<std::string, int64_t> read_times;   // vpath -> mtime when last read
+    std::set<std::string> snapshotted;           // "message|path"
+    int64_t last_save = 0;
+};
+
+// ─────────────────────────────── JSON shapes ───────────────────────────────
+
+Json Event::to_json() const {
+    Json j = Json::object();
+    j["type"] = type;
+    j["properties"] = properties;
+    return j;
+}
+
+Json PermissionRequest::to_json() const {
+    Json j = Json::object();
+    j["id"] = id;
+    j["sessionID"] = session_id;
+    j["messageID"] = message_id;
+    j["callID"] = call_id;
+    j["tool"] = tool;
+    j["permission"] = action;
+    Json r = Json::array();
+    for (const auto& s : resources) r.push_back(s);
+    j["patterns"] = r;
+    Json a = Json::array();
+    for (const auto& s : always) a.push_back(s);
+    j["always"] = a;
+    j["title"] = title;
+    j["metadata"] = metadata;
+    j["time"] = (double)created;
+    return j;
+}
+
+Json QuestionRequest::to_json() const {
+    Json j = Json::object();
+    j["id"] = id;
+    j["sessionID"] = session_id;
+    j["messageID"] = message_id;
+    j["callID"] = call_id;
+    j["questions"] = questions;
+    j["time"] = (double)created;
+    return j;
+}
+
+namespace {
+
+Json message_info_json(const MessageInfo& m, const std::string& session_id) {
+    Json j = m.to_json();
+    j.erase("parts");
+    j["sessionID"] = session_id;
+    return j;
+}
+
+std::string slug(const std::string& s) {
+    std::string out;
+    for (char c : s) {
+        if (isalnum((unsigned char)c)) out += (char)tolower((unsigned char)c);
+        else if (!out.empty() && out.back() != '-') out += '-';
+        if (out.size() >= 40) break;
+    }
+    while (!out.empty() && out.back() == '-') out.pop_back();
+    return out.empty() ? "session" : out;
+}
+
+int64_t estimate_tokens(const std::string& s) { return (int64_t)(s.size() / 4); }
+
+const char* tool_action(const std::string& tool) {
+    if (tool == "write" || tool == "edit" || tool == "patch") return "edit";
+    if (tool == "todowrite" || tool == "todoread") return "todo";
+    if (tool == "task") return "subagent";
+    if (tool == "glob" || tool == "grep" || tool == "list") return "read";
+    return nullptr;   // the tool's own name
+}
+
+// opencode semantics: a tool is hidden when the last rule matching its
+// action denies everything ("*").
+bool disabled_by_rules(const Ruleset& rules, const std::string& action) {
+    for (auto it = rules.rbegin(); it != rules.rend(); ++it) {
+        if (!wildcard_match(it->action, action)) continue;
+        return it->resource == "*" && it->effect == Effect::Deny;
+    }
+    return false;
+}
+
+}  // namespace
+
+// ─────────────────────────────── setup ───────────────────────────────
+
+Engine::Engine() = default;
+
+Engine::~Engine() {
+    Lock lk(mu_);
+    for (auto& kv : sessions_) kv.second->abort = true;
+}
+
+bool Engine::init(const std::string& data_dir, const std::string& project_dir, std::string* err) {
+    data_dir_ = data_dir;
+    project_dir_ = project_dir.empty() ? "/" : project_dir;
+    for (const char* sub : {"", "/sessions", "/snapshots", "/tool-output", "/agents", "/commands", "/skills", "/plans", "/exports", "/cache", "/logs"})
+        vfs::mkdirs(data_dir_ + sub);
+    if (tools_.all().empty()) register_builtin_tools(tools_);
+    store_.set_dir(data_dir_ + "/sessions");
+    reload();
+    // Old truncated tool outputs are not needed forever.
+    std::vector<vfs::Entry> outs;
+    if (vfs::list_dir(data_dir_ + "/tool-output", outs)) {
+        int64_t cutoff = now_ms() / 1000 - 7 * 86400;
+        for (const auto& e : outs)
+            if (!e.is_dir && e.mtime < cutoff) vfs::remove_file(data_dir_ + "/tool-output/" + e.name);
+    }
+    if (err && !config_.errors.empty()) *err = join(config_.errors, "\n");
+    return true;
+}
+
+void Engine::reload() {
+    Lock lk(mu_);
+    config_ = Config();
+    config_.load(data_dir_, project_dir_);
+    http::set_tls_verify(config_.tls_verify);
+    std::vector<std::string> md_dirs = {data_dir_ + "/agents", vfs::join(project_dir_, ".opencodenx/agents")};
+    agents_.load(config_.raw, md_dirs);
+    load_commands();
+    load_skills();
+}
+
+// ─────────────────────────────── events ───────────────────────────────
+
+int Engine::subscribe(std::function<void(const Event&)> fn) {
+    std::lock_guard<std::mutex> g(sub_mu_);
+    int id = next_sub_++;
+    subscribers_[id] = std::move(fn);
+    return id;
+}
+
+void Engine::unsubscribe(int id) {
+    std::lock_guard<std::mutex> g(sub_mu_);
+    subscribers_.erase(id);
+}
+
+void Engine::emit(const std::string& type, Json properties) {
+    Event e{type, std::move(properties)};
+    std::vector<std::function<void(const Event&)>> subs;
+    {
+        std::lock_guard<std::mutex> g(sub_mu_);
+        for (auto& kv : subscribers_) subs.push_back(kv.second);
+    }
+    for (auto& fn : subs) fn(e);
+}
+
+void Engine::emit_session(const SessionInfo& s, const char* type) {
+    Json p = Json::object();
+    p["info"] = s.to_json(false);
+    emit(type, p);
+}
+
+void Engine::emit_message(const SessionInfo& s, const MessageInfo& m) {
+    Json p = Json::object();
+    p["info"] = message_info_json(m, s.id);
+    emit("message.updated", p);
+}
+
+void Engine::emit_part(const SessionInfo& s, const MessageInfo& m, const Part& part) {
+    Json p = Json::object();
+    Json pj = part.to_json();
+    pj["sessionID"] = s.id;
+    pj["messageID"] = m.id;
+    p["part"] = pj;
+    emit("message.part.updated", p);
+}
+
+// ─────────────────────────────── sessions ───────────────────────────────
+
+Engine::SessionRt* Engine::rt(const std::string& id) {
+    auto it = sessions_.find(id);
+    if (it != sessions_.end()) return it->second.get();
+    if (id.empty()) return nullptr;
+    auto r = std::make_unique<SessionRt>();
+    if (!store_.load(id, r->info)) return nullptr;
+    // A crash or power loss mid-run leaves tools "running": close them.
+    for (auto& m : r->info.messages)
+        for (auto& p : m.parts)
+            if (p.type == "tool" && (p.state.status == "running" || p.state.status == "pending")) {
+                p.state.status = "error";
+                p.state.error = "Interrupted (the app was closed)";
+            }
+    SessionRt* raw = r.get();
+    sessions_[id] = std::move(r);
+    return raw;
+}
+
+void Engine::touch(SessionRt& r, bool save) {
+    r.version++;
+    r.info.updated = now_ms();
+    if (save) {
+        store_.save(r.info);
+        r.last_save = now_ms();
+    }
+}
+
+std::string Engine::create_session(const std::string& parent_id, const std::string& title, const std::string& agent) {
+    Lock lk(mu_);
+    auto r = std::make_unique<SessionRt>();
+    SessionInfo& s = r->info;
+    s.id = new_id("ses");
+    s.parent_id = parent_id;
+    s.created = s.updated = now_ms();
+    s.title = title.empty() ? "New session - " + local_time_string(s.created) : title;
+    std::string a = agent.empty() ? config_.default_agent : agent;
+    const AgentInfo* ai = agents_.get(a);
+    if (!ai || ai->disabled || ai->hidden) a = "build";
+    s.agent = a;
+    s.model = config_.effective_model();
+    s.cwd = project_dir_;
+    if (!parent_id.empty()) {
+        if (SessionRt* p = rt(parent_id)) {
+            s.model = p->info.model;
+            s.cwd = p->info.cwd;
+        }
+    }
+    store_.save(s);
+    std::string id = s.id;
+    SessionInfo copy = s;
+    sessions_[id] = std::move(r);
+    lk.unlock();
+    emit_session(copy, "session.created");
+    return id;
+}
+
+std::vector<SessionSummary> Engine::list_sessions(bool include_children) {
+    Lock lk(mu_);
+    std::vector<SessionSummary> all = store_.list();
+    std::vector<SessionSummary> out;
+    for (auto& s : all) {
+        auto it = sessions_.find(s.id);
+        if (it != sessions_.end()) {   // fresher in memory
+            const SessionInfo& m = it->second->info;
+            s.title = m.title;
+            s.updated = m.updated;
+            s.message_count = m.messages.size();
+            s.cost = m.cost;
+            s.agent = m.agent;
+            s.model = m.model;
+        }
+        if (!include_children && !s.parent_id.empty()) continue;
+        out.push_back(s);
+    }
+    std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
+    return out;
+}
+
+bool Engine::has_session(const std::string& id) {
+    Lock lk(mu_);
+    return rt(id) != nullptr;
+}
+
+bool Engine::with_session(const std::string& id, const std::function<void(const SessionInfo&)>& fn) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    fn(r->info);
+    return true;
+}
+
+bool Engine::session_copy(const std::string& id, SessionInfo& out) {
+    return with_session(id, [&](const SessionInfo& s) { out = s; });
+}
+
+uint64_t Engine::session_version(const std::string& id) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    return r ? r->version : 0;
+}
+
+std::vector<std::string> Engine::children(const std::string& id) {
+    std::vector<std::string> out;
+    for (const auto& s : list_sessions(true))
+        if (s.parent_id == id) out.push_back(s.id);
+    return out;
+}
+
+bool Engine::delete_session(const std::string& id) {
+    for (const auto& c : children(id)) delete_session(c);
+    abort(id);
+    wait_idle(id);
+    SessionInfo copy;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        copy = r->info;
+        sessions_.erase(id);
+        store_.remove(id);
+    }
+    emit_session(copy, "session.deleted");
+    return true;
+}
+
+bool Engine::rename_session(const std::string& id, const std::string& title) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    r->info.title = trim(title).empty() ? r->info.title : trim(title);
+    r->info.title_generated = true;
+    touch(*r);
+    emit_session(r->info);
+    return true;
+}
+
+bool Engine::set_session_agent(const std::string& id, const std::string& agent) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    const AgentInfo* a = agents_.get(agent);
+    if (!r || !a || a->disabled) return false;
+    r->info.agent = agent;
+    touch(*r);
+    emit_session(r->info);
+    return true;
+}
+
+bool Engine::set_session_model(const std::string& id, const std::string& model) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    const ProviderInfo* p;
+    ModelInfo m;
+    if (!r || !config_.resolve_model(model, p, m)) return false;
+    r->info.model = model;
+    config_.remember_model(model);
+    config_.save_state();
+    touch(*r);
+    emit_session(r->info);
+    return true;
+}
+
+bool Engine::set_session_cwd(const std::string& id, const std::string& cwd) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    std::string p = vfs::normalize(r ? r->info.cwd : "/", cwd);
+    if (!r || !vfs::is_dir(p)) return false;
+    r->info.cwd = p;
+    touch(*r);
+    emit_session(r->info);
+    return true;
+}
+
+std::string Engine::fork_session(const std::string& id, const std::string& up_to) {
+    Lock lk(mu_);
+    SessionRt* src = rt(id);
+    if (!src) return "";
+    auto r = std::make_unique<SessionRt>();
+    SessionInfo& s = r->info;
+    s = src->info;
+    s.id = new_id("ses");
+    s.parent_id.clear();
+    s.title = src->info.title + " (fork)";
+    s.created = s.updated = now_ms();
+    s.changes.clear();
+    s.redo.clear();
+    s.approvals.clear();
+    if (!up_to.empty()) {
+        for (size_t i = 0; i < s.messages.size(); i++)
+            if (s.messages[i].id == up_to) { s.messages.resize(i + 1); break; }
+    }
+    store_.save(s);
+    std::string nid = s.id;
+    SessionInfo copy = s;
+    sessions_[nid] = std::move(r);
+    lk.unlock();
+    emit_session(copy, "session.created");
+    return nid;
+}
+
+// ─────────────────────────────── rules / models ───────────────────────────────
+
+Ruleset Engine::rules_for(const std::string& session_id, const std::string& agent) {
+    Lock lk(mu_);
+    Ruleset rules = default_rules();
+    rules.insert(rules.end(), config_.permissions.begin(), config_.permissions.end());
+    if (const AgentInfo* a = agents_.get(agent)) rules.insert(rules.end(), a->permissions.begin(), a->permissions.end());
+    if (SessionRt* r = rt(session_id)) rules.insert(rules.end(), r->info.approvals.begin(), r->info.approvals.end());
+    return rules;
+}
+
+bool Engine::resolve(const std::string& session_id, const std::string& agent_override, const std::string& model_override,
+                     const ProviderInfo*& provider, ModelInfo& model, std::string* err) {
+    Lock lk(mu_);
+    SessionRt* r = rt(session_id);
+    std::string ref = model_override;
+    if (ref.empty()) {
+        const AgentInfo* a = agents_.get(!agent_override.empty() ? agent_override : r ? r->info.agent : "build");
+        if (a && !a->model.empty()) ref = a->model;
+    }
+    if (ref.empty() && r) ref = r->info.model;
+    if (ref.empty()) ref = config_.effective_model();
+    if (ref.empty()) {
+        if (err) *err = "No model configured. Add an API key with /connect (or set \"model\" in opencodenx.json).";
+        return false;
+    }
+    if (!config_.resolve_model(ref, provider, model)) {
+        if (err) *err = "Unknown model '" + ref + "'. Pick one with /models.";
+        return false;
+    }
+    if (!provider->has_key()) {
+        if (err) *err = "No API key for " + provider->name + ". Add one with /connect" + (provider->env.empty() ? "" : " (or set " + provider->env + ")") + ".";
+        return false;
+    }
+    return true;
+}
+
+bool Engine::model_supports_images(const std::string& session_id) {
+    const ProviderInfo* p;
+    ModelInfo m;
+    return resolve(session_id, "", "", p, m, nullptr) && m.images;
+}
+
+// ─────────────────────────────── prompts ───────────────────────────────
+
+bool Engine::prompt(const PromptInput& in, std::string* err) {
+    Lock lk(mu_);
+    SessionRt* r = rt(in.session_id);
+    if (!r) { if (err) *err = "unknown session"; return false; }
+    r->queue.push_back(in);
+    if (!r->worker_running) {
+        r->worker_running = true;
+        std::string id = in.session_id;
+        platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
+    }
+    return true;
+}
+
+void Engine::worker(const std::string& id) {
+    for (;;) {
+        PromptInput in;
+        {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            if (!r) return;
+            if (r->queue.empty()) {
+                r->worker_running = false;
+                cv_.notify_all();
+                return;
+            }
+            in = r->queue.front();
+            r->queue.pop_front();
+        }
+        std::string err;
+        if (!run_turn(id, in, nullptr, &err) && !err.empty()) {
+            Json p = Json::object();
+            p["sessionID"] = id;
+            p["error"] = err;
+            emit("session.error", p);
+        }
+    }
+}
+
+bool Engine::prompt_sync(const PromptInput& in, std::string* out_text, std::string* err) {
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(in.session_id);
+        if (!r) { if (err) *err = "unknown session"; return false; }
+        while (r->worker_running) cv_.wait_for(lk, std::chrono::milliseconds(100));
+        r->worker_running = true;
+    }
+    bool ok = run_turn(in.session_id, in, out_text, err);
+    Lock lk(mu_);
+    if (SessionRt* r = rt(in.session_id)) {
+        r->worker_running = false;
+        if (!r->queue.empty()) {
+            r->worker_running = true;
+            std::string id = in.session_id;
+            platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
+        }
+    }
+    cv_.notify_all();
+    return ok;
+}
+
+bool Engine::busy(const std::string& id) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    return r && (r->busy || r->worker_running);
+}
+
+void Engine::abort(const std::string& id) {
+    std::vector<std::string> kids;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return;
+        r->queue.clear();
+        if (r->busy) r->abort = true;
+        for (auto& kv : sessions_)
+            if (kv.second->info.parent_id == id && kv.second->busy) kids.push_back(kv.first);
+        cv_.notify_all();
+    }
+    for (const auto& k : kids) abort(k);
+}
+
+void Engine::wait_idle(const std::string& id) {
+    Lock lk(mu_);
+    for (;;) {
+        SessionRt* r = rt(id);
+        if (!r || (!r->busy && !r->worker_running)) return;
+        cv_.wait_for(lk, std::chrono::milliseconds(100));
+    }
+}
+
+bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string* out_text, std::string* err) {
+    std::string user_msg_id;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) { if (err) *err = "unknown session"; return false; }
+        r->abort = false;
+        r->busy = true;
+        SessionInfo& s = r->info;
+        // A new prompt makes the undone turns unreachable.
+        s.redo.clear();
+        if (!in.agent.empty() && agents_.get(in.agent)) s.agent = in.agent;
+        if (!in.model.empty()) s.model = in.model;
+
+        MessageInfo u;
+        u.id = new_id("msg");
+        u.role = "user";
+        u.agent = s.agent;
+        u.model = s.model;
+        u.created = u.completed = now_ms();
+        u.synthetic = in.synthetic;
+        Part tp;
+        tp.id = new_id("prt");
+        tp.type = "text";
+        tp.text = in.text;
+        tp.synthetic = in.synthetic;
+        u.parts.push_back(tp);
+
+        // @file and @agent mentions.
+        std::set<std::string> seen;
+        const std::string& t = in.text;
+        for (size_t i = 0; i < t.size(); i++) {
+            if (t[i] != '@' || (i > 0 && !isspace((unsigned char)t[i - 1]))) continue;
+            size_t e = i + 1;
+            while (e < t.size() && !isspace((unsigned char)t[e])) e++;
+            std::string tok = t.substr(i + 1, e - i - 1);
+            while (!tok.empty() && strchr(",.;:!?)\"'", tok.back())) tok.pop_back();
+            if (tok.empty() || seen.count(tok)) continue;
+            seen.insert(tok);
+            std::string range;
+            size_t hash = tok.find('#');
+            std::string ptxt = hash == std::string::npos ? tok : tok.substr(0, hash);
+            if (hash != std::string::npos) range = tok.substr(hash + 1);
+            std::string vp = vfs::normalize(s.cwd, ptxt);
+            if (vfs::exists(vp)) {
+                Json args = Json::object();
+                args["filePath"] = vp;
+                if (!range.empty()) {
+                    if (range[0] == 'L') range = range.substr(1);
+                    auto dash = range.find('-');
+                    long a = atol(range.c_str());
+                    long b = dash == std::string::npos ? a : atol(range.c_str() + dash + 1 + (range[dash + 1] == 'L' ? 1 : 0));
+                    if (a > 0) {
+                        args["offset"] = (double)a;
+                        args["limit"] = (double)std::max(1L, b - a + 1);
+                    }
+                }
+                Part fp;
+                fp.id = new_id("prt");
+                fp.type = "file";
+                fp.path = vp;
+                std::string ext = vfs::extension(vp);
+                bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".gif" || ext == ".webp";
+                if (image) {
+                    fp.mime = ext == ".png" ? "image/png" : ext == ".gif" ? "image/gif" : ext == ".webp" ? "image/webp" : "image/jpeg";
+                    std::string data;
+                    if (vfs::stat(vp).size < 8u * 1024 * 1024 && vfs::read_file(vp, data)) fp.data = base64_encode(data);
+                    u.parts.push_back(fp);
+                    continue;
+                }
+                fp.mime = vfs::is_dir(vp) ? "inode/directory" : "text/plain";
+                u.parts.push_back(fp);
+                if (Tool* rt_tool = tools_.get("read")) {
+                    ToolContext ctx;
+                    ctx.engine = this;
+                    ctx.session_id = id;
+                    ctx.cwd = s.cwd;
+                    ToolResult res;
+                    lk.unlock();
+                    res = rt_tool->execute(args, ctx);
+                    lk.lock();
+                    Part sp;
+                    sp.id = new_id("prt");
+                    sp.type = "text";
+                    sp.synthetic = true;
+                    sp.text = "Called the read tool with the following input: " + args.dump() + "\n" + res.output;
+                    u.parts.push_back(sp);
+                }
+                continue;
+            }
+            const AgentInfo* a = agents_.get(tok);
+            if (a && a->is_subagent() && !a->disabled) {
+                Part sp;
+                sp.id = new_id("prt");
+                sp.type = "text";
+                sp.synthetic = true;
+                sp.text = "Use the task tool with subagent_type=\"" + tok + "\" to handle the user's request above.";
+                u.parts.push_back(sp);
+            }
+        }
+        for (const auto& f : in.files) {
+            Part p = f;
+            if (p.id.empty()) p.id = new_id("prt");
+            if (p.type.empty()) p.type = "file";
+            u.parts.push_back(p);
+        }
+        user_msg_id = u.id;
+        s.messages.push_back(u);
+        touch(*r);
+        emit_session(s);
+        emit_message(s, s.messages.back());
+        for (const auto& p : s.messages.back().parts) emit_part(s, s.messages.back(), p);
+        Json st = Json::object();
+        st["sessionID"] = id;
+        st["status"] = "busy";
+        emit("session.status", st);
+    }
+
+    // Title in the background (first prompt only).
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (r && !r->info.title_generated && r->info.parent_id.empty()) {
+            r->info.title_generated = true;   // claimed
+            platform::spawn_thread([this, id] { maybe_title(id); });
+        }
+    }
+
+    bool ok = run_loop(id, err);
+
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return ok;
+    r->busy = false;
+    r->abort = false;
+    touch(*r);
+    if (out_text) {
+        const MessageInfo* last = r->info.last_assistant();
+        *out_text = last ? last->plain_text() : "";
+    }
+    Json st = Json::object();
+    st["sessionID"] = id;
+    st["status"] = "idle";
+    emit("session.status", st);
+    emit("session.idle", Json::object().set("sessionID", id));
+    cv_.notify_all();
+    return ok;
+}
+
+bool Engine::run_loop(const std::string& id, std::string* err) {
+    bool compacted_for_overflow = false;
+    for (int step_no = 1;; step_no++) {
+        const ProviderInfo* provider = nullptr;
+        ModelInfo model;
+        AgentInfo agent;
+        int max_steps;
+        {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            if (!r) return false;
+            if (r->abort) return true;
+            std::string agent_name = r->info.agent;
+            for (auto it = r->info.messages.rbegin(); it != r->info.messages.rend(); ++it)
+                if (it->role == "user") { agent_name = it->agent; break; }
+            const AgentInfo* a = agents_.get(agent_name);
+            if (!a) a = agents_.get("build");
+            agent = *a;
+            max_steps = agent.steps > 0 ? agent.steps : config_.max_steps;
+        }
+        if (!resolve(id, agent.name, "", provider, model, err)) {
+            Lock lk(mu_);
+            if (SessionRt* r = rt(id)) {
+                MessageInfo m;
+                m.id = new_id("msg");
+                m.role = "assistant";
+                m.agent = agent.name;
+                m.created = m.completed = now_ms();
+                m.error = err ? *err : "no model";
+                r->info.messages.push_back(m);
+                touch(*r);
+                emit_message(r->info, r->info.messages.back());
+            }
+            return false;
+        }
+        // Auto-compaction before the context overflows.
+        bool need_compact = false;
+        {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            need_compact = r && config_.auto_compact && needs_compaction(r->info, model);
+        }
+        if (need_compact) {
+            std::string cerr;
+            if (!summarize(id, true, &cerr) && err) *err = "compaction failed: " + cerr;
+        }
+        bool keep_going = false;
+        std::string serr;
+        bool ok = step(id, agent, *provider, model, step_no, step_no >= max_steps, keep_going, &serr);
+        if (!ok) {
+            if (serr == "context_overflow" && !compacted_for_overflow) {
+                compacted_for_overflow = true;
+                std::string cerr;
+                if (summarize(id, true, &cerr)) continue;
+                serr = "The conversation is too long for the model and compaction failed: " + cerr;
+            }
+            if (err) *err = serr;
+            return false;
+        }
+        if (!keep_going) return true;
+    }
+}
+
+// ─────────────────────────────── one model call ───────────────────────────────
+
+bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model, int step_no,
+                  bool last_step, bool& keep_going, std::string* err) {
+    keep_going = false;
+    llm::Request req;
+    std::string msg_id;
+    std::atomic<bool>* abort_flag = nullptr;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        abort_flag = &r->abort;
+        SessionInfo& s = r->info;
+        req.model = model.id;
+        req.system = system_prompt(s, agent, model);
+        if (last_step)
+            req.system += "\n\n# Step limit reached\nThis is the last step allowed for this request. Do not call tools. Reply with text "
+                          "only: summarise what was done and list what remains, so the user can continue.";
+        req.messages = build_history(s, provider, model);
+        if (!last_step) req.tools = tool_specs(id, agent, model);
+        req.temperature = agent.temperature >= 0 ? agent.temperature : model.temperature;
+        req.top_p = agent.top_p;
+        if (model.output > 0) req.max_tokens = std::min<int64_t>(model.output, 64000);
+        req.reasoning_effort = !agent.reasoning_effort.empty() ? agent.reasoning_effort : model.reasoning_effort;
+        if (model.options.is_object()) req.extra_body = model.options;
+
+        MessageInfo m;
+        m.id = new_id("msg");
+        m.role = "assistant";
+        m.agent = agent.name;
+        m.model = provider.id + "/" + model.id;
+        m.created = now_ms();
+        s.messages.push_back(m);
+        msg_id = m.id;
+        touch(*r, false);
+        emit_message(s, s.messages.back());
+    }
+    (void)step_no;
+
+    llm::ProviderConfig pc;
+    pc.id = provider.id;
+    pc.api = provider.api;
+    pc.base_url = provider.base_url;
+    pc.api_key = provider.api_key;
+    pc.headers = provider.headers;
+    auto llm_provider = llm::make_provider(pc);
+
+    // Streaming state.
+    std::string text_part, reasoning_part;
+    std::map<int, std::string> tool_parts;   // stream index -> part id
+    int64_t last_emit = 0;
+
+    auto with_msg = [&](const std::function<void(SessionInfo&, MessageInfo&)>& fn) {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return;
+        MessageInfo* m = r->info.message(msg_id);
+        if (!m) return;
+        fn(r->info, *m);
+        r->version++;
+    };
+    auto append = [&](std::string& part_id, const char* type, const std::string& delta) {
+        with_msg([&](SessionInfo& s, MessageInfo& m) {
+            Part* p = part_id.empty() ? nullptr : s.part(m.id, part_id);
+            if (!p) {
+                Part np;
+                np.id = new_id("prt");
+                np.type = type;
+                np.time_start = now_ms();
+                m.parts.push_back(np);
+                p = &m.parts.back();
+                part_id = np.id;
+                emit_part(s, m, *p);
+            }
+            p->text += delta;
+            p->version++;
+            Json d = Json::object();
+            d["sessionID"] = s.id;
+            d["messageID"] = m.id;
+            d["partID"] = p->id;
+            d["field"] = "text";
+            d["delta"] = delta;
+            emit("message.part.delta", d);
+        });
+    };
+    llm::Callbacks cb;
+    cb.on_text = [&](const std::string& d) { append(text_part, "text", d); };
+    cb.on_reasoning = [&](const std::string& d) { append(reasoning_part, "reasoning", d); };
+    cb.on_tool_start = [&](int index, const std::string& call_id, const std::string& name) {
+        with_msg([&](SessionInfo& s, MessageInfo& m) {
+            Part p;
+            p.id = new_id("prt");
+            p.type = "tool";
+            p.call_id = call_id;
+            p.tool = name;
+            p.state.status = "pending";
+            p.time_start = now_ms();
+            m.parts.push_back(p);
+            tool_parts[index] = p.id;
+            emit_part(s, m, m.parts.back());
+        });
+    };
+    cb.on_tool_delta = [&](int index, const std::string& d) {
+        with_msg([&](SessionInfo& s, MessageInfo& m) {
+            auto it = tool_parts.find(index);
+            if (it == tool_parts.end()) return;
+            Part* p = s.part(m.id, it->second);
+            if (!p) return;
+            p->state.raw_input += d;
+            p->version++;
+            int64_t now = now_ms();
+            if (now - last_emit > 150) {
+                last_emit = now;
+                emit_part(s, m, *p);
+            }
+        });
+    };
+
+    llm::Result res;
+    for (int attempt = 0;; attempt++) {
+        res = llm_provider->chat(req, cb, abort_flag);
+        if (res.ok() || abort_flag->load()) break;
+        if (res.context_overflow) break;
+        if (!res.retryable || attempt >= 5) break;
+        // Retry with backoff; drop what was streamed so far.
+        int64_t delay = std::min<int64_t>(30000, 2000LL << attempt);
+        with_msg([&](SessionInfo&, MessageInfo& m) { m.parts.clear(); });
+        text_part.clear();
+        reasoning_part.clear();
+        tool_parts.clear();
+        Json st = Json::object();
+        st["sessionID"] = id;
+        st["status"] = "retry";
+        st["attempt"] = attempt + 1;
+        st["message"] = res.error;
+        st["next"] = (double)(now_ms() + delay);
+        emit("session.status", st);
+        for (int64_t waited = 0; waited < delay && !abort_flag->load(); waited += 100)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (abort_flag->load()) break;
+        Json busy = Json::object();
+        busy["sessionID"] = id;
+        busy["status"] = "busy";
+        emit("session.status", busy);
+    }
+
+    bool aborted = abort_flag->load();
+    std::vector<std::string> run_parts;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        SessionInfo& s = r->info;
+        MessageInfo* m = s.message(msg_id);
+        if (!m) return false;
+        m->completed = now_ms();
+        m->tokens = res.usage;
+        m->finish = aborted ? "aborted" : res.finish_reason;
+        double cost = (model.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
+                       model.cost_output * (double)res.usage.output + model.cost_cache_read * (double)res.usage.cache_read +
+                       model.cost_cache_write * (double)res.usage.cache_write) / 1e6;
+        m->cost = cost;
+        s.cost += cost;
+        s.tokens.input += res.usage.input;
+        s.tokens.output += res.usage.output;
+        s.tokens.reasoning += res.usage.reasoning;
+        s.tokens.cache_read += res.usage.cache_read;
+        s.tokens.cache_write += res.usage.cache_write;
+        // Non-streamed content (some providers): make sure the parts exist.
+        if (!res.text.empty() && text_part.empty()) {
+            Part p;
+            p.id = new_id("prt");
+            p.type = "text";
+            p.text = res.text;
+            m->parts.push_back(p);
+        }
+        if (!res.reasoning.empty() && reasoning_part.empty()) {
+            Part p;
+            p.id = new_id("prt");
+            p.type = "reasoning";
+            p.text = res.reasoning;
+            m->parts.insert(m->parts.begin(), p);
+        }
+        for (auto& p : m->parts) {
+            p.time_end = now_ms();
+            if (p.type == "reasoning" && !res.reasoning_signature.empty()) p.signature = res.reasoning_signature;
+        }
+        // Reconcile tool calls with the streamed parts.
+        for (const auto& tc : res.tool_calls) {
+            Part* p = nullptr;
+            for (auto& q : m->parts)
+                if (q.type == "tool" && q.call_id == tc.id) p = &q;
+            if (!p) {
+                Part np;
+                np.id = new_id("prt");
+                np.type = "tool";
+                np.call_id = tc.id;
+                np.tool = tc.name;
+                m->parts.push_back(np);
+                p = &m->parts.back();
+            }
+            p->tool = tc.name;
+            p->state.raw_input = tc.arguments;
+            std::string perr;
+            Json input;
+            std::string args = trim(tc.arguments);
+            if (args.empty()) args = "{}";
+            if (!Json::parse(args, input, &perr, false) || !input.is_object()) {
+                p->state.status = "error";
+                p->state.error = "Invalid JSON arguments for " + tc.name + ": " + perr + ". Send a valid JSON object.";
+                p->state.input = Json::object();
+            } else {
+                p->state.input = input;
+                p->state.status = aborted ? "error" : "pending";
+                if (aborted) p->state.error = "Aborted";
+                else run_parts.push_back(p->id);
+            }
+        }
+        // Tool parts that never got a final call (stream cut): close them.
+        for (auto& p : m->parts) {
+            if (p.type != "tool" || p.state.status != "pending") continue;
+            if (std::find(run_parts.begin(), run_parts.end(), p.id) == run_parts.end()) {
+                p.state.status = "error";
+                p.state.error = aborted ? "Aborted" : "The tool call was incomplete";
+            }
+        }
+        if (!res.ok() && !aborted) {
+            m->error = res.context_overflow ? "The conversation is too long for this model" : res.error;
+            if (res.context_overflow) {
+                // Drop the failed message; the caller compacts and retries.
+                s.messages.erase(std::remove_if(s.messages.begin(), s.messages.end(), [&](const MessageInfo& x) { return x.id == msg_id; }),
+                                 s.messages.end());
+                touch(*r);
+                Json p = Json::object();
+                p["sessionID"] = id;
+                p["messageID"] = msg_id;
+                emit("message.removed", p);
+                if (err) *err = "context_overflow";
+                return false;
+            }
+        }
+        if (aborted && m->error.empty()) m->error = "Aborted";
+        touch(*r);
+        emit_message(s, *m);
+        for (const auto& p : m->parts) emit_part(s, *m, p);
+        if (!res.ok() && !aborted) {
+            if (err) *err = res.error;
+            return false;
+        }
+    }
+    if (aborted) return true;
+
+    bool halt = false;
+    for (const auto& pid : run_parts) {
+        if (abort_flag->load()) {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            if (Part* p = r ? r->info.part(msg_id, pid) : nullptr) {
+                p->state.status = "error";
+                p->state.error = "Aborted";
+            }
+            continue;
+        }
+        if (halt) {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            if (Part* p = r ? r->info.part(msg_id, pid) : nullptr) {
+                p->state.status = "error";
+                p->state.error = "Skipped: the user rejected an earlier tool call";
+            }
+            continue;
+        }
+        execute_tool(id, msg_id, pid, agent, halt);
+    }
+    {
+        Lock lk(mu_);
+        if (SessionRt* r = rt(id)) {
+            touch(*r);
+            if (MessageInfo* m = r->info.message(msg_id)) emit_message(r->info, *m);
+        }
+    }
+    keep_going = !run_parts.empty() && !halt && !abort_flag->load();
+    // A tool call with broken JSON also deserves another round.
+    if (!keep_going && !halt && !abort_flag->load() && !res.tool_calls.empty()) keep_going = true;
+    return true;
+}
+
+// ─────────────────────────────── tools ───────────────────────────────
+
+std::vector<llm::ToolSpec> Engine::tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m) {
+    std::vector<llm::ToolSpec> out;
+    if (agent.no_tools || !m.tools) return out;
+    Ruleset rules = rules_for(session_id, agent.name);
+    for (const auto& t : tools_.all()) {
+        std::string n = t->name();
+        if (!t->available() || !agent.tool_enabled(n)) continue;
+        if (config_.tools_enabled.is_object() && config_.tools_enabled.has(n) && !config_.tools_enabled[n].boolean(true)) continue;
+        const char* a = tool_action(n);
+        if (disabled_by_rules(rules, a ? a : n)) continue;
+        out.push_back({n, t->describe(*this), t->schema()});
+    }
+    return out;
+}
+
+void Engine::execute_tool(const std::string& id, const std::string& msg_id, const std::string& part_id, const AgentInfo& agent, bool& halt) {
+    std::string tool_name, call_id, cwd;
+    Json input;
+    std::atomic<bool>* abort_flag = nullptr;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
+        if (!p) return;
+        tool_name = p->tool;
+        call_id = p->call_id;
+        input = p->state.input;
+        cwd = r->info.cwd;
+        abort_flag = &r->abort;
+    }
+    auto finish = [&](const ToolResult& res) {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
+        if (!p) return;
+        p->state.status = res.error ? "error" : "completed";
+        if (res.error) p->state.error = res.output;
+        else p->state.output = res.output;
+        if (!res.title.empty()) p->state.title = res.title;
+        if (res.metadata.is_object())
+            for (const auto& kv : res.metadata.items()) p->state.metadata[kv.first] = kv.second;
+        if (!res.images.empty()) {
+            Json arr = Json::array();
+            for (const auto& img : res.images) {
+                Json j = Json::object();
+                j["mime"] = img.mime;
+                j["data"] = img.base64;
+                arr.push_back(j);
+            }
+            p->state.metadata["attachments"] = arr;
+        }
+        p->state.end = now_ms();
+        p->time_end = p->state.end;
+        p->version++;
+        MessageInfo* m = r->info.message(msg_id);
+        touch(*r);
+        if (m) emit_part(r->info, *m, *p);
+    };
+
+    Tool* tool = tools_.get(tool_name);
+    if (!tool || !agent.tool_enabled(tool_name)) {
+        std::vector<std::string> names;
+        for (const auto& t : tools_.all()) names.push_back(t->name());
+        finish(ToolResult::fail("Unknown tool '" + tool_name + "'. Available tools: " + join(names, ", ")));
+        return;
+    }
+
+    ToolContext ctx;
+    ctx.engine = this;
+    ctx.session_id = id;
+    ctx.message_id = msg_id;
+    ctx.part_id = part_id;
+    ctx.call_id = call_id;
+    ctx.agent = agent.name;
+    ctx.cwd = cwd;
+    ctx.cancel = abort_flag;
+    bool user_rejected = false;
+    std::string reject_feedback;
+    ctx.ask = [&](const PermissionNeed& need, std::string* why) {
+        std::string w;
+        bool ok = check_permission(ctx, tool_name, need, &w);
+        if (!ok && starts_with(w, "rejected")) {
+            user_rejected = true;
+            size_t colon = w.find(':');
+            if (colon != std::string::npos) reject_feedback = trim(w.substr(colon + 1));
+        }
+        if (why) *why = w;
+        return ok;
+    };
+    ctx.snapshot = [&](const std::string& vpath) { record_snapshot(id, msg_id, vpath); };
+    ctx.update = [&](const std::string& title, const Json& meta) {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
+        if (!p) return;
+        if (!title.empty()) p->state.title = title;
+        if (meta.is_object())
+            for (const auto& kv : meta.items()) p->state.metadata[kv.first] = kv.second;
+        p->version++;
+        r->version++;
+        if (MessageInfo* m = r->info.message(msg_id)) emit_part(r->info, *m, *p);
+    };
+
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
+        if (!p) return;
+        p->state.status = "running";
+        p->state.start = now_ms();
+        p->state.title = tool->title(input);
+        p->version++;
+        touch(*r, false);
+        if (MessageInfo* m = r->info.message(msg_id)) emit_part(r->info, *m, *p);
+    }
+
+    // Doom-loop guard: the same call three times in a row.
+    {
+        int same = 0;
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        std::string sig = tool_name + input.dump();
+        bool stop = false;
+        for (auto mit = r->info.messages.rbegin(); mit != r->info.messages.rend() && !stop; ++mit) {
+            if (mit->role != "assistant") { if (mit->role == "user" && !mit->synthetic) break; continue; }
+            for (auto pit = mit->parts.rbegin(); pit != mit->parts.rend(); ++pit) {
+                if (pit->type != "tool" || pit->id == part_id) continue;
+                if (pit->tool + pit->state.input.dump() == sig) same++;
+                else { stop = true; break; }
+            }
+        }
+        lk.unlock();
+        if (same >= 2) {
+            PermissionNeed n;
+            n.action = "doom_loop";
+            n.resources = {tool_name};
+            n.title = "The agent is calling " + tool_name + " with the same input for the third time. Continue?";
+            n.always = {tool_name};
+            std::string why;
+            if (!ctx.ask(n, &why)) {
+                if (user_rejected && reject_feedback.empty()) halt = true;
+                finish(ToolResult::fail("Stopped: repeated identical tool call. " + why));
+                return;
+            }
+        }
+    }
+
+    for (const auto& need : tool->permissions(input, ctx)) {
+        std::string why;
+        if (!ctx.ask(need, &why)) {
+            if (user_rejected && reject_feedback.empty()) halt = true;
+            std::string msg = user_rejected ? "The user rejected this action" + (reject_feedback.empty() ? std::string(".") : " with this feedback: " + reject_feedback)
+                                            : "Permission denied: " + why;
+            finish(ToolResult::fail(msg));
+            return;
+        }
+    }
+
+    ToolResult res;
+    try {
+        res = tool->execute(input, ctx);
+    } catch (const std::exception& e) {
+        res = ToolResult::fail(std::string("The tool crashed: ") + e.what());
+    }
+    if (user_rejected && reject_feedback.empty() && res.error) halt = true;
+    // Cap anything a tool returns (most tools already do).
+    size_t cap = (size_t)std::max<int64_t>(config_.tool_max_bytes * 2, 16 * 1024);
+    if (res.output.size() > cap) res.output = truncate_output(res.output, cap, (size_t)config_.tool_max_lines * 2, tool_output_path(call_id));
+    finish(res);
+}
+
+bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const PermissionNeed& need, std::string* why) {
+    Ruleset rules = rules_for(ctx.session_id, ctx.agent);
+    Effect e = evaluate_all(rules, need.action, need.resources.empty() ? std::vector<std::string>{"*"} : need.resources);
+    if (e == Effect::Deny) {
+        if (why) *why = "a permission rule denies " + need.action + " for " + join(need.resources, ", ");
+        return false;
+    }
+    if (e == Effect::Allow) return true;
+    {
+        Lock lk(mu_);
+        if (config_.auto_approve && need.action != "power" && need.action != "doom_loop") return true;
+    }
+    PermissionRequest req;
+    req.id = new_id("per");
+    req.session_id = ctx.session_id;
+    req.message_id = ctx.message_id;
+    req.call_id = ctx.call_id;
+    req.tool = tool;
+    req.action = need.action;
+    req.resources = need.resources;
+    req.always = need.always.empty() ? need.resources : need.always;
+    req.title = need.title.empty() ? need.action + " " + join(need.resources, ", ") : need.title;
+    req.metadata = need.metadata;
+    req.created = now_ms();
+    {
+        Lock lk(mu_);
+        permissions_.push_back(req);
+    }
+    emit("permission.asked", req.to_json());
+    std::string reply, message;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(ctx.session_id);
+        for (;;) {
+            auto it = permission_replies_.find(req.id);
+            if (it != permission_replies_.end()) {
+                reply = it->second;
+                message = permission_messages_[req.id];
+                permission_replies_.erase(it);
+                permission_messages_.erase(req.id);
+                break;
+            }
+            if ((r && r->abort) || (ctx.cancel && ctx.cancel->load())) { reply = "abort"; break; }
+            cv_.wait_for(lk, std::chrono::milliseconds(200));
+            r = rt(ctx.session_id);
+        }
+        permissions_.erase(std::remove_if(permissions_.begin(), permissions_.end(), [&](const PermissionRequest& p) { return p.id == req.id; }),
+                           permissions_.end());
+    }
+    if (reply == "once" || reply == "always") return true;
+    if (reply == "abort") {
+        if (why) *why = "aborted";
+        Json p = Json::object();
+        p["sessionID"] = ctx.session_id;
+        p["requestID"] = req.id;
+        p["reply"] = "reject";
+        emit("permission.replied", p);
+        return false;
+    }
+    if (why) *why = "rejected" + (message.empty() ? std::string() : ": " + message);
+    return false;
+}
+
+std::vector<PermissionRequest> Engine::pending_permissions(const std::string& session_id) {
+    Lock lk(mu_);
+    std::vector<PermissionRequest> out;
+    for (const auto& p : permissions_)
+        if (session_id.empty() || p.session_id == session_id) out.push_back(p);
+    return out;
+}
+
+bool Engine::reply_permission(const std::string& id, const std::string& reply, const std::string& message) {
+    Json ev = Json::object();
+    {
+        Lock lk(mu_);
+        auto it = std::find_if(permissions_.begin(), permissions_.end(), [&](const PermissionRequest& p) { return p.id == id; });
+        if (it == permissions_.end()) return false;
+        std::string r = reply == "always" || reply == "once" ? reply : "reject";
+        permission_replies_[id] = r;
+        permission_messages_[id] = message;
+        PermissionRequest req = *it;
+        if (r == "always") {
+            if (SessionRt* s = rt(req.session_id)) {
+                // Apply to the whole session family (parent and subagents).
+                std::string root = req.session_id;
+                for (SessionRt* cur = s; cur && !cur->info.parent_id.empty();) {
+                    root = cur->info.parent_id;
+                    cur = rt(root);
+                }
+                for (auto& kv : sessions_) {
+                    SessionInfo& si = kv.second->info;
+                    bool family = si.id == root || si.parent_id == root || si.id == req.session_id;
+                    if (!family) continue;
+                    for (const auto& pat : req.always) si.approvals.push_back({req.action, pat, Effect::Allow});
+                    touch(*kv.second);
+                }
+                // Other pending requests now covered are answered too.
+                for (const auto& other : permissions_) {
+                    if (other.id == id || permission_replies_.count(other.id)) continue;
+                    Ruleset approvals;
+                    if (SessionRt* os = rt(other.session_id)) approvals = os->info.approvals;
+                    if (evaluate_all(approvals, other.action, other.resources) == Effect::Allow) permission_replies_[other.id] = "always";
+                }
+            }
+        }
+        ev["sessionID"] = req.session_id;
+        ev["requestID"] = id;
+        ev["reply"] = r;
+        cv_.notify_all();
+    }
+    emit("permission.replied", ev);
+    return true;
+}
+
+bool Engine::ask_question(ToolContext& ctx, const Json& questions, Json& answers, std::string* err) {
+    QuestionRequest q;
+    q.id = new_id("que");
+    q.session_id = ctx.session_id;
+    q.message_id = ctx.message_id;
+    q.call_id = ctx.call_id;
+    q.questions = questions;
+    q.created = now_ms();
+    {
+        Lock lk(mu_);
+        questions_.push_back(q);
+    }
+    emit("question.asked", q.to_json());
+    bool answered = false;
+    {
+        Lock lk(mu_);
+        for (;;) {
+            auto it = question_replies_.find(q.id);
+            if (it != question_replies_.end()) {
+                answers = it->second;
+                answered = !answers.is_null();
+                question_replies_.erase(it);
+                break;
+            }
+            SessionRt* r = rt(ctx.session_id);
+            if ((r && r->abort) || ctx.cancelled()) break;
+            cv_.wait_for(lk, std::chrono::milliseconds(200));
+        }
+        questions_.erase(std::remove_if(questions_.begin(), questions_.end(), [&](const QuestionRequest& x) { return x.id == q.id; }), questions_.end());
+    }
+    if (!answered && err) *err = "The user dismissed the question.";
+    return answered;
+}
+
+std::vector<QuestionRequest> Engine::pending_questions(const std::string& session_id) {
+    Lock lk(mu_);
+    std::vector<QuestionRequest> out;
+    for (const auto& q : questions_)
+        if (session_id.empty() || q.session_id == session_id) out.push_back(q);
+    return out;
+}
+
+bool Engine::reply_question(const std::string& id, const Json& answers) {
+    Json ev = Json::object();
+    {
+        Lock lk(mu_);
+        auto it = std::find_if(questions_.begin(), questions_.end(), [&](const QuestionRequest& q) { return q.id == id; });
+        if (it == questions_.end()) return false;
+        Json a = answers.is_array() ? answers : Json::array();
+        question_replies_[id] = a;
+        ev["sessionID"] = it->session_id;
+        ev["requestID"] = id;
+        ev["answers"] = a;
+        cv_.notify_all();
+    }
+    emit("question.replied", ev);
+    return true;
+}
+
+bool Engine::reject_question(const std::string& id) {
+    Json ev = Json::object();
+    {
+        Lock lk(mu_);
+        auto it = std::find_if(questions_.begin(), questions_.end(), [&](const QuestionRequest& q) { return q.id == id; });
+        if (it == questions_.end()) return false;
+        question_replies_[id] = Json();
+        ev["sessionID"] = it->session_id;
+        ev["requestID"] = id;
+        cv_.notify_all();
+    }
+    emit("question.rejected", ev);
+    return true;
+}
+
+bool Engine::run_subagent(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
+                          std::string& child_id, std::string& output, std::string* err) {
+    if (child_id.empty() || !has_session(child_id)) child_id = create_session(ctx.session_id, description + " (@" + agent + " subagent)", agent);
+    {
+        Lock lk(mu_);
+        if (SessionRt* c = rt(child_id)) {
+            c->info.agent = agent;
+            c->info.title_generated = true;
+        }
+    }
+    PromptInput in;
+    in.session_id = child_id;
+    in.text = prompt;
+    in.agent = agent;
+    // The child stops when the parent is aborted.
+    std::atomic<bool> done{false};
+    const std::atomic<bool>* parent_cancel = ctx.cancel;
+    std::string cid = child_id;
+    platform::spawn_thread([this, &done, parent_cancel, cid] {
+        while (!done.load()) {
+            if (parent_cancel && parent_cancel->load()) { abort(cid); break; }
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    }, 64 * 1024);
+    bool ok = prompt_sync(in, &output, err);
+    done = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(120));   // let the watcher see `done`
+    if (ctx.cancelled()) {
+        if (err) *err = "aborted";
+        return false;
+    }
+    if (ok && output.empty()) {
+        Lock lk(mu_);
+        if (SessionRt* c = rt(child_id)) {
+            const MessageInfo* m = c->info.last_assistant();
+            if (m && !m->error.empty()) { if (err) *err = m->error; ok = false; }
+        }
+        if (ok) output = "(the subagent finished without a text answer)";
+    }
+    return ok;
+}
+
+// ─────────────────────────────── history → request ───────────────────────────────
+
+std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
+    std::vector<llm::Message> out;
+    size_t start = 0;
+    for (size_t i = s.messages.size(); i > 0; i--) {
+        const MessageInfo& mi = s.messages[i - 1];
+        if (mi.summary && mi.error.empty() && !mi.plain_text().empty()) { start = i - 1; break; }
+    }
+    size_t last_user = 0;
+    for (size_t i = start; i < s.messages.size(); i++)
+        if (s.messages[i].role == "user") last_user = i;
+
+    // Prune old tool outputs: keep the newest ~40k tokens of them.
+    std::set<std::string> pruned;
+    {
+        int64_t acc = 0;
+        for (size_t i = s.messages.size(); i > start; i--) {
+            const MessageInfo& mi = s.messages[i - 1];
+            if (i - 1 >= last_user) continue;   // never the current turn
+            for (auto it = mi.parts.rbegin(); it != mi.parts.rend(); ++it) {
+                if (it->type != "tool") continue;
+                int64_t t = estimate_tokens(it->state.output);
+                acc += t;
+                if (acc > 40000 && it->state.output.size() > 400) pruned.insert(it->id);
+            }
+        }
+    }
+
+    for (size_t i = start; i < s.messages.size(); i++) {
+        const MessageInfo& mi = s.messages[i];
+        if (mi.summary) {
+            llm::Message q;
+            q.role = llm::Role::User;
+            q.text = "What have we done so far? (Older messages were compacted into a summary.)";
+            out.push_back(q);
+            llm::Message a;
+            a.role = llm::Role::Assistant;
+            a.text = mi.plain_text();
+            out.push_back(a);
+            continue;
+        }
+        if (mi.role == "user") {
+            llm::Message u;
+            u.role = llm::Role::User;
+            for (const auto& part : mi.parts) {
+                if (part.type == "text") {
+                    if (!u.text.empty()) u.text += "\n\n";
+                    u.text += part.text;
+                } else if (part.type == "file" && starts_with(part.mime, "image/") && !part.data.empty()) {
+                    if (m.images) u.images.push_back({part.mime, part.data});
+                    else u.text += "\n\n[Image " + part.path + " attached, but the current model cannot see images]";
+                }
+            }
+            if (!u.text.empty() || !u.images.empty()) out.push_back(u);
+            continue;
+        }
+        // Assistant.
+        llm::Message a;
+        a.role = llm::Role::Assistant;
+        std::vector<const Part*> tools;
+        for (const auto& part : mi.parts) {
+            if (part.type == "text" && !part.text.empty()) {
+                if (!a.text.empty()) a.text += "\n\n";
+                a.text += part.text;
+            } else if (part.type == "reasoning") {
+                bool same_provider = starts_with(mi.model, p.id + "/");
+                if (same_provider && ((p.send_reasoning && i > last_user) || (p.api == "anthropic" && !part.signature.empty()))) {
+                    a.reasoning += part.text;
+                    a.reasoning_signature = part.signature;
+                    a.send_reasoning = true;
+                }
+            } else if (part.type == "tool") {
+                tools.push_back(&part);
+                llm::ToolCall tc;
+                tc.id = part.call_id.empty() ? part.id : part.call_id;
+                tc.name = part.tool;
+                tc.arguments = part.state.input.is_object() ? part.state.input.dump() : "{}";
+                a.tool_calls.push_back(tc);
+            }
+        }
+        if (a.text.empty() && a.tool_calls.empty()) continue;
+        out.push_back(a);
+        std::vector<llm::Image> images;
+        for (const Part* tp : tools) {
+            llm::Message t;
+            t.role = llm::Role::Tool;
+            t.tool_call_id = tp->call_id.empty() ? tp->id : tp->call_id;
+            t.tool_name = tp->tool;
+            const ToolState& st = tp->state;
+            if (st.status == "completed") t.text = pruned.count(tp->id) ? "[Old tool output cleared to save context. Run the tool again if needed.]" : st.output;
+            else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
+            else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
+            for (const auto& att : st.metadata["attachments"].elements()) {
+                llm::Image img{att["mime"].str(), att["data"].str()};
+                if (!m.images) continue;
+                if (p.api == "anthropic") t.images.push_back(img);
+                else images.push_back(img);
+            }
+            out.push_back(t);
+        }
+        if (!images.empty()) {
+            // OpenAI-style tool messages cannot carry images.
+            llm::Message u;
+            u.role = llm::Role::User;
+            u.text = "(Images returned by the tools above.)";
+            u.images = images;
+            out.push_back(u);
+        }
+    }
+    return out;
+}
+
+std::string Engine::instructions_text(const SessionInfo& s) {
+    std::vector<std::string> files;
+    auto add = [&](const std::string& vp) {
+        if (vfs::is_file(vp) && std::find(files.begin(), files.end(), vp) == files.end()) files.push_back(vp);
+    };
+    add(data_dir_ + "/AGENTS.md");
+    add(vfs::join(project_dir_, "AGENTS.md"));
+    if (s.cwd != project_dir_) add(vfs::join(s.cwd, "AGENTS.md"));
+    if (files.empty()) {
+        add(data_dir_ + "/CLAUDE.md");
+        add(vfs::join(project_dir_, "CLAUDE.md"));
+    }
+    for (const auto& pat : config_.instructions) {
+        std::string vp = vfs::normalize(project_dir_, pat);
+        if (!has_glob_chars(vp)) { add(vp); continue; }
+        std::string base = vfs::dirname(vp.substr(0, vp.find_first_of("*?[{")) + "x");
+        vfs::WalkOptions wo;
+        wo.max_depth = 6;
+        vfs::walk(base, wo, [&](const std::string& f, const vfs::Entry& e) {
+            if (!e.is_dir && glob_match(vp, f)) add(f);
+            return files.size() < 20;
+        });
+    }
+    std::string out;
+    for (const auto& f : files) {
+        std::string text;
+        if (vfs::read_file(f, text, 64 * 1024)) out += "\n\nInstructions from: " + f + "\n" + text;
+    }
+    return out;
+}
+
+std::string Engine::system_prompt(const SessionInfo& s, const AgentInfo& agent, const ModelInfo& model) {
+    std::string sys = agent.prompt.empty() ? default_system_prompt() : agent.prompt;
+    if (agent.no_tools) return sys;
+    sys += "\n\n<env>\n";
+    sys += "Working folder: " + s.cwd + "\n";
+    sys += "OpenCodeNX folder: " + data_dir_ + "\n";
+    sys += "Today's date: " + local_time_string(now_ms()).substr(0, 10) + "\n";
+    sys += "Model: " + model.name + "\n";
+    sys += platform::short_env_summary();
+    sys += "</env>";
+    sys += instructions_text(s);
+    return sys;
+}
+
+// ─────────────────────────────── titles / compaction ───────────────────────────────
+
+void Engine::maybe_title(const std::string& id) {
+    std::string first;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return;
+        for (const auto& m : r->info.messages)
+            if (m.role == "user") { first = m.plain_text(); break; }
+    }
+    if (trim(first).empty()) return;
+    auto fallback = [&] {
+        std::string t = trim(first.substr(0, first.find('\n')));
+        return utf8_truncate(t, 50) + (t.size() > 50 ? "…" : "");
+    };
+    std::string title;
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    std::string ref = config_.effective_small_model();
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (r && !r->info.model.empty() && config_.small_model.empty()) ref = r->info.model;
+    }
+    if (!ref.empty() && config_.resolve_model(ref, p, m) && p->has_key()) {
+        llm::Request req;
+        req.model = m.id;
+        req.system = title_system_prompt();
+        llm::Message u;
+        u.role = llm::Role::User;
+        u.text = "Write a title for a conversation that starts with this message:\n\n" + utf8_truncate(first, 4000);
+        req.messages.push_back(u);
+        req.max_tokens = m.reasoning ? 2000 : 60;
+        llm::ProviderConfig pc;
+        pc.id = p->id;
+        pc.api = p->api;
+        pc.base_url = p->base_url;
+        pc.api_key = p->api_key;
+        pc.headers = p->headers;
+        pc.timeout_sec = 60;
+        auto prov = llm::make_provider(pc);
+        llm::Result res = prov->chat(req, {}, nullptr);
+        if (res.ok()) {
+            std::string t = trim(res.text);
+            // First non-empty line, without quotes or a "Title:" prefix.
+            for (const auto& line : split_lines(t))
+                if (!trim(line).empty()) { t = trim(line); break; }
+            if (starts_with(to_lower(t), "title:")) t = trim(t.substr(6));
+            while (!t.empty() && (t.front() == '"' || t.front() == '\'' || t.front() == '*' || t.front() == '#')) t.erase(0, 1);
+            while (!t.empty() && (t.back() == '"' || t.back() == '\'' || t.back() == '*' || t.back() == '.')) t.pop_back();
+            title = utf8_truncate(trim(t), 80);
+        }
+    }
+    if (title.empty()) title = fallback();
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return;
+    r->info.title = title;
+    r->info.title_generated = true;
+    touch(*r);
+    emit_session(r->info);
+}
+
+bool Engine::needs_compaction(const SessionInfo& s, const ModelInfo& m) {
+    const MessageInfo* last = s.last_assistant();
+    if (!last || last->summary) return false;
+    int64_t used = last->tokens.input + last->tokens.output;
+    int64_t reserve = std::min<int64_t>(m.output > 0 ? m.output : 8192, 32000);
+    int64_t usable = m.context - reserve;
+    return usable > 0 && used >= usable * 9 / 10;
+}
+
+bool Engine::summarize(const std::string& id, bool automatic, std::string* err) {
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    if (!resolve(id, "", "", p, m, err)) return false;
+    const AgentInfo* ca = agents_.get("compaction");
+    llm::Request req;
+    req.model = m.id;
+    req.system = ca ? ca->prompt : compaction_system_prompt();
+    std::atomic<bool>* abort_flag = nullptr;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        abort_flag = &r->abort;
+        req.messages = build_history(r->info, *p, m);
+    }
+    if (req.messages.empty()) { if (err) *err = "nothing to compact"; return false; }
+    // Keep the request inside the context: drop the oldest messages if needed.
+    int64_t budget = (m.context - 16000) * 3;   // ~chars
+    int64_t total = 0;
+    for (const auto& msg : req.messages) total += (int64_t)(msg.text.size() + msg.reasoning.size());
+    while (total > budget && req.messages.size() > 2) {
+        total -= (int64_t)(req.messages.front().text.size() + req.messages.front().reasoning.size());
+        req.messages.erase(req.messages.begin());
+        while (!req.messages.empty() && req.messages.front().role == llm::Role::Tool) req.messages.erase(req.messages.begin());
+    }
+    llm::Message u;
+    u.role = llm::Role::User;
+    u.text = "Summarize the conversation above following your instructions, so the work can continue in a new context.";
+    req.messages.push_back(u);
+    req.max_tokens = std::min<int64_t>(m.output > 0 ? m.output : 8192, 16000);
+
+    std::string msg_id;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        MessageInfo sm;
+        sm.id = new_id("msg");
+        sm.role = "assistant";
+        sm.agent = "compaction";
+        sm.model = p->id + "/" + m.id;
+        sm.summary = true;
+        sm.created = now_ms();
+        Part tp;
+        tp.id = new_id("prt");
+        tp.type = "text";
+        sm.parts.push_back(tp);
+        r->info.messages.push_back(sm);
+        msg_id = sm.id;
+        touch(*r, false);
+        emit_message(r->info, r->info.messages.back());
+    }
+    llm::ProviderConfig pc;
+    pc.id = p->id;
+    pc.api = p->api;
+    pc.base_url = p->base_url;
+    pc.api_key = p->api_key;
+    pc.headers = p->headers;
+    auto prov = llm::make_provider(pc);
+    llm::Callbacks cb;
+    cb.on_text = [&](const std::string& d) {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        MessageInfo* mm = r ? r->info.message(msg_id) : nullptr;
+        if (!mm || mm->parts.empty()) return;
+        mm->parts[0].text += d;
+        mm->parts[0].version++;
+        r->version++;
+        Json ev = Json::object();
+        ev["sessionID"] = id;
+        ev["messageID"] = msg_id;
+        ev["partID"] = mm->parts[0].id;
+        ev["field"] = "text";
+        ev["delta"] = d;
+        emit("message.part.delta", ev);
+    };
+    llm::Result res = prov->chat(req, cb, abort_flag);
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    MessageInfo* mm = r->info.message(msg_id);
+    if (!mm) return false;
+    mm->completed = now_ms();
+    mm->tokens = res.usage;
+    if (!res.ok() || trim(res.text).empty()) {
+        mm->error = res.ok() ? "empty summary" : res.error;
+        if (err) *err = mm->error;
+        touch(*r);
+        emit_message(r->info, *mm);
+        return false;
+    }
+    mm->parts[0].text = res.text;
+    if (automatic) {
+        MessageInfo c;
+        c.id = new_id("msg");
+        c.role = "user";
+        c.agent = r->info.agent;
+        c.model = r->info.model;
+        c.synthetic = true;
+        c.created = c.completed = now_ms();
+        Part tp;
+        tp.id = new_id("prt");
+        tp.type = "text";
+        tp.synthetic = true;
+        tp.text = "Continue with the task if there are next steps. If everything is done, briefly tell the user.";
+        c.parts.push_back(tp);
+        r->info.messages.push_back(c);
+    }
+    touch(*r);
+    emit_message(r->info, *r->info.message(msg_id));
+    emit("session.compacted", Json::object().set("sessionID", id));
+    return true;
+}
+
+bool Engine::compact(const std::string& id, std::string* err) {
+    if (busy(id)) { if (err) *err = "the session is busy"; return false; }
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        r->busy = true;
+        r->abort = false;
+    }
+    bool ok = summarize(id, false, err);
+    Lock lk(mu_);
+    if (SessionRt* r = rt(id)) r->busy = false;
+    cv_.notify_all();
+    return ok;
+}
+
+// ─────────────────────────────── undo / redo ───────────────────────────────
+
+void Engine::record_snapshot(const std::string& id, const std::string& message_id, const std::string& vpath) {
+    Lock lk(mu_);
+    if (!config_.snapshots) return;
+    SessionRt* r = rt(id);
+    if (!r) return;
+    std::string key = message_id + "|" + vpath;
+    if (r->snapshotted.count(key)) return;
+    r->snapshotted.insert(key);
+    FileChange fc;
+    fc.message_id = message_id;
+    fc.path = vpath;
+    vfs::Stat st = vfs::stat(vpath);
+    fc.existed = st.exists;
+    if (st.exists) {
+        std::string dir = store_.snapshot_dir(id);
+        fc.backup = dir + "/" + std::to_string(r->info.changes.size()) + "-" + std::to_string(random_u64() % 100000) + ".bak";
+        bool ok;
+        if (st.is_dir) {
+            uint64_t total = 0;
+            vfs::walk(vpath, vfs::WalkOptions(), [&](const std::string&, const vfs::Entry& e) {
+                total += e.size;
+                return total < (64u << 20);
+            });
+            ok = total < (64u << 20) && vfs::copy_tree(vpath, fc.backup);
+        } else ok = vfs::copy_file(vpath, fc.backup);
+        if (!ok) fc.backup.clear();
+    }
+    r->info.changes.push_back(fc);
+    store_.save(r->info);
+}
+
+namespace {
+
+bool restore_state(const std::string& path, bool existed, const std::string& backup) {
+    vfs::Stat cur = vfs::stat(path);
+    if (cur.exists) {
+        if (cur.is_dir) vfs::remove_tree(path);
+        else vfs::remove_file(path);
+    }
+    if (!existed) return true;
+    if (backup.empty()) return false;
+    if (vfs::is_dir(backup)) return vfs::copy_tree(backup, path);
+    return vfs::copy_file(backup, path);
+}
+
+}  // namespace
+
+bool Engine::undo(const std::string& id, std::string* err, std::string* prompt_text) {
+    if (busy(id)) { if (err) *err = "the session is busy"; return false; }
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    SessionInfo& s = r->info;
+    size_t idx = s.messages.size();
+    for (size_t i = s.messages.size(); i > 0; i--)
+        if (s.messages[i - 1].role == "user" && !s.messages[i - 1].synthetic) { idx = i - 1; break; }
+    if (idx >= s.messages.size()) { if (err) *err = "nothing to undo"; return false; }
+    RedoEntry entry;
+    std::set<std::string> removed;
+    for (size_t i = idx; i < s.messages.size(); i++) {
+        removed.insert(s.messages[i].id);
+        entry.messages.push_back(s.messages[i]);
+    }
+    if (prompt_text) *prompt_text = s.messages[idx].plain_text();
+    std::vector<FileChange> keep;
+    for (auto& c : s.changes) {
+        if (removed.count(c.message_id)) entry.changes.push_back(c);
+        else keep.push_back(c);
+    }
+    // Save the current (after) state of each path once, then restore the
+    // earliest snapshot of each path.
+    std::string dir = store_.snapshot_dir(id);
+    std::set<std::string> saved;
+    for (auto it = entry.changes.rbegin(); it != entry.changes.rend(); ++it) {
+        if (saved.count(it->path)) continue;
+        saved.insert(it->path);
+        vfs::Stat st = vfs::stat(it->path);
+        it->post_existed = st.exists;
+        if (st.exists) {
+            it->post_backup = dir + "/post-" + std::to_string(random_u64() % 1000000) + ".bak";
+            bool ok = st.is_dir ? vfs::copy_tree(it->path, it->post_backup) : vfs::copy_file(it->path, it->post_backup);
+            if (!ok) it->post_backup.clear();
+        }
+    }
+    std::vector<std::string> failed;
+    for (auto it = entry.changes.rbegin(); it != entry.changes.rend(); ++it)
+        if (!restore_state(it->path, it->existed, it->backup)) failed.push_back(it->path);
+    s.changes = keep;
+    s.messages.resize(idx);
+    for (const auto& c : entry.changes) r->snapshotted.erase(c.message_id + "|" + c.path);
+    s.redo.push_back(entry);
+    touch(*r);
+    for (const auto& mid : removed) {
+        Json p = Json::object();
+        p["sessionID"] = id;
+        p["messageID"] = mid;
+        emit("message.removed", p);
+    }
+    emit_session(s);
+    if (!failed.empty() && err) *err = "could not restore: " + join(failed, ", ");
+    return true;
+}
+
+bool Engine::redo(const std::string& id, std::string* err) {
+    if (busy(id)) { if (err) *err = "the session is busy"; return false; }
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    SessionInfo& s = r->info;
+    if (s.redo.empty()) { if (err) *err = "nothing to redo"; return false; }
+    RedoEntry entry = s.redo.back();
+    s.redo.pop_back();
+    std::set<std::string> done;
+    for (auto it = entry.changes.rbegin(); it != entry.changes.rend(); ++it) {
+        if (done.count(it->path)) continue;
+        done.insert(it->path);
+        restore_state(it->path, it->post_existed, it->post_backup);
+    }
+    for (auto& m : entry.messages) {
+        s.messages.push_back(m);
+        emit_message(s, s.messages.back());
+    }
+    for (auto& c : entry.changes) {
+        c.post_backup.clear();
+        c.post_existed = false;
+        s.changes.push_back(c);
+        r->snapshotted.insert(c.message_id + "|" + c.path);
+    }
+    touch(*r);
+    emit_session(s);
+    return true;
+}
+
+// ─────────────────────────────── shell / commands ───────────────────────────────
+
+bool Engine::run_shell(const std::string& id, const std::string& command, std::string* err) {
+    if (busy(id)) { if (err) *err = "the session is busy"; return false; }
+    std::string cwd, msg_id, part_id;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        r->busy = true;
+        r->abort = false;
+        SessionInfo& s = r->info;
+        cwd = s.cwd;
+        MessageInfo u;
+        u.id = new_id("msg");
+        u.role = "user";
+        u.agent = s.agent;
+        u.model = s.model;
+        u.created = u.completed = now_ms();
+        Part tp;
+        tp.id = new_id("prt");
+        tp.type = "text";
+        tp.text = "!" + command;
+        tp.synthetic = false;
+        u.parts.push_back(tp);
+        Part note;
+        note.id = new_id("prt");
+        note.type = "text";
+        note.synthetic = true;
+        note.text = "The user ran this command in the shell themselves; the result follows as a shell tool call.";
+        u.parts.push_back(note);
+        s.messages.push_back(u);
+        MessageInfo a;
+        a.id = new_id("msg");
+        a.role = "assistant";
+        a.agent = s.agent;
+        a.model = s.model;
+        a.created = now_ms();
+        Part p;
+        p.id = new_id("prt");
+        p.type = "tool";
+        p.tool = "shell";
+        p.call_id = new_id("call");
+        p.state.status = "running";
+        p.state.input = Json::object().set("command", command);
+        p.state.title = command;
+        p.state.start = now_ms();
+        a.parts.push_back(p);
+        s.messages.push_back(a);
+        msg_id = a.id;
+        part_id = p.id;
+        touch(*r);
+        emit_message(s, s.messages[s.messages.size() - 2]);
+        emit_message(s, s.messages.back());
+    }
+    nxsh::Options opt;
+    opt.cwd = cwd;
+    {
+        Lock lk(mu_);
+        opt.cancel = &rt(id)->abort;
+    }
+    opt.env["HOME"] = vfs::home();
+    opt.before_write = [&](const std::string& vp) {
+        if (vp == "/Nintendo" || starts_with(vp, "/Nintendo/")) throw nxsh::Denied{"refusing to modify " + vp};
+        record_snapshot(id, msg_id, vp);
+    };
+    nxsh::Result res = nxsh::run(command, opt);
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    if (Part* p = r->info.part(msg_id, part_id)) {
+        bool cut = false;
+        std::string out = truncate_output(res.output, (size_t)config_.tool_max_bytes, (size_t)config_.tool_max_lines, tool_output_path(p->call_id), &cut);
+        if (res.exit_code != 0) out += "\n\nExit code: " + std::to_string(res.exit_code);
+        p->state.status = "completed";
+        p->state.output = out.empty() ? "(no output)" : out;
+        p->state.metadata["exit"] = res.exit_code;
+        p->state.metadata["output"] = res.output.size() > 16384 ? res.output.substr(res.output.size() - 16384) : res.output;
+        p->state.end = now_ms();
+    }
+    // `cd` in the shell changes the session's folder.
+    if (!res.cwd.empty() && vfs::is_dir(res.cwd)) r->info.cwd = res.cwd;
+    if (MessageInfo* m = r->info.message(msg_id)) m->completed = now_ms();
+    r->busy = false;
+    touch(*r);
+    if (MessageInfo* m = r->info.message(msg_id)) {
+        emit_message(r->info, *m);
+        for (const auto& p : m->parts) emit_part(r->info, *m, p);
+    }
+    emit_session(r->info);
+    cv_.notify_all();
+    return true;
+}
+
+void Engine::load_commands() {
+    commands_.clear();
+    auto add = [&](CommandInfo c) {
+        for (auto& e : commands_)
+            if (e.name == c.name) { e = c; return; }
+        commands_.push_back(c);
+    };
+    CommandInfo init;
+    init.name = "init";
+    init.builtin = true;
+    init.description = "Explore this console and write AGENTS.md describing its setup";
+    init.template_text =
+        "Explore this console's SD card and write " + data_dir_ +
+        "/AGENTS.md: a concise guide for future sessions. Include: firmware and Atmosphère versions (use sysinfo), emuMMC or sysMMC, "
+        "the bootloader setup (hekate config, payloads), installed sysmodules (/atmosphere/contents/*/flags/boot2.flag and "
+        "toolbox.json), installed overlays and notable homebrew (use homebrew list), important custom configs "
+        "(/atmosphere/config/*.ini, /bootloader/hekate_ipl.ini), and any conventions or problems you notice. If the file already "
+        "exists, improve it rather than replacing useful content. $ARGUMENTS";
+    add(init);
+    CommandInfo doctor;
+    doctor.name = "doctor";
+    doctor.builtin = true;
+    doctor.description = "Check the CFW setup for problems";
+    doctor.template_text =
+        "Diagnose this console's custom firmware setup without changing anything. Check: firmware vs Atmosphère compatibility "
+        "(sysinfo, release notes with websearch/webfetch if needed), missing or outdated sigpatches, sysmodules that may crash on "
+        "this firmware (boot2 flags), hekate configuration errors, leftover files from old setups, free space, and anything odd "
+        "in /atmosphere/config. Finish with a short report: problems found (most serious first) and how to fix each. $ARGUMENTS";
+    add(doctor);
+    CommandInfo updates;
+    updates.name = "updates";
+    updates.builtin = true;
+    updates.description = "Check installed homebrew for updates";
+    updates.template_text =
+        "Check which installed homebrew has updates: use appstore list for App Store packages, and homebrew list plus GitHub releases "
+        "(github_install action=releases) for well-known apps installed by hand. Report what can be updated; do not install anything "
+        "until I confirm. $ARGUMENTS";
+    add(updates);
+    CommandInfo review;
+    review.name = "review";
+    review.builtin = true;
+    review.description = "Review the files changed in this session";
+    review.template_text =
+        "Review the changes made in this session (the files edited or written). Look for mistakes, syntax errors in configs (INI/JSON), "
+        "and risky settings. Report issues with exact paths and lines. $ARGUMENTS";
+    add(review);
+
+    const Json& cfg = config_.raw["command"].is_object() ? config_.raw["command"] : config_.raw["commands"];
+    for (const auto& kv : cfg.items()) {
+        CommandInfo c;
+        c.name = kv.first;
+        c.template_text = kv.second["template"].str(kv.second.is_string() ? kv.second.str() : "");
+        c.description = kv.second["description"].str();
+        c.agent = kv.second["agent"].str();
+        c.model = kv.second["model"].str();
+        c.subtask = kv.second["subtask"].boolean(false);
+        c.source = "config";
+        if (!c.template_text.empty()) add(c);
+    }
+    for (const auto& dir : {data_dir_ + "/commands", vfs::join(project_dir_, ".opencodenx/commands")}) {
+        std::vector<vfs::Entry> entries;
+        if (!vfs::list_dir(dir, entries)) continue;
+        for (const auto& e : entries) {
+            if (e.is_dir || vfs::extension(e.name) != ".md") continue;
+            std::string text;
+            if (!vfs::read_file(vfs::join(dir, e.name), text, 256 * 1024)) continue;
+            Json meta;
+            std::string body;
+            if (!parse_front_matter(text, meta, body)) body = text;
+            CommandInfo c;
+            c.name = e.name.substr(0, e.name.size() - 3);
+            c.template_text = trim(body);
+            c.description = meta["description"].str();
+            c.agent = meta["agent"].str();
+            c.model = meta["model"].str();
+            c.subtask = meta["subtask"].boolean(false);
+            c.source = vfs::join(dir, e.name);
+            add(c);
+        }
+    }
+}
+
+std::vector<CommandInfo> Engine::commands() const { return commands_; }
+
+std::string Engine::expand_template(const std::string& tpl, const std::string& args, const std::string& cwd) {
+    // Split arguments, honouring quotes.
+    std::vector<std::string> argv;
+    {
+        std::string cur;
+        char q = 0;
+        bool has = false;
+        for (char c : args) {
+            if (q) { if (c == q) q = 0; else cur += c; continue; }
+            if (c == '"' || c == '\'') { q = c; has = true; continue; }
+            if (isspace((unsigned char)c)) { if (has || !cur.empty()) argv.push_back(cur); cur.clear(); has = false; continue; }
+            cur += c;
+        }
+        if (has || !cur.empty()) argv.push_back(cur);
+    }
+    std::string out;
+    bool used_args = false;
+    for (size_t i = 0; i < tpl.size(); i++) {
+        if (tpl[i] == '$') {
+            if (tpl.compare(i, 10, "$ARGUMENTS") == 0) { out += args; i += 9; used_args = true; continue; }
+            if (i + 1 < tpl.size() && isdigit((unsigned char)tpl[i + 1])) {
+                size_t j = i + 1;
+                while (j < tpl.size() && isdigit((unsigned char)tpl[j])) j++;
+                size_t n = (size_t)atoi(tpl.substr(i + 1, j - i - 1).c_str());
+                if (n >= 1 && n <= argv.size()) out += argv[n - 1];
+                i = j - 1;
+                used_args = true;
+                continue;
+            }
+        }
+        if (tpl[i] == '!' && i + 1 < tpl.size() && tpl[i + 1] == '`') {
+            size_t e = tpl.find('`', i + 2);
+            if (e != std::string::npos) {
+                nxsh::Options opt;
+                opt.cwd = cwd;
+                opt.timeout_ms = 30000;
+                opt.env["HOME"] = vfs::home();
+                nxsh::Result r = nxsh::run(tpl.substr(i + 2, e - i - 2), opt);
+                out += trim_right(r.output);
+                i = e;
+                continue;
+            }
+        }
+        out += tpl[i];
+    }
+    if (!used_args && !trim(args).empty()) out += "\n\n" + args;
+    return out;
+}
+
+bool Engine::run_command(const std::string& id, const std::string& name, const std::string& args, std::string* err) {
+    const CommandInfo* cmd = nullptr;
+    std::vector<CommandInfo> cmds = commands();
+    for (const auto& c : cmds)
+        if (c.name == name) cmd = &c;
+    if (!cmd) { if (err) *err = "unknown command /" + name; return false; }
+    std::string cwd = "/";
+    with_session(id, [&](const SessionInfo& s) { cwd = s.cwd; });
+    PromptInput in;
+    in.session_id = id;
+    in.text = expand_template(cmd->template_text, args, cwd);
+    in.agent = cmd->agent;
+    in.model = cmd->model;
+    if (cmd->subtask) {
+        std::string agent = cmd->agent.empty() ? "general" : cmd->agent;
+        in.text = "Use the task tool with subagent_type=\"" + agent + "\" to do the following, then report the result:\n\n" + in.text;
+        in.agent.clear();
+    }
+    return prompt(in, err);
+}
+
+void Engine::load_skills() {
+    skills_.clear();
+    std::vector<std::string> dirs = {data_dir_ + "/skills", vfs::join(project_dir_, ".opencodenx/skills")};
+    for (const auto& p : config_.skill_paths) dirs.push_back(vfs::normalize(project_dir_, p));
+    for (const auto& dir : dirs) {
+        std::vector<vfs::Entry> entries;
+        if (!vfs::list_dir(dir, entries)) continue;
+        for (const auto& e : entries) {
+            if (!e.is_dir) continue;
+            std::string sdir = vfs::join(dir, e.name);
+            std::string path = sdir + "/SKILL.md";
+            std::string text;
+            if (!vfs::read_file(path, text, 256 * 1024)) continue;
+            Json meta;
+            std::string body;
+            parse_front_matter(text, meta, body);
+            SkillInfo s;
+            s.name = meta["name"].str(e.name);
+            s.description = meta["description"].str();
+            if (s.description.empty()) {
+                for (const auto& line : split_lines(body))
+                    if (!trim(line).empty() && trim(line)[0] != '#') { s.description = utf8_truncate(trim(line), 200); break; }
+            }
+            s.path = path;
+            s.dir = sdir;
+            bool dup = false;
+            for (auto& x : skills_)
+                if (x.name == s.name) { x = s; dup = true; }
+            if (!dup) skills_.push_back(s);
+        }
+    }
+}
+
+std::vector<SkillInfo> Engine::skills() const { return skills_; }
+
+// ─────────────────────────────── misc ───────────────────────────────
+
+void Engine::mark_file_read(const std::string& id, const std::string& vpath) {
+    Lock lk(mu_);
+    if (SessionRt* r = rt(id)) r->read_times[vpath] = vfs::stat(vpath).mtime;
+}
+
+bool Engine::check_file_fresh(const std::string& id, const std::string& vpath, std::string& err) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return true;
+    auto it = r->read_times.find(vpath);
+    if (it == r->read_times.end()) {
+        err = "You must read " + vpath + " before changing it. Use the read tool first.";
+        return false;
+    }
+    int64_t mt = vfs::stat(vpath).mtime;
+    if (mt > it->second) {
+        err = vpath + " was modified since you last read it. Read it again before changing it.";
+        return false;
+    }
+    return true;
+}
+
+std::string Engine::tool_output_path(const std::string& call_id) const {
+    std::string id = call_id.empty() ? new_id("out") : call_id;
+    for (auto& c : id)
+        if (!isalnum((unsigned char)c) && c != '_' && c != '-') c = '_';
+    return data_dir_ + "/tool-output/" + id + ".txt";
+}
+
+bool Engine::set_todos(const std::string& id, const std::vector<Todo>& todos) {
+    Json ev = Json::object();
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        r->info.todos = todos;
+        touch(*r);
+        Json arr = Json::array();
+        for (const auto& t : todos) arr.push_back(t.to_json());
+        ev["sessionID"] = id;
+        ev["todos"] = arr;
+    }
+    emit("todo.updated", ev);
+    return true;
+}
+
+std::vector<Todo> Engine::todos(const std::string& id) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    return r ? r->info.todos : std::vector<Todo>{};
+}
+
+std::string Engine::export_markdown(const std::string& id) {
+    std::string out;
+    with_session(id, [&](const SessionInfo& s) {
+        out = "# " + s.title + "\n\n";
+        out += "_Exported from OpenCodeNX on " + local_time_string(now_ms()) + " · " + std::to_string(s.messages.size()) + " messages";
+        if (s.cost > 0) {
+            char b[32];
+            snprintf(b, sizeof b, " · $%.4f", s.cost);
+            out += b;
+        }
+        out += "_\n\n";
+        for (const auto& m : s.messages) {
+            if (m.synthetic) continue;
+            if (m.role == "user") out += "## User\n\n";
+            else if (m.summary) out += "## Summary (compacted)\n\n";
+            else out += "## Assistant (" + m.agent + (m.model.empty() ? "" : " · " + m.model) + ")\n\n";
+            for (const auto& p : m.parts) {
+                if (p.synthetic) continue;
+                if (p.type == "text" && !p.text.empty()) out += p.text + "\n\n";
+                else if (p.type == "reasoning" && !p.text.empty())
+                    out += "<details><summary>Thinking</summary>\n\n" + p.text + "\n\n</details>\n\n";
+                else if (p.type == "file") out += "📎 `" + p.path + "`\n\n";
+                else if (p.type == "tool") {
+                    out += "**Tool: " + p.tool + "** — " + p.state.title + " (" + p.state.status + ")\n\n";
+                    out += "```json\n" + p.state.input.dump(2) + "\n```\n\n";
+                    std::string o = p.state.status == "error" ? p.state.error : p.state.output;
+                    if (!o.empty()) out += "```\n" + utf8_truncate(o, 3000) + (o.size() > 3000 ? "\n..." : "") + "\n```\n\n";
+                }
+            }
+            if (!m.error.empty()) out += "> Error: " + m.error + "\n\n";
+        }
+    });
+    return out;
+}
+
+bool Engine::export_to_file(const std::string& id, std::string& vpath, std::string* err) {
+    std::string md = export_markdown(id);
+    if (md.empty()) { if (err) *err = "unknown session"; return false; }
+    std::string title;
+    with_session(id, [&](const SessionInfo& s) { title = s.title; });
+    vpath = data_dir_ + "/exports/" + slug(title) + "-" + id.substr(id.size() > 8 ? id.size() - 8 : 0) + ".md";
+    return vfs::write_file(vpath, md, false, err);
+}
+
+}  // namespace oc

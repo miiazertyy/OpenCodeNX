@@ -1,0 +1,121 @@
+// llm.hpp — provider-neutral chat types and the provider interface.
+//
+// Two wire formats cover almost every provider: OpenAI-compatible Chat
+// Completions (DeepSeek, OpenAI, OpenRouter, Groq, Mistral, xAI, Gemini's
+// OpenAI endpoint, Ollama, LM Studio...) and Anthropic Messages.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "json.hpp"
+
+namespace oc::llm {
+
+struct ToolSpec {
+    std::string name;
+    std::string description;
+    Json parameters;   // JSON Schema (type: object)
+};
+
+struct ToolCall {
+    std::string id;
+    std::string name;
+    std::string arguments;   // raw JSON text as produced by the model
+};
+
+struct Image {
+    std::string mime;        // image/png, image/jpeg
+    std::string base64;
+};
+
+enum class Role { System, User, Assistant, Tool };
+
+struct Message {
+    Role role = Role::User;
+    std::string text;
+    // Assistant only.
+    std::string reasoning;
+    std::string reasoning_signature;    // Anthropic thinking signature
+    bool send_reasoning = false;        // echo reasoning back (DeepSeek tool loops)
+    std::vector<ToolCall> tool_calls;
+    // Tool results only.
+    std::string tool_call_id;
+    std::string tool_name;
+    bool tool_error = false;
+    // User (and tool results on providers that accept them).
+    std::vector<Image> images;
+};
+
+struct Usage {
+    int64_t input = 0;        // prompt tokens, including cached ones
+    int64_t output = 0;       // completion tokens, including reasoning
+    int64_t reasoning = 0;
+    int64_t cache_read = 0;
+    int64_t cache_write = 0;
+};
+
+struct Request {
+    std::string model;
+    std::string system;
+    std::vector<Message> messages;
+    std::vector<ToolSpec> tools;
+    double temperature = -1;      // < 0: provider default
+    double top_p = -1;
+    int64_t max_tokens = 0;       // 0: provider default
+    std::string reasoning_effort; // "", "low", "medium", "high"
+    Json extra_body;              // merged into the JSON body
+    std::vector<std::pair<std::string, std::string>> extra_headers;
+};
+
+struct Callbacks {
+    std::function<void(const std::string& delta)> on_text;
+    std::function<void(const std::string& delta)> on_reasoning;
+    std::function<void(int index, const std::string& id, const std::string& name)> on_tool_start;
+    std::function<void(int index, const std::string& args_delta)> on_tool_delta;
+};
+
+struct Result {
+    std::string text;
+    std::string reasoning;
+    std::string reasoning_signature;
+    std::vector<ToolCall> tool_calls;
+    std::string finish_reason;     // stop, tool_calls, length, error, cancelled
+    Usage usage;
+    std::string error;
+    long http_status = 0;
+    bool retryable = false;
+    bool context_overflow = false;
+    bool streamed_anything = false;
+    bool ok() const { return error.empty(); }
+};
+
+struct ProviderConfig {
+    std::string id;
+    std::string api = "openai";    // openai | anthropic
+    std::string base_url;
+    std::string api_key;
+    std::vector<std::pair<std::string, std::string>> headers;
+    long timeout_sec = 600;        // whole request
+    long idle_timeout_sec = 180;   // no bytes for this long → abort
+};
+
+class Provider {
+public:
+    virtual ~Provider() = default;
+    virtual Result chat(const Request& req, const Callbacks& cb, const std::atomic<bool>* cancel) = 0;
+    // Model ids from the provider's /models endpoint.
+    virtual bool list_models(std::vector<std::string>& out, std::string* err) = 0;
+};
+
+std::unique_ptr<Provider> make_provider(const ProviderConfig& cfg);
+
+// Helpers shared by providers.
+bool looks_like_context_overflow(const std::string& msg);
+std::string extract_error_message(const std::string& body, long status);
+
+}  // namespace oc::llm

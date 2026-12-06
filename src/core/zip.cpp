@@ -1,0 +1,202 @@
+// zip.cpp — see zip.hpp. Reads the central directory (with ZIP64 sizes) and
+// inflates raw deflate streams with zlib.
+#include "zip.hpp"
+
+#include <zlib.h>
+
+#include <cstdio>
+#include <cstring>
+
+#include "util.hpp"
+#include "vfs.hpp"
+
+namespace oc::zip {
+
+static uint16_t rd16(const unsigned char* p) { return (uint16_t)(p[0] | p[1] << 8); }
+static uint32_t rd32(const unsigned char* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static uint64_t rd64(const unsigned char* p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
+
+Reader::~Reader() {
+    if (f_) fclose((FILE*)f_);
+}
+
+static bool fail(std::string* err, const std::string& msg) {
+    if (err) *err = msg;
+    return false;
+}
+
+std::string sanitize_entry_path(const std::string& name) {
+    std::string n = replace_all(name, "\\", "/");
+    std::vector<std::string> parts;
+    for (auto& seg : split(n, '/', false)) {
+        if (seg == "." || seg == "..") continue;
+        if (seg.find(':') != std::string::npos) continue;
+        parts.push_back(seg);
+    }
+    return join(parts, "/");
+}
+
+bool Reader::open(const std::string& vpath, std::string* err) {
+    FILE* f = fopen(vfs::real(vpath).c_str(), "rb");
+    if (!f) return fail(err, "cannot open " + vpath + ": " + vfs::errno_string());
+    f_ = f;
+    if (fseeko(f, 0, SEEK_END) != 0) return fail(err, "seek failed");
+    int64_t size = (int64_t)ftello(f);
+    if (size < 22) return fail(err, "not a zip file");
+    // End of central directory: within the last 64 KiB + 22 bytes.
+    int64_t tail = size < 65557 ? size : 65557;
+    std::vector<unsigned char> buf((size_t)tail);
+    fseeko(f, size - tail, SEEK_SET);
+    if (fread(buf.data(), 1, buf.size(), f) != buf.size()) return fail(err, "read failed");
+    int64_t eocd = -1;
+    for (int64_t i = tail - 22; i >= 0; i--) {
+        if (rd32(&buf[(size_t)i]) == 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) return fail(err, "not a zip file (no end of central directory)");
+    const unsigned char* e = &buf[(size_t)eocd];
+    uint64_t count = rd16(e + 10);
+    uint64_t cd_size = rd32(e + 12);
+    uint64_t cd_off = rd32(e + 16);
+    // ZIP64 locator just before the EOCD.
+    if ((count == 0xFFFF || cd_off == 0xFFFFFFFF) && eocd >= 20 && rd32(&buf[(size_t)eocd - 20]) == 0x07064b50) {
+        uint64_t z64 = rd64(&buf[(size_t)eocd - 20 + 8]);
+        unsigned char z[56];
+        fseeko(f, (off_t)z64, SEEK_SET);
+        if (fread(z, 1, 56, f) == 56 && rd32(z) == 0x06064b50) {
+            count = rd64(z + 32);
+            cd_size = rd64(z + 40);
+            cd_off = rd64(z + 48);
+        }
+    }
+    if (cd_size > 64ull << 20) return fail(err, "central directory too large");
+    std::vector<unsigned char> cd((size_t)cd_size);
+    fseeko(f, (off_t)cd_off, SEEK_SET);
+    if (fread(cd.data(), 1, cd.size(), f) != cd.size()) return fail(err, "cannot read central directory");
+    size_t p = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        if (p + 46 > cd.size() || rd32(&cd[p]) != 0x02014b50) return fail(err, "corrupt central directory");
+        Entry en;
+        en.method = rd16(&cd[p + 10]);
+        en.crc = rd32(&cd[p + 16]);
+        en.compressed = rd32(&cd[p + 20]);
+        en.size = rd32(&cd[p + 24]);
+        uint16_t nlen = rd16(&cd[p + 28]), xlen = rd16(&cd[p + 30]), clen = rd16(&cd[p + 32]);
+        en.local_offset = rd32(&cd[p + 42]);
+        if (p + 46 + nlen + xlen + clen > cd.size()) return fail(err, "corrupt central directory");
+        en.name.assign((const char*)&cd[p + 46], nlen);
+        // ZIP64 extra field.
+        size_t x = p + 46 + nlen, xend = x + xlen;
+        while (x + 4 <= xend) {
+            uint16_t id = rd16(&cd[x]), len = rd16(&cd[x + 2]);
+            if (id == 0x0001) {
+                size_t q = x + 4;
+                if (en.size == 0xFFFFFFFF && q + 8 <= x + 4 + len) { en.size = rd64(&cd[q]); q += 8; }
+                if (en.compressed == 0xFFFFFFFF && q + 8 <= x + 4 + len) { en.compressed = rd64(&cd[q]); q += 8; }
+                if (en.local_offset == 0xFFFFFFFF && q + 8 <= x + 4 + len) { en.local_offset = rd64(&cd[q]); q += 8; }
+            }
+            x += 4 + len;
+        }
+        en.name = replace_all(en.name, "\\", "/");
+        en.is_dir = !en.name.empty() && en.name.back() == '/';
+        entries_.push_back(std::move(en));
+        p += 46 + nlen + xlen + clen;
+    }
+    return true;
+}
+
+bool Reader::data_offset(const Entry& e, uint64_t& off, std::string* err) {
+    FILE* f = (FILE*)f_;
+    unsigned char lh[30];
+    fseeko(f, (off_t)e.local_offset, SEEK_SET);
+    if (fread(lh, 1, 30, f) != 30 || rd32(lh) != 0x04034b50) return fail(err, "corrupt local header for " + e.name);
+    off = e.local_offset + 30 + rd16(lh + 26) + rd16(lh + 28);
+    return true;
+}
+
+// Streams an entry through `sink`.
+static bool stream_entry(FILE* f, const Entry& e, uint64_t off, const std::function<bool(const char*, size_t)>& sink, std::string* err) {
+    fseeko(f, (off_t)off, SEEK_SET);
+    std::vector<char> in(128 * 1024), out(256 * 1024);
+    uint64_t left = e.compressed;
+    uint32_t crc = 0;
+    if (e.method == 0) {
+        while (left > 0) {
+            size_t n = (size_t)(left < in.size() ? left : in.size());
+            if (fread(in.data(), 1, n, f) != n) return fail(err, "truncated archive");
+            crc = crc32_update(crc, in.data(), n);
+            if (!sink(in.data(), n)) return fail(err, "write failed");
+            left -= n;
+        }
+    } else if (e.method == 8) {
+        z_stream zs;
+        memset(&zs, 0, sizeof zs);
+        if (inflateInit2(&zs, -MAX_WBITS) != Z_OK) return fail(err, "inflateInit failed");
+        int zr = Z_OK;
+        while (zr != Z_STREAM_END) {
+            if (zs.avail_in == 0) {
+                if (left == 0) { inflateEnd(&zs); return fail(err, "truncated deflate stream"); }
+                size_t n = (size_t)(left < in.size() ? left : in.size());
+                if (fread(in.data(), 1, n, f) != n) { inflateEnd(&zs); return fail(err, "truncated archive"); }
+                left -= n;
+                zs.next_in = (Bytef*)in.data();
+                zs.avail_in = (uInt)n;
+            }
+            zs.next_out = (Bytef*)out.data();
+            zs.avail_out = (uInt)out.size();
+            zr = inflate(&zs, Z_NO_FLUSH);
+            if (zr != Z_OK && zr != Z_STREAM_END) { inflateEnd(&zs); return fail(err, "corrupt deflate data in " + e.name); }
+            size_t produced = out.size() - zs.avail_out;
+            if (produced) {
+                crc = crc32_update(crc, out.data(), produced);
+                if (!sink(out.data(), produced)) { inflateEnd(&zs); return fail(err, "write failed"); }
+            }
+        }
+        inflateEnd(&zs);
+    } else {
+        return fail(err, "unsupported compression method " + std::to_string(e.method) + " for " + e.name);
+    }
+    if (crc != e.crc) return fail(err, "CRC mismatch in " + e.name);
+    return true;
+}
+
+bool Reader::read(const Entry& e, std::string& out, std::string* err) {
+    out.clear();
+    if (e.size > 256ull << 20) return fail(err, "entry too large");
+    uint64_t off;
+    if (!data_offset(e, off, err)) return false;
+    out.reserve((size_t)e.size);
+    return stream_entry((FILE*)f_, e, off, [&](const char* d, size_t n) { out.append(d, n); return true; }, err);
+}
+
+bool Reader::extract_to(const Entry& e, const std::string& vpath, std::string* err) {
+    if (e.is_dir) return vfs::mkdirs(vpath, err);
+    uint64_t off;
+    if (!data_offset(e, off, err)) return false;
+    if (!vfs::mkdirs(vfs::dirname(vpath), err)) return false;
+    std::string tmp = vpath + ".part";
+    FILE* out = fopen(vfs::real(tmp).c_str(), "wb");
+    if (!out) return fail(err, "cannot write " + vpath + ": " + vfs::errno_string());
+    bool ok = stream_entry((FILE*)f_, e, off, [&](const char* d, size_t n) { return fwrite(d, 1, n, out) == n; }, err);
+    if (fclose(out) != 0 && ok) { ok = false; if (err) *err = "write failed (SD card full?)"; }
+    if (!ok) { vfs::remove_file(tmp); return false; }
+    vfs::remove_file(vpath);
+    return vfs::rename(tmp, vpath, err);
+}
+
+bool Reader::extract_all(const std::string& dest_dir, std::vector<std::string>* written,
+                         const std::function<std::string(const Entry&)>& filter, std::string* err) {
+    for (const auto& e : entries_) {
+        std::string rel = filter ? filter(e) : sanitize_entry_path(e.name);
+        if (rel.empty()) continue;
+        std::string target = vfs::join(dest_dir, rel);
+        if (e.is_dir) {
+            if (!vfs::mkdirs(target, err)) return false;
+            continue;
+        }
+        if (!extract_to(e, target, err)) return false;
+        if (written) written->push_back(target);
+    }
+    return true;
+}
+
+}  // namespace oc::zip

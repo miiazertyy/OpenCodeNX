@@ -1,0 +1,54 @@
+// platform.hpp — what the core needs from the machine it runs on.
+// platform_switch.cpp implements it with libnx; platform_host.cpp with POSIX
+// (and harmless stand-ins for console-only features).
+#pragma once
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+
+namespace oc::platform {
+
+void init();
+void shutdown();
+
+bool is_switch();
+std::string name();                    // "Nintendo Switch" / "Linux (host)"
+
+// Facts for the system prompt and the `sysinfo` tool.
+Json system_info();
+std::string short_env_summary();       // one line per fact, for the prompt
+
+struct Title {
+    uint64_t id = 0;
+    std::string name;
+    std::string publisher;
+    std::string version;
+    uint64_t size = 0;
+};
+bool list_titles(std::vector<Title>& out, std::string* err);
+
+// Homebrew: chainload an NRO when the app exits (envSetNextLoad).
+bool launch_nro(const std::string& vpath, const std::string& args, std::string* err);
+// Power: reboot / shutdown. Takes effect immediately on the Switch.
+bool power_action(const std::string& action, std::string* err);
+
+// Battery percentage, -1 when unknown; charging flag.
+int battery_percent(bool* charging = nullptr);
+// The console's IPv4 address on the local network ("" when offline).
+std::string local_ip();
+bool online();
+
+// Keeps the console awake while the agent works.
+void set_busy(bool busy);
+
+// Runs `fn` on a new thread with a large stack (detached).
+void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);
+
+// Set when the app must exit (e.g. after scheduling an NRO launch).
+bool exit_requested();
+void request_exit();
+
+}  // namespace oc::platform

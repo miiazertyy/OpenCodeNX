@@ -1,0 +1,114 @@
+// platform_host.cpp — the platform layer for Linux/macOS development builds.
+// Console-only features are simulated so the agent can be tested end to end.
+#include <arpa/inet.h>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <sys/utsname.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <thread>
+
+#include "platform.hpp"
+#include "util.hpp"
+#include "vfs.hpp"
+
+namespace oc::platform {
+
+static std::atomic<bool> g_exit{false};
+
+void init() {}
+void shutdown() {}
+bool is_switch() { return false; }
+std::string name() { return "Linux host (simulated SD card)"; }
+
+Json system_info() {
+    Json j = Json::object();
+    struct utsname u;
+    if (uname(&u) == 0) {
+        j["os"] = std::string(u.sysname) + " " + u.release;
+        j["machine"] = u.machine;
+    }
+    j["platform"] = name();
+    j["note"] = "Development build: the SD card is a sandbox folder; Switch-only facts are simulated.";
+    j["firmware"] = "19.0.1 (simulated)";
+    j["atmosphere"] = "1.8.0 (simulated)";
+    uint64_t total = 0, free_b = 0;
+    if (vfs::disk_space("/", total, free_b)) {
+        j["sd_total"] = human_bytes(total);
+        j["sd_free"] = human_bytes(free_b);
+    }
+    j["ip"] = local_ip();
+    j["battery"] = "n/a";
+    return j;
+}
+
+std::string short_env_summary() {
+    Json s = system_info();
+    std::string out;
+    out += "Platform: " + name() + "\n";
+    out += "Firmware: " + s["firmware"].str() + ", Atmosphère: " + s["atmosphere"].str() + "\n";
+    if (s.has("sd_free")) out += "SD card: " + s["sd_free"].str() + " free of " + s["sd_total"].str() + "\n";
+    return out;
+}
+
+bool list_titles(std::vector<Title>& out, std::string*) {
+    out.clear();
+    Title a;
+    a.id = 0x0100000000010000ull;
+    a.name = "Super Mario Odyssey (simulated)";
+    a.publisher = "Nintendo";
+    a.version = "1.3.0";
+    a.size = 5ull << 30;
+    out.push_back(a);
+    Title b;
+    b.id = 0x01006A800016E000ull;
+    b.name = "Super Smash Bros. Ultimate (simulated)";
+    b.publisher = "Nintendo";
+    b.version = "13.0.2";
+    b.size = 16ull << 30;
+    out.push_back(b);
+    return true;
+}
+
+bool launch_nro(const std::string& vpath, const std::string&, std::string* err) {
+    if (!vfs::is_file(vpath)) { if (err) *err = "no such NRO: " + vpath; return false; }
+    // Nothing to chainload on a PC; report success so flows can be tested.
+    return true;
+}
+
+bool power_action(const std::string& action, std::string* err) {
+    if (action != "reboot" && action != "shutdown") { if (err) *err = "unknown action"; return false; }
+    return true;   // simulated
+}
+
+int battery_percent(bool* charging) {
+    if (charging) *charging = true;
+    return -1;
+}
+
+std::string local_ip() {
+    struct ifaddrs* ifs = nullptr;
+    std::string ip;
+    if (getifaddrs(&ifs) != 0) return "127.0.0.1";
+    for (auto* i = ifs; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+        char buf[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &((struct sockaddr_in*)i->ifa_addr)->sin_addr, buf, sizeof buf);
+        if (std::string(buf) != "127.0.0.1") { ip = buf; break; }
+    }
+    freeifaddrs(ifs);
+    return ip.empty() ? "127.0.0.1" : ip;
+}
+
+bool online() { return true; }
+void set_busy(bool) {}
+
+void spawn_thread(std::function<void()> fn, size_t) {
+    std::thread(std::move(fn)).detach();
+}
+
+bool exit_requested() { return g_exit.load(); }
+void request_exit() { g_exit = true; }
+
+}  // namespace oc::platform

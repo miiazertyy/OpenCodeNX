@@ -1,0 +1,73 @@
+// http.hpp — HTTP(S) client on libcurl, with streaming and Server-Sent Events.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace oc::http {
+
+struct Request {
+    std::string method = "GET";
+    std::string url;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string body;
+    long timeout_sec = 0;           // whole transfer; 0 = none
+    long connect_timeout_sec = 20;
+    long low_speed_time_sec = 0;    // abort when < 1 byte/s for this long (0 = off)
+    size_t max_body = 64u << 20;    // bytes kept in Response::body
+    bool follow_redirects = true;
+    // Streaming: called with each chunk as it arrives. Return false to abort.
+    // When set, the body is not accumulated in Response::body unless the
+    // status is an error (so error messages can still be read).
+    std::function<bool(const char* data, size_t len)> on_data;
+    // Progress (downloaded, total). Return false to abort.
+    std::function<bool(uint64_t now, uint64_t total)> on_progress;
+    const std::atomic<bool>* cancel = nullptr;
+};
+
+struct Response {
+    long status = 0;
+    std::string body;
+    std::vector<std::pair<std::string, std::string>> headers;
+    std::string error;          // transport error; empty when a response arrived
+    bool cancelled = false;
+    bool ok() const { return error.empty() && status >= 200 && status < 300; }
+    std::string header(const std::string& name) const;   // case-insensitive
+};
+
+void global_init();
+void global_cleanup();
+void set_user_agent(const std::string& ua);
+void set_tls_verify(bool verify);
+void set_ca_file(const std::string& real_path);
+bool tls_verify();
+
+Response perform(const Request& req);
+
+// Downloads to a virtual path (via "<path>.part", renamed when complete).
+Response download(const std::string& url, const std::string& vpath,
+                  const std::function<bool(uint64_t, uint64_t)>& progress = nullptr,
+                  const std::atomic<bool>* cancel = nullptr);
+
+std::string url_encode(const std::string& s);
+// Splits "https://host:port/path?q" into its host ("host").
+std::string url_host(const std::string& url);
+
+// Incremental Server-Sent Events parser.
+class SseParser {
+public:
+    using Handler = std::function<void(const std::string& event, const std::string& data)>;
+    explicit SseParser(Handler h) : handler_(std::move(h)) {}
+    void feed(const char* data, size_t len);
+    void finish();
+private:
+    void line(const std::string& l);
+    Handler handler_;
+    std::string buf_, event_, data_;
+    bool has_data_ = false;
+};
+
+}  // namespace oc::http

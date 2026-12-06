@@ -1,0 +1,128 @@
+// session.hpp — sessions, messages and parts (opencode's data model), stored
+// as one JSON file per session on the SD card.
+#pragma once
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "json.hpp"
+#include "llm.hpp"
+#include "permission.hpp"
+
+namespace oc {
+
+struct ToolState {
+    std::string status = "pending";   // pending | running | completed | error
+    Json input;                       // parsed arguments
+    std::string raw_input;            // arguments as they stream in
+    std::string output;
+    std::string title;                // short summary for the UI ("Read /switch/x.ini")
+    Json metadata;                    // diff, exit code, counts...
+    std::string error;
+    int64_t start = 0, end = 0;
+};
+
+struct Part {
+    std::string id;
+    std::string type;                 // text | reasoning | tool | file | compaction | shell
+    std::string text;
+    std::string signature;            // reasoning signature (Anthropic)
+    std::string call_id, tool;        // tool parts
+    ToolState state;
+    std::string path, mime, data;     // file parts (data = base64 for images)
+    bool synthetic = false;           // sent to the model but hidden in the UI
+    uint64_t version = 0;             // bumped on every change (UI caches)
+    int64_t time_start = 0, time_end = 0;
+
+    Json to_json() const;
+    static Part from_json(const Json& j);
+};
+
+struct MessageInfo {
+    std::string id;
+    std::string role;                 // user | assistant
+    std::string agent;
+    std::string model;                // provider/model
+    int64_t created = 0, completed = 0;
+    std::vector<Part> parts;
+    llm::Usage tokens;
+    double cost = 0;
+    std::string finish;
+    std::string error;
+    bool summary = false;             // a compaction summary
+    bool synthetic = false;           // injected by OpenCodeNX (e.g. "continue")
+
+    Json to_json() const;
+    static MessageInfo from_json(const Json& j);
+    std::string plain_text() const;   // concatenated text parts
+};
+
+struct Todo {
+    std::string id, content, status = "pending", priority = "medium";
+    Json to_json() const;
+    static Todo from_json(const Json& j);
+};
+
+// One file a turn changed, with what it was before (for /undo) and after (for /redo).
+struct FileChange {
+    std::string message_id;
+    std::string path;
+    bool existed = false;
+    std::string backup;               // vpath of the saved previous content
+    bool post_existed = false;
+    std::string post_backup;          // saved after-content (filled when undone)
+    Json to_json() const;
+    static FileChange from_json(const Json& j);
+};
+
+struct RedoEntry {
+    std::vector<MessageInfo> messages;
+    std::vector<FileChange> changes;
+};
+
+struct SessionInfo {
+    std::string id;
+    std::string title;
+    std::string parent_id;
+    std::string agent = "build";
+    std::string model;
+    std::string cwd = "/";
+    int64_t created = 0, updated = 0;
+    std::vector<MessageInfo> messages;
+    std::vector<Todo> todos;
+    Ruleset approvals;                // "Always" answers for this session
+    std::vector<FileChange> changes;  // snapshots of the current history
+    std::vector<RedoEntry> redo;
+    double cost = 0;
+    llm::Usage tokens;
+    bool title_generated = false;
+
+    Json to_json(bool with_messages = true) const;
+    static SessionInfo from_json(const Json& j);
+    MessageInfo* message(const std::string& id);
+    Part* part(const std::string& message_id, const std::string& part_id);
+    const MessageInfo* last_assistant() const;
+};
+
+// Lightweight listing entry.
+struct SessionSummary {
+    std::string id, title, parent_id, agent, model;
+    int64_t created = 0, updated = 0;
+    size_t message_count = 0;
+    double cost = 0;
+};
+
+class SessionStore {
+public:
+    void set_dir(const std::string& vdir) { dir_ = vdir; }
+    const std::string& dir() const { return dir_; }
+    bool save(const SessionInfo& s, std::string* err = nullptr) const;
+    bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr) const;
+    bool remove(const std::string& id) const;
+    std::vector<SessionSummary> list() const;
+    std::string snapshot_dir(const std::string& session_id) const;
+private:
+    std::string dir_;
+};
+
+}  // namespace oc

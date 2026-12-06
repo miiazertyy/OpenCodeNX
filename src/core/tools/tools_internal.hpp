@@ -1,0 +1,47 @@
+// tools_internal.hpp — pieces shared between tool files and the tests.
+#pragma once
+#include <string>
+#include <vector>
+
+#include "tool.hpp"
+
+namespace oc {
+
+void register_fs_tools(ToolRegistry& reg);
+void register_shell_tool(ToolRegistry& reg);
+void register_web_tools(ToolRegistry& reg);
+void register_session_tools(ToolRegistry& reg);
+void register_switch_tools(ToolRegistry& reg);
+
+// edit: replace old_s by new_s using opencode's chain of fallback matchers.
+bool apply_edit(const std::string& content, const std::string& old_s, const std::string& new_s, bool replace_all, std::string& out,
+                std::string& err);
+
+// patch: "*** Begin Patch" envelopes.
+struct PatchHunk {
+    std::string context;                 // text after "@@"
+    std::vector<std::string> old_lines;  // context + removed
+    std::vector<std::string> new_lines;  // context + added
+};
+struct PatchOp {
+    enum Kind { Add, Update, Delete } kind;
+    std::string path, move_to, content;
+    std::vector<PatchHunk> hunks;
+};
+bool parse_patch(const std::string& text, std::vector<PatchOp>& ops, std::string& err);
+bool apply_hunks(const std::string& content, const std::vector<PatchHunk>& hunks, std::string& out, std::string& err);
+
+// webfetch: HTML to Markdown / plain text.
+std::string html_to_markdown(const std::string& html, const std::string& base_url = "");
+std::string html_to_text(const std::string& html);
+std::string html_title(const std::string& html);
+
+// Homebrew metadata from an NRO's NACP.
+struct NroInfo {
+    std::string name, author, version;
+    uint64_t size = 0;
+    bool has_nacp = false;
+};
+bool read_nro_info(const std::string& vpath, NroInfo& out);
+
+}  // namespace oc

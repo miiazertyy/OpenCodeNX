@@ -1,0 +1,20 @@
+# Host build
+/build/
+/build-*/
+/sdcard/
+# devkitPro build
+/build_switch/
+*.nro
+*.nacp
+*.elf
+*.nso
+*.pfs0
+*.lst
+*.map
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+# Secrets
+auth.json
+.env
