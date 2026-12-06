@@ -1,91 +1,132 @@
+<div align="center">
+
+<img src="icon.jpg" width="110" alt="">
+
 # OpenCodeNX
 
 **[opencode](https://opencode.ai), but on your Nintendo Switch.**
 
-OpenCodeNX is an AI agent that runs as homebrew on the console. You ask it
-for something and it does it *on the Switch*: it reads and edits files on the
-SD card, fixes broken configs, runs shell commands, installs homebrew, and
-tells you what it changed. You can use it from the couch with a controller,
-or from a phone or PC browser on the same Wi-Fi.
+An AI agent that runs as homebrew on the console. Ask it for something and it
+does it *on the Switch*: it reads and edits files on the SD card, fixes broken
+configs, runs shell scripts, installs homebrew, and tells you what it changed.
+Use it from the couch with a controller, or from your phone over Wi-Fi.
 
-![OpenCodeNX on the Switch](assets/screenshots/console-home.png)
+[![Release](https://img.shields.io/github/v/release/miiazertyy/OpenCodeNX?color=fab283&label=download)](https://github.com/miiazertyy/OpenCodeNX/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/miiazertyy/OpenCodeNX/total?color=fab283)](https://github.com/miiazertyy/OpenCodeNX/releases)
+[![Build](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml/badge.svg)](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)
+[![License](https://img.shields.io/badge/license-GPL--3.0-fab283)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-fab283)
+![Built with](https://img.shields.io/badge/C%2B%2B-devkitA64%20%C2%B7%20libnx-fab283)
+
+<img src="assets/screenshots/console-chat.png" width="860" alt="OpenCodeNX on the console: a chat where the agent read a config file and shows the change it made as a diff">
+
+</div>
+
+---
+
+> [!NOTE]
+> Needs a Switch that can run homebrew, and an API key for a model provider
+> (or an OpenRouter account). Every file the agent changes is snapshotted, so
+> `/undo` puts a whole turn back. System files are also copied to
+> `/switch/OpenCodeNX/backups/` before they change.
+
+> [!TIP]
+> Stuck, or want something added?
+> [Open an issue](https://github.com/miiazertyy/OpenCodeNX/issues/new).
 
 > OpenCodeNX is an unofficial, fan-made port. It is not affiliated with or
 > endorsed by the opencode project. The opencode name and logo belong to
 > their owners. Nintendo Switch is a trademark of Nintendo.
 
-## What it can do
+---
 
-* **Chat with an agent that acts on the console.** It has file tools (`read`,
-  `write`, `edit`, `patch`, `list`, `glob`, `grep`), a built-in shell (`nxsh`,
-  which also runs `sh` and `bash` scripts),
-  `webfetch`, `websearch`, todos, questions, skills and subagents, the same set
-  as opencode.
-* **Switch tools.** `sysinfo` (firmware, Atmosphère, storage, battery, applet
-  or title-override mode), `titles`, `homebrew`, `appstore` (the Homebrew App
-  Store), `github_install` (install a release from GitHub), and `power`.
-* **Permissions like opencode.** Reads are allowed. Writes to system data
-  (`/atmosphere`, `/bootloader`, `/Nintendo`, `/emuMMC` and the boot files)
-  ask first with a red prompt and the diff, and the old files are copied to
-  `/switch/OpenCodeNX/backups/`. *Allow once*, *Allow always* (for the
-  session) and *Reject with a message* all work. Auto-approve skips system
-  data unless you turn on **Expert mode**.
-* **Undo and redo.** Every write is snapshotted first, so `/undo` reverts a
-  turn together with every file it changed.
-* **Build and Plan agents, plus custom agents and commands.** Plan is
-  read-only. Custom agents and commands are Markdown files, the same format as
-  opencode's.
-* **Many providers.** DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral,
-  xAI, Gemini, opencode Zen, or any OpenAI-compatible server on your network
-  (Ollama, LM Studio, llama.cpp…). It streams replies, shows reasoning, and
-  tracks tokens and cost.
-* **A WebUI.** The app serves a WebUI with the same chat, permission prompts,
-  model and agent pickers, settings and file uploads. It's handy when you want
-  a real keyboard. Scan the QR code on the home screen to sign a phone in: no
-  password to type.
-* **Connect a provider from your phone.** Pick a provider and scan the QR code:
-  your phone opens the key page and sends the key straight to the console.
-  With OpenRouter you can sign in instead, and OpenCodeNX gets its own key.
+## What it does
 
-| On the console | In a browser |
+| | |
 |---|---|
-| ![Chat with a diff](assets/screenshots/console-chat.png) | ![WebUI](assets/screenshots/webui.png) |
-| ![Command palette](assets/screenshots/console-commands.png) | ![WebUI on a phone](assets/screenshots/webui-phone.png) |
+| **Chat with an agent** | It works with tools, like opencode: `read`, `write`, `edit`, `patch`, `list`, `glob`, `grep`, todos, questions, skills and subagents. Replies stream in, with the reasoning, tokens and cost |
+| **A shell on the console** | `nxsh`, built in: pipes, redirects, variables, loops, about 80 commands (`grep`, `find`, `sed`, `jq`, `unzip`, `curl`, `wget`…), and `sh` / `bash` scripts with arguments. `!ls /switch` runs a command from the prompt |
+| **The Switch itself** | `sysinfo` (firmware, Atmosphère, emuMMC or sysMMC, storage, battery), installed `titles`, `homebrew` (list and launch NROs), the Homebrew App Store, `github_install` for GitHub releases, and `power` |
+| **System data** | The agent works on `/atmosphere`, `/bootloader`, `/Nintendo`, `/emuMMC` and the boot files too. Those writes ask first with a red prompt and the diff, and the old files are backed up |
+| **Permissions like opencode** | Reads are allowed; changes ask. *Allow once*, *Allow always* (for the session) and *Reject with a message* all work. Auto-approve skips system data unless you turn on **Expert mode** |
+| **Undo and redo** | Every write is snapshotted first, so `/undo` reverts a turn together with every file it changed |
+| **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as opencode's |
+| **Many providers** | DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, xAI, Gemini, opencode Zen, or any OpenAI-compatible server on your network (Ollama, LM Studio, llama.cpp…) |
+| **Connect from your phone** | Pick a provider and scan the QR code: your phone opens the key page and sends the key straight to the console. With OpenRouter you just sign in, and OpenCodeNX gets its own key |
+| **Phone & PC** | A WebUI with the same chat, prompts, pickers and settings. Scan the QR code on the home screen to sign a phone in, no password to type |
+| **Updates** | Checks GitHub for a new release, shows what's new and installs it itself, checked against GitHub's SHA-256 first |
+| **Feels like a phone** | Touch scrolling follows your finger and flings; the stick steps through menus like the d-pad and scrolls smoothly everywhere else |
 
-## Install
+---
 
-1. Get `OpenCodeNX.nro` from the latest
-   [release](../../releases/latest). (Development builds are in the
-   [build workflow](../../actions/workflows/build.yml)'s artifacts.)
-2. Copy it to `sdmc:/switch/OpenCodeNX/OpenCodeNX.nro`.
-3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
-   starting a game) gives it the full memory. Applet mode works too, with less
-   memory.
-4. Press **+**, open **Providers & API keys**, and enter a key. A DeepSeek key
-   is the cheapest way to start. You can also paste the key from the WebUI.
+## Two ways to use it
 
-OpenCodeNX checks for a new release when it starts. **+ › Updates** shows
-what's new and downloads it; the update is checked (size, SHA-256) and
-installed when you close the app, or straight away with *Restart now*.
+<table>
+<tr>
+<td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser: the sessions on the left, a chat with tool calls and a diff, and the prompt box"></td>
+<td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console: the OpenCodeNX logo, the agent and model, the buttons, and the WebUI address with a QR code beside it"></td>
+</tr>
+<tr>
+<td valign="top">
 
-The home screen shows the WebUI address, `http://<switch-ip>:4096`, with a QR
-code beside it. Scan it with a phone on the same Wi-Fi to sign that phone in,
-or type the code shown under it in a PC browser. **Settings › Phone & PC**
-lists the signed-in devices and can remove them.
+**WebUI**
+
+The console runs a small server. Scan the QR code on the home screen with
+your phone, or type the address and the code under it in a PC browser.
+
+Nicer for long prompts and a real keyboard. Same chat, same permission
+prompts, same model and agent pickers.
+
+</td>
+<td valign="top">
+
+**On the Switch**
+
+The whole app with a controller or the touchscreen. **A** opens the
+keyboard, **X** the commands, **Y** the sessions, and **+** everything
+else.
+
+Nothing else needed, and nothing else on the network.
+
+</td>
+</tr>
+</table>
+
+<details>
+<summary><b>More of it</b></summary>
+
+<br>
+
+<table>
+<tr>
+<td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
+<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices, and a big QR code"></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: sessions, undo and redo, compact, export, models and agents"></td>
+<td width="50%" align="center"><img src="assets/screenshots/webui-phone.png" width="300" alt="The WebUI on a phone"></td>
+</tr>
+</table>
+
+</details>
+
+---
 
 ## Controls
 
-| Button | Action |
+| Button | Does |
 |---|---|
-| **A** | Type a prompt (software keyboard). A USB keyboard also works. |
+| **A** | Type a prompt (software keyboard). A USB keyboard also works |
 | **X** | Command palette |
 | **Y** | Sessions |
 | **L / R** | Switch agent (Build, Plan…) |
-| **+** | Menu: models, providers and keys, themes, settings |
+| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings |
 | **−** | Help |
-| **↑ / ↓**, right stick, **ZL / ZR** | Scroll |
+| D-pad, left stick | Move in menus; in the chat, scroll |
+| Right stick, **ZL / ZR** | Scroll |
 | **← / →** | Previous and next prompt from history |
 | **B** twice | Stop the agent while it works |
+| Touch | Tap to press, drag to scroll, flick to fling |
 
 In a permission prompt: **A** allows once, **X** allows always, **B**
 rejects, and **Y** rejects with a message for the agent.
@@ -94,18 +135,41 @@ Prompts work like opencode's: `/command` runs a command (`/new`, `/undo`,
 `/compact`, `/models`, `/export`…), `!ls /switch` runs a shell command, and
 `@/path/to/file` attaches a file.
 
+---
+
+## Install
+
+1. Download `OpenCodeNX.nro` from the
+   [latest release](https://github.com/miiazertyy/OpenCodeNX/releases/latest).
+   (Development builds are in the
+   [build workflow](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)'s
+   artifacts.)
+2. Put it in `/switch/OpenCodeNX/` on your SD card.
+3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
+   starting a game) gives it the most memory; applet mode works too.
+
+**Then:** press **+**, open **Providers & API keys**, and pick a provider.
+Send the key from your phone with the QR code, sign in with OpenRouter, or
+type it. A DeepSeek key is the cheapest way to start.
+
+When a newer version is out, OpenCodeNX says so. **+ › Updates** shows what's
+new: **Update now** downloads and checks it, and it takes its place when you
+close the app (or straight away with **Restart now**).
+
+---
+
 ## Configuration
 
 Everything lives in `sdmc:/switch/OpenCodeNX/`:
 
-* `opencodenx.json` holds the model, theme, server settings, permission
-  rules, providers, agents and instructions. It uses opencode's keys, and an
-  `opencode.json` is read too.
-* `auth.json` holds API keys, kept apart from the config the way opencode
-  does it.
-* `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md` and `AGENTS.md` work
-  like their opencode counterparts.
-* `sessions/` holds the saved conversations.
+| File | Holds |
+|---|---|
+| `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses opencode's keys, and an `opencode.json` is read too |
+| `auth.json` | API keys, kept apart from the config the way opencode does it |
+| `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their opencode counterparts |
+| `sessions/` | The saved conversations |
+| `backups/` | Copies of system files from before the agent changed them |
+| `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
 
 ```json
 {
@@ -116,7 +180,12 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 }
 ```
 
-## Building
+---
+
+<details>
+<summary><b>Building</b></summary>
+
+<br>
 
 The NRO is built with devkitPro's official Docker image:
 
@@ -130,6 +199,11 @@ Or natively with devkitA64, libnx and the `switch-sdl2`, `switch-sdl2_ttf`,
 ```bash
 make -j8
 ```
+
+A build is a development build (0.0.0-dev) unless it is made from a release
+tag. Pushing a tag (`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`)
+builds that version and publishes it as a release, which the app's updater
+then finds.
 
 The portable core also builds on Linux and macOS. The build gives you the
 `opencodenx` CLI (`run`, an interactive chat, `serve` for the API and WebUI),
@@ -150,19 +224,21 @@ cmake -S . -B build && cmake --build build -j8
 ```
 
 `--root` points the virtual SD card at a folder, so nothing outside it is
-touched. [PLAN.md](PLAN.md) maps every opencode feature to the Switch and
-tracks what's done, and [PLAN-0.2.md](PLAN-0.2.md) is what comes next.
+touched. [PLAN.md](PLAN.md) maps every opencode feature to the Switch, and
+[PLAN-0.2.md](PLAN-0.2.md) is what comes next.
+
+</details>
+
+---
 
 ## Credits
 
-* [opencode](https://opencode.ai), whose design, tools, agents and look this
-  port follows.
-* [TomoToolNX](https://github.com/miiazertyy/TomoToolNX), whose app structure,
-  embedded server and WebUI approach are reused here.
-* [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono), the console
-  font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`).
-* [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library)
-  by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`).
-* devkitPro, libnx, SDL2 and curl.
+| | |
+|---|---|
+| [opencode](https://opencode.ai) | The design, tools, agents and look this port follows |
+| [TomoToolNX](https://github.com/miiazertyy/TomoToolNX) | The app structure, the embedded server and WebUI approach, Phone & PC and the updater |
+| [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |
+| [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
+| devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
 
 OpenCodeNX is licensed under the GNU GPL v3 (see [LICENSE](LICENSE)).
