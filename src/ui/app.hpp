@@ -61,6 +61,14 @@ public:
     void touch_up(int x, int y);
     void tap(int x, int y);         // a tap at once (tests, shortcuts)
     bool animating() const;         // a fling or an overscroll is still moving
+    // Something on screen changed since the last frame: input, the engine, an
+    // animation, a blinking caret, a clock. When nothing did, the main loop
+    // skips drawing (and the GPU rests); a frame still comes once a second.
+    bool frame_due() const;
+    void invalidate() { dirty_ = true; }   // the window was covered, focus came back...
+    // The main loop reports each pass: the time spent in update and render
+    // (not waiting for the screen), and whether it drew. For the overlay.
+    void perf_sample(int64_t work_us, bool drew);
     void text_input(const std::string& utf8);   // USB/desktop keyboard
     void key_backspace();
     void key_enter(bool shift);
@@ -160,6 +168,8 @@ private:
     void draw_confirm(ConfirmModal& c);
     void draw_help();
     void draw_toasts();
+    void draw_perf();
+    uint64_t visual_key() const;
     void draw_spinner(int x, int y, uint32_t color);
     int draw_wordmark(int x, int y, int cell, bool nx);   // returns the right edge
     void draw_mark(int x, int y, int cell);
@@ -289,6 +299,21 @@ private:
     std::string clock_;
     int battery_ = -1;
     bool charging_ = false;
+
+    // Redrawing only on change.
+    uint64_t drawn_key_ = 0;
+    int64_t drawn_ms_ = 0;
+    size_t toasts_seen_ = 0;
+    // The performance overlay: one-second windows.
+    struct Perf {
+        int64_t start_us = 0, work_us = 0, frame_us = 0, worst_us = 0;
+        int frames = 0;
+        // Shown: the last complete window.
+        int fps = 0, calls = 0;
+        float cpu = 0, frame_ms = 0, worst_ms = 0;
+        uint64_t mem_used = 0, mem_total = 0;
+        int64_t window = 0;   // counts windows, so the overlay redraws once each
+    } perf_;
 
     int sub_ = 0;
     std::atomic<bool> dirty_{true};

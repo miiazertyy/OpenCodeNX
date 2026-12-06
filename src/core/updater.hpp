@@ -56,6 +56,9 @@ bool verify_download(const std::string& vpath, const Release& r, std::string* wh
 void start_check();
 void start_download();       // "Update now" (checks again first if the release has no file yet)
 void cancel();
+// On exit: cancels and waits for the worker (a thread still running when the
+// app closes its services would crash it). False if it did not stop in time.
+bool shutdown(int timeout_ms = 3000);
 State state();
 Release latest();
 std::string error();

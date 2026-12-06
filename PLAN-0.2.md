@@ -161,6 +161,27 @@ everything else. Each later phase adds its own screenshots.
 
 ### 2.1 Measure first (S)
 
+**Status:** done. Settings has a **Performance overlay** (frames per second,
+frame time, draw calls, CPU, memory), and `opencodenx-ui --bench` measures a
+150-turn chat, 500 saved sessions and a model streaming a 1500-word answer
+(a fake server on 127.0.0.1) on the desktop. The desktop numbers, before and
+after the first round (the overlay gives the console's own):
+
+| | Before | After |
+|---|---|---|
+| Draw calls per frame | 805 | 3 |
+| Frames drawn in 2 s with nothing changing | 120 | 2 (4 with the desktop's blinking caret) |
+| Listing 500 sessions after a restart | 18.6 ms, reads all 500 files | 1.9 ms, reads the index |
+| Listing them again | 18.5 ms | 1.3 ms |
+| The 150-turn chat on disk | 875 KB | 771 KB |
+| Saving it | on the agent's lock, every change | after the lock, at most twice a second |
+| Events a browser receives for the answer | 1501 (311 KB) | 162 (53 KB) |
+| `.nro` | 11.97 MB | 11.56 MB |
+
+The bench draws with SDL's software renderer, which is slower at batched
+triangles than at single copies, so its render times say little about the
+console's GPU; the draw call count is what carries over.
+
 What the code shows today:
 * The `.nro` is 11.8 MB, and only 0.8 MB of that is fonts and data. Most of
   the rest is the graphics stack SDL2 brings in on the Switch (Mesa and
@@ -178,6 +199,10 @@ long session. The numbers before and after each step get recorded in this
 file.
 
 ### 2.2 The work (L)
+
+**Status:** 1, 3, 5 (the index, compact files and saving after the lock;
+not the append-only log), 6 and 9 done. 2 (the renderer) is next and needs a
+check on a real console; 4, 7, 8 and 10 after it.
 
 1. **Redraw only when something changed:** input, new text, an animation or
    a timer. When idle, CPU and GPU use drops to almost nothing, which also

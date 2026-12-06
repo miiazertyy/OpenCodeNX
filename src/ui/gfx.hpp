@@ -56,6 +56,15 @@ public:
     void clip(int x, int y, int w, int h);
     void unclip();
 
+    // Text and rectangles are collected and drawn together: one draw call for
+    // everything in a row that uses the same glyph page (rectangles sample a
+    // white square in the page). Call flush() before presenting.
+    void flush();
+
+    // Draw calls handed to SDL since the last reset (the performance overlay).
+    int draw_calls() const { return calls_; }
+    void reset_stats() { calls_ = 0; }
+
 private:
     struct Glyph {
         int page = -1;
@@ -68,6 +77,8 @@ private:
         TTF_Font* font[3] = {nullptr, nullptr, nullptr};   // regular, bold, italic
     };
     const Glyph& glyph(uint32_t cp, uint8_t style);
+    int new_page();
+    void quad(int page, const SDL_Rect& src, float x, float y, float w, float h, uint32_t color, uint8_t alpha);
     TTF_Font* open(const FontSource& s, int px);
     void free_fonts();
     void clear_cache();
@@ -85,6 +96,10 @@ private:
     std::vector<SDL_Texture*> pages_;
     int page_w_ = 1024, page_h_ = 1024;
     int pen_x_ = 0, pen_y_ = 0, row_h_ = 0;
+    int calls_ = 0;
+    int batch_page_ = -1;
+    std::vector<SDL_Vertex> verts_;
+    std::vector<int> idx_;
 };
 
 uint32_t blend(uint32_t a, uint32_t b, float t);   // mix two colours

@@ -1,6 +1,8 @@
 // session.cpp — see session.hpp.
 #include "session.hpp"
 
+#include <set>
+
 #include <algorithm>
 
 #include "util.hpp"
@@ -271,8 +273,97 @@ const MessageInfo* SessionInfo::last_assistant() const {
 
 // ─── Store ───────────────────────────────────────────────────────────────────
 
+void SessionStore::set_dir(const std::string& vdir) {
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    dir_ = vdir;
+    index_.clear();
+    index_loaded_ = index_dirty_ = false;
+}
+
+SessionSummary SessionStore::summary(const SessionInfo& s) {
+    SessionSummary o;
+    o.id = s.id;
+    o.title = s.title;
+    o.parent_id = s.parent_id;
+    o.agent = s.agent;
+    o.model = s.model;
+    o.created = s.created;
+    o.updated = s.updated;
+    o.message_count = s.messages.size();
+    o.cost = s.cost;
+    return o;
+}
+
 bool SessionStore::save(const SessionInfo& s, std::string* err) const {
-    return vfs::write_file_atomic(dir_ + "/" + s.id + ".json", s.to_json(true).dump(1), err);
+    return write(s.id, s.to_json(true).dump(), summary(s), err);
+}
+
+bool SessionStore::write(const std::string& id, const std::string& json, const SessionSummary& sum, std::string* err) const {
+    std::string path = dir_ + "/" + id + ".json";
+    if (!vfs::write_file_atomic(path, json, err)) return false;
+    vfs::Stat st = vfs::stat(path);
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    load_index();
+    IndexEntry& e = index_[id];
+    e.s = sum;
+    e.size = st.size;
+    e.mtime = st.mtime;
+    index_dirty_ = true;
+    return true;
+}
+
+void SessionStore::load_index() const {
+    if (index_loaded_) return;
+    index_loaded_ = true;
+    std::string text;
+    if (!vfs::read_file(dir_ + "/sessions.index", text, 64u << 20)) return;
+    Json j;
+    if (!Json::parse(text, j, nullptr, false) || j["v"].integer() != 1) return;
+    for (const auto& kv : j["sessions"].items()) {
+        const Json& e = kv.second;
+        IndexEntry ie;
+        ie.s.id = e["id"].str();
+        ie.s.title = e["title"].str();
+        ie.s.parent_id = e["parentID"].str();
+        ie.s.agent = e["agent"].str();
+        ie.s.model = e["model"].str();
+        ie.s.created = e["created"].integer();
+        ie.s.updated = e["updated"].integer();
+        ie.s.message_count = (size_t)std::max<int64_t>(0, e["messages"].integer());
+        ie.s.cost = e["cost"].number();
+        ie.size = (uint64_t)std::max<int64_t>(0, e["size"].integer());
+        ie.mtime = e["mtime"].integer();
+        if (!ie.s.id.empty()) index_[kv.first] = ie;
+    }
+}
+
+void SessionStore::save_index() const {
+    Json sessions = Json::object();
+    for (const auto& kv : index_) {
+        const IndexEntry& ie = kv.second;
+        Json e = Json::object();
+        e["id"] = ie.s.id;
+        e["title"] = ie.s.title;
+        if (!ie.s.parent_id.empty()) e["parentID"] = ie.s.parent_id;
+        e["agent"] = ie.s.agent;
+        e["model"] = ie.s.model;
+        e["created"] = (double)ie.s.created;
+        e["updated"] = (double)ie.s.updated;
+        e["messages"] = (double)ie.s.message_count;
+        e["cost"] = ie.s.cost;
+        e["size"] = (double)ie.size;
+        e["mtime"] = (double)ie.mtime;
+        sessions[kv.first] = e;
+    }
+    Json j = Json::object();
+    j["v"] = 1;
+    j["sessions"] = sessions;
+    if (vfs::write_file_atomic(dir_ + "/sessions.index", j.dump())) index_dirty_ = false;
+}
+
+void SessionStore::flush_index() const {
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    if (index_dirty_) save_index();
 }
 
 bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err) const {
@@ -286,7 +377,11 @@ bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* er
 
 bool SessionStore::remove(const std::string& id) const {
     vfs::remove_tree(snapshot_dir(id));
-    return vfs::remove_file(dir_ + "/" + id + ".json");
+    bool ok = vfs::remove_file(dir_ + "/" + id + ".json");
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    load_index();
+    if (index_.erase(id)) index_dirty_ = true;
+    return ok;
 }
 
 std::string SessionStore::snapshot_dir(const std::string& id) const {
@@ -297,8 +392,19 @@ std::vector<SessionSummary> SessionStore::list() const {
     std::vector<SessionSummary> out;
     std::vector<vfs::Entry> entries;
     if (!vfs::list_dir(dir_, entries)) return out;
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    load_index();
+    std::set<std::string> seen;
     for (const auto& e : entries) {
         if (e.is_dir || !ends_with(e.name, ".json")) continue;
+        std::string key = e.name.substr(0, e.name.size() - 5);
+        seen.insert(key);
+        auto it = index_.find(key);
+        if (it != index_.end() && it->second.size == e.size && it->second.mtime == e.mtime) {
+            out.push_back(it->second.s);
+            continue;
+        }
+        // New or changed outside this store: read it once.
         std::string text;
         if (!vfs::read_file(dir_ + "/" + e.name, text, 256u << 20)) continue;
         Json j;
@@ -314,8 +420,22 @@ std::vector<SessionSummary> SessionStore::list() const {
         s.updated = j["time"]["updated"].integer();
         s.message_count = j["messages"].size();
         s.cost = j["cost"].number();
+        IndexEntry& ie = index_[key];
+        ie.s = s;
+        ie.size = e.size;
+        ie.mtime = e.mtime;
+        index_dirty_ = true;
         out.push_back(std::move(s));
     }
+    for (auto it = index_.begin(); it != index_.end();) {
+        if (!seen.count(it->first)) {
+            it = index_.erase(it);
+            index_dirty_ = true;
+        } else {
+            ++it;
+        }
+    }
+    if (index_dirty_) save_index();
     std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
     return out;
 }

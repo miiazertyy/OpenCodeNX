@@ -695,7 +695,7 @@ function renderEmpty() {
   const anyKey = S.providers.some(p => p.connected && p.needs_key);
   const mi = modelInfo(currentModel());
   $("#empty").innerHTML = wordmarkSVG() +
-    `<div class="sub">an AI coding agent running on your Nintendo Switch${S.app.version ? " · v" + esc(S.app.version) : ""}</div>` +
+    `<div class="sub">an AI coding agent running on your Nintendo Switch${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
     (anyKey ? `<div class="model"><span style="color:${agentColor(S.agent)}">${esc(cap(S.agent))}</span> · ${esc(mi ? mi.name : "no model")} <span style="color:var(--muted)">${esc(mi ? mi.provider : "")}</span></div>`
             : `<div class="warn">No API key yet. <a href="#" onclick="openConnect();return false">Connect a provider</a> to start.</div>`) +
     `<div class="tips"><div><b>@path</b> attach a file from the SD card</div><div><b>/command</b> /new /undo /models /compact /init …</div>` +
@@ -1351,11 +1351,11 @@ async function showUpdate(action) {
   const el = $("#supd"), btn = $("#supdbtn");
   if (!el || !btn) return;
   const txt = {
-    idle: "", checking: "checking…", none: "v" + u.current + " is the latest", error: u.error,
-    available: "v" + u.latest + " is out", downloading: "downloading v" + u.latest + " · " + Math.round(u.progress * 100) + "%",
-    ready: "v" + u.latest + " installs when OpenCodeNX closes on the console",
+    idle: "", checking: "checking…", none: u.current + " is the latest", error: u.error,
+    available: u.latest + " is out", downloading: "downloading " + u.latest + " · " + Math.round(u.progress * 100) + "%",
+    ready: u.latest + " installs when OpenCodeNX closes on the console",
   }[u.state] || "";
-  el.textContent = "(this is v" + u.current + (txt ? "; " + txt : "") + ")";
+  el.textContent = "(this is " + u.current + (txt ? "; " + txt : "") + ")";
   btn.textContent = u.state === "available" ? "Download" : "Check";
   btn.style.display = u.state === "checking" || u.state === "downloading" || u.state === "ready" ? "none" : "";
   btn.onclick = () => showUpdate(u.state === "available" ? "download" : "check");

@@ -46,7 +46,7 @@ public:
     bool token_valid(const std::string& token);
 
 private:
-    void accept_loop();
+    void accept_loop(int listen_fd);
     void handle(int fd);
     void load_devices();   // with pair_mu_ held
     void save_devices();   // with pair_mu_ held
@@ -66,6 +66,7 @@ private:
     int port_ = 0;
     std::string password_;
     std::atomic<bool> running_{false};
+    std::atomic<bool> accepting_{false};   // the accept thread is still running
     std::atomic<int> connections_{0};
 };
 

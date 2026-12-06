@@ -2,6 +2,8 @@
 // as one JSON file per session on the SD card.
 #pragma once
 #include <cstdint>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -112,17 +114,35 @@ struct SessionSummary {
     double cost = 0;
 };
 
+// One compact JSON file per session, and an index of their summaries
+// (sessions.index) so the list opens without reading every file: a file whose
+// size and time match its index entry is not read again.
 class SessionStore {
 public:
-    void set_dir(const std::string& vdir) { dir_ = vdir; }
+    void set_dir(const std::string& vdir);
     const std::string& dir() const { return dir_; }
     bool save(const SessionInfo& s, std::string* err = nullptr) const;
+    // Writes a session already turned into JSON (the engine serializes under
+    // its lock and writes after it).
+    bool write(const std::string& id, const std::string& json, const SessionSummary& sum, std::string* err = nullptr) const;
+    static SessionSummary summary(const SessionInfo& s);
     bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
+    void flush_index() const;   // writes the index if it changed
     std::string snapshot_dir(const std::string& session_id) const;
 private:
+    struct IndexEntry {
+        SessionSummary s;
+        uint64_t size = 0;
+        int64_t mtime = 0;
+    };
+    void load_index() const;    // idx_mu_ held
+    void save_index() const;    // idx_mu_ held
     std::string dir_;
+    mutable std::mutex idx_mu_;
+    mutable std::map<std::string, IndexEntry> index_;
+    mutable bool index_loaded_ = false, index_dirty_ = false;
 };
 
 }  // namespace oc

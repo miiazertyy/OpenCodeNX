@@ -153,9 +153,10 @@ void App::update() {
         if (any || was) dirty_ = true;
     }
     if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tick) {
-        auto fn = modals_.back().list.tick;   // may close the modal
+        auto fn = modals_.back().list.tick;   // may close the modal; what it changes marks the frame
+        size_t n = modals_.size();
         fn();
-        dirty_ = true;
+        if (modals_.size() != n) dirty_ = true;
     }
     {
         int us = (int)updater::state();
@@ -225,10 +226,71 @@ void App::update() {
         seen_gen_ = layout_gen_;
         layout_width_ = chat_w();
         rebuild_layout();
+        dirty_ = true;
     }
 
     std::lock_guard<std::mutex> lk(toast_mu_);
     while (!toasts_.empty() && toasts_.front().until < frame_ms_) toasts_.pop_front();
+    if (toasts_.size() != toasts_seen_) {
+        toasts_seen_ = toasts_.size();
+        dirty_ = true;
+    }
+}
+
+// What drawing reads from the clock. When it is the same as at the last
+// frame and nothing else changed, the frame would come out the same.
+uint64_t App::visual_key() const {
+    uint64_t k = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
+    mix(busy_ ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
+    mix(typing() ? (uint64_t)((frame_ms_ / 500) % 2) + 1 : 0);    // the caret blinks
+    mix(sid_.empty() || !has_visible_ ? (uint64_t)(frame_ms_ / 8000) : 0);   // the home screen's tips
+    mix(std::hash<std::string>{}(clock_));
+    mix((uint64_t)(battery_ + 1) * 2 + (charging_ ? 1 : 0));
+    mix(eng_.config().perf_overlay ? (uint64_t)perf_.window + 1 : 0);
+    return k;
+}
+
+bool App::frame_due() const {
+    return dirty_ || animating() || visual_key() != drawn_key_ || frame_ms_ - drawn_ms_ >= 1000;
+}
+
+void App::perf_sample(int64_t work_us, bool drew) {
+    int64_t now = now_us();
+    if (!perf_.start_us) perf_.start_us = now;
+    perf_.work_us += work_us;
+    if (drew) {
+        perf_.frames++;
+        perf_.frame_us += work_us;
+        perf_.worst_us = std::max(perf_.worst_us, work_us);
+    }
+    int64_t span = now - perf_.start_us;
+    if (span < 1000000) return;
+    perf_.fps = (int)std::lround(perf_.frames * 1e6 / (double)span);
+    perf_.cpu = (float)(100.0 * (double)perf_.work_us / (double)span);
+    perf_.frame_ms = perf_.frames ? (float)(perf_.frame_us / perf_.frames) / 1000.0f : 0.0f;
+    perf_.worst_ms = (float)perf_.worst_us / 1000.0f;
+    platform::memory_info(&perf_.mem_used, &perf_.mem_total);
+    perf_.start_us = now;
+    perf_.work_us = perf_.frame_us = perf_.worst_us = 0;
+    perf_.frames = 0;
+    perf_.window++;
+}
+
+void App::draw_perf() {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    char a[96], b[96], c[96];
+    snprintf(a, sizeof a, "%d fps  %.1f ms  worst %.1f", perf_.fps, perf_.frame_ms, perf_.worst_ms);
+    snprintf(b, sizeof b, "cpu %.0f%%  %d draws", perf_.cpu, perf_.calls);
+    snprintf(c, sizeof c, "mem %.0f / %.0f MB", perf_.mem_used / 1048576.0, perf_.mem_total / 1048576.0);
+    int tw = std::max({g_.width(a), g_.width(b), g_.width(c)});
+    int x = w_ - tw - 36, y = lh + 16 + 10;
+    g_.fill(x, y, tw + 24, lh * 3 + 16, th.panel, 235);
+    g_.fill(x, y, 3, lh * 3 + 16, th.accent);
+    g_.text(x + 14, y + 8, a, th.text);
+    g_.text(x + 14, y + 8 + lh, b, th.muted);
+    g_.text(x + 14, y + 8 + 2 * lh, c, th.muted);
 }
 
 // ─── Layout ──────────────────────────────────────────────────────────────────
@@ -692,6 +754,7 @@ static int hint_width(Gfx& g, const char* btn, const std::string& label) {
 
 void App::render() {
     const Theme& th = *th_;
+    g_.reset_stats();
     hits_.clear();
     g_.fill(0, 0, w_, h_, th.bg);
     int lh = g_.line_h();
@@ -721,7 +784,13 @@ void App::render() {
     else if (!question_id_.empty()) draw_question();
     for (auto& m : modals_) draw_modal(m);
     draw_toasts();
+    g_.flush();
+    perf_.calls = g_.draw_calls();
+    if (eng_.config().perf_overlay) draw_perf();
+    g_.flush();
     dirty_ = false;
+    drawn_key_ = visual_key();
+    drawn_ms_ = frame_ms_;
 }
 
 void App::draw_top() {
@@ -868,7 +937,7 @@ void App::draw_home() {
         g_.text((w_ - tw) / 2, y, s, c, st);
         y += lh;
     };
-    center(std::string("v") + kVersion + " · an AI coding agent for your Switch", th.muted);
+    center(std::string(kVersion) + " · an AI coding agent for your Switch", th.muted);
     y += lh / 2;
 
     bool any_key = false;
@@ -1920,6 +1989,7 @@ void App::push_list(ListModal l) {
         l.reveal = false;
         l.filter = cur.filter;
         cur = std::move(l);
+        dirty_ = true;
         return;
     }
     // Select the first selectable row (or a pre-selected one).
@@ -1932,6 +2002,7 @@ void App::push_list(ListModal l) {
     m.kind = Kind::List;
     m.list = std::move(l);
     modals_.push_back(std::move(m));
+    dirty_ = true;
 }
 
 void App::open(const std::string& what) {
@@ -2350,13 +2421,14 @@ void App::open_settings() {
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
                item("thinking", "Show thinking", onoff(cfg.show_thinking)),
                item("details", "Show tool details (diffs, output)", onoff(cfg.show_details)),
+               item("perf", "Performance overlay", onoff(cfg.perf_overlay)),
                item("theme", "Theme", th_->name),
                item("font", "Text size", pct),
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
                h2,
-               item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? "v" + updater::latest().version + " is out"
+               item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? updater::latest().version + " is out"
                                          : updater::state() == updater::State::Ready ? "ready to install" : ""),
                item("help", "Help & controls", "-"),
                item("about", "Data folder", eng_.data_dir()),
@@ -2384,6 +2456,9 @@ void App::open_settings() {
         } else if (id == "details") {
             c.show_details = !c.show_details;
             layout_gen_++;
+            save_state();
+        } else if (id == "perf") {
+            c.perf_overlay = !c.perf_overlay;
             save_state();
         } else if (id == "theme") {
             open_themes();
@@ -2761,33 +2836,33 @@ void App::open_update() {
         it.detail = detail;
         return it;
     };
-    l.items.push_back(note("This copy", std::string("v") + updater::current_version() + (updater::is_dev_build() ? " (development build)" : "")));
+    l.items.push_back(note("This copy", std::string(updater::current_version()) + (updater::is_dev_build() ? " (development build)" : "")));
     switch (us) {
         case State::Idle:
         case State::NoUpdate:
         case State::Error:
-            if (us == State::NoUpdate) l.items.push_back(note("Latest release", "v" + r.version + " · you have it"));
+            if (us == State::NoUpdate) l.items.push_back(note("Latest release", r.version + " · you have it"));
             if (us == State::Error) l.items.push_back(note("Could not check:", updater::error()));
             l.items.push_back(item("check", "Check for updates"));
             if (us == State::NoUpdate && updater::is_dev_build() && !r.url.empty())
-                l.items.push_back(item("download", "Install v" + r.version + " over this development build"));
+                l.items.push_back(item("download", "Install " + r.version + " over this development build"));
             break;
         case State::Checking:
             l.items.push_back(note("Checking GitHub for a new release…"));
             break;
         case State::UpdateAvailable:
-            l.items.push_back(note("New release", "v" + r.version + (r.size ? " · " + human_bytes(r.size) : "")));
+            l.items.push_back(note("New release", r.version + (r.size ? " · " + human_bytes(r.size) : "")));
             if (!updater::error().empty()) l.items.push_back(note("Last try:", updater::error()));
             l.items.push_back(item("download", r.url.empty() ? "Update now (the build is still being attached)" : "Update now"));
             break;
         case State::Downloading: {
             int pct = (int)(updater::progress() * 100);
-            l.items.push_back(note("Downloading v" + r.version, std::to_string(pct) + "%"));
+            l.items.push_back(note("Downloading " + r.version, std::to_string(pct) + "%"));
             l.items.push_back(item("cancel", "Cancel"));
             break;
         }
         case State::Ready:
-            l.items.push_back(note("v" + r.version + " is downloaded and checked."));
+            l.items.push_back(note(r.version + " is downloaded and checked."));
             l.items.push_back(item("restart", "Restart now"));
             l.items.push_back(note("Or keep working: it installs when you close OpenCodeNX."));
             break;
@@ -2825,9 +2900,10 @@ void App::open_update() {
     };
     // Follow the download live.
     State shown = us;
-    l.tick = [this, shown] {
+    int shown_pct = us == State::Downloading ? (int)(updater::progress() * 100) : -1;
+    l.tick = [this, shown, shown_pct] {
         State now = updater::state();
-        if (now != shown || now == State::Downloading) open_update();
+        if (now != shown || (now == State::Downloading && (int)(updater::progress() * 100) != shown_pct)) open_update();
     };
     push_list(std::move(l));
 }

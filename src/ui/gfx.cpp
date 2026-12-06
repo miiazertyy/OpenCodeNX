@@ -78,6 +78,7 @@ void Gfx::free_fonts() {
 }
 
 void Gfx::clear_cache() {
+    flush();
     for (auto* t : pages_) SDL_DestroyTexture(t);
     pages_.clear();
     cache_.clear();
@@ -152,13 +153,8 @@ const Gfx::Glyph& Gfx::glyph(uint32_t cp, uint8_t style) {
     int w = conv->w, h = conv->h;
     if (pen_x_ + w + 1 > page_w_) { pen_x_ = 0; pen_y_ += row_h_ + 1; row_h_ = 0; }
     if (pages_.empty() || pen_y_ + h + 1 > page_h_) {
-        SDL_Texture* t = SDL_CreateTexture(r_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, page_w_, page_h_);
-        if (!t) { SDL_FreeSurface(conv); return cache_[key] = g; }
-        SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
-        std::vector<uint32_t> zero((size_t)page_w_ * page_h_, 0);
-        SDL_UpdateTexture(t, nullptr, zero.data(), page_w_ * 4);
-        pages_.push_back(t);
-        pen_x_ = pen_y_ = row_h_ = 0;
+        if (new_page() < 0) { SDL_FreeSurface(conv); return cache_[key] = g; }
+        if (pen_x_ + w + 1 > page_w_) { pen_x_ = 0; pen_y_ += row_h_ + 1; row_h_ = 0; }
     }
     SDL_Rect dst{pen_x_, pen_y_, w, h};
     SDL_UpdateTexture(pages_.back(), &dst, conv->pixels, conv->pitch);
@@ -168,6 +164,50 @@ const Gfx::Glyph& Gfx::glyph(uint32_t cp, uint8_t style) {
     pen_x_ += w + 1;
     row_h_ = std::max(row_h_, h);
     return cache_[key] = g;
+}
+
+// A glyph page starts with a white 4x4 square, which rectangles sample, so
+// they join the same batch as the text around them.
+int Gfx::new_page() {
+    SDL_Texture* t = SDL_CreateTexture(r_, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STATIC, page_w_, page_h_);
+    if (!t) return -1;
+    SDL_SetTextureBlendMode(t, SDL_BLENDMODE_BLEND);
+    std::vector<uint32_t> px((size_t)page_w_ * page_h_, 0);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 4; x++) px[(size_t)y * page_w_ + x] = 0xffffffffu;
+    SDL_UpdateTexture(t, nullptr, px.data(), page_w_ * 4);
+    pages_.push_back(t);
+    pen_x_ = 5;
+    pen_y_ = 0;
+    row_h_ = 4;
+    return (int)pages_.size() - 1;
+}
+
+void Gfx::quad(int page, const SDL_Rect& src, float x, float y, float w, float h, uint32_t color, uint8_t alpha) {
+    if (page != batch_page_) {
+        flush();
+        batch_page_ = page;
+    }
+    float iw = 1.0f / (float)page_w_, ih = 1.0f / (float)page_h_;
+    float u0 = src.x * iw, v0 = src.y * ih, u1 = (src.x + src.w) * iw, v1 = (src.y + src.h) * ih;
+    SDL_Color c{(Uint8)((color >> 16) & 0xff), (Uint8)((color >> 8) & 0xff), (Uint8)(color & 0xff), alpha};
+    int base = (int)verts_.size();
+    verts_.push_back(SDL_Vertex{{x, y}, c, {u0, v0}});
+    verts_.push_back(SDL_Vertex{{x + w, y}, c, {u1, v0}});
+    verts_.push_back(SDL_Vertex{{x + w, y + h}, c, {u1, v1}});
+    verts_.push_back(SDL_Vertex{{x, y + h}, c, {u0, v1}});
+    const int q[6] = {0, 1, 2, 0, 2, 3};
+    for (int i : q) idx_.push_back(base + i);
+}
+
+void Gfx::flush() {
+    if (!verts_.empty() && batch_page_ >= 0 && batch_page_ < (int)pages_.size()) {
+        SDL_RenderGeometry(r_, pages_[(size_t)batch_page_], verts_.data(), (int)verts_.size(), idx_.data(), (int)idx_.size());
+        calls_++;
+    }
+    verts_.clear();
+    idx_.clear();
+    batch_page_ = -1;
 }
 
 int Gfx::advance(uint32_t cp, uint8_t style) { return glyph(cp, style).advance; }
@@ -182,18 +222,12 @@ int Gfx::width(const std::string& s, uint8_t style) {
 int Gfx::text(int x, int y, const std::string& s, uint32_t color, uint8_t style, int max_w) {
     size_t i = 0;
     int start = x;
-    uint8_t cr = (color >> 16) & 0xff, cg = (color >> 8) & 0xff, cb = color & 0xff;
     while (i < s.size()) {
         uint32_t cp = utf8_next(s, i);
         if (cp == '\n') continue;
         const Glyph& g = glyph(cp, style);
         if (max_w >= 0 && x + g.advance - start > max_w) break;
-        if (g.page >= 0) {
-            SDL_Texture* t = pages_[(size_t)g.page];
-            SDL_SetTextureColorMod(t, cr, cg, cb);
-            SDL_Rect dst{x, y + g.y_off, g.src.w, g.src.h};
-            SDL_RenderCopy(r_, t, &g.src, &dst);
-        }
+        if (g.page >= 0) quad(g.page, g.src, (float)x, (float)(y + g.y_off), (float)g.src.w, (float)g.src.h, color, 255);
         x += g.advance;
     }
     if (style & kUnderline) fill(start, y + ascent_ + 2, x - start, 1, color);
@@ -202,26 +236,41 @@ int Gfx::text(int x, int y, const std::string& s, uint32_t color, uint8_t style,
 
 void Gfx::fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha) {
     if (w <= 0 || h <= 0) return;
-    SDL_SetRenderDrawBlendMode(r_, alpha == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
-    set_color(r_, color, alpha);
-    SDL_Rect rc{x, y, w, h};
-    SDL_RenderFillRect(r_, &rc);
+    if (pages_.empty() && new_page() < 0) {
+        SDL_SetRenderDrawBlendMode(r_, alpha == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
+        set_color(r_, color, alpha);
+        SDL_Rect rc{x, y, w, h};
+        SDL_RenderFillRect(r_, &rc);
+        calls_++;
+        return;
+    }
+    // The white square's middle: every texel around it is white too.
+    static const SDL_Rect white{2, 2, 0, 0};
+    quad(batch_page_ >= 0 ? batch_page_ : (int)pages_.size() - 1, white, (float)x, (float)y, (float)w, (float)h, color, alpha);
 }
 
 void Gfx::rect(int x, int y, int w, int h, uint32_t color) {
-    set_color(r_, color);
-    SDL_Rect rc{x, y, w, h};
-    SDL_RenderDrawRect(r_, &rc);
+    if (w <= 0 || h <= 0) return;
+    fill(x, y, w, 1, color);
+    if (h > 1) fill(x, y + h - 1, w, 1, color);
+    if (h > 2) {
+        fill(x, y + 1, 1, h - 2, color);
+        if (w > 1) fill(x + w - 1, y + 1, 1, h - 2, color);
+    }
 }
 
 void Gfx::hline(int x, int y, int w, uint32_t color) { fill(x, y, w, 1, color); }
 void Gfx::vline(int x, int y, int h, uint32_t color) { fill(x, y, 1, h, color); }
 
 void Gfx::clip(int x, int y, int w, int h) {
+    flush();
     SDL_Rect rc{x, y, w, h};
     SDL_RenderSetClipRect(r_, &rc);
 }
 
-void Gfx::unclip() { SDL_RenderSetClipRect(r_, nullptr); }
+void Gfx::unclip() {
+    flush();
+    SDL_RenderSetClipRect(r_, nullptr);
+}
 
 }  // namespace oc::ui

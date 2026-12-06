@@ -120,7 +120,7 @@ Nothing else needed, and nothing else on the network.
 | **X** | Command palette |
 | **Y** | Sessions |
 | **L / R** | Switch agent (Build, Plan…) |
-| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings |
+| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings, the performance overlay |
 | **−** | Help |
 | D-pad, left stick | Move in menus; in the chat, scroll |
 | Right stick, **ZL / ZR** | Scroll |
@@ -200,10 +200,13 @@ Or natively with devkitA64, libnx and the `switch-sdl2`, `switch-sdl2_ttf`,
 make -j8
 ```
 
-A build is a development build (0.0.0-dev) unless it is made from a release
-tag. Pushing a tag (`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`)
-builds that version and publishes it as a release, which the app's updater
-then finds.
+A build is a development build (0.0.0-dev) unless it is made for a release.
+To release, publish a release on GitHub with a new tag like `0.2.0` (named
+`0.2.0` too). The build workflow starts by itself, builds that version (the
+app, the Homebrew Menu and the WebUI all show it) and attaches
+`OpenCodeNX.nro`, which the app's updater then finds. Pushing a tag
+(`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`) does the same
+and makes the release itself, with the tag's message as its notes.
 
 The portable core also builds on Linux and macOS. The build gives you the
 `opencodenx` CLI (`run`, an interactive chat, `serve` for the API and WebUI),

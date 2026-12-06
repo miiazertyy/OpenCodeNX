@@ -28,6 +28,7 @@ struct Engine::SessionRt {
     std::map<std::string, int64_t> read_times;   // vpath -> mtime when last read
     std::set<std::string> snapshotted;           // "message|path"
     int64_t last_save = 0;
+    bool save_pending = false;                   // changed since the saver last wrote it
 };
 
 // ─────────────────────────────── JSON shapes ───────────────────────────────
@@ -116,9 +117,96 @@ bool disabled_by_rules(const Ruleset& rules, const std::string& action) {
 
 Engine::Engine() = default;
 
-Engine::~Engine() {
-    Lock lk(mu_);
-    for (auto& kv : sessions_) kv.second->abort = true;
+Engine::~Engine() { shutdown(); }
+
+void Engine::shutdown(int timeout_ms) {
+    if (shut_down_) return;
+    shut_down_ = true;
+    // Stop every turn, and what the turns wait on.
+    {
+        Lock lk(mu_);
+        for (auto& kv : sessions_) {
+            kv.second->queue.clear();
+            if (kv.second->busy || kv.second->worker_running) kv.second->abort = true;
+        }
+        cv_.notify_all();
+    }
+    for (const auto& p : pending_permissions()) reply_permission(p.id, "reject");
+    for (const auto& q : pending_questions()) reject_question(q.id);
+    int64_t until = now_ms() + timeout_ms;
+    for (;;) {
+        bool idle = helpers_.load() == 0;
+        {
+            Lock lk(mu_);
+            for (auto& kv : sessions_)
+                if (kv.second->busy || kv.second->worker_running) idle = false;
+        }
+        if (idle || now_ms() > until) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    // Then the saver, which writes what is left.
+    {
+        Lock lk(mu_);
+        saver_stop_ = true;
+    }
+    save_cv_.notify_all();
+    if (saver_started_) {
+        std::unique_lock<std::mutex> lk(saver_mu_);
+        saver_done_cv_.wait_for(lk, std::chrono::seconds(5), [this] { return saver_done_; });
+    }
+    flush_saves();
+}
+
+void Engine::saver_loop() {
+    while (true) {
+        bool stop;
+        {
+            Lock lk(mu_);
+            save_cv_.wait_for(lk, std::chrono::seconds(2), [this] {
+                if (saver_stop_) return true;
+                for (auto& kv : sessions_)
+                    if (kv.second->save_pending) return true;
+                return false;
+            });
+            stop = saver_stop_;
+        }
+        write_pending();
+        if (stop) break;
+        // A streaming turn changes the session many times a second: let the
+        // changes gather.
+        Lock lk(mu_);
+        save_cv_.wait_for(lk, std::chrono::milliseconds(500), [this] { return saver_stop_; });
+    }
+    {
+        std::lock_guard<std::mutex> lk(saver_mu_);
+        saver_done_ = true;
+    }
+    saver_done_cv_.notify_all();
+}
+
+void Engine::write_pending() {
+    std::lock_guard<std::mutex> io(io_mu_);
+    struct Job {
+        std::string id, json;
+        SessionSummary sum;
+    };
+    std::vector<Job> jobs;
+    {
+        Lock lk(mu_);
+        for (auto& kv : sessions_) {
+            SessionRt& r = *kv.second;
+            if (!r.save_pending) continue;
+            r.save_pending = false;
+            r.last_save = now_ms();
+            jobs.push_back(Job{kv.first, r.info.to_json(true).dump(), SessionStore::summary(r.info)});
+        }
+    }
+    for (const auto& j : jobs) store_.write(j.id, j.json, j.sum);
+}
+
+void Engine::flush_saves() {
+    write_pending();
+    store_.flush_index();
 }
 
 bool Engine::init(const std::string& data_dir, const std::string& project_dir, std::string* err) {
@@ -128,6 +216,10 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
         vfs::mkdirs(data_dir_ + sub);
     if (tools_.all().empty()) register_builtin_tools(tools_);
     store_.set_dir(data_dir_ + "/sessions");
+    if (!saver_started_) {
+        saver_started_ = true;
+        platform::spawn_thread([this] { saver_loop(); }, 256 * 1024);
+    }
     reload();
     // Old truncated tool outputs are not needed forever.
     std::vector<vfs::Entry> outs;
@@ -220,8 +312,8 @@ void Engine::touch(SessionRt& r, bool save) {
     r.version++;
     r.info.updated = now_ms();
     if (save) {
-        store_.save(r.info);
-        r.last_save = now_ms();
+        r.save_pending = true;
+        save_cv_.notify_one();
     }
 }
 
@@ -317,6 +409,10 @@ bool Engine::delete_session(const std::string& id) {
         if (!r) return false;
         copy = r->info;
         sessions_.erase(id);
+    }
+    {
+        // After a save that was already under way.
+        std::lock_guard<std::mutex> io(io_mu_);
         store_.remove(id);
     }
     emit_session(copy, "session.deleted");
@@ -656,7 +752,11 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
         SessionRt* r = rt(id);
         if (r && !r->info.title_generated && r->info.parent_id.empty()) {
             r->info.title_generated = true;   // claimed
-            platform::spawn_thread([this, id] { maybe_title(id); });
+            helpers_++;
+            platform::spawn_thread([this, id] {
+                maybe_title(id);
+                helpers_--;
+            });
         }
     }
 
@@ -1847,7 +1947,8 @@ void Engine::record_snapshot(const std::string& id, const std::string& message_i
         if (!backup_copy(vpath, st, fc.backup)) fc.backup.clear();
     }
     r->info.changes.push_back(fc);
-    store_.save(r->info);
+    r->save_pending = true;
+    save_cv_.notify_one();
 }
 
 namespace {

@@ -277,6 +277,11 @@ int64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
+int64_t now_us() {
+    using namespace std::chrono;
+    return duration_cast<microseconds>(steady_clock::now().time_since_epoch()).count();
+}
+
 std::string iso_time(int64_t ms) {
     time_t t = (time_t)(ms / 1000);
     struct tm tmv;

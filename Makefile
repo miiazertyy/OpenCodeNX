@@ -35,12 +35,16 @@ ICON        := icon.jpg
 #---------------------------------------------------------------------------------
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
-CFLAGS   := -g -Wall -O2 -ffunction-sections $(ARCH) $(DEFINES) \
+# Each function and variable in its own section, so the linker drops what
+# nothing uses (--gc-sections), and link-time optimisation across files.
+OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
+
+CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
 CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DAPP_VERSION=\"$(APP_VERSION)\"
 CXXFLAGS := $(CFLAGS) -std=gnu++20 -fexceptions -frtti -Wno-psabi
 ASFLAGS  := -g $(ARCH)
-LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(ARCH) -Wl,-Map,$(notdir $*.map)
+LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lz -lnx
 LIBDIRS  := $(PORTLIBS) $(LIBNX)

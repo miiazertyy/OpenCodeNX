@@ -1,10 +1,12 @@
 name: build
 
 # Builds OpenCodeNX.nro on every push and pull request and keeps it as an
-# artifact. Pushing a version tag (0.2.0 or v0.2.0) builds that version and
-# publishes it as a release with the NRO attached; the app's updater finds it
-# there. The tag is the only place the version is written: there is no number
-# to bump in the code.
+# artifact. A release runs it by itself: publish a release on GitHub with a
+# tag like 0.2.0 (named 0.2.0 too), or push such a tag, and this builds that
+# version and attaches OpenCodeNX.nro to the release; the app's updater finds
+# it there. The tag is the only place the version is written: the app, the
+# Homebrew Menu and the WebUI all show it, and there is no number to bump in
+# the code.
 
 on:
   push:
@@ -12,11 +14,19 @@ on:
     tags:
       - '[0-9]+.[0-9]+.[0-9]+'
       - 'v[0-9]+.[0-9]+.[0-9]+'
+  release:
+    types: [published]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
+
+# Publishing a release with a new tag can start this twice (the tag and the
+# release): those runs take turns. Other builds run side by side.
+concurrency:
+  group: build-${{ github.ref_type == 'tag' && github.ref || github.run_id }}
+  cancel-in-progress: false
 
 jobs:
   switch:
@@ -57,6 +67,18 @@ jobs:
         run: |
           head -c 20 OpenCodeNX.nro | tail -c 4 | grep -q NRO0
           grep -aq "$VERSION" OpenCodeNX.nro
+      # So the size doesn't creep back up (PLAN-0.2.md, phase 2).
+      - name: Check the size
+        env:
+          MAX_BYTES: 12000000
+        run: |
+          size=$(stat -c %s OpenCodeNX.nro)
+          echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"
+          echo "### OpenCodeNX.nro: $(numfmt --to=si --suffix=B "$size")" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$size" -gt "$MAX_BYTES" ]; then
+            echo "::error::OpenCodeNX.nro is $size bytes, over the $MAX_BYTES limit."
+            exit 1
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: OpenCodeNX-${{ steps.version.outputs.version }}
@@ -110,10 +132,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: OpenCodeNX-${{ needs.switch.outputs.version }}
-      # Published straight away (the updater only sees published releases);
-      # GitHub adds the file's SHA-256, which the updater checks. The notes are
-      # the tag's message (git tag -a 0.2.0 -m "..."), shown in the app under
-      # "What's new", or GitHub writes them.
+      # A release made on GitHub gets the NRO attached. For a pushed tag the
+      # release is made here, named like the tag (0.2.0), and published
+      # straight away (the updater only sees published releases). GitHub adds
+      # the file's SHA-256, which the updater checks. The notes are the tag's
+      # message (git tag -a 0.2.0 -m "..."), shown in the app under "What's
+      # new", or GitHub writes them.
       - name: Publish the release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -125,9 +149,9 @@ jobs:
             gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > notes.md || true
           fi
           if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
-            gh release create "$TAG" OpenCodeNX.nro --title "v$VERSION" --notes-file notes.md
+            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --notes-file notes.md
           else
-            gh release create "$TAG" OpenCodeNX.nro --title "v$VERSION" --generate-notes
+            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --generate-notes
           fi
       # What the app reads when it checks: the newest release, its tag, and
       # OpenCodeNX.nro with its size and SHA-256.
@@ -142,4 +166,4 @@ jobs:
             echo "::error::The release's OpenCodeNX.nro ($asset) is not this build ($size $sum)."
             exit 1
           fi
-          echo "The update check now finds v$VERSION: OpenCodeNX.nro, $size bytes, $sum"
+          echo "The update check now finds $VERSION: OpenCodeNX.nro, $size bytes, $sum"

@@ -7,6 +7,8 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <atomic>
 #include <thread>
@@ -104,6 +106,20 @@ std::string local_ip() {
 }
 
 bool online() { return true; }
+
+bool memory_info(uint64_t* used, uint64_t* total) {
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) return false;
+    char line[256];
+    uint64_t rss = 0;
+    while (fgets(line, sizeof line, f))
+        if (strncmp(line, "VmRSS:", 6) == 0) rss = strtoull(line + 6, nullptr, 10) * 1024;
+    fclose(f);
+    long pages = sysconf(_SC_PHYS_PAGES), page = sysconf(_SC_PAGESIZE);
+    *used = rss;
+    *total = pages > 0 && page > 0 ? (uint64_t)pages * (uint64_t)page : 0;
+    return rss > 0;
+}
 
 std::string random_hex(size_t bytes) {
     std::vector<unsigned char> b(bytes);

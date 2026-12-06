@@ -365,27 +365,32 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     }
     port_ = port;
     running_ = true;
-    platform::spawn_thread([this] { accept_loop(); }, 128 * 1024);
+    accepting_ = true;
+    int lfd = listen_fd_;
+    platform::spawn_thread([this, lfd] { accept_loop(lfd); }, 128 * 1024);
     return true;
 }
 
+// Waits for the accept thread and the connections: on the console, a thread
+// still running when the app closes its services crashes it on the way out.
 void Server::stop() {
     if (!running_) return;
     running_ = false;
+    for (int i = 0; i < 100 && accepting_.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     if (listen_fd_ >= 0) {
         shutdown(listen_fd_, SHUT_RDWR);
         close(listen_fd_);
         listen_fd_ = -1;
     }
-    for (int i = 0; i < 50 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
-void Server::accept_loop() {
+void Server::accept_loop(int lfd) {
     while (running_) {
-        struct pollfd p{listen_fd_, POLLIN, 0};
-        int pr = poll(&p, 1, 500);
-        if (pr <= 0) continue;
-        int fd = accept(listen_fd_, nullptr, nullptr);
+        struct pollfd p{lfd, POLLIN, 0};
+        int pr = poll(&p, 1, 100);
+        if (pr <= 0 || !running_) continue;
+        int fd = accept(lfd, nullptr, nullptr);
         if (fd < 0) continue;
         if (connections_.load() >= 12) {
             respond(fd, 500, "{\"error\":\"too many connections\"}");
@@ -399,6 +404,7 @@ void Server::accept_loop() {
             connections_--;
         }, 256 * 1024);
     }
+    accepting_ = false;
 }
 
 void Server::handle(int fd) {
@@ -531,12 +537,23 @@ void Server::handle(int fd) {
     if (m == "GET" && (req.path == "/event" || req.path == "/global/event")) {
         std::mutex qm;
         std::condition_variable qcv;
-        std::deque<std::string> q;
+        std::deque<Event> q;
         bool overflow = false;
+        // Called on the engine's threads (some with its lock held): keep it
+        // short. Streaming pieces of the same part are merged into one event;
+        // the JSON is written on this connection's thread.
         int sub = e.subscribe([&](const Event& ev) {
             std::lock_guard<std::mutex> g(qm);
+            if (ev.type == "message.part.delta" && !q.empty() && q.back().type == ev.type) {
+                Json& last = q.back().properties;
+                const Json& now = ev.properties;
+                if (last["partID"].str() == now["partID"].str() && last["field"].str() == now["field"].str()) {
+                    last["delta"] = last["delta"].str() + now["delta"].str();
+                    return;
+                }
+            }
             if (q.size() > 5000) { overflow = true; return; }
-            q.push_back(ev.to_json().dump());
+            q.push_back(ev);
             qcv.notify_one();
         });
         std::string h = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
@@ -544,15 +561,21 @@ void Server::handle(int fd) {
         bool ok = send_str(fd, h) && send_str(fd, "data: {\"type\":\"server.connected\",\"properties\":{}}\n\n");
         auto last_beat = std::chrono::steady_clock::now();
         while (ok && running_) {
-            std::deque<std::string> batch;
+            std::deque<Event> batch;
             {
                 std::unique_lock<std::mutex> lk(qm);
                 qcv.wait_for(lk, std::chrono::milliseconds(500), [&] { return !q.empty(); });
+                if (!q.empty() && q.back().type == "message.part.delta") {
+                    // Streaming: gather about 30 ms of it into one write.
+                    lk.unlock();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                    lk.lock();
+                }
                 batch.swap(q);
                 if (overflow) { ok = false; break; }
             }
             std::string out;
-            for (const auto& s : batch) out += "data: " + s + "\n\n";
+            for (const auto& ev : batch) out += "data: " + ev.to_json().dump() + "\n\n";
             if (!out.empty()) ok = send_str(fd, out);
             if (ok && std::chrono::steady_clock::now() - last_beat > std::chrono::seconds(10)) {
                 ok = send_str(fd, ": ping\n\n");

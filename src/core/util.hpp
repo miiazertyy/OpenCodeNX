@@ -41,6 +41,7 @@ std::string utf8_sanitize(std::string_view s);
 
 // ─── Time and ids ────────────────────────────────────────────────────────────
 int64_t now_ms();
+int64_t now_us();                                 // a steady clock, for measuring
 std::string iso_time(int64_t ms);                 // 2026-12-06T13:02:00Z
 std::string local_time_string(int64_t ms);        // 2026-12-06 14:02
 std::string relative_time(int64_t ms);            // "3m ago"

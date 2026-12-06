@@ -23,6 +23,9 @@
 #endif
 
 #include "app.hpp"
+#ifndef __SWITCH__
+#include "bench.hpp"
+#endif
 #include "core/engine.hpp"
 #include "core/updater.hpp"
 #include "core/http.hpp"
@@ -144,123 +147,145 @@ int main(int argc, char** argv) {
     vfs::set_home(kDataDir);
     http::global_init();
     http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
-
-    Engine eng;
-    std::string err;
-    eng.init(kDataDir, "/", &err);
     updater::set_self_path(argc > 0 ? argv[0] : "");
     updater::clean_leftovers();
-    if (eng.config().autoupdate && platform::online()) updater::start_check();
 
     SDL_Init(SDL_INIT_VIDEO);
     TTF_Init();
     SDL_Window* win = SDL_CreateWindow("OpenCodeNX", 0, 0, 1280, 720, 0);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 
-    FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf"},
-        italic{"romfs:/fonts/JetBrainsMono-Italic.ttf"};
-    std::vector<FontSource> fallbacks;
-    const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
-                                      PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
-                                      PlSharedFontType_KO, PlSharedFontType_NintendoExt};
-    for (auto t : types) {
-        PlFontData fd;
-        if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) {
-            FontSource s;
-            s.data = fd.address;
-            s.size = fd.size;
-            fallbacks.push_back(s);
-        }
-    }
-    int base_px = 20;
-    Gfx gfx;
-    if (!gfx.init(ren, (int)(base_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
-        // Without romfs fonts, use the system font for everything.
-        if (!fallbacks.empty()) gfx.init(ren, base_px, fallbacks[0], fallbacks[0], fallbacks[0], fallbacks, &err);
-    }
+    // Everything that runs threads lives in this block, and is stopped and
+    // destroyed before the system services close (as TomoToolNX does): a
+    // thread still running then crashes the app on its way out, and the
+    // console says the software was closed because an error occurred.
+    {
+        Engine eng;
+        std::string err;
+        eng.init(kDataDir, "/", &err);
+        if (eng.config().autoupdate && platform::online()) updater::start_check();
 
-    Server srv(eng);
-    if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
-
-    App app(eng, &srv, gfx, 1280, 720);
-    app.set_base_font_px(base_px);
-    app.set_keyboard(swkbd_input);
-    if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
-
-    Repeat rep_up, rep_down, rep_left, rep_right;
-    bool touching = false;
-    int touch_x = 0, touch_y = 0;
-
-    while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
-        int64_t now = now_ms();
-        padUpdate(&pad);
-        u64 down = padGetButtonsDown(&pad);
-        u64 held = padGetButtons(&pad);
-        struct Map { u64 mask; Btn b; };
-        const Map maps[] = {{HidNpadButton_A, Btn::A}, {HidNpadButton_B, Btn::B}, {HidNpadButton_X, Btn::X},
-                            {HidNpadButton_Y, Btn::Y}, {HidNpadButton_L, Btn::L}, {HidNpadButton_R, Btn::R},
-                            {HidNpadButton_ZL, Btn::ZL}, {HidNpadButton_ZR, Btn::ZR}, {HidNpadButton_Plus, Btn::Plus},
-                            {HidNpadButton_Minus, Btn::Minus}};
-        for (const auto& m : maps)
-            if (down & m.mask) app.press(m.b);
-        if (rep_up.fire(held & HidNpadButton_Up, now)) app.press(Btn::Up);
-        if (rep_down.fire(held & HidNpadButton_Down, now)) app.press(Btn::Down);
-        if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);
-        if (rep_right.fire(held & HidNpadButton_Right, now)) app.press(Btn::Right);
-
-        // Sticks: the app turns them into steps in menus and smooth scrolling
-        // elsewhere, timed in seconds rather than frames.
-        HidAnalogStickState ls = padGetStickPos(&pad, 0), rs = padGetStickPos(&pad, 1);
-        app.sticks(ls.x / 32767.0f, ls.y / 32767.0f, rs.x / 32767.0f, rs.y / 32767.0f);
-
-        // Touch: one finger; the app decides between a tap and a drag.
-        HidTouchScreenState ts = {};
-        if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
-            int tx = (int)ts.touches[0].x, ty = (int)ts.touches[0].y;
-            if (!touching) {
-                touching = true;
-                app.touch_down(tx, ty);
-            } else {
-                app.touch_move(tx, ty);
-            }
-            touch_x = tx;
-            touch_y = ty;
-        } else if (touching) {
-            touching = false;
-            app.touch_up(touch_x, touch_y);
-        }
-
-        // A USB keyboard types into the prompt.
-        SDL_Event ev;
-        while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) platform::request_exit();
-            else if (ev.type == SDL_TEXTINPUT) app.text_input(ev.text.text);
-            else if (ev.type == SDL_KEYDOWN) {
-                if (ev.key.keysym.sym == SDLK_BACKSPACE) app.key_backspace();
-                else if (ev.key.keysym.sym == SDLK_RETURN) app.key_enter((ev.key.keysym.mod & KMOD_SHIFT) != 0);
+        FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf"},
+            italic{"romfs:/fonts/JetBrainsMono-Italic.ttf"};
+        std::vector<FontSource> fallbacks;
+        const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
+                                          PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
+                                          PlSharedFontType_KO, PlSharedFontType_NintendoExt};
+        for (auto t : types) {
+            PlFontData fd;
+            if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) {
+                FontSource s;
+                s.data = fd.address;
+                s.size = fd.size;
+                fallbacks.push_back(s);
             }
         }
+        int base_px = 20;
+        Gfx gfx;
+        if (!gfx.init(ren, (int)(base_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
+            // Without romfs fonts, use the system font for everything.
+            if (!fallbacks.empty()) gfx.init(ren, base_px, fallbacks[0], fallbacks[0], fallbacks[0], fallbacks, &err);
+        }
 
-        app.update();
-        app.render();
-        SDL_RenderPresent(ren);
-    }
+        Server srv(eng);
+        if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
 
-    srv.stop();
-    platform::set_busy(false);
-    gfx.shutdown();
+        App app(eng, &srv, gfx, 1280, 720);
+        app.set_base_font_px(base_px);
+        app.set_keyboard(swkbd_input);
+        if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
+
+        Repeat rep_up, rep_down, rep_left, rep_right;
+        bool touching = false;
+        int touch_x = 0, touch_y = 0;
+
+        AppletFocusState focus = appletGetFocusState();
+        while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
+            int64_t pass_start = now_us();
+            int64_t now = now_ms();
+            AppletFocusState f = appletGetFocusState();
+            if (f != focus) {   // back from the HOME menu or an overlay: draw again
+                focus = f;
+                app.invalidate();
+            }
+            padUpdate(&pad);
+            u64 down = padGetButtonsDown(&pad);
+            u64 held = padGetButtons(&pad);
+            struct Map { u64 mask; Btn b; };
+            const Map maps[] = {{HidNpadButton_A, Btn::A}, {HidNpadButton_B, Btn::B}, {HidNpadButton_X, Btn::X},
+                                {HidNpadButton_Y, Btn::Y}, {HidNpadButton_L, Btn::L}, {HidNpadButton_R, Btn::R},
+                                {HidNpadButton_ZL, Btn::ZL}, {HidNpadButton_ZR, Btn::ZR}, {HidNpadButton_Plus, Btn::Plus},
+                                {HidNpadButton_Minus, Btn::Minus}};
+            for (const auto& m : maps)
+                if (down & m.mask) app.press(m.b);
+            if (rep_up.fire(held & HidNpadButton_Up, now)) app.press(Btn::Up);
+            if (rep_down.fire(held & HidNpadButton_Down, now)) app.press(Btn::Down);
+            if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);
+            if (rep_right.fire(held & HidNpadButton_Right, now)) app.press(Btn::Right);
+
+            // Sticks: the app turns them into steps in menus and smooth scrolling
+            // elsewhere, timed in seconds rather than frames.
+            HidAnalogStickState ls = padGetStickPos(&pad, 0), rs = padGetStickPos(&pad, 1);
+            app.sticks(ls.x / 32767.0f, ls.y / 32767.0f, rs.x / 32767.0f, rs.y / 32767.0f);
+
+            // Touch: one finger; the app decides between a tap and a drag.
+            HidTouchScreenState ts = {};
+            if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
+                int tx = (int)ts.touches[0].x, ty = (int)ts.touches[0].y;
+                if (!touching) {
+                    touching = true;
+                    app.touch_down(tx, ty);
+                } else {
+                    app.touch_move(tx, ty);
+                }
+                touch_x = tx;
+                touch_y = ty;
+            } else if (touching) {
+                touching = false;
+                app.touch_up(touch_x, touch_y);
+            }
+
+            // A USB keyboard types into the prompt.
+            SDL_Event ev;
+            while (SDL_PollEvent(&ev)) {
+                if (ev.type == SDL_QUIT) platform::request_exit();
+                else if (ev.type == SDL_TEXTINPUT) app.text_input(ev.text.text);
+                else if (ev.type == SDL_KEYDOWN) {
+                    if (ev.key.keysym.sym == SDLK_BACKSPACE) app.key_backspace();
+                    else if (ev.key.keysym.sym == SDLK_RETURN) app.key_enter((ev.key.keysym.mod & KMOD_SHIFT) != 0);
+                }
+            }
+
+            // Draw only when something changed; otherwise rest until the next
+            // pass, about one screen refresh away (presenting waits for it too).
+            app.update();
+            bool drew = app.frame_due();
+            if (drew) app.render();
+            app.perf_sample(now_us() - pass_start, drew);
+            if (drew) SDL_RenderPresent(ren);
+            else svcSleepThread(16'000'000);
+        }
+
+        // Stop every thread while all the services are still up: the Web UI
+        // server, the agent's turns, the update check, the saver.
+        srv.stop();
+        updater::shutdown();
+        eng.shutdown();
+        platform::set_busy(false);
+        gfx.shutdown();
+    }   // the app, the server and the engine are destroyed here
+
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     TTF_Quit();
     SDL_Quit();
-    updater::cancel();
     http::global_cleanup();
     plExit();
+    platform::shutdown();   // sockets, network, settings...
     romfsExit();
     // A downloaded update replaces this copy now that nothing holds it open;
     // "Restart now" starts it straight away.
     if (updater::finish_install() && updater::restart_requested()) platform::launch_nro(updater::self_path(), "", nullptr);
-    platform::shutdown();
     return 0;
 }
 
@@ -285,7 +310,8 @@ static void usage() {
         "  --wait              with --screenshot: wait for the agent (or a dialog) first\n"
         "  --timeout SEC       with --wait (default 300)\n"
         "  --drag X,Y,DY[,MS]  with --screenshot: drag a finger DY px from X,Y over MS ms (default 150), then let it fling\n"
-        "  --stick LY[,MS]     with --screenshot: hold the left stick at LY (-1..1, up is +) for MS ms (default 1000)\n\n"
+        "  --stick LY[,MS]     with --screenshot: hold the left stick at LY (-1..1, up is +) for MS ms (default 1000)\n"
+        "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
         "      F3 sessions · F4 models · F5 menu · PgUp/PgDn scroll · a/x/b/y answer dialogs\n");
 }
@@ -293,7 +319,7 @@ static void usage() {
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
-    bool no_server = false, wait = false, with_server = false;
+    bool no_server = false, wait = false, with_server = false, bench_mode = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : ""; };
@@ -314,6 +340,7 @@ int main(int argc, char** argv) {
         else if (a == "--timeout") timeout = atoi(next().c_str());
         else if (a == "--drag") drag = next();
         else if (a == "--stick") stick = next();
+        else if (a == "--bench") bench_mode = true;
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
@@ -329,13 +356,23 @@ int main(int argc, char** argv) {
     http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
     if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);
 
+    std::string bench_id;
+    if (bench_mode) {
+        std::string berr;
+        if (!bench::prepare(kDataDir, &bench_id, &berr)) {
+            fprintf(stderr, "bench: %s\n", berr.c_str());
+            return 1;
+        }
+        with_server = true;
+    }
+
     Engine eng;
     std::string err;
     eng.init(kDataDir, "/", &err);
     if (!err.empty()) fprintf(stderr, "config: %s\n", err.c_str());
     if (!theme.empty()) eng.config().theme = theme;
 
-    bool headless = !screenshot.empty();
+    bool headless = !screenshot.empty() || bench_mode;
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
     SDL_Surface* surface = nullptr;
@@ -397,6 +434,22 @@ int main(int argc, char** argv) {
         app.key_enter(false);
     }
     if (!open_what.empty()) app.open(open_what);
+
+    if (bench_mode) {
+        int rc = bench::run(eng, app, gfx, bench_id);
+        if (!app.session().empty()) {
+            eng.abort(app.session());
+            eng.wait_idle(app.session());
+        }
+        bench::stop();
+        srv.stop();
+        gfx.shutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_FreeSurface(surface);
+        TTF_Quit();
+        SDL_Quit();
+        return rc;
+    }
 
     if (headless) {
         if (wait && !app.session().empty()) {
@@ -469,6 +522,7 @@ int main(int argc, char** argv) {
         while (got) {
             switch (ev.type) {
                 case SDL_QUIT: platform::request_exit(); break;
+                case SDL_WINDOWEVENT: app.invalidate(); break;
                 case SDL_TEXTINPUT: app.text_input(ev.text.text); break;
                 case SDL_KEYDOWN: {
                     SDL_Keycode k = ev.key.keysym.sym;
@@ -547,6 +601,7 @@ int main(int argc, char** argv) {
             }
             got = SDL_PollEvent(&ev);
         }
+        int64_t pass_start = now_us();
         if (pad) {
             // SDL reports down as positive; the app wants up positive, like libnx.
             auto ax = [&](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(pad, a) / 32767.0f; };
@@ -554,8 +609,10 @@ int main(int argc, char** argv) {
                        -ax(SDL_CONTROLLER_AXIS_RIGHTY));
         }
         app.update();
-        app.render();
-        SDL_RenderPresent(ren);
+        bool drew = app.frame_due();
+        if (drew) app.render();
+        app.perf_sample(now_us() - pass_start, drew);
+        if (drew) SDL_RenderPresent(ren);
     }
     srv.stop();
     if (!app.session().empty()) eng.abort(app.session());

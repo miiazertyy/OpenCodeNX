@@ -234,6 +234,16 @@ std::string random_hex(size_t bytes) {
     return out;
 }
 
+bool memory_info(uint64_t* used, uint64_t* total) {
+    u64 u = 0, t = 0;
+    if (R_FAILED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ||
+        R_FAILED(svcGetInfo(&t, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)))
+        return false;
+    *used = u;
+    *total = t;
+    return true;
+}
+
 void random_bytes(void* out, size_t n) {
     randomGet(out, n);   // seeded from the kernel's entropy
 }

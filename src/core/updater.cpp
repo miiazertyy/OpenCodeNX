@@ -2,6 +2,8 @@
 #include "updater.hpp"
 
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstring>
 #include <mutex>
 #include <vector>
@@ -60,6 +62,7 @@ void check_now() {
     req.headers = {{"Accept", "application/vnd.github+json"}};
     req.timeout_sec = 15;
     req.max_body = 512 * 1024;
+    req.cancel = &cancel_flag;
     http::Response res = http::perform(req);
     auto failed = [](const std::string& why) {
         Lock lk(mu);
@@ -198,6 +201,7 @@ void start_check() {
         if (st == State::Checking || st == State::Downloading || st == State::Ready) return;
         st = State::Checking;
         err.clear();
+        cancel_flag = false;
     }
     if (!run_worker(check_now)) finish(State::Error, "An update check is already running");
 }
@@ -225,6 +229,13 @@ void cancel() {
     Lock lk(mu);
     cancel_flag = true;
     then_download = false;
+}
+
+bool shutdown(int timeout_ms) {
+    cancel();
+    for (int waited = 0; worker.load() && waited < timeout_ms; waited += 20)
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    return !worker.load();
 }
 
 State state() {

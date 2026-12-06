@@ -111,6 +111,11 @@ public:
     bool session_copy(const std::string& id, SessionInfo& out);
     uint64_t session_version(const std::string& id);   // bumped on every change
     bool delete_session(const std::string& id);
+    // Writes every session with unsaved changes now (on exit; tests).
+    void flush_saves();
+    // Before the app exits: stops every turn and background thread (waiting
+    // up to timeout_ms) and saves everything. The destructor calls it too.
+    void shutdown(int timeout_ms = 3000);
     bool rename_session(const std::string& id, const std::string& title);
     bool set_session_agent(const std::string& id, const std::string& agent);
     bool set_session_model(const std::string& id, const std::string& model);
@@ -226,6 +231,20 @@ private:
     std::mutex sub_mu_;
     std::map<int, std::function<void(const Event&)>> subscribers_;
     int next_sub_ = 1;
+
+    // Saving: changes mark a session; a saver thread serializes the marked
+    // ones under mu_ and writes them after releasing it (at most twice a
+    // second), so the UI never waits for the SD card.
+    void saver_loop();
+    void write_pending();
+    std::condition_variable_any save_cv_;
+    std::mutex io_mu_;   // held while writing or removing session files
+    bool saver_started_ = false, saver_stop_ = false;
+    std::mutex saver_mu_;
+    std::condition_variable saver_done_cv_;
+    bool saver_done_ = false;
+    bool shut_down_ = false;
+    std::atomic<int> helpers_{0};   // title threads still running
 };
 
 }  // namespace oc

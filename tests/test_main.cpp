@@ -453,6 +453,50 @@ TEST(engine_undo_redo) {
     e.delete_session(sid);
 }
 
+TEST(session_index_and_saves) {
+    const std::string dir = "/switch/OpenCodeNX/sessions";
+    std::string sid;
+    {
+        Engine e;
+        e.init("/switch/OpenCodeNX", "/");
+        sid = e.create_session("", "Index test");
+        CHECK(e.rename_session(sid, "Renamed in the background"));
+        e.flush_saves();
+        // Written compact, and the index knows it without reading the file.
+        std::string text;
+        CHECK(vfs::read_file(dir + "/" + sid + ".json", text));
+        CHECK(text.find('\n') == std::string::npos);
+        CHECK(contains(text, "Renamed in the background"));
+        bool found = false;
+        for (const auto& s : e.list_sessions())
+            if (s.id == sid) found = s.title == "Renamed in the background";
+        CHECK(found);
+        CHECK(vfs::is_file(dir + "/sessions.index"));
+    }
+    // A fresh store reads the index; a file changed outside it is read again.
+    SessionStore store;
+    store.set_dir(dir);
+    SessionInfo s;
+    CHECK(store.load(sid, s));
+    CHECK_EQ(s.title, std::string("Renamed in the background"));
+    s.title = "Changed outside";
+    s.messages.push_back(MessageInfo{});
+    CHECK(vfs::write_file(dir + "/" + sid + ".json", s.to_json(true).dump(2)));
+    bool changed = false;
+    for (const auto& x : store.list())
+        if (x.id == sid) changed = x.title == "Changed outside" && x.message_count == 1;
+    CHECK(changed);
+    // A removed file leaves the list and the index.
+    CHECK(vfs::remove_file(dir + "/" + sid + ".json"));
+    bool gone = true;
+    for (const auto& x : store.list())
+        if (x.id == sid) gone = false;
+    CHECK(gone);
+    std::string idx;
+    vfs::read_file(dir + "/sessions.index", idx);
+    CHECK(!contains(idx, sid));
+}
+
 TEST(engine_template) {
     Engine e;
     e.init("/switch/OpenCodeNX", "/");

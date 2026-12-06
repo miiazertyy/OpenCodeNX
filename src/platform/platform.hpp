@@ -45,6 +45,9 @@ bool online();
 void random_bytes(void* out, size_t n);
 std::string random_hex(size_t bytes);
 
+// Memory this process uses, and what it may use (the performance overlay).
+bool memory_info(uint64_t* used, uint64_t* total);
+
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
 
