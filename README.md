@@ -42,26 +42,6 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 
 ---
 
-## What it does
-
-| | |
-|---|---|
-| **Chat with an agent** | It works with tools, like OpenCode: `read`, `write`, `edit`, `patch`, `list`, `glob`, `grep`, todos, questions, skills and subagents. Replies stream in, with the reasoning, tokens and cost |
-| **A shell on the console** | `nxsh`, built in: pipes, redirects, variables, loops, about 80 commands (`grep`, `find`, `sed`, `jq`, `unzip`, `curl`, `wget`…), and `sh` / `bash` scripts with arguments. `!ls /switch` runs a command from the prompt |
-| **The Switch itself** | `sysinfo` (firmware, Atmosphère, emuMMC or sysMMC, storage, battery), installed `titles`, `homebrew` (list and launch NROs), the Homebrew App Store, `github_install` for GitHub releases, and `power` |
-| **System data** | The agent works on `/atmosphere`, `/bootloader`, `/Nintendo`, `/emuMMC` and the boot files too. Those writes ask first with a red prompt and the diff, and the old files are backed up |
-| **Permissions like OpenCode** | Reads are allowed; changes ask. *Allow once*, *Allow always* (for the session) and *Reject with a message* all work. Auto-approve skips system data unless you turn on **Expert mode** |
-| **Undo and redo** | Every write is snapshotted first, so `/undo` reverts a turn together with every file it changed |
-| **Agents and commands** | Build and Plan (read-only), plus your own agents and commands as Markdown files, the same format as OpenCode's |
-| **Every OpenCode model** | The same catalog as OpenCode: every provider and model on [models.dev](https://models.dev) that speaks the OpenAI, Responses or Anthropic API (300+ providers), plus OpenCode Zen's live list with its free models first. It ships inside the app and refreshes once a day. Servers on your network work too (Ollama, LM Studio, llama.cpp…) |
-| **Log in with claude.ai** | Anthropic can use your Claude Pro/Max subscription instead of an API key: pick "Log in with claude.ai", sign in on your phone and paste the code back. Works from the console and the WebUI |
-| **Connect from your phone** | Pick a provider and scan the QR code: your phone opens the key page and sends the key straight to the console. With OpenRouter you just sign in, and OpenCodeNX gets its own key |
-| **Phone & PC** | A WebUI with the same chat, prompts, pickers and settings. Scan the QR code on the home screen to sign a phone in, no password to type |
-| **Updates** | Checks GitHub for a new release, shows what's new and installs it itself, checked against GitHub's SHA-256 first |
-| **Feels like a phone** | Touch scrolling follows your finger and flings; the stick steps through menus like the d-pad and scrolls smoothly everywhere else |
-
----
-
 ## Two ways to use it
 
 <table>
@@ -187,23 +167,6 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
   "permission": { "edit": { "/switch/*": "allow" } }
 }
 ```
-
-## Claude.ai login
-
-Instead of an Anthropic API key you can use your **Claude Pro/Max
-subscription**. In **Providers & API keys** pick Anthropic, then **Log in
-with claude.ai**: scan the QR code with your phone, tap the link, sign in
-with your Claude account, and paste the code back on the phone — nothing to
-type on the Switch. The WebUI offers the same flow with copy-paste, and a
-typed-link fallback exists for phones that cannot scan. The login is saved
-in `auth.json` as an OAuth credential and refreshes itself when it expires.
-
-Claude Code's own login is meant for Anthropic's apps — OpenCodeNX uses the
-same public sign-in flow as the community OpenCode plugins, and like them it
-may stop working if Anthropic changes their OAuth setup. If you prefer, an
-Anthropic API key works exactly as before.
-
----
 
 <details>
 <summary><b>Building</b></summary>
