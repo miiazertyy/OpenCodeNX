@@ -296,8 +296,8 @@ chat.
   brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
-  and in the real bash with GNU coreutils, GNU tar, gzip, xz and Info-ZIP
-  on every build, and must print the same thing.
+  and in the real bash with GNU coreutils, GNU tar, gzip, xz, GNU patch
+  and Info-ZIP on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -306,6 +306,9 @@ chat.
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
+  * `patch`: unified, context and normal diffs and git's (new, deleted,
+    renamed and copied files), with GNU's offsets and fuzz, reversed-patch
+    check, `-p`, `-R`, `-N`, `--dry-run`, `.rej` files and `.orig` backups;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;
