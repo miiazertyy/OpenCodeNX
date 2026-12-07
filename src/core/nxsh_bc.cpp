@@ -9,10 +9,14 @@
 // number routines are those of lib/number.c. So the results, the digits in
 // other bases, the syntax-error recovery and even the "adr=" in a runtime
 // error are the same as GNU's.
+//
+// dc is here too (at the end): GNU dc 1.4.1's evaluator, on the same numbers.
 #include <algorithm>
+#include <cerrno>
 #include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -2853,11 +2857,1160 @@ int Bc::main(const std::vector<std::string>& args) {
     }
 }
 
+
+// ---------------------------------------------------------------------------
+// dc, as GNU dc 1.4.1 does it (the dc of GNU bc 1.07.1, as Debian and
+// Ubuntu ship it, ~/.dcrc included): its commands, registers with their
+// stacks and arrays, strings and macros with tail calls, q and Q, `?`, `!`,
+// -e and -f, GNU's messages and its line wrapping (DC_LINE_LENGTH). The
+// numbers are bc's.
+
+// bc_raisemod: base^expo % mod, as dc's | wants it. False when mod is zero
+// or expo negative.
+bool raisemod(const Num& base, const Num& expo, const Num& mod, Num& result, int scale, Reporter& rep) {
+    if (is_zero(mod)) return false;
+    if (expo.neg) return false;
+    Num power = base, exponent = expo, temp = num_one(), parity;
+    if (base.scale != 0) rep.rt_warn("non-zero scale in base");
+    if (exponent.scale != 0) {
+        rep.rt_warn("non-zero scale in exponent");
+        Num t;
+        divide(exponent, num_one(), t, 0);
+        exponent = t;
+    }
+    if (mod.scale != 0) rep.rt_warn("non-zero scale in modulus");
+    int rscale = std::max(scale, base.scale);
+    const Num two = int2num(2);
+    while (!is_zero(exponent)) {
+        Num q;
+        divmod(exponent, two, &q, parity, 0);
+        exponent = q;
+        if (!is_zero(parity)) {
+            temp = multiply(temp, power, rscale);
+            Num t;
+            modulo(temp, mod, t, scale);
+            temp = t;
+        }
+        power = multiply(power, power, rscale);
+        Num t;
+        modulo(power, mod, t, scale);
+        power = t;
+    }
+    result = temp;
+    return true;
+}
+
+class Dc : public Reporter {
+public:
+    explicit Dc(Cmd& c) : c_(c) {}
+    int main(const std::vector<std::string>& args);
+
+    // number.c's warnings, as dc prints them (no program name).
+    void rt_warn(const std::string& m) override { err_raw("Runtime warning: " + m + "\n"); }
+    void rt_error(const std::string& m) override { err_raw("Runtime error: " + m + "\n"); }
+
+private:
+    enum Type { UNINIT, NUMBER, STRING };
+    struct Val {
+        Type type = UNINIT;
+        Num n;
+        std::shared_ptr<const std::string> s;
+    };
+    // A register is a stack of these; each level has its own array.
+    struct Node {
+        Val value;
+        std::map<int, Val> array;
+    };
+    // A FILE*: the text, where reading is, and what ungetc() gave back.
+    struct Stream {
+        const std::string* data = nullptr;
+        size_t pos = 0;
+        std::string back;
+        bool is_stdin = false;
+        int getc() {
+            if (!back.empty()) {
+                int ch = (unsigned char)back.back();
+                back.pop_back();
+                return ch;
+            }
+            if (!data || pos >= data->size()) return EOF;
+            return (unsigned char)(*data)[pos++];
+        }
+        void ungetc(int ch) {
+            if (ch != EOF) back.push_back((char)ch);
+        }
+    };
+    enum Status { OKAY, EATONE, EVALREG, EVALTOS, QUIT, INT, STR, SYSTEM, COMMENT, NEGCMP, EOF_ERROR, FAIL };
+    struct Exit {
+        int code;
+    };
+    // Past this many values (or nested macros) dc gives up, as it would
+    // when malloc fails: a runaway macro must not take all the memory.
+    static constexpr size_t kMaxItems = 1u << 20;
+
+    Cmd& c_;
+    std::string prog = "dc";
+    int ibase = 10, obase = 10, scale = 0;
+    int unwind_depth = 0;
+    bool unwind_noexit = false;
+    int stdin_lookahead = EOF;
+    int input_pushback = EOF;
+    std::vector<Val> stack;
+    std::vector<Node> regs[256];
+    Stream in;          // stdin
+    std::string empty;
+    std::string pend;   // stdout not flushed yet
+    int out_col = 0, line_max = -1;
+    long steps = 0;
+
+    // ── Output ──
+    // stdout is buffered, as with a real dc: it reaches the pipe when dc
+    // flushes it (after p n f P, at exit) or when the buffer is full.
+    void out(const std::string& s) {
+        pend += s;
+        if (c_.tty) {
+            size_t nl = pend.rfind('\n');
+            if (nl != std::string::npos) {
+                c_.out += pend.substr(0, nl + 1);
+                pend.erase(0, nl + 1);
+                live_out(c_);
+            }
+        }
+        while (pend.size() > 4096) {
+            c_.out += pend.substr(0, 4096);
+            pend.erase(0, 4096);
+            live_out(c_);
+        }
+    }
+    void out(char ch) { out(std::string(1, ch)); }
+    void flush() {
+        c_.out += pend;
+        pend.clear();
+        live_out(c_);
+    }
+    void err_raw(const std::string& s) { c_.sh->errout_msg(s); }
+    void err(const std::string& s) { err_raw(prog + ": " + s); }
+    std::string env(const char* name, bool& found) {
+        auto it = c_.sh->vars.find(name);
+        found = it != c_.sh->vars.end();
+        return found ? it->second : std::string();
+    }
+    static std::string oct(int id) {
+        if (id == 0) return "0";
+        char b[16];
+        snprintf(b, sizeof b, "0%o", (unsigned)id);
+        return b;
+    }
+    // dc_show_id: 'a' (0141), or 012 for what can't be shown.
+    static std::string show_id(int id, const std::string& suffix) {
+        if (id > 32 && id < 127) return std::string("'") + (char)id + "' (" + oct(id) + ")" + suffix;
+        return oct(id) + suffix;
+    }
+    void tick() {
+        if ((++steps & 4095) == 0 && !c_.alive()) throw Exit{130};
+    }
+
+    // ── Values ──
+    static Val num_val(Num n) {
+        Val v;
+        v.type = NUMBER;
+        v.n = std::move(n);
+        return v;
+    }
+    static Val int_val(int i) { return num_val(int2num(i)); }
+    static Val str_val(std::string s) {
+        Val v;
+        v.type = STRING;
+        v.s = std::make_shared<const std::string>(std::move(s));
+        return v;
+    }
+    int num2int(const Num& v) {
+        long long r = num2long(v);
+        if (r == 0 && !is_zero(v)) {
+            err("value overflows simple integer; punting...\n");
+            r = -1;
+        }
+        return (int)r;
+    }
+    static int numlen(const Num& n) {
+        int i = n.len + n.scale;
+        size_t p = 0;
+        while (1 < i && n.d[p] == 0) --i, ++p;
+        return i;
+    }
+
+    // ── The stack ──
+    void push(Val v) {
+        if (stack.size() >= kMaxItems) {
+            err("out of memory\n");
+            throw Exit{1};
+        }
+        stack.push_back(std::move(v));
+    }
+    bool pop(Val& v) {
+        if (stack.empty()) {
+            err("stack empty\n");
+            return false;
+        }
+        v = std::move(stack.back());
+        stack.pop_back();
+        return true;
+    }
+    bool top(Val& v) {
+        if (stack.empty()) {
+            err("stack empty\n");
+            return false;
+        }
+        v = stack.back();
+        return true;
+    }
+    bool numbers_on_top(size_t k = 2) {
+        if (stack.size() < k) {
+            err("stack empty\n");
+            return false;
+        }
+        for (size_t i = 1; i <= k; i++)
+            if (stack[stack.size() - i].type != NUMBER) {
+                err("non-numeric value\n");
+                return false;
+            }
+        return true;
+    }
+    template <class Op>
+    void binop(Op op) {
+        if (!numbers_on_top()) return;
+        Val b, a;
+        pop(b);
+        pop(a);
+        Num r;
+        if (op(a.n, b.n, r)) {
+            push(num_val(std::move(r)));
+        } else {
+            push(std::move(a));
+            push(std::move(b));
+        }
+    }
+    int cmpop() {
+        if (!numbers_on_top()) return 0;
+        Val b, a;
+        pop(b);
+        pop(a);
+        return compare(b.n, a.n);
+    }
+    void rotate(int n) {
+        long absn = n < 0 ? -(long)n : n;
+        if (stack.empty() || absn < 2) return;
+        size_t k = std::min((size_t)absn, stack.size());
+        if (k < 2) return;
+        size_t at = stack.size() - k;
+        if (n > 0) {
+            Val v = std::move(stack[at]);
+            stack.erase(stack.begin() + (long)at);
+            stack.push_back(std::move(v));
+        } else {
+            Val v = std::move(stack.back());
+            stack.pop_back();
+            stack.insert(stack.begin() + (long)at, std::move(v));
+        }
+    }
+
+    // ── Registers ──
+    bool register_get(int id, Val& v) {
+        auto& r = regs[id & 255];
+        if (r.empty()) {
+            v = int_val(0);
+        } else if (r.back().value.type == UNINIT) {
+            err("BUG: register " + show_id(id & 255, " exists but is uninitialized?\n"));
+            return false;
+        } else {
+            v = r.back().value;
+        }
+        return true;
+    }
+    void register_set(int id, Val v) {
+        auto& r = regs[id & 255];
+        if (r.empty()) r.emplace_back();
+        r.back().value = std::move(v);
+    }
+    void register_push(int id, Val v) {
+        auto& r = regs[id & 255];
+        if (r.size() >= kMaxItems) {
+            err("out of memory\n");
+            throw Exit{1};
+        }
+        r.emplace_back();
+        r.back().value = std::move(v);
+    }
+    bool register_pop(int id, Val& v) {
+        auto& r = regs[id & 255];
+        if (r.empty() || r.back().value.type == UNINIT) {
+            err("stack register " + show_id(id & 255, " is empty\n"));
+            return false;
+        }
+        v = std::move(r.back().value);
+        r.pop_back();
+        return true;
+    }
+    void array_set(int id, int index, Val v) {
+        auto& r = regs[id & 255];
+        if (r.empty()) r.emplace_back();
+        r.back().array[index] = std::move(v);
+    }
+    Val array_get(int id, int index) {
+        auto& r = regs[id & 255];
+        if (!r.empty()) {
+            auto it = r.back().array.find(index);
+            if (it != r.back().array.end()) return it->second;
+        }
+        return int_val(0);
+    }
+
+    // ── Printing ──
+    void out_char(char ch) {
+        if (line_max < 0) set_line_max();
+        if (++out_col >= line_max && line_max != 0) {
+            out("\\\n");
+            out_col = 1;
+        }
+        out(ch);
+    }
+    void set_line_max() {
+        line_max = 70;
+        bool found;
+        std::string v = env("DC_LINE_LENGTH", found);
+        if (!found) return;
+        // strtol(v, &end, 0), then only spaces may follow.
+        errno = 0;
+        char* end = nullptr;
+        long n = strtol(v.c_str(), &end, 0);
+        while (*end && isspace((unsigned char)*end)) end++;
+        line_max = (int)n;
+        if (*end || errno || line_max != n || line_max < 0 || line_max == 1) line_max = 70;
+    }
+    void print(const Val& v, bool newline) {
+        if (v.type == NUMBER) {
+            out_col = 0;
+            auto emit = [&](char ch) { out_char(ch); };
+            out_num(v.n, obase, emit, false);
+        } else {
+            out(*v.s);
+        }
+        if (newline) out('\n');
+        flush();
+    }
+    // P of a number: the integer part, in base 256, as bytes.
+    void dump_num(const Num& n) {
+        Num value;
+        divide(n, num_one(), value, 0);
+        value.neg = false;
+        const Num base = int2num(256);
+        std::string bytes;
+        do {
+            Num q, digit;
+            divmod(value, base, &q, digit, 0);
+            value = q;
+            bytes.push_back((char)num2long(digit));
+        } while (!is_zero(value));
+        std::reverse(bytes.begin(), bytes.end());
+        out(bytes);
+    }
+
+    // ── Input ──
+    template <class In>
+    Num getnum(In input, int* readahead) {
+        Num result, build, tmp, divisor;
+        const Num base = int2num(ibase);
+        int negative = 0, digit, c = input();
+        auto space = [](int ch) { return ch == ' ' || (ch >= '\t' && ch <= '\r'); };
+        while (space(c)) c = input();
+        if (c == '_' || c == '-') {
+            negative = c;
+            c = input();
+        } else if (c == '+') {
+            c = input();
+        }
+        while (space(c)) c = input();
+        for (;;) {
+            if (c >= '0' && c <= '9')
+                digit = c - '0';
+            else if ('A' <= c && c <= 'F')
+                digit = 10 + c - 'A';
+            else
+                break;
+            c = input();
+            tmp = int2num(digit);
+            result = multiply(result, base, 0);
+            result = add(result, tmp, 0);
+        }
+        if (c == '.') {
+            divisor = num_one();
+            build = Num();
+            int decimal = 0;
+            for (;;) {
+                c = input();
+                if (c >= '0' && c <= '9')
+                    digit = c - '0';
+                else if ('A' <= c && c <= 'F')
+                    digit = 10 + c - 'A';
+                else
+                    break;
+                tmp = int2num(digit);
+                build = multiply(build, base, 0);
+                build = add(build, tmp, 0);
+                divisor = multiply(divisor, base, 0);
+                ++decimal;
+            }
+            Num q;
+            divide(build, divisor, q, decimal);
+            result = add(result, q, 0);
+        }
+        if (negative) result = sub(Num(), result, 0);
+        if (readahead) *readahead = c;
+        return result;
+    }
+    // dc_readstring: up to the rdelim that matches (the first ldelim is
+    // already read), or to ldelim when both are the same.
+    static std::string readstring(Stream& fp, int ldelim, int rdelim) {
+        std::string s;
+        int depth = 1;
+        for (;;) {
+            int c = fp.getc();
+            if (c == EOF) break;
+            if (c == rdelim && --depth < 1) break;
+            if (c == ldelim) ++depth;
+            s.push_back((char)c);
+        }
+        return s;
+    }
+    void system(const std::string& cmd) {
+        std::string o;
+        c_.sh->subshell(cmd, nullptr, false, o);
+        c_.out += o;
+        live_out(c_);
+    }
+
+    Status func(int c, int peekc, int negcmp);
+    int evalstr(Val& string);
+    int evalfile(Stream& fp);
+    int eval_cmdline(const std::string& s);
+    void try_file(const std::string& name);
+    void try_rcfile();
+    void usage(bool to_err);
+};
+
+Dc::Status Dc::func(int c, int peekc, int negcmp) {
+    Val datum;
+    int tmpint;
+    switch (c) {
+        case '_': case '.':
+        case '0': case '1': case '2': case '3': case '4':
+        case '5': case '6': case '7': case '8': case '9':
+        case 'A': case 'B': case 'C': case 'D': case 'E': case 'F':
+            return INT;
+        case ' ': case '\t': case '\n':
+            break;
+        case '+':
+            binop([&](const Num& a, const Num& b, Num& r) { r = add(a, b, 0); return true; });
+            break;
+        case '-':
+            binop([&](const Num& a, const Num& b, Num& r) { r = sub(a, b, 0); return true; });
+            break;
+        case '*':
+            binop([&](const Num& a, const Num& b, Num& r) { r = multiply(a, b, scale); return true; });
+            break;
+        case '/':
+            binop([&](const Num& a, const Num& b, Num& r) {
+                if (divide(a, b, r, scale)) return true;
+                err("divide by zero\n");
+                return false;
+            });
+            break;
+        case '%':
+            binop([&](const Num& a, const Num& b, Num& r) {
+                if (modulo(a, b, r, scale)) return true;
+                err("remainder by zero\n");
+                return false;
+            });
+            break;
+        case '~': {
+            if (!numbers_on_top()) break;
+            Val b, a;
+            pop(b);
+            pop(a);
+            Num q, r;
+            if (divmod(a.n, b.n, &q, r, scale)) {
+                push(num_val(std::move(q)));
+                push(num_val(std::move(r)));
+            } else {
+                err("divide by zero\n");
+                push(std::move(a));
+                push(std::move(b));
+            }
+            break;
+        }
+        case '|': {
+            if (!numbers_on_top(3)) break;
+            Val m, e, b;
+            pop(m);
+            pop(e);
+            pop(b);
+            Num r;
+            if (raisemod(b.n, e.n, m.n, r, scale, *this)) {
+                push(num_val(std::move(r)));
+            } else {
+                if (is_zero(m.n)) err("remainder by zero\n");
+                push(std::move(b));
+                push(std::move(e));
+                push(std::move(m));
+            }
+            break;
+        }
+        case '^':
+            binop([&](const Num& a, const Num& b, Num& r) { r = raise(a, b, scale, *this); return true; });
+            break;
+        case '<':
+            if (peekc == EOF) return EOF_ERROR;
+            if ((cmpop() < 0) == (negcmp == 0)) return EVALREG;
+            return EATONE;
+        case '=':
+            if (peekc == EOF) return EOF_ERROR;
+            if ((cmpop() == 0) == (negcmp == 0)) return EVALREG;
+            return EATONE;
+        case '>':
+            if (peekc == EOF) return EOF_ERROR;
+            if ((cmpop() > 0) == (negcmp == 0)) return EVALREG;
+            return EATONE;
+        case '?':
+            if (stdin_lookahead != EOF) {
+                in.ungetc(stdin_lookahead);
+                stdin_lookahead = EOF;
+            }
+            push(str_val(readstring(in, '\n', '\n')));
+            return EVALTOS;
+        case '[':
+            return STR;
+        case '!':
+            if (peekc == '<' || peekc == '=' || peekc == '>') return NEGCMP;
+            return SYSTEM;
+        case '#':
+            return COMMENT;
+        case 'a':
+            if (pop(datum)) {
+                char ch;
+                if (datum.type == NUMBER)
+                    ch = (char)num2int(datum.n);
+                else
+                    ch = datum.s->empty() ? '\0' : (*datum.s)[0];
+                push(str_val(std::string(1, ch)));
+            }
+            break;
+        case 'c':
+            stack.clear();
+            break;
+        case 'd':
+            if (top(datum)) push(datum);
+            break;
+        case 'f':
+            for (size_t i = stack.size(); i-- > 0;) print(stack[i], true);
+            break;
+        case 'i':
+            if (pop(datum)) {
+                tmpint = 0;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                if (2 <= tmpint && tmpint <= 16)
+                    ibase = tmpint;
+                else
+                    err("input base must be a number between 2 and 16 (inclusive)\n");
+            }
+            break;
+        case 'k':
+            if (pop(datum)) {
+                tmpint = -1;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                if (!(tmpint >= 0))
+                    err("scale must be a nonnegative number\n");
+                else
+                    scale = tmpint;
+            }
+            break;
+        case 'l':
+            if (peekc == EOF) return EOF_ERROR;
+            if (register_get(peekc, datum)) push(std::move(datum));
+            return EATONE;
+        case 'n':
+            if (pop(datum)) print(datum, false);
+            break;
+        case 'o':
+            if (pop(datum)) {
+                tmpint = 0;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                if (!(tmpint > 1))
+                    err("output base must be a number greater than 1\n");
+                else
+                    obase = tmpint;
+            }
+            break;
+        case 'p':
+            if (top(datum)) print(datum, true);
+            break;
+        case 'q':
+            unwind_depth = 1;
+            unwind_noexit = false;
+            return QUIT;
+        case 'r':
+            rotate(2);
+            break;
+        case 's':
+            if (peekc == EOF) return EOF_ERROR;
+            if (pop(datum)) register_set(peekc, std::move(datum));
+            return EATONE;
+        case 'v':
+            if (pop(datum)) {
+                if (datum.type != NUMBER) {
+                    err("square root of nonnumeric attempted\n");
+                } else {
+                    Num t = datum.n;
+                    if (square_root(t, scale))
+                        push(num_val(std::move(t)));
+                    else
+                        err("square root of negative number\n");
+                }
+            }
+            break;
+        case 'x':
+            return EVALTOS;
+        case 'z':
+            push(int_val((int)stack.size()));
+            break;
+        case 'I':
+            push(int_val(ibase));
+            break;
+        case 'K':
+            push(int_val(scale));
+            break;
+        case 'L':
+            if (peekc == EOF) return EOF_ERROR;
+            if (register_pop(peekc, datum)) push(std::move(datum));
+            return EATONE;
+        case 'O':
+            push(int_val(obase));
+            break;
+        case 'P':
+            if (pop(datum)) {
+                if (datum.type == NUMBER)
+                    dump_num(datum.n);
+                else
+                    out(*datum.s);
+            }
+            flush();
+            break;
+        case 'Q':
+            if (pop(datum)) {
+                unwind_depth = 0;
+                unwind_noexit = true;
+                if (datum.type == NUMBER) unwind_depth = num2int(datum.n);
+                if (unwind_depth-- > 0) return QUIT;
+                unwind_depth = 0;
+                err("Q command requires a number >= 1\n");
+            }
+            break;
+        case 'R':
+            if (pop(datum)) {
+                tmpint = 0;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                rotate(tmpint);
+            }
+            break;
+        case 'S':
+            if (peekc == EOF) return EOF_ERROR;
+            if (pop(datum)) register_push(peekc, std::move(datum));
+            return EATONE;
+        case 'X':
+            if (pop(datum)) {
+                tmpint = 0;
+                if (datum.type == NUMBER) tmpint = datum.n.scale;
+                push(int_val(tmpint));
+            }
+            break;
+        case 'Z':
+            if (pop(datum)) push(int_val(datum.type == NUMBER ? numlen(datum.n) : (int)datum.s->size()));
+            break;
+        case ':':
+            if (peekc == EOF) return EOF_ERROR;
+            if (pop(datum)) {
+                tmpint = -1;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                if (pop(datum)) {
+                    if (tmpint < 0)
+                        err("array index must be a nonnegative integer\n");
+                    else
+                        array_set(peekc, tmpint, std::move(datum));
+                }
+            }
+            return EATONE;
+        case ';':
+            if (peekc == EOF) return EOF_ERROR;
+            if (pop(datum)) {
+                tmpint = -1;
+                if (datum.type == NUMBER) tmpint = num2int(datum.n);
+                if (tmpint < 0)
+                    err("array index must be a nonnegative integer\n");
+                else
+                    push(array_get(peekc, tmpint));
+            }
+            return EATONE;
+        default:
+            // GNU writes the name of the command to stdout.
+            err("");
+            out(show_id(c, " unimplemented\n"));
+            break;
+    }
+    return OKAY;
+}
+
+// GNU's evalstr(). Running a string that is not a tail call recurses there;
+// here the strings being run are on a heap stack, so deep macros can't use
+// up the C stack.
+int Dc::evalstr(Val& string) {
+    if (string.type != STRING) {
+        err("eval called with non-string argument\n");
+        return OKAY;
+    }
+    struct Frame {
+        std::shared_ptr<const std::string> str;
+        size_t s = 0;
+        int tail_depth = 1;
+        int next_negcmp = 0;
+    };
+    std::vector<Frame> fr;
+    fr.push_back({string.s, 0, 1, 0});
+    for (;;) {
+        int r = OKAY;
+        bool ended = false;
+        while (!ended) {
+            Frame& f = fr.back();
+            const std::string& str = *f.str;
+            size_t end = str.size();
+            if (f.s >= end) {
+                ended = true;
+                break;
+            }
+            tick();
+            int c = (unsigned char)str[f.s++];
+            int peekc = f.s < end ? (unsigned char)str[f.s] : EOF;
+            int negcmp = f.next_negcmp;
+            f.next_negcmp = 0;
+            Val ev;
+            bool child = false;
+            switch (func(c, peekc, negcmp)) {
+                case OKAY:
+                    break;
+                case EATONE:
+                    if (peekc != EOF) ++f.s;
+                    break;
+                case EVALREG:
+                    ++f.s;
+                    if (!register_get(peekc, ev)) break;
+                    push(std::move(ev));
+                    [[fallthrough]];
+                case EVALTOS:
+                    // Trailing blanks don't stop a tail call.
+                    while (f.s < end && (str[f.s] == ' ' || str[f.s] == '\t' || str[f.s] == '\n' || str[f.s] == '#')) {
+                        if (str[f.s++] == '#') {
+                            size_t nl = str.find('\n', f.s);
+                            f.s = nl == std::string::npos ? end : nl + 1;
+                        }
+                    }
+                    if (pop(ev)) {
+                        if (ev.type == NUMBER) {
+                            push(std::move(ev));
+                        } else if (f.s == end) {
+                            f.str = ev.s;
+                            f.s = 0;
+                            ++f.tail_depth;
+                        } else {
+                            child = true;
+                        }
+                    }
+                    break;
+                case QUIT:
+                    if (unwind_depth >= f.tail_depth) {
+                        unwind_depth -= f.tail_depth;
+                        r = QUIT;
+                        ended = true;
+                        break;
+                    }
+                    f.tail_depth -= unwind_depth;
+                    break;
+                case INT: {
+                    size_t p = f.s - 1;
+                    auto input = [&]() -> int {
+                        if (p >= end || str[p] == '\0') return EOF;
+                        return (unsigned char)str[p++];
+                    };
+                    int ra;
+                    Num n = getnum(input, &ra);
+                    push(num_val(std::move(n)));
+                    f.s = p;
+                    if (ra != EOF) --f.s;
+                    break;
+                }
+                case STR: {
+                    int count = 1;
+                    size_t p = f.s;
+                    for (; p < end && count > 0; ++p) {
+                        if (str[p] == ']')
+                            --count;
+                        else if (str[p] == '[')
+                            ++count;
+                    }
+                    size_t len = p - f.s;
+                    push(str_val(str.substr(f.s, count == 0 ? len - 1 : len)));
+                    f.s = p;
+                    break;
+                }
+                case SYSTEM: {
+                    // To the newline, or to a NUL (it is a C string there).
+                    size_t p = f.s;
+                    while (p < end && str[p] != '\n' && str[p] != '\0') p++;
+                    std::string cmd = str.substr(f.s, p - f.s);
+                    f.s = p < end && str[p] == '\n' ? p + 1 : p;
+                    system(cmd);
+                    break;
+                }
+                case COMMENT: {
+                    size_t nl = str.find('\n', f.s);
+                    f.s = nl == std::string::npos ? end : nl + 1;
+                    break;
+                }
+                case NEGCMP:
+                    f.next_negcmp = 1;
+                    break;
+                case EOF_ERROR:
+                    err("unexpected EOS\n");
+                    ended = true;
+                    break;
+                default:
+                    break;
+            }
+            if (child) {
+                if (fr.size() >= kMaxItems) {
+                    err("out of memory\n");
+                    throw Exit{1};
+                }
+                fr.push_back({ev.s, 0, 1, 0});
+            }
+        }
+        // The string on top is done, with r. Its caller was running it
+        // with x (or a register), not as a tail call.
+        for (;;) {
+            fr.pop_back();
+            if (fr.empty()) return r;
+            if (r != QUIT) break;
+            if (unwind_depth > 0) {
+                --unwind_depth;
+                r = QUIT;
+            } else {
+                r = OKAY;
+            }
+        }
+    }
+}
+
+int Dc::evalfile(Stream& fp) {
+    int c, peekc, negcmp, next_negcmp = 0;
+    Val datum;
+    stdin_lookahead = EOF;
+    for (c = fp.getc(); c != EOF; c = peekc) {
+        tick();
+        peekc = fp.getc();
+        if (fp.is_stdin) stdin_lookahead = peekc;
+        negcmp = next_negcmp;
+        next_negcmp = 0;
+        switch (func(c, peekc, negcmp)) {
+            case OKAY:
+                if (stdin_lookahead != peekc && fp.is_stdin) peekc = fp.getc();
+                break;
+            case EATONE:
+                peekc = fp.getc();
+                break;
+            case EVALREG:
+                c = peekc;
+                peekc = fp.getc();
+                stdin_lookahead = peekc;
+                if (!register_get(c, datum)) break;
+                push(std::move(datum));
+                [[fallthrough]];
+            case EVALTOS:
+                if (stdin_lookahead != peekc && fp.is_stdin) peekc = fp.getc();
+                if (pop(datum)) {
+                    if (datum.type == NUMBER) {
+                        push(std::move(datum));
+                    } else if (evalstr(datum) == QUIT) {
+                        if (!unwind_noexit) return FAIL;
+                        err("Q command argument exceeded string execution depth\n");
+                    }
+                }
+                break;
+            case QUIT:
+                if (!unwind_noexit) return FAIL;
+                err("Q command argument exceeded string execution depth\n");
+                if (stdin_lookahead != peekc && fp.is_stdin) peekc = fp.getc();
+                break;
+            case INT: {
+                input_pushback = c;
+                fp.ungetc(peekc);
+                auto input = [&]() -> int {
+                    if (input_pushback != EOF) {
+                        int ch = input_pushback;
+                        input_pushback = EOF;
+                        return ch;
+                    }
+                    return fp.getc();
+                };
+                Num n = getnum(input, &peekc);
+                push(num_val(std::move(n)));
+                break;
+            }
+            case STR:
+                fp.ungetc(peekc);
+                push(str_val(readstring(fp, '[', ']')));
+                peekc = fp.getc();
+                break;
+            case SYSTEM: {
+                fp.ungetc(peekc);
+                std::string cmd = readstring(fp, '\n', '\n');
+                size_t nul = cmd.find('\0');
+                if (nul != std::string::npos) cmd.resize(nul);
+                system(cmd);
+                peekc = fp.getc();
+                break;
+            }
+            case COMMENT:
+                while (peekc != EOF && peekc != '\n') peekc = fp.getc();
+                if (peekc != EOF) peekc = fp.getc();
+                break;
+            case NEGCMP:
+                next_negcmp = 1;
+                break;
+            case EOF_ERROR:
+                err("unexpected EOF\n");
+                return FAIL;
+            default:
+                break;
+        }
+    }
+    return OKAY;
+}
+
+// -e: dc_evalstr(). False when dc is to stop (q).
+int Dc::eval_cmdline(const std::string& s) {
+    Val v = str_val(s);
+    switch (evalstr(v)) {
+        case OKAY: return OKAY;
+        case QUIT: return unwind_noexit ? OKAY : FAIL;
+        default: return FAIL;
+    }
+}
+
+void Dc::try_file(const std::string& name) {
+    if (name == "-" || name == "/dev/stdin") {
+        if (evalfile(in) != OKAY) throw Exit{1};
+        return;
+    }
+    std::string p = c_.path(name);
+    std::string text;
+    if (name != "/dev/null") {
+        vfs::Stat st = vfs::stat(p);
+        if (!st.exists) {
+            err("Could not open file " + name + "\n");
+            return;
+        }
+        if (st.is_dir) {
+            err("Will not attempt to process directory " + name + "\n");
+            return;
+        }
+        std::string e;
+        if (!vfs::read_file(p, text, SIZE_MAX, &e)) {
+            err("Could not open file " + name + "\n");
+            return;
+        }
+    }
+    Stream fp;
+    fp.data = &text;
+    if (evalfile(fp) != OKAY) throw Exit{1};
+}
+
+// Debian's dc runs ~/.dcrc first.
+void Dc::try_rcfile() {
+    bool found;
+    std::string home = env("HOME", found);
+    if (!found) return;
+    std::string p = c_.path(home + "/.dcrc"), text;
+    vfs::Stat st = vfs::stat(p);
+    if (!st.exists || st.is_dir || !vfs::read_file(p, text)) return;
+    Stream fp;
+    fp.data = &text;
+    if (evalfile(fp) != OKAY) throw Exit{1};
+}
+
+void Dc::usage(bool to_err) {
+    std::string u = "Usage: " + prog + " [OPTION] [file ...]\n"
+                    "  -e, --expression=EXPR    evaluate expression\n"
+                    "  -f, --file=FILE          evaluate contents of file\n"
+                    "  -h, --help               display this help and exit\n"
+                    "  -V, --version            output version information and exit\n"
+                    "\n";
+    if (to_err)
+        err_raw(u);
+    else
+        out(u);
+    out("Email bug reports to:  bug-dc@gnu.org .\n");   // stdout, even after an error
+}
+
+int Dc::main(const std::vector<std::string>& args) {
+    const std::string argv0 = args.empty() ? "dc" : args[0];
+    prog = argv0.substr(argv0.rfind('/') == std::string::npos ? 0 : argv0.rfind('/') + 1);
+    in.data = c_.has_in && c_.in ? c_.in : &empty;
+    in.is_stdin = true;
+    try {
+        bool found;
+        env("POSIXLY_CORRECT", found);
+        const bool posixly = found;
+        try_rcfile();
+        // getopt_long(argc, argv, "hVe:f:"): options run in order, the
+        // files after them all (GNU moves operands to the end).
+        std::vector<std::string> files;
+        bool did_eval = false;
+        size_t k = 1;
+        auto bad = [&](const std::string& m) {
+            err_raw(argv0 + ": " + m + "\n");
+            usage(true);
+            flush();
+            return 1;
+        };
+        // What an option does; >= 0 means dc is done, with that status.
+        auto run = [&](char opt, const std::string& arg) -> int {
+            switch (opt) {
+                case 'e':
+                    if (eval_cmdline(arg) != OKAY) return 0;
+                    did_eval = true;
+                    break;
+                case 'f':
+                    try_file(arg);
+                    did_eval = true;
+                    break;
+                case 'h':
+                    usage(false);
+                    return 0;
+                case 'V':
+                    out("dc (nxsh) works like GNU dc 1.4.1\n\n"
+                        "Copyright 1994, 1997, 1998, 2000, 2001, 2003-2006, 2008, 2010, 2012-2017 Free Software Foundation, Inc.\n"
+                        "This is free software; see the source for copying conditions.  There is NO\n"
+                        "warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE,\n"
+                        "to the extent permitted by law.\n");
+                    return 0;
+            }
+            return -1;
+        };
+        for (; k < args.size(); k++) {
+            const std::string& a = args[k];
+            if (a == "--") {
+                k++;
+                break;
+            }
+            if (a.size() < 2 || a[0] != '-') {
+                if (posixly) break;
+                files.push_back(a);
+                continue;
+            }
+            if (a[1] == '-') {
+                static const char* const longs[] = {"expression", "file", "help", "version"};
+                static const char shorts[] = "efhV";
+                std::string name = a.substr(2), value;
+                bool has_value = false;
+                size_t eq = name.find('=');
+                if (eq != std::string::npos) {
+                    value = name.substr(eq + 1);
+                    name.resize(eq);
+                    has_value = true;
+                }
+                int found_at = -1;
+                for (int j = 0; j < 4; j++) {
+                    if (name == longs[j]) {
+                        found_at = j;
+                        break;
+                    }
+                    if (strncmp(longs[j], name.c_str(), name.size()) == 0) found_at = found_at == -1 ? j : -2;
+                }
+                if (found_at < 0) return bad("unrecognized option '" + a + "'");
+                char opt = shorts[found_at];
+                if (opt == 'e' || opt == 'f') {
+                    if (!has_value) {
+                        if (k + 1 >= args.size())
+                            return bad(std::string("option '--") + longs[found_at] + "' requires an argument");
+                        value = args[++k];
+                    }
+                } else if (has_value) {
+                    return bad(std::string("option '--") + longs[found_at] + "' doesn't allow an argument");
+                }
+                int r = run(opt, value);
+                if (r >= 0) {
+                    flush();
+                    return r;
+                }
+                continue;
+            }
+            for (size_t j = 1; j < a.size(); j++) {
+                char opt = a[j];
+                if (!strchr("hVef", opt)) return bad(std::string("invalid option -- '") + opt + "'");
+                std::string value;
+                if (opt == 'e' || opt == 'f') {
+                    if (j + 1 < a.size()) {
+                        value = a.substr(j + 1);
+                    } else {
+                        if (k + 1 >= args.size()) return bad(std::string("option requires an argument -- '") + opt + "'");
+                        value = args[++k];
+                    }
+                    j = a.size();
+                }
+                int r = run(opt, value);
+                if (r >= 0) {
+                    flush();
+                    return r;
+                }
+            }
+        }
+        for (; k < args.size(); k++) files.push_back(args[k]);
+        for (auto& f : files) {
+            try_file(f);
+            did_eval = true;
+        }
+        if (!did_eval && evalfile(in) != OKAY) {
+            flush();
+            return 1;
+        }
+        flush();
+        return 0;
+    } catch (const Exit& e) {
+        flush();
+        return e.code;
+    } catch (...) {
+        flush();
+        throw;
+    }
+}
+
 }  // namespace
 
 int c_bc(Cmd& c) {
     Bc bc(c);
     return bc.main(c.args);
+}
+
+int c_dc(Cmd& c) {
+    Dc dc(c);
+    return dc.main(c.args);
 }
 
 }  // namespace oc::nxsh

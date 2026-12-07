@@ -2136,6 +2136,24 @@ TEST(nxsh_bc) {
     CHECK_EQ(sh("printf '2^64\\n' | bc -i | tail -1"), std::string("18446744073709551616\n"));
 }
 
+TEST(nxsh_dc) {
+    auto run = [](const std::string& cmd) { return sh(cmd + " 2>&1"); };
+    CHECK_EQ(run("dc -e '2 3+p 10k 2v p [d1-d1<F*]sF 20lFxp'"), std::string("5\n1.4142135623\n2432902008176640000\n"));
+    CHECK_EQ(run("dc -e '16o 255p 2o 10p c 1 2 3 4 5 3R f'"), std::string("FF\n1010\n11\n101\n100\n10\n1\n"));
+    // Registers are stacks, each level with its own array.
+    CHECK_EQ(run("dc -e '1 0:a 0Sa 2 0:a 0;a p La p 0;a p'"), std::string("2\n0\n1\n"));
+    // q leaves two levels of macros; Q as many as it is told.
+    CHECK_EQ(run("dc -e '[[1p q 2p]x 3p]x 4p' -e '[[[3Q]x 1p]x 2p]x 3p'"), std::string("1\n4\n3\n"));
+    CHECK_EQ(run("echo '1 2+p q 5p' | dc; echo $?"), std::string("3\n1\n"));
+    // A message goes out at once; what is not flushed yet comes after it.
+    CHECK_EQ(run("dc -e 'g x'"), std::string("dc: dc: stack empty\n'g' (0147) unimplemented\n"));
+    CHECK_EQ(run("printf '5\\n' | dc -e '[?]x p'"), std::string("5\n"));
+    CHECK_EQ(run("DC_LINE_LENGTH=10 dc -e '2 40^p'"), std::string("109951162\\\n7776\n"));
+    // A deep macro (not a tail call) doesn't use up the stack.
+    CHECK_EQ(run("dc -e '[d1-d0<a+]sa 20000 lax p'"), std::string("200010000\n"));
+    CHECK_EQ(run("dc --version | head -1"), std::string("dc (nxsh) works like GNU dc 1.4.1\n"));
+}
+
 TEST(nxsh_bash_compat) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";
@@ -2145,13 +2163,33 @@ TEST(nxsh_bash_compat) {
         if (e.path().extension() == ".sh") scripts.push_back(e.path());
     std::sort(scripts.begin(), scripts.end());
     const char* only = getenv("OC_SHELL_TEST");
-    int ran = 0;
+    int ran = 0, skipped = 0;
     for (const auto& p : scripts) {
         const std::string name = p.filename().string();
         if (only && *only && name.find(only) == std::string::npos) continue;
         std::ifstream in(p, std::ios::binary);
         std::stringstream ss;
         ss << in.rdbuf();
+        // "# needs: dc" — a script that compares with a tool this machine
+        // lacks is skipped (CI installs them all).
+        std::string missing;
+        {
+            std::istringstream hdr(ss.str());
+            std::string l;
+            while (std::getline(hdr, l) && l.rfind("#", 0) == 0) {
+                if (l.rfind("# needs:", 0) != 0) continue;
+                std::istringstream tools(l.substr(8));
+                std::string t;
+                while (tools >> t)
+                    if (system(("env -i PATH=/usr/bin:/bin bash -c 'command -v " + t + "' >/dev/null 2>&1").c_str()) != 0)
+                        missing += " " + t;
+            }
+        }
+        if (!missing.empty()) {
+            printf("  skip tests/shell/%s (not here:%s)\n", name.c_str(), missing.c_str());
+            skipped++;
+            continue;
+        }
         const std::string cmd = "bash " + name + " 2>/dev/null; echo \"[exit $?]\"";
         const std::string nx_dir = "/bashcompat/nx_" + p.stem().string();
         const std::string real_dir = "/bashcompat/real_" + p.stem().string();
@@ -2190,7 +2228,7 @@ TEST(nxsh_bash_compat) {
             shown++;
         }
     }
-    CHECK(ran > 0);
+    CHECK(ran + skipped > 0);
     vfs::remove_tree("/bashcompat");
 }
 

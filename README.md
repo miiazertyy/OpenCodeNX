@@ -297,7 +297,7 @@ chat.
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU tar, gzip, xz, GNU patch,
-  GNU bc and Info-ZIP on every build, and must print the same thing.
+  GNU bc and dc and Info-ZIP on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -313,6 +313,9 @@ chat.
     functions with `auto` variables and array parameters, `if`, `while`,
     `for`, `print`, `read()`, the `-l` math library (`s`, `c`, `a`, `l`,
     `e`, `j`) and GNU's line wrapping, messages and `-s`/`-w` checks;
+  * `dc`: the reverse-Polish calculator, with bc's numbers, registers
+    that are stacks with arrays, strings and macros (tail calls, `q`,
+    `Q`), `?`, `!`, `-e`/`-f`, `~/.dcrc` and GNU's messages;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;
@@ -438,7 +441,7 @@ touched.
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |
-| [GNU bc](https://www.gnu.org/software/bc/) | `bc` is a port: its grammar, byte code, number routines and math library (GNU GPL v3) |
+| [GNU bc](https://www.gnu.org/software/bc/) | `bc` and `dc` are ports: bc's grammar, byte code, number routines and math library, and dc's evaluator (GNU GPL v3) |
 | zlib, bzip2, XZ Utils' liblzma, zstd | The compressors behind `gzip`, `bzip2`, `xz`, `zstd`, `tar` and `zip` |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
 
