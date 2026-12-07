@@ -45,6 +45,7 @@ struct MessageInfo {
     std::string role;                 // user | assistant
     std::string agent;
     std::string model;                // provider/model
+    std::string variant;              // the model variant it used (/effort), "" = default
     int64_t created = 0, completed = 0;
     std::vector<Part> parts;
     llm::Usage tokens;

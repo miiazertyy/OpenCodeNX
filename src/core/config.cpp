@@ -170,6 +170,9 @@ bool Config::resolve_model(const std::string& ref, const ProviderInfo*& p, Model
     size_t slash = ref.find('/');
     if (slash == std::string::npos) return false;
     std::string pid = ref.substr(0, slash), mid = ref.substr(slash + 1);
+    // OpenCode's "provider/model#variant": the variant is the caller's business.
+    size_t hash = mid.find('#');
+    if (hash != std::string::npos) mid.resize(hash);
     p = provider(pid);
     if (!p || mid.empty()) return false;
     const ModelInfo* known = p->model(mid);
@@ -259,6 +262,7 @@ static ModelInfo model_from_catalog(const catalog::Model& c) {
     m.tools = c.tools;
     m.images = c.images;
     m.reasoning = c.reasoning;
+    m.reasoning_options = c.reasoning_options;
     m.api = c.api;
     m.base_url = c.base_url;
     m.status = c.status;
@@ -387,6 +391,7 @@ void Config::load_providers() {
             mi->temperature = mc["temperature"].number(mi->temperature);
             if (mc["reasoning_effort"].is_string()) mi->reasoning_effort = mc["reasoning_effort"].str();
             if (mc["options"].is_object()) mi->options = mc["options"];
+            if (mc["variants"].is_object()) mi->variants = mc["variants"];
         }
     }
 }
@@ -489,6 +494,9 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         recent_models.clear();
         for (auto& r : st["recent_models"].elements())
             if (r.is_string()) recent_models.push_back(r.str());
+        model_variants.clear();
+        for (const auto& v : st["model_variants"].items())
+            if (v.second.is_string() && !v.second.str().empty() && model_variants.size() < 200) model_variants[v.first] = v.second.str();
     }
     return errors.empty();
 }
@@ -635,6 +643,9 @@ bool Config::save_state(std::string* err) const {
     Json rm = Json::array();
     for (auto& r : recent_models) rm.push_back(r);
     st["recent_models"] = rm;
+    Json mv = Json::object();
+    for (const auto& v : model_variants) mv[v.first] = v.second;
+    st["model_variants"] = mv;
     Json pm = Json::object();
     // Only models added by hand: the rest come from the presets and the catalog.
     for (const auto& p : providers) {

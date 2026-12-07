@@ -62,6 +62,7 @@ struct Options {
     std::string password;
     bool no_pairing = false;
     std::string places;
+    std::string variant;
     std::vector<std::string> args;
 };
 
@@ -82,6 +83,7 @@ void usage() {
            "Options:\n"
            "  --root DIR             folder used as the SD card (default ./sdcard)\n"
            "  -m, --model P/M        model, e.g. deepseek/deepseek-chat\n"
+           "  --variant NAME         model variant: how much it reasons (low, high, max...; see /effort)\n"
            "  --agent NAME           build, plan or a custom agent\n"
            "  -s, --session ID       continue this session\n"
            "  -c, --continue         continue the most recent session\n"
@@ -357,7 +359,7 @@ void chat(Engine& eng, Printer& pr, Options& o) {
             if (cmd == "quit" || cmd == "exit" || cmd == "q") break;
             if (cmd == "help") {
                 printf("/new  /sessions  /session <id>  /undo  /redo  /compact  /export  /models  /model <p/m>  /agents  /agent <name>\n"
-                       "/rename <title>  /fork  /cd <dir>  /thinking  /yes  /quit\n");
+                       "/effort [variant]  /rename <title>  /fork  /cd <dir>  /thinking show|hide  /yes  /quit\n");
                 for (const auto& c : eng.commands()) printf("/%s  %s%s%s\n", c.name.c_str(), DIM, c.description.c_str(), RESET);
                 continue;
             }
@@ -398,7 +400,29 @@ void chat(Engine& eng, Printer& pr, Options& o) {
             if (cmd == "rename") { eng.rename_session(sid, args); continue; }
             if (cmd == "fork") { sid = eng.fork_session(sid); pr.session = sid; printf("Forked: %s\n", sid.c_str()); continue; }
             if (cmd == "cd") { if (!eng.set_session_cwd(sid, args)) printf("no such folder\n"); continue; }
-            if (cmd == "thinking") { g_show_thinking = !g_show_thinking; printf("Thinking %s\n", g_show_thinking ? "shown" : "hidden"); continue; }
+            if (cmd == "thinking" && (args == "show" || args == "hide")) {
+                g_show_thinking = args == "show";
+                printf("Thinking %s\n", g_show_thinking ? "shown" : "hidden");
+                continue;
+            }
+            if (cmd == "effort" || cmd == "variants" || cmd == "variant" || cmd == "thinking") {
+                // As in OpenCode: /variants, also called /thinking and /effort.
+                if (!args.empty()) {
+                    if (!eng.set_session_variant(sid, args, &err)) printf("%s%s%s\n", RED, err.c_str(), RESET);
+                    else printf("Variant: %s\n", args == "default" ? "default" : args.c_str());
+                    continue;
+                }
+                Engine::VariantState vs = eng.session_variants(sid);
+                if (vs.ids.empty()) {
+                    printf("%s\n", vs.model.empty() ? "No model configured." : "No variants available: the current model does not support any variants.");
+                    continue;
+                }
+                printf("%s%s%s\n", DIM, vs.model.c_str(), RESET);
+                printf("%s default\n", vs.current.empty() ? "*" : " ");
+                for (const auto& v : vs.ids) printf("%s %s\n", v == vs.current ? "*" : " ", v.c_str());
+                printf("%s/effort <name> picks one%s\n", DIM, RESET);
+                continue;
+            }
             if (cmd == "yes") { o.yes = !o.yes; printf("Auto-approve %s\n", o.yes ? "on" : "off"); continue; }
             if (!eng.run_command(sid, cmd, args, &err)) { printf("%s%s%s\n", RED, err.c_str(), RESET); continue; }
             wait_turn(eng, pr, sid, o.yes);
@@ -427,6 +451,7 @@ int main(int argc, char** argv) {
         else if (a == "--data") o.data = next();
         else if (a == "-m" || a == "--model") o.model = next();
         else if (a == "--agent") o.agent = next();
+        else if (a == "--variant") o.variant = next();
         else if (a == "-s" || a == "--session") o.session = next();
         else if (a == "-c" || a == "--continue") o.cont = true;
         else if (a == "-y" || a == "--yes") o.yes = true;
@@ -566,6 +591,7 @@ int main(int argc, char** argv) {
         in.text = text;
         in.model = o.model;
         in.agent = o.agent;
+        in.variant = o.variant;
         if (!eng.prompt(in, &err)) { fprintf(stderr, "%s\n", err.c_str()); return 1; }
         wait_turn(eng, pr, sid, o.yes);
         SessionInfo s;

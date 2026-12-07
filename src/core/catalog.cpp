@@ -119,6 +119,47 @@ static bool chat_model(const Json& m) {
     return false;
 }
 
+static void add_effort(Reasoning& r, const Json& values) {
+    for (const auto& v : values.elements()) {
+        std::string e = v.str();
+        // "default" is the provider's own default, not something to pick.
+        if (e.empty() || e == "default" || std::find(r.efforts.begin(), r.efforts.end(), e) != r.efforts.end()) continue;
+        r.efforts.push_back(e);
+    }
+}
+
+static void add_budget(Reasoning& r, const Json& b) {
+    r.budget = true;
+    if (b["min"].is_number()) r.budget_min = b["min"].integer();
+    if (b["max"].is_number()) r.budget_max = b["max"].integer();
+}
+
+// models.dev: [{type: effort, values}, {type: toggle}, {type: budget_tokens, min, max}]
+static Reasoning reasoning_from_models_dev(const Json& opts) {
+    Reasoning r;
+    if (!opts.is_array()) return r;
+    r.known = true;
+    for (const auto& o : opts.elements()) {
+        std::string type = o["type"].str();
+        if (type == "effort") add_effort(r, o["values"]);
+        else if (type == "toggle") r.toggle = true;
+        else if (type == "budget_tokens") add_budget(r, o);
+    }
+    return r;
+}
+
+// Zen: {supported, toggle, effort: [...], budget: {min, max}}
+static Reasoning reasoning_from_zen(const Json& j) {
+    Reasoning r;
+    if (!j.is_object()) return r;
+    r.known = true;
+    if (!j["supported"].boolean(true)) return r;
+    r.toggle = j["toggle"].boolean(false);
+    add_effort(r, j["effort"]);
+    if (j["budget"].is_object()) add_budget(r, j["budget"]);
+    return r;
+}
+
 static Model model_from_models_dev(const Json& m, const std::string& id, const Provider& p) {
     Model x;
     x.id = id;
@@ -136,6 +177,7 @@ static Model model_from_models_dev(const Json& m, const std::string& id, const P
     }
     x.tools = m["tool_call"].boolean(true);
     x.reasoning = m["reasoning"].boolean(false);
+    x.reasoning_options = reasoning_from_models_dev(m["reasoning_options"]);
     x.images = m["attachment"].boolean(false);
     if (!x.images)
         for (const auto& in : m["modalities"]["input"].elements())
@@ -260,6 +302,7 @@ bool parse_zen(std::string_view text, std::vector<Model>& out, std::string* err)
         const Json& caps = m["capabilities"];
         x.tools = caps["tools"]["supported"].boolean(caps["tools"].boolean(true));
         x.reasoning = caps["reasoning"]["supported"].boolean(caps["reasoning"].boolean(false));
+        x.reasoning_options = reasoning_from_zen(caps["reasoning"]);
         for (const auto& in : m["modalities"]["input"].elements())
             if (in.str() == "image") x.images = true;
         x.status = m["status"].str();
@@ -307,12 +350,47 @@ void apply_zen(Data& d, std::vector<Model> zen, int64_t when_ms) {
 
 // ─────────────────────────────── compact text ───────────────────────────────
 //
-//   OCCAT 1 <updated_ms> <zen_ms>
+//   OCCAT 2 <updated_ms> <zen_ms>
 //   P id name api npm base_url env doc
-//   M id name context output in out cache_read cache_write flags status api base_url
+//   M id name context output in out cache_read cache_write flags status api base_url reasoning
 //
 // Fields are tab-separated; flags are letters: t tools, r reasoning,
-// i images, f free, c has a price.
+// i images, f free, c has a price. reasoning is what the model lets you
+// change, ";"-separated: "e:low,medium,high", "t" (on/off), "b:MIN:MAX"
+// (a budget; either may be empty); "-" when nothing, empty when unknown.
+// Version 1 files had no reasoning field.
+
+static std::string encode_reasoning(const Reasoning& r) {
+    if (!r.known) return "";
+    std::string o;
+    auto add = [&](const std::string& part) { o += (o.empty() ? "" : ";") + part; };
+    if (!r.efforts.empty()) add("e:" + join(r.efforts, ","));
+    if (r.toggle) add("t");
+    if (r.budget)
+        add("b:" + (r.budget_min >= 0 ? std::to_string(r.budget_min) : std::string()) + ":" +
+            (r.budget_max >= 0 ? std::to_string(r.budget_max) : std::string()));
+    return o.empty() ? "-" : o;
+}
+
+static Reasoning decode_reasoning(std::string_view f) {
+    Reasoning r;
+    if (f.empty()) return r;
+    r.known = true;
+    for (const auto& part : split(std::string(f), ';', false)) {
+        if (part.rfind("e:", 0) == 0) {
+            for (const auto& e : split(part.substr(2), ',', false))
+                if (!e.empty()) r.efforts.push_back(e);
+        } else if (part == "t") {
+            r.toggle = true;
+        } else if (part.rfind("b:", 0) == 0) {
+            r.budget = true;
+            auto mm = split(part.substr(2), ':', true);
+            if (mm.size() > 0 && !mm[0].empty()) r.budget_min = std::strtoll(mm[0].c_str(), nullptr, 10);
+            if (mm.size() > 1 && !mm[1].empty()) r.budget_max = std::strtoll(mm[1].c_str(), nullptr, 10);
+        }
+    }
+    return r;
+}
 
 static std::string num(double v) {
     if (v == (double)(int64_t)v) return std::to_string((int64_t)v);
@@ -324,7 +402,7 @@ static std::string num(double v) {
 std::string encode(const Data& d) {
     std::string o;
     o.reserve(d.model_count() * 90 + d.providers.size() * 120);
-    o += "OCCAT\t1\t" + std::to_string(d.updated_ms) + "\t" + std::to_string(d.zen_ms) + "\n";
+    o += "OCCAT\t2\t" + std::to_string(d.updated_ms) + "\t" + std::to_string(d.zen_ms) + "\n";
     for (const auto& p : d.providers) {
         o += "P\t" + p.id + "\t" + p.name + "\t" + p.api + "\t" + p.npm + "\t" + p.base_url + "\t" + p.env + "\t" + p.doc + "\n";
         for (const auto& m : p.models) {
@@ -336,7 +414,8 @@ std::string encode(const Data& d) {
             if (m.has_cost) flags += 'c';
             o += "M\t" + m.id + "\t" + (m.name == m.id ? std::string() : m.name) + "\t" + std::to_string(m.context) + "\t" +
                  std::to_string(m.output) + "\t" + num(m.cost_input) + "\t" + num(m.cost_output) + "\t" + num(m.cost_cache_read) +
-                 "\t" + num(m.cost_cache_write) + "\t" + flags + "\t" + m.status + "\t" + m.api + "\t" + m.base_url + "\n";
+                 "\t" + num(m.cost_cache_write) + "\t" + flags + "\t" + m.status + "\t" + m.api + "\t" + m.base_url + "\t" +
+                 encode_reasoning(m.reasoning_options) + "\n";
         }
     }
     return o;
@@ -368,7 +447,7 @@ bool decode(std::string_view text, Data& out, std::string* err) {
         if (line.empty()) continue;
         auto f = fields(line);
         if (!header) {
-            if (f.size() < 3 || f[0] != "OCCAT" || f[1] != "1") {
+            if (f.size() < 3 || f[0] != "OCCAT" || (f[1] != "1" && f[1] != "2")) {
                 if (err) *err = "not a model catalog";
                 return false;
             }
@@ -406,6 +485,7 @@ bool decode(std::string_view text, Data& out, std::string* err) {
             m.status = std::string(f[10]);
             m.api = std::string(f[11]);
             m.base_url = std::string(f[12]);
+            if (f.size() > 13) m.reasoning_options = decode_reasoning(f[13]);
             out.providers.back().models.push_back(std::move(m));
         }
     }

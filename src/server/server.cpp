@@ -22,6 +22,7 @@
 #include "../core/http.hpp"
 #include "../core/permission.hpp"
 #include "../core/updater.hpp"
+#include "../core/variant.hpp"
 #include "../core/util.hpp"
 #include "../core/vfs.hpp"
 #include "../platform/platform.hpp"
@@ -195,6 +196,7 @@ PromptInput prompt_from(const std::string& sid, const Json& body) {
     in.session_id = sid;
     in.agent = body["agent"].str();
     in.model = model_ref(body["model"]);
+    in.variant = body["variant"].str();   // OpenCode's prompt body carries the model variant
     if (body["text"].is_string()) in.text = body["text"].str();
     for (const auto& p : body["parts"].elements()) {
         std::string type = p["type"].str();
@@ -633,6 +635,9 @@ void Server::handle(int fd) {
         Json rm = Json::array();
         for (const auto& r : e.config().recent_models) rm.push_back(r);
         j["recent_models"] = rm;
+        Json mv = Json::object();
+        for (const auto& v : e.config().model_variants) mv[v.first] = v.second;
+        j["model_variants"] = mv;
         json(fd, j);
         return;
     }
@@ -663,6 +668,27 @@ void Server::handle(int fd) {
         json(fd, j);
         return;
     }
+    // Model variants (/effort): what the session's model offers and the one
+    // picked for it. POST {session, variant} picks one ("" or "default": the
+    // model's default); it is remembered per model, as in the console app.
+    if (req.path == "/variant" && (m == "GET" || m == "POST")) {
+        std::string sid = m == "GET" ? req.param("session") : body["session"].str(body["sessionID"].str());
+        if (!sid.empty() && !e.has_session(sid)) { error(fd, 404, "no such session"); return; }
+        if (m == "POST") {
+            std::string err;
+            if (!e.set_session_variant(sid, body["variant"].str(), &err)) { error(fd, 400, err); return; }
+        }
+        Engine::VariantState st = e.session_variants(sid);
+        Json j = Json::object();
+        j["model"] = st.model;
+        j["reasoning"] = st.reasoning;
+        Json ids = Json::array();
+        for (const auto& v : st.ids) ids.push_back(v);
+        j["variants"] = ids;
+        j["current"] = st.current;
+        json(fd, j);
+        return;
+    }
     // Downloads models.dev and OpenCode Zen's list now.
     if (m == "POST" && req.path == "/provider/refresh") {
         e.start_catalog_refresh(true);
@@ -676,7 +702,7 @@ void Server::handle(int fd) {
         // the presets; GET /provider/<id> (or ?all=1) gives the rest.
         bool all_models = req.param("all") == "1";
         std::string only = parts.size() == 2 && parts[0] == "provider" ? parts[1] : "";
-        auto model_json = [](const ModelInfo& mi) {
+        auto model_json = [](const ProviderInfo& p, const ModelInfo& mi) {
             Json mj = Json::object();
             mj["id"] = mi.id;
             mj["name"] = mi.name;
@@ -691,6 +717,19 @@ void Server::handle(int fd) {
             if (mi.cost_input > 0 || mi.cost_output > 0) {
                 mj["cost"]["input"] = mi.cost_input;
                 mj["cost"]["output"] = mi.cost_output;
+            }
+            // What /effort offers, keyed like OpenCode's model.variants.
+            std::vector<Variant> vs = model_variants(p, mi);
+            if (!vs.empty()) {
+                Json vj = Json::object();
+                for (const auto& v : vs) {
+                    Json x = Json::object();
+                    if (!v.effort.empty()) x["reasoningEffort"] = v.effort;
+                    if (!v.thinking.empty()) x["thinking"]["type"] = v.thinking;
+                    if (v.budget > 0) x["thinking"]["budgetTokens"] = v.budget;
+                    vj[v.id] = x;
+                }
+                mj["variants"] = vj;
             }
             return mj;
         };
@@ -725,7 +764,7 @@ void Server::handle(int fd) {
             if (all_models || !only.empty() || usable) {
                 Json models = Json::object();
                 for (const auto& mi : p.models)
-                    if (e.config().listed(mi)) models[mi.id] = model_json(mi);
+                    if (e.config().listed(mi)) models[mi.id] = model_json(p, mi);
                 pj["models"] = models;
             }
             all.push_back(pj);

@@ -209,6 +209,13 @@ private:
     void open_provider_browser();
     void open_provider_models(const std::string& provider_id);
     void open_agents();
+    void open_variants();                       // /effort: the model's reasoning efforts
+    void set_variant(const std::string& id);    // "" = the model's default
+    void cycle_variant();
+    const Engine::VariantState& footer_variants();
+    std::atomic<int> variants_gen_{0};
+    std::string variants_key_;
+    Engine::VariantState variants_;
     void open_settings();
     void open_themes();
     void open_connect(const std::string& provider = "", const std::string& then_model = "");

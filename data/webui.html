@@ -724,6 +724,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
               <button class="ib" id="attach" title="Attach an image, or upload a file to the SD card" aria-label="Attach"></button>
               <button class="chip" id="agent" title="Agent (Tab)"><span class="sq"></span><span class="nm">Build</span></button>
               <button class="chip" id="model" title="Model"><span class="nm">…</span><span class="badge fr" hidden>Free</span></button>
+              <button class="chip" id="variant" title="Model variant (ctrl+t)" hidden><span class="nm"></span></button>
               <span class="sp"></span>
               <span id="busytext"></span>
               <button id="send" title="Send (Enter)" aria-label="Send"></button>
@@ -1024,6 +1025,39 @@ function agentColor(name) {
 }
 const cur = () => S.sessions.find(s => s.id === S.sid);
 function currentModel() { const s = cur(); return (s && s.model) || S.config.model || ""; }
+// Model variants (/effort): the reasoning efforts a model offers, as OpenCode
+// lists them; the pick is remembered per model on the console.
+function modelVariants(ref) {
+  if (!ref) return [];
+  const i = ref.indexOf("/");
+  const p = S.providers.find(p => p.id === ref.slice(0, i));
+  const m = p && (p.models || {})[ref.slice(i + 1)];
+  return m && m.variants ? Object.keys(m.variants) : [];
+}
+function currentVariant(ref) {
+  const v = (S.config.model_variants || {})[ref] || "";
+  return modelVariants(ref).includes(v) ? v : "";
+}
+async function setVariant(v) {
+  const r = await api("POST", "/variant", { session: S.sid || "", variant: v === "default" ? "" : v });
+  S.config.model_variants = S.config.model_variants || {};
+  if (r.current) S.config.model_variants[r.model] = r.current; else delete S.config.model_variants[r.model];
+  renderStatus();
+  toast("Variant: " + (r.current || "default"));
+}
+function openVariants() {
+  const ref = currentModel(), list = modelVariants(ref);
+  if (!list.length) return toast("No variants available: the current model does not support any variants.");
+  const curV = currentVariant(ref);
+  openMenu($("#variant").hidden ? $("#model") : $("#variant"), [{ label: "Default", d: "what the model does on its own", on: !curV, act: () => setVariant("").catch(fail) }]
+    .concat(list.map(v => ({ label: v, on: v === curV, act: () => setVariant(v).catch(fail) }))), true);
+}
+function cycleVariant() {
+  const ref = currentModel(), list = modelVariants(ref);
+  if (!list.length) return openVariants();
+  const curV = currentVariant(ref), i = list.indexOf(curV);
+  setVariant(!curV ? list[0] : i < 0 || i === list.length - 1 ? "" : list[i + 1]).catch(fail);
+}
 function projectName(cwd) {
   const c = cwd || "/";
   if (c === "/") return "sdmc:/";
@@ -1241,7 +1275,7 @@ function msgHTML(m, idx) {
     for (let j = idx - 1; j >= 0; j--) if (S.msgs[j].info.role === "user") { start = S.msgs[j].info.time.created; break; }
     const mi = modelInfo(info.model);
     h += `<div class="mfoot"><span style="color:${agentColor(info.agent)}">${esc(cap(info.agent))}</span>` +
-      (mi ? `<span>·</span><span>${esc(mi.name)}</span>` : "") + (info.time.completed > start ? `<span>·</span><span>${fmtDur(info.time.completed - start)}</span>` : "") +
+      (mi ? `<span>·</span><span>${esc(mi.name)}</span>` : "") + (info.variant ? `<span>·</span><span>${esc(info.variant)}</span>` : "") + (info.time.completed > start ? `<span>·</span><span>${fmtDur(info.time.completed - start)}</span>` : "") +
       (info.finish === "aborted" || info.error === "Aborted" ? '<span>·</span><span style="color:var(--warn)">interrupted</span>' : "") +
       `<button class="ib sm" data-cpmsg="${esc(info.id)}" title="Copy the answer">${icon("copy")}</button></div>`;
   }
@@ -1431,6 +1465,9 @@ function renderStatus() {
   $("#model .nm").textContent = mi ? mi.name : "Pick a model";
   $("#model").title = mi ? `${mi.name} · ${mi.provider}` : "Model";
   $("#model .fr").hidden = !(mi && mi.free);
+  const vl = modelVariants(ref), vc = currentVariant(ref);
+  $("#variant").hidden = !vl.length;
+  $("#variant .nm").textContent = vc ? cap(vc) : "Default";
   $("#crumb").textContent = placeName(s && s.cwd) || projectName(s && s.cwd);
   $("#crumb").title = disp((s && s.cwd) || "/");
   $("#title").textContent = s ? (s.title || "Untitled") : "New session";
@@ -1603,6 +1640,12 @@ function onEvent(e) {
       $("#conntext").textContent = "Connected to the console";
       loadAll().catch(fail);
       break;
+    case "variant.updated": {
+      S.config.model_variants = S.config.model_variants || {};
+      if (p.variant) S.config.model_variants[p.model] = p.variant; else delete S.config.model_variants[p.model];
+      renderStatus();
+      break;
+    }
     case "session.created": case "session.updated": {
       const info = p.info;
       const i = S.sessions.findIndex(s => s.id === info.id);
@@ -1701,10 +1744,10 @@ function onEvent(e) {
 const input = $("#input");
 const CLIENT_CMDS = [
   ["new", "Start a new session"], ["home", "Go home"], ["sessions", "Show sessions"], ["search", "Search sessions, commands and settings"],
-  ["models", "Switch model"], ["agents", "Switch agent"],
+  ["models", "Switch model"], ["agents", "Switch agent"], ["variants", "Switch model variant"], ["effort", "How much the model reasons"],
   ["undo", "Undo the last message and its file changes"], ["redo", "Redo"], ["compact", "Summarize to free context"], ["fork", "Fork the session"],
   ["export", "Download as Markdown"], ["rename", "Rename the session"], ["connect", "Providers & API keys"], ["open", "Open a folder"],
-  ["theme", "Change the theme"], ["settings", "Settings"], ["thinking", "Toggle showing thinking"], ["details", "Toggle tool details"],
+  ["theme", "Change the theme"], ["settings", "Settings"], ["thinking", "Switch model variant (show/hide: thinking text)"], ["details", "Toggle tool details"],
 ];
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; }
 input.addEventListener("input", () => { autosize(); updateAC(); renderStatus(); });
@@ -1766,6 +1809,7 @@ input.addEventListener("keydown", e => {
   }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); return; }
   if (e.key === "Tab" && !input.value) { e.preventDefault(); cycleAgent(e.shiftKey ? -1 : 1); return; }
+  if (e.key === "t" && e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); cycleVariant(); return; }
   if (e.key === "Escape" && S.busy[S.sid]) { abort(); return; }
   if (e.key === "ArrowUp" && !input.value && hist.length) { e.preventDefault(); input.value = hist[hist.length - 1]; autosize(); renderStatus(); }
 });
@@ -1816,7 +1860,10 @@ async function runCommand(name, args) {
     case "theme": case "themes": return args ? setConfig({ theme: args }) : openSettings("appearance");
     case "settings": return openSettings();
     case "open": case "folder": return args ? setFolder(args.replace(/^sdmc:/, "")) : openFolders();
-    case "thinking": return setConfig({ show_thinking: S.config.show_thinking === false });
+    case "thinking":
+      if (args === "show" || args === "hide") return setConfig({ show_thinking: args === "show" });
+      return args ? setVariant(args) : openVariants();
+    case "effort": case "variants": case "variant": return args ? setVariant(args) : openVariants();
     case "details": return setConfig({ show_details: S.config.show_details === false });
   }
   const sid = await ensureSession();
@@ -2765,6 +2812,7 @@ $("#title").onclick = () => rename(S.sid);
 $("#crumb").onclick = () => openFolders();
 $("#agent").onclick = e => agentMenu(e.currentTarget);
 $("#model").onclick = () => openModels();
+$("#variant").onclick = () => openVariants();
 $("#olderbtn").onclick = showOlder;
 $("#chat").addEventListener("scroll", () => { if (winStart > 0 && $("#chat").scrollTop < 200) showOlder(); }, { passive: true });
 $("#hsearch").oninput = renderHome;
@@ -2884,6 +2932,7 @@ function openSearch() {
       { icon: "sessions-stack", label: "Home", act: showHome },
       { icon: "models", label: "Switch model", d: (modelInfo(currentModel()) || {}).name || "", act: openModels },
       { icon: "task", label: "Switch agent", d: cap(((cur() || {}).agent) || S.agent), act: () => cycleAgent(1) },
+      ...(modelVariants(currentModel()).length ? [{ icon: "models", label: "Switch model variant", d: currentVariant(currentModel()) || "default", act: openVariants }] : []),
       { icon: "providers", label: "Connect a provider", act: () => openConnect() },
       { icon: "clock", label: "Automations", act: () => setView("automations") },
       { icon: "plus", label: "New automation", act: () => autoForm() },

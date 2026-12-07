@@ -270,15 +270,35 @@ public:
             }
             body["tools"] = tools;
         }
-        bool thinking = !req.reasoning_effort.empty() && req.reasoning_effort != "none";
-        if (thinking) {
-            int64_t budget = req.reasoning_effort == "low" ? 2048 : req.reasoning_effort == "medium" ? 8192 : 16384;
+        // Reasoning: current Claude models think adaptively, with
+        // output_config.effort saying how much; older ones take a budget
+        // (which must stay under max_tokens). An effort with no thinking mode
+        // (a request built by hand) keeps the old budget mapping.
+        std::string thinking = req.thinking;
+        int64_t budget = req.thinking_budget;
+        std::string effort = req.reasoning_effort;
+        if (thinking.empty() && !effort.empty()) {
+            if (effort == "none") {
+                thinking = "disabled";
+            } else {
+                thinking = "enabled";
+                budget = effort == "low" ? 2048 : effort == "medium" ? 8192 : 16384;
+            }
+            effort.clear();
+        }
+        if (thinking == "disabled") {
+            body["thinking"]["type"] = "disabled";
+        } else if (thinking == "adaptive") {
+            body["thinking"]["type"] = "adaptive";
+            body["thinking"]["display"] = "summarized";   // newer models send nothing to show otherwise
+        } else if (thinking == "enabled") {
+            if (budget < 1024) budget = 1024;
             if (body["max_tokens"].integer() <= budget) body["max_tokens"] = budget + 4096;
             body["thinking"]["type"] = "enabled";
             body["thinking"]["budget_tokens"] = budget;
-        } else if (req.temperature >= 0) {
-            body["temperature"] = req.temperature;
         }
+        if (!effort.empty() && effort != "none" && thinking != "disabled") body["output_config"]["effort"] = effort;
+        if (req.temperature >= 0 && (thinking.empty() || thinking == "disabled")) body["temperature"] = req.temperature;
         if (req.extra_body.is_object()) body.merge(req.extra_body);
 
         struct Block { std::string type, id, name, json; int tool_index = -1; };

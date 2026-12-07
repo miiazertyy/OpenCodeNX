@@ -18,6 +18,17 @@ constexpr const char* kModelsDevUrl = "https://models.dev/api.json";
 constexpr const char* kZenModelsUrl = "https://opencode.ai/zen/v1/models";
 constexpr int64_t kRefreshMs = 24LL * 3600 * 1000;   // once a day, like OpenCode
 
+// What a model lets you change about its reasoning: models.dev's
+// "reasoning_options", OpenCode Zen's capabilities.reasoning. OpenCode builds
+// its model variants (low, high, max...) from these.
+struct Reasoning {
+    bool known = false;                  // the catalog said (else guessed from `reasoning`)
+    std::vector<std::string> efforts;    // effort levels it takes, in order
+    bool toggle = false;                 // thinking can be switched off and on
+    bool budget = false;                 // takes a thinking budget in tokens
+    int64_t budget_min = -1, budget_max = -1;   // -1: not given
+};
+
 struct Model {
     std::string id, name;
     int64_t context = 0, output = 0;
@@ -28,6 +39,7 @@ struct Model {
     std::string status;          // "", "alpha", "beta", "deprecated"
     std::string api;             // per-model protocol when it differs from the provider's
     std::string base_url;        // per-model endpoint when it differs
+    Reasoning reasoning_options;
     bool deprecated() const { return status == "deprecated"; }
 };
 

@@ -1,18 +1,18 @@
 // config.hpp — opencodenx.json (opencode.json-shaped), provider presets,
 // auth.json (API keys) and state.json (what the UI remembers).
 #pragma once
+#include <map>
 #include <memory>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "catalog.hpp"
 #include "json.hpp"
 #include "permission.hpp"
 #include "util.hpp"
 
 namespace oc {
-
-namespace catalog { struct Data; }
 
 struct ModelInfo {
     std::string id;            // sent to the provider
@@ -29,6 +29,8 @@ struct ModelInfo {
     double temperature = -1;
     std::string reasoning_effort;
     Json options;              // merged into the request body
+    catalog::Reasoning reasoning_options;   // effort levels, on/off, budget (variant.hpp)
+    Json variants;             // the config's own: {"high": {"reasoningEffort": "high"}, "low": {"disabled": true}}
     // From the model catalog (models.dev, OpenCode Zen).
     std::string api;           // protocol when it differs from the provider's ("none" = not spoken yet)
     std::string base_url;      // endpoint when it differs from the provider's
@@ -115,6 +117,9 @@ public:
     bool show_thinking = true;
     bool show_details = true;
     std::vector<std::string> recent_models;
+    // The variant picked for each model ("provider/model" -> "high"), as
+    // OpenCode remembers it. Missing: the model's default.
+    std::map<std::string, std::string> model_variants;
     double font_scale = 1.0;
     // The keyboard: OpenCodeNX's own ("builtin") or the system one ("nintendo").
     std::string keyboard = "builtin";
@@ -144,7 +149,8 @@ public:
 
     ProviderInfo* provider(const std::string& id);
     const ProviderInfo* provider(const std::string& id) const;
-    // Resolves "provider/model". A model the provider does not list is
+    // Resolves "provider/model" (or OpenCode's "provider/model#variant",
+    // the variant left out). A model the provider does not list is
     // accepted with default limits (any id the API knows works).
     bool resolve_model(const std::string& ref, const ProviderInfo*& p, ModelInfo& m) const;
     // The model for a new session: state/config choice, else the first

@@ -121,6 +121,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
                 retry_msg_.clear();
         } else if (e.type == "session.error") {
             toast(shorten(e.properties["error"].str(), 160), th_->error);
+        } else if (e.type == "variant.updated") {
+            variants_gen_++;   // picked here or in the WebUI
         }
     });
 }
@@ -662,6 +664,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             Line l = proto;
             l.runs.push_back(run(capitalize(m.agent), agent_color(m.agent)));
             if (!m.model.empty()) l.runs.push_back(run(" · " + model_label(m.model), th.muted));
+            if (!m.variant.empty()) l.runs.push_back(run(" · " + m.variant, th.muted));
             if (m.completed > start) l.runs.push_back(run(" · " + fmt_duration(m.completed - start), th.muted));
             if (m.finish == "aborted" || m.error == "Aborted") l.runs.push_back(run(" · interrupted", th.warning));
             out.push_back(l);
@@ -1200,6 +1203,17 @@ void App::draw_input() {
     ModelInfo mi;
     if (eng_.config().resolve_model(model_ref_, p, mi)) x = g_.text(x + g_.char_w(), iy, p->name, th.muted);
     add_hit(mx - 6, iy - 4, x - mx + 12, lh + 8, [this] { open_models(); });
+    // The model's variant (/effort), as OpenCode shows it after the model;
+    // a tap moves to the next one.
+    {
+        const Engine::VariantState& vs = footer_variants();
+        if (!vs.ids.empty()) {
+            x = g_.text(x, iy, " · ", th.muted);
+            int vx = x;
+            x = g_.text(x, iy, vs.current.empty() ? "default" : vs.current, vs.current.empty() ? th.muted : th.warning);
+            add_hit(vx - 6, iy - 4, x - vx + 12, lh + 8, [this] { cycle_variant(); });
+        }
+    }
 
     if (busy_) {
         int rx = bx + bw - 18;
@@ -2516,10 +2530,15 @@ void App::run_slash(const std::string& line) {
         cfg.show_details = !cfg.show_details;
         layout_gen_++;
         save_state();
-    } else if (name == "thinking") {
-        cfg.show_thinking = !cfg.show_thinking;
+    } else if (name == "thinking" && (args == "show" || args == "hide")) {
+        cfg.show_thinking = args == "show";
         layout_gen_++;
         save_state();
+    } else if (name == "effort" || name == "variants" || name == "variant" || name == "thinking") {
+        // As in OpenCode: /variants, with /thinking and /effort as other names.
+        // Showing the model's thinking is in the menu (+).
+        if (!args.empty()) set_variant(args == "default" ? "" : args);
+        else open_variants();
     } else if (name == "yolo" || name == "auto") {
         cfg.auto_approve = !cfg.auto_approve;
         save_state();
@@ -2602,6 +2621,7 @@ void App::open_palette() {
                header("Agent"),
                item("models", "Switch model", "/models"),
                item("agents", "Switch agent", "L R  /agents"),
+               item("variants", "Switch model variant", "/effort"),
                item("commands", "Run a command…", "/commands"),
                item("shell", "Run a shell command…", "!"),
                header("System"),
@@ -2625,6 +2645,7 @@ void App::open_palette() {
         else if (id == "changes") open_changes();
         else if (id == "models") open_models();
         else if (id == "agents") open_agents();
+        else if (id == "variants") open_variants();
         else if (id == "commands") open_commands();
         else if (id == "shell")
             ask_text("Shell command (runs on the console)", "", false, [this](const std::string& t) {
@@ -2941,6 +2962,65 @@ void App::open_agents() {
         layout_gen_++;
     };
     push_list(std::move(l));
+}
+
+// The footer's variants, worked out again only when something they depend on changes.
+const Engine::VariantState& App::footer_variants() {
+    std::string key = sid_ + "\n" + model_ref_ + "\n" + agent_ + "\n" + std::to_string(variants_gen_.load()) + "\n" +
+                      std::to_string(layout_gen_);
+    if (key != variants_key_) {
+        variants_key_ = key;
+        variants_ = eng_.session_variants(sid_);
+    }
+    return variants_;
+}
+
+void App::open_variants() {
+    Engine::VariantState st = eng_.session_variants(sid_);
+    if (st.ids.empty()) {
+        toast(st.model.empty() ? "Pick a model first (/models)"
+                               : "No variants available: the current model does not support any variants.",
+              th_->muted);
+        return;
+    }
+    ListModal l;
+    l.title = "Select variant";
+    l.tag = "variants";
+    ListItem d;
+    d.id = "default";
+    d.label = "Default";
+    d.detail = "what the model does on its own";
+    l.items.push_back(d);
+    for (const auto& id : st.ids) {
+        ListItem it;
+        it.id = id;
+        it.label = id;
+        if (id == st.current) l.sel = (int)l.items.size();
+        l.items.push_back(it);
+    }
+    l.on_pick = [this](const ListItem& it) { set_variant(it.id == "default" ? "" : it.id); };
+    push_list(std::move(l));
+}
+
+void App::set_variant(const std::string& id) {
+    std::string err;
+    if (!eng_.set_session_variant(sid_, id, &err)) {
+        toast(err, th_->error);
+        return;
+    }
+    layout_gen_++;
+    toast(id.empty() ? "Variant: default" : "Variant: " + id, th_->success);
+}
+
+void App::cycle_variant() {
+    Engine::VariantState st = eng_.session_variants(sid_);
+    if (st.ids.empty()) {
+        open_variants();   // says why
+        return;
+    }
+    std::string next = eng_.cycle_session_variant(sid_);
+    layout_gen_++;
+    toast(next.empty() ? "Variant: default" : "Variant: " + next, th_->success);
 }
 
 void App::cycle_agent(int dir) {
@@ -3893,7 +3973,7 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         std::vector<std::pair<std::string, std::string>> names;
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
-                                         "connect", "export", "rename", "details", "thinking", "help", "open",
+                                         "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
                                          "files", "edit", "changes", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {

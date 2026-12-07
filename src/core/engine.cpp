@@ -15,6 +15,7 @@
 #include "http.hpp"
 #include "nxsh.hpp"
 #include "util.hpp"
+#include "variant.hpp"
 #include "vfs.hpp"
 
 namespace oc {
@@ -28,6 +29,7 @@ struct Engine::SessionRt {
     std::deque<PromptInput> queue;
     bool worker_running = false;
     bool busy = false;
+    std::string turn_variant;                    // PromptInput::variant of the running turn
     std::map<std::string, int64_t> read_times;   // vpath -> mtime when last read
     std::set<std::string> snapshotted;           // "message|path"
     int64_t last_save = 0;
@@ -583,6 +585,63 @@ bool Engine::set_session_model(const std::string& id, const std::string& model) 
     return true;
 }
 
+Engine::VariantState Engine::session_variants(const std::string& session_id) {
+    Lock lk(mu_);
+    VariantState st;
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    if (!resolve(session_id, "", "", p, m, nullptr) && !p) return st;
+    st.model = p->id + "/" + m.id;
+    st.reasoning = m.reasoning;
+    st.ids = variant_ids(model_variants(*p, m));
+    auto it = config_.model_variants.find(st.model);
+    if (it != config_.model_variants.end() && std::find(st.ids.begin(), st.ids.end(), it->second) != st.ids.end()) st.current = it->second;
+    return st;
+}
+
+bool Engine::set_session_variant(const std::string& session_id, const std::string& variant, std::string* err) {
+    Lock lk(mu_);
+    VariantState st = session_variants(session_id);
+    if (st.model.empty()) {
+        if (err) *err = "No model configured. Pick one with /models.";
+        return false;
+    }
+    std::string v = variant == "default" ? "" : variant;
+    if (!v.empty() && std::find(st.ids.begin(), st.ids.end(), v) == st.ids.end()) {
+        if (err) {
+            if (st.ids.empty())
+                *err = st.model + (st.reasoning ? " doesn't let you change how much it reasons." : " doesn't reason.");
+            else
+                *err = st.model + " has no variant \"" + v + "\". Pick one of: default, " + join(st.ids, ", ") + ".";
+        }
+        return false;
+    }
+    if (v.empty()) config_.model_variants.erase(st.model);
+    else config_.model_variants[st.model] = v;
+    config_.save_state();
+    Json pr = Json::object();
+    pr["sessionID"] = session_id;
+    pr["model"] = st.model;
+    pr["variant"] = v;
+    emit("variant.updated", pr);
+    return true;
+}
+
+std::string Engine::cycle_session_variant(const std::string& session_id) {
+    Lock lk(mu_);
+    VariantState st = session_variants(session_id);
+    if (st.ids.empty()) return "";
+    std::vector<Variant> fake;
+    for (const auto& id : st.ids) {
+        Variant x;
+        x.id = id;
+        fake.push_back(x);
+    }
+    std::string next = cycle_variant(fake, st.current);
+    set_session_variant(session_id, next);
+    return next;
+}
+
 bool Engine::set_session_cwd(const std::string& id, const std::string& cwd) {
     Lock lk(mu_);
     SessionRt* r = rt(id);
@@ -688,6 +747,9 @@ bool Engine::resolve(const std::string& session_id, const std::string& agent_ove
         if (err) *err = "Unknown model '" + ref + "'. Pick one with /models.";
         return false;
     }
+    // "provider/model#high" in the config names a variant, like an effort.
+    size_t hash = ref.find('#', ref.find('/'));
+    if (hash != std::string::npos && hash + 1 < ref.size()) model.reasoning_effort = ref.substr(hash + 1);
     if (!provider->supported() || model.api == "none") {
         if (err) *err = provider->name + (provider->supported() ? "'s model " + model.id : std::string()) +
                         " uses an API OpenCodeNX can't speak on the console yet. Pick another model with /models.";
@@ -811,12 +873,14 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
         s.redo.clear();
         if (!in.agent.empty() && agents_.get(in.agent)) s.agent = in.agent;
         if (!in.model.empty()) s.model = in.model;
+        r->turn_variant = in.variant == "default" ? "" : in.variant;
 
         MessageInfo u;
         u.id = new_id("msg");
         u.role = "user";
         u.agent = s.agent;
         u.model = s.model;
+        u.variant = r->turn_variant;
         u.created = u.completed = now_ms();
         u.synthetic = in.synthetic;
         Part tp;
@@ -1071,14 +1135,29 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         req.temperature = agent.temperature >= 0 ? agent.temperature : model.temperature;
         req.top_p = agent.top_p;
         if (model.output > 0) req.max_tokens = std::min<int64_t>(model.output, 64000);
-        req.reasoning_effort = !agent.reasoning_effort.empty() ? agent.reasoning_effort : model.reasoning_effort;
         if (model.options.is_object()) req.extra_body = model.options;
+        // The variant picked with /effort, else the effort the agent or the
+        // model's config names.
+        std::string variant_id;
+        {
+            auto it = config_.model_variants.find(provider.id + "/" + model.id);
+            if (!r->turn_variant.empty()) variant_id = r->turn_variant;
+            else if (it != config_.model_variants.end()) variant_id = it->second;
+            Variant v;
+            if (pick_variant(provider, model, variant_id, !agent.reasoning_effort.empty() ? agent.reasoning_effort : model.reasoning_effort, v)) {
+                apply_variant(v, req);
+                variant_id = v.id;
+            } else {
+                variant_id.clear();
+            }
+        }
 
         MessageInfo m;
         m.id = new_id("msg");
         m.role = "assistant";
         m.agent = agent.name;
         m.model = provider.id + "/" + model.id;
+        m.variant = variant_id;
         m.created = now_ms();
         s.messages.push_back(m);
         msg_id = m.id;

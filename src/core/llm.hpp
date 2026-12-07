@@ -68,7 +68,11 @@ struct Request {
     double temperature = -1;      // < 0: provider default
     double top_p = -1;
     int64_t max_tokens = 0;       // 0: provider default
-    std::string reasoning_effort; // "", "low", "medium", "high"
+    std::string reasoning_effort; // "", "none", "minimal", "low", "medium", "high", "xhigh", "max"
+    // Anthropic: "" (unset), "disabled", "enabled" (with thinking_budget) or
+    // "adaptive". variant.hpp sets these from the model's chosen variant.
+    std::string thinking;
+    int64_t thinking_budget = 0;
     Json extra_body;              // merged into the JSON body
     std::vector<std::pair<std::string, std::string>> extra_headers;
 };

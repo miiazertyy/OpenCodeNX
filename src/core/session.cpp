@@ -96,6 +96,7 @@ Json MessageInfo::to_json() const {
     j["role"] = role;
     if (!agent.empty()) j["agent"] = agent;
     if (!model.empty()) j["model"] = model;
+    if (!variant.empty()) j["variant"] = variant;
     j["time"]["created"] = created;
     if (completed) j["time"]["completed"] = completed;
     Json parts_j = Json::array();
@@ -118,6 +119,7 @@ MessageInfo MessageInfo::from_json(const Json& j) {
     m.role = j["role"].str();
     m.agent = j["agent"].str();
     m.model = j["model"].str();
+    m.variant = j["variant"].str();
     m.created = j["time"]["created"].integer();
     m.completed = j["time"]["completed"].integer();
     for (const auto& p : j["parts"].elements()) m.parts.push_back(Part::from_json(p));

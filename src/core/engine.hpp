@@ -40,6 +40,7 @@ class Automations;
 //   automation.updated   {automation}
 //   automation.deleted   {id}
 //   file.edited          {file}
+//   variant.updated      {sessionID, model, variant}   (/effort; "" = default)
 //   session.diff         {sessionID}   (a file was put back as it was)
 struct Event {
     std::string type;
@@ -82,6 +83,7 @@ struct PromptInput {
     std::string text;
     std::string agent;              // empty: the session's agent
     std::string model;              // provider/model; empty: agent/session/config
+    std::string variant;            // model variant for this prompt (high, max...); empty: the one picked with /effort
     std::vector<Part> files;        // extra file parts (images, attachments)
     bool synthetic = false;         // hidden in the UI
 };
@@ -136,6 +138,21 @@ public:
     bool rename_session(const std::string& id, const std::string& title);
     bool set_session_agent(const std::string& id, const std::string& agent);
     bool set_session_model(const std::string& id, const std::string& model);
+    // Model variants (/effort, /variants, /thinking): the reasoning efforts the
+    // session's model offers and the one picked for it ("" = the model's
+    // default). The pick is remembered per model in state.json, as OpenCode
+    // does, so it holds in every session using that model.
+    struct VariantState {
+        std::string model;                 // provider/model
+        std::vector<std::string> ids;      // empty: the model's reasoning can't be changed
+        std::string current;               // "" = default
+        bool reasoning = false;            // the model reasons at all
+    };
+    VariantState session_variants(const std::string& session_id);
+    // "" or "default" goes back to the model's default.
+    bool set_session_variant(const std::string& session_id, const std::string& variant, std::string* err = nullptr);
+    // Default, then each variant in turn (ctrl+t in OpenCode). Returns the new one.
+    std::string cycle_session_variant(const std::string& session_id);
     bool set_session_cwd(const std::string& id, const std::string& cwd);
     // Opens a folder: new sessions start in it, it goes first in the recent
     // folders, and (with a session id) that session moves to it.

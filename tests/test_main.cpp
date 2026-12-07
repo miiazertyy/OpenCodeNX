@@ -37,6 +37,7 @@
 #include "core/permission.hpp"
 #include "core/tools/tools_internal.hpp"
 #include "core/util.hpp"
+#include "core/variant.hpp"
 #include "core/updater.hpp"
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
@@ -1982,6 +1983,323 @@ static std::vector<std::string> lowercase_name_uses(const std::string& text) {
 }
 
 // A script that nests deeper than the stack allows stops with an error.
+// ─────────────────────────────── model variants (/effort) ───────────────────────────────
+
+static ModelInfo vmodel(const std::string& id, bool reasoning, std::vector<std::string> efforts, bool toggle = false, bool budget = false,
+                        int64_t bmin = -1, int64_t bmax = -1, bool known = true) {
+    ModelInfo m;
+    m.id = id;
+    m.name = id;
+    m.output = 64000;
+    m.reasoning = reasoning;
+    m.reasoning_options.known = known;
+    m.reasoning_options.efforts = std::move(efforts);
+    m.reasoning_options.toggle = toggle;
+    m.reasoning_options.budget = budget;
+    m.reasoning_options.budget_min = bmin;
+    m.reasoning_options.budget_max = bmax;
+    return m;
+}
+
+static ProviderInfo vprovider(const std::string& id, const std::string& api, const std::string& npm = "") {
+    ProviderInfo p;
+    p.id = id;
+    p.api = api;
+    p.npm = npm;
+    return p;
+}
+
+static std::string ids_of(const std::vector<Variant>& v) { return join(variant_ids(v), ","); }
+
+TEST(model_variants_per_protocol) {
+    ProviderInfo an = vprovider("anthropic", "anthropic", "@ai-sdk/anthropic");
+    // Current Claude: adaptive thinking and an effort, no way to switch it off.
+    auto v = model_variants(an, vmodel("claude-opus-5-5", true, {"low", "medium", "high", "xhigh", "max"}));
+    CHECK_EQ(ids_of(v), std::string("low,medium,high,xhigh,max"));
+    const Variant* hi = find_variant(v, "high");
+    CHECK(hi && hi->thinking == "adaptive" && hi->effort == "high" && hi->budget == 0);
+    // On and off as well: "none" comes first and turns thinking off.
+    v = model_variants(an, vmodel("claude-opus-4-8", true, {"low", "medium", "high", "xhigh", "max"}, true));
+    CHECK_EQ(ids_of(v), std::string("none,low,medium,high,xhigh,max"));
+    CHECK(find_variant(v, "none") && find_variant(v, "none")->thinking == "disabled" && find_variant(v, "none")->effort.empty());
+    // Fable always thinks: never "none", even if listed.
+    v = model_variants(an, vmodel("claude-fable-5", true, {"none", "low", "max"}, true));
+    CHECK_EQ(ids_of(v), std::string("low,max"));
+    // Opus 4.5 thinks with a budget and takes an effort too.
+    v = model_variants(an, vmodel("claude-opus-4-5-20251101", true, {"low", "medium", "high"}, true, true, 1024));
+    CHECK_EQ(ids_of(v), std::string("none,low,medium,high"));
+    hi = find_variant(v, "high");
+    CHECK(hi && hi->thinking == "enabled" && hi->budget == 16000 && hi->effort == "high");
+    // Haiku 4.5: on/off and a budget → none, high (half) and max (under 32k).
+    v = model_variants(an, vmodel("claude-haiku-4-5", true, {}, true, true, 1024));
+    CHECK_EQ(ids_of(v), std::string("none,high,max"));
+    CHECK(find_variant(v, "high") && find_variant(v, "high")->budget == 16000 && find_variant(v, "high")->thinking == "enabled");
+    CHECK(find_variant(v, "max") && find_variant(v, "max")->budget == 31999);
+    // A Claude the catalog doesn't describe: guessed from its name.
+    v = model_variants(an, vmodel("claude-3-7-sonnet-20250219", true, {}, false, false, -1, -1, false));
+    CHECK_EQ(ids_of(v), std::string("high,max"));
+    v = model_variants(an, vmodel("claude-opus-4-20250514", true, {}, false, false, -1, -1, false));
+    CHECK_EQ(ids_of(v), std::string("high,max"));
+    v = model_variants(an, vmodel("claude-sonnet-4-6", true, {}, false, false, -1, -1, false));
+    CHECK_EQ(ids_of(v), std::string("low,medium,high,max"));
+    // Models that don't reason, or say nothing can change, have none.
+    CHECK(model_variants(an, vmodel("claude-x", false, {}, false, false, -1, -1, false)).empty());
+    CHECK(model_variants(an, vmodel("big-pickle", true, {})).empty());
+
+    // Chat Completions: reasoning_effort with the catalog's levels.
+    ProviderInfo oa = vprovider("openai", "openai", "@ai-sdk/openai");
+    v = model_variants(oa, vmodel("gpt-5.1", true, {"none", "low", "medium", "high"}));
+    CHECK_EQ(ids_of(v), std::string("none,low,medium,high"));
+    CHECK(find_variant(v, "none") && find_variant(v, "none")->effort == "none" && find_variant(v, "none")->thinking.empty());
+    // Toggles and budgets mean nothing to Chat Completions.
+    ProviderInfo ds = vprovider("deepseek", "openai", "@ai-sdk/openai-compatible");
+    CHECK_EQ(ids_of(model_variants(ds, vmodel("deepseek-v4-flash", true, {"low", "high", "max"}, true))), std::string("low,high,max"));
+    CHECK(model_variants(ds, vmodel("qwen-x", true, {}, true)).empty());
+    // The Responses API, OpenAI's usual levels when the catalog says nothing.
+    ProviderInfo zen = vprovider("opencode", "openai", "@ai-sdk/openai-compatible");
+    ModelInfo gx = vmodel("gpt-x", true, {}, false, false, -1, -1, false);
+    gx.api = "openai-responses";
+    CHECK_EQ(ids_of(model_variants(zen, gx)), std::string("none,minimal,low,medium,high,xhigh"));
+    // OpenRouter: its own reasoning object, nothing in reasoning_effort.
+    ProviderInfo orr = vprovider("openrouter", "openai", "@openrouter/ai-sdk-provider");
+    v = model_variants(orr, vmodel("openai/gpt-5", true, {"minimal", "low", "medium", "high"}));
+    hi = find_variant(v, "high");
+    CHECK(hi && hi->effort.empty() && hi->body["reasoning"]["effort"].str() == "high");
+    v = model_variants(orr, vmodel("google/gemini-2.5-pro-preview", true, {}, false, true, 128, 32768));
+    CHECK_EQ(ids_of(v), std::string("high,max"));
+    CHECK(find_variant(v, "max") && find_variant(v, "max")->body["reasoning"]["max_tokens"].integer() == 32768);
+    // Gemini through Google's OpenAI-compatible endpoint: efforts stand for budgets.
+    ProviderInfo go = vprovider("google", "openai", "@ai-sdk/google");
+    CHECK_EQ(ids_of(model_variants(go, vmodel("gemini-2.5-flash", true, {}, true, true, 0, 24576))), std::string("none,low,medium,high"));
+    // A protocol the console doesn't speak has none.
+    ModelInfo nope = vmodel("gem-z", true, {"low", "high"});
+    nope.api = "none";
+    CHECK(model_variants(zen, nope).empty());
+}
+
+TEST(model_variants_config_and_cycle) {
+    ProviderInfo oa = vprovider("openai", "openai", "@ai-sdk/openai");
+    ModelInfo m = vmodel("gpt-5.1", true, {"none", "low", "medium", "high"});
+    // OpenCode's config shape: hide one, change one, add one.
+    m.variants = Json::parse_or(R"({"none": {"disabled": true}, "low": {"reasoningEffort": "minimal"},
+        "deep": {"reasoningEffort": "high", "verbosity": "low", "textVerbosity": "low"}})");
+    auto v = model_variants(oa, m);
+    CHECK_EQ(ids_of(v), std::string("low,medium,high,deep"));
+    CHECK(find_variant(v, "low") && find_variant(v, "low")->effort == "minimal");
+    const Variant* deep = find_variant(v, "deep");
+    CHECK(deep && deep->effort == "high" && deep->body["verbosity"].str() == "low" && !deep->body.has("textVerbosity"));
+    // Default, then each in turn, then the default again.
+    CHECK_EQ(cycle_variant(v, ""), std::string("low"));
+    CHECK_EQ(cycle_variant(v, "low"), std::string("medium"));
+    CHECK_EQ(cycle_variant(v, "deep"), std::string(""));
+    CHECK_EQ(cycle_variant(v, "gone"), std::string(""));
+    CHECK_EQ(cycle_variant({}, ""), std::string(""));
+    // The pick wins; else the config's effort; else nothing.
+    Variant out;
+    CHECK(pick_variant(oa, m, "medium", "high", out) && out.id == "medium" && out.effort == "medium");
+    CHECK(pick_variant(oa, m, "", "high", out) && out.id == "high");
+    CHECK(pick_variant(oa, m, "bogus", "", out) == false);
+    CHECK(pick_variant(oa, m, "", "", out) == false);
+    // An effort the config names that isn't a variant is still sent, spelled
+    // the way the protocol wants it.
+    CHECK(pick_variant(oa, m, "", "xhigh", out) && out.effort == "xhigh");
+    ProviderInfo an = vprovider("anthropic", "anthropic");
+    CHECK(pick_variant(an, vmodel("claude-3-7-sonnet", true, {}), "", "medium", out) && out.thinking == "enabled" && out.budget == 8192);
+    CHECK(pick_variant(an, vmodel("claude-opus-5-5", true, {}), "", "high", out) && out.thinking == "adaptive" && out.effort == "high");
+    // Applying one fills the request and merges its body fields.
+    llm::Request req;
+    req.extra_body = Json::parse_or(R"({"top_k": 3})");
+    apply_variant(*deep, req);
+    CHECK(req.reasoning_effort == "high" && req.extra_body["top_k"].integer() == 3 && req.extra_body["verbosity"].str() == "low");
+}
+
+TEST(catalog_reasoning_options) {
+    static const char* sample = R"({"anthropic": {"id": "anthropic", "name": "Anthropic", "npm": "@ai-sdk/anthropic", "models": {
+      "claude-a": {"id": "claude-a", "name": "A", "reasoning": true,
+        "reasoning_options": [{"type": "toggle"}, {"type": "effort", "values": ["default", "low", "high"]}, {"type": "budget_tokens", "min": 1024}]},
+      "claude-b": {"id": "claude-b", "name": "B", "reasoning": true, "reasoning_options": []},
+      "claude-c": {"id": "claude-c", "name": "C", "reasoning": false}}}})";
+    catalog::Data d;
+    CHECK(catalog::parse_models_dev(sample, d));
+    const catalog::Provider* p = d.provider("anthropic");
+    CHECK(p && p->models.size() == 3);
+    if (!p || p->models.size() != 3) return;
+    const catalog::Reasoning& a = p->models[0].reasoning_options;
+    CHECK(a.known && a.toggle && a.budget && a.budget_min == 1024 && a.budget_max == -1);
+    CHECK_EQ(join(a.efforts, ","), std::string("low,high"));   // "default" is not a level
+    CHECK(p->models[1].reasoning_options.known && p->models[1].reasoning_options.efforts.empty());
+    CHECK(!p->models[2].reasoning_options.known);
+    // The compact form keeps all three cases.
+    std::string text = catalog::encode(d);
+    CHECK(starts_with(text, "OCCAT\t2\t"));
+    catalog::Data back;
+    CHECK(catalog::decode(text, back));
+    const catalog::Provider* bp = back.provider("anthropic");
+    CHECK(bp && bp->models.size() == 3);
+    if (bp && bp->models.size() == 3) {
+        const catalog::Reasoning& b = bp->models[0].reasoning_options;
+        CHECK(b.known && b.toggle && b.budget && b.budget_min == 1024 && b.budget_max == -1 && join(b.efforts, ",") == "low,high");
+        CHECK(bp->models[1].reasoning_options.known && bp->models[1].reasoning_options.efforts.empty());
+        CHECK(!bp->models[2].reasoning_options.known);
+    }
+    // A version 1 file (no reasoning field) still reads.
+    CHECK(catalog::decode("OCCAT\t1\t5\t6\nP\tx\tX\topenai\t\t\t\t\nM\tm\t\t1\t1\t0\t0\t0\t0\tr\t\t\t\n", back));
+    CHECK(back.provider("x") && back.provider("x")->models.size() == 1 && !back.provider("x")->models[0].reasoning_options.known);
+    // Zen's capabilities.reasoning.
+    std::vector<catalog::Model> zen;
+    CHECK(catalog::parse_zen(R"({"data": [
+      {"id": "k", "capabilities": {"reasoning": {"supported": true, "toggle": true, "effort": ["low", "high", "max"]}},
+       "api": {"chat-completions": {"base_url": "u"}}},
+      {"id": "h", "capabilities": {"reasoning": {"supported": true, "budget": {"min": 1024}}}, "api": {"messages": {"base_url": "u"}}},
+      {"id": "p", "capabilities": {"reasoning": {"supported": true}}, "api": {"chat-completions": {"base_url": "u"}}}]})", zen));
+    CHECK(zen.size() == 3);
+    if (zen.size() == 3) {
+        CHECK(zen[0].reasoning_options.toggle && join(zen[0].reasoning_options.efforts, ",") == "low,high,max");
+        CHECK(zen[1].reasoning_options.budget && zen[1].reasoning_options.budget_min == 1024);
+        CHECK(zen[2].reasoning_options.known && zen[2].reasoning_options.efforts.empty() && !zen[2].reasoning_options.toggle);
+    }
+}
+
+static Json anthropic_body_for(const llm::Request& req) {
+    std::string sse =
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5,\"output_tokens\":1}}}\n\n"
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n"
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n"
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":2}}\n\n"
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+    OneShotServer srv;
+    if (!srv.start(sse)) return Json();
+    llm::ProviderConfig pc;
+    pc.api = "anthropic";
+    pc.base_url = "http://127.0.0.1:" + std::to_string(srv.port);
+    pc.api_key = "k";
+    auto prov = llm::make_provider(pc);
+    llm::Result r = prov->chat(req, llm::Callbacks(), nullptr);
+    CHECK(r.ok() && r.text == "ok");
+    if (srv.th.joinable()) srv.th.join();
+    size_t h = srv.request.find("\r\n\r\n");
+    return Json::parse_or(h == std::string::npos ? "" : srv.request.substr(h + 4));
+}
+
+TEST(anthropic_reasoning_request) {
+    llm::Request req;
+    req.model = "claude-opus-5-5";
+    llm::Message u;
+    u.role = llm::Role::User;
+    u.text = "hi";
+    req.messages.push_back(u);
+    req.max_tokens = 8000;
+    req.temperature = 0.5;
+    // Adaptive thinking with an effort: no budget, no temperature.
+    Variant v;
+    v.thinking = "adaptive";
+    v.effort = "high";
+    apply_variant(v, req);
+    Json b = anthropic_body_for(req);
+    CHECK_EQ(b["thinking"]["type"].str(), std::string("adaptive"));
+    CHECK_EQ(b["thinking"]["display"].str(), std::string("summarized"));
+    CHECK(!b["thinking"].has("budget_tokens"));
+    CHECK_EQ(b["output_config"]["effort"].str(), std::string("high"));
+    CHECK(!b.has("temperature"));
+    CHECK_EQ(b["max_tokens"].integer(), (int64_t)8000);
+    // A budget above max_tokens raises max_tokens.
+    v = Variant();
+    v.thinking = "enabled";
+    v.budget = 16000;
+    apply_variant(v, req);
+    b = anthropic_body_for(req);
+    CHECK(b["thinking"]["type"].str() == "enabled" && b["thinking"]["budget_tokens"].integer() == 16000);
+    CHECK(b["max_tokens"].integer() > 16000);
+    CHECK(!b.has("output_config") && !b.has("temperature"));
+    // Thinking off: the temperature comes back.
+    v = Variant();
+    v.thinking = "disabled";
+    apply_variant(v, req);
+    b = anthropic_body_for(req);
+    CHECK(b["thinking"]["type"].str() == "disabled" && !b.has("output_config"));
+    CHECK(b["temperature"].number() == 0.5);
+    // Nothing picked: no thinking field at all.
+    apply_variant(Variant(), req);
+    b = anthropic_body_for(req);
+    CHECK(!b.has("thinking") && !b.has("output_config"));
+}
+
+TEST(engine_effort_command) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::string sid = e.create_session();
+    // Opus 5.5 from the built-in catalog.
+    CHECK(e.set_session_model(sid, "anthropic/claude-opus-5-5"));
+    Engine::VariantState st = e.session_variants(sid);
+    CHECK_EQ(st.model, std::string("anthropic/claude-opus-5-5"));
+    CHECK(std::find(st.ids.begin(), st.ids.end(), "high") != st.ids.end());
+    CHECK(std::find(st.ids.begin(), st.ids.end(), "none") == st.ids.end());
+    CHECK(st.current.empty());
+    std::vector<std::string> seen;
+    int sub = e.subscribe([&](const Event& ev) {
+        if (ev.type == "variant.updated") seen.push_back(ev.properties["variant"].str());
+    });
+    std::string err;
+    CHECK(e.set_session_variant(sid, "high", &err));
+    CHECK_EQ(e.session_variants(sid).current, std::string("high"));
+    CHECK(!e.set_session_variant(sid, "bogus", &err));
+    CHECK(contains(err, "Pick one of: default, low"));
+    // Remembered per model, in state.json: a new engine sees it.
+    {
+        Engine e2;
+        e2.init("/switch/OpenCodeNX", "/");
+        e2.config().model_variants.count("anthropic/claude-opus-5-5");
+        CHECK_EQ(e2.config().model_variants["anthropic/claude-opus-5-5"], std::string("high"));
+    }
+    // The cycle: high → xhigh → max → default.
+    CHECK_EQ(e.cycle_session_variant(sid), std::string("xhigh"));
+    CHECK_EQ(e.cycle_session_variant(sid), std::string("max"));
+    CHECK_EQ(e.cycle_session_variant(sid), std::string(""));
+    CHECK(e.session_variants(sid).current.empty());
+    CHECK(seen.size() == 4 && seen[0] == "high" && seen[3].empty());
+    e.unsubscribe(sub);
+    // A model that doesn't reason says so.
+    CHECK(e.set_session_model(sid, "deepseek/deepseek-chat"));
+    if (e.session_variants(sid).ids.empty()) {
+        CHECK(!e.set_session_variant(sid, "high", &err));
+        CHECK(contains(err, "deepseek"));
+    }
+    CHECK(e.set_session_variant(sid, "default", &err));
+    // The HTTP API: GET and POST /variant.
+    e.config().server_pairing = false;
+    CHECK(e.set_session_model(sid, "anthropic/claude-opus-5-5"));
+    Server srv(e);
+    int port = 0;
+    for (int p = 47451; p < 47471 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (port) {
+        Json g = Json::parse_or(http_call(port, "GET", "/variant?session=" + sid, ""));
+        CHECK(g["model"].str() == "anthropic/claude-opus-5-5" && g["variants"].size() >= 3 && g["current"].str().empty());
+        Json p = Json::parse_or(http_call(port, "POST", "/variant", "{\"session\":\"" + sid + "\",\"variant\":\"low\"}"));
+        CHECK_EQ(p["current"].str(), std::string("low"));
+        int status = 0;
+        http_call(port, "POST", "/variant", "{\"session\":\"" + sid + "\",\"variant\":\"nope\"}", "", &status);
+        CHECK_EQ(status, 400);
+        Json cfg = Json::parse_or(http_call(port, "GET", "/config", ""));
+        CHECK_EQ(cfg["model_variants"]["anthropic/claude-opus-5-5"].str(), std::string("low"));
+        Json prov = Json::parse_or(http_call(port, "GET", "/provider/anthropic", ""));
+        std::string dump = prov.dump();
+        CHECK(contains(dump, "\"variants\":{\"low\":{\"reasoningEffort\":\"low\""));
+        srv.stop();
+    }
+    CHECK(e.set_session_variant(sid, "", &err));
+    CHECK(e.config().model_variants.count("anthropic/claude-opus-5-5") == 0);
+    // OpenCode's "provider/model#variant" resolves to the model.
+    const ProviderInfo* rp = nullptr;
+    ModelInfo rm;
+    CHECK(e.config().resolve_model("anthropic/claude-opus-5-5#max", rp, rm) && rm.id == "claude-opus-5-5");
+    CHECK(e.set_session_model(sid, "anthropic/claude-opus-5-5#max"));
+    rm = ModelInfo();
+    e.resolve(sid, "", "", rp, rm, &err);   // fails without an Anthropic key, after filling in the model
+    CHECK_EQ(rm.reasoning_effort, std::string("max"));
+}
+
 TEST(nxsh_stack_guard) {
     nxsh::Options o;
     o.cwd = "/";

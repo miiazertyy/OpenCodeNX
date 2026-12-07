@@ -147,6 +147,15 @@ Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
 `/compact`, `/models`, `/open`, `/edit`…), `!ls /switch` runs a shell
 command, and `@/path/to/file` attaches a file.
 
+`/effort` (also `/variants` and `/thinking`, as in OpenCode) changes how
+much the model reasons: Opus 5.5 goes from `low` to `max`, GPT-5.1 from
+`none` to `high`, Gemini 2.5 Flash can turn thinking off. The levels come from
+the model catalog, so each model only offers the ones it takes. The pick is
+remembered for that model, shows after its name under the prompt (tap it for
+the next one), and each answer says which one it used. In the WebUI it is the
+chip next to the model, and **ctrl+t** steps through them. `/thinking hide`
+and `/thinking show` hide or show what the model thinks.
+
 ### The keyboard
 
 **A** opens OpenCodeNX's own keyboard under the chat, so you can still
