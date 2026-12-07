@@ -2116,6 +2116,11 @@ TEST(nxsh_patch) {
     CHECK_EQ(sh("cd /pt && patch -s k k.diff; cat k | tr '\\n' ' '"), std::string("1 TWO 3 4 5 "));
     CHECK_EQ(sh("cd /pt && patch --verbose -R k k.diff | grep -c Plan"), std::string("0\n"));
     CHECK_EQ(sh("patch --version"), std::string("patch (nxsh) works like GNU patch 2.8\n"));
+    // The same file twice, the second time failing: 2.8 backs a file up once
+    // per run, and this run wrote it already, so no t.orig.
+    CHECK_EQ(sh("cd /pt && seq 1 6 > t && printf -- '--- t\\n+++ t\\n@@ -1,2 +1,2 @@\\n-1\\n+one\\n 2\\n--- t\\n+++ t\\n"
+                "@@ -5,2 +5,2 @@\\n 5\\n-7\\n+six\\n' | patch >/dev/null; echo rc=$?; ls t*"),
+             std::string("rc=1\nt\nt.rej\n"));
 }
 
 TEST(nxsh_bash_compat) {

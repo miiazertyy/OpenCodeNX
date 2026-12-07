@@ -88,8 +88,9 @@ tar $O -cf a.tar /tmp/nonexistent-file-xyz 2>&1; echo "abs=$?"
 tar $O -cf s.tar ./t/y; tar tf s.tar
 tar $O -cvvf v.tar t/y
 tar -tvf v.tar | wc -l
-tar dvf v.tar; echo "d=$?"
-echo changed > t/y; tar df v.tar; echo "d2=$?"
+# The archive says 0/0; who owns the files depends on who runs the test.
+{ tar dvf v.tar; echo "d=$?"; } 2>&1 | grep -v 'id differs'
+echo changed > t/y; { tar df v.tar; echo "d2=$?"; } 2>&1 | grep -v 'id differs'
 tar xvvf v.tar -C ex
 cat t.tar | tar t | wc -l
 cd .. && mkdir zip && cd zip

@@ -1878,11 +1878,9 @@ struct Patcher {
         }
     }
     // Nothing changed: only the backup, a copy of the file as it is.
-    void backup_copy(const std::string& name) {
-        std::string data, e;
-        if (!vfs::read_file(vpath(name), data, (size_t)-1, &e)) pfatal("Can't reopen file " + quote(name), e);
-        write_out(backup_name(name), data);
-    }
+    // A backup that leaves the file in place. A file this run already
+    // wrote is not backed up again: its backup holds the first version.
+    void backup_copy(const std::string& name) { create_backup(name, true); }
     void output_backup_only(const std::string& name, bool backup) {
         if (!backup) return;
         St st = stat_file(name);

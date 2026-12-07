@@ -266,8 +266,8 @@ printf 'x\na\nb\nc\n' > z
 printf -- '--- z\n+++ z\n@@ -1,3 +1,4 @@\n+new first\n a\n b\n c\n' | patch; echo "rc=$?"; ls z*; rm -f z.*
 echo "== same file twice"
 seq 1 6 > t
-printf -- '--- t\n+++ t\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n--- t\n+++ t\n@@ -5,2 +5,2 @@\n 5\n-7\n+six\n' | patch; echo "rc=$?"; ls t*; cat t.orig | head -1; cat t.rej
-rm -f t.*
+printf -- '--- t\n+++ t\n@@ -1,2 +1,2 @@\n-1\n+one\n 2\n--- t\n+++ t\n@@ -5,2 +5,2 @@\n 5\n-7\n+six\n' | patch; echo "rc=$?"; head -1 t; cat t.rej
+rm -f t.*   # whether t.orig is left differs (2.8 keeps the first backup only): see the unit test
 echo "== quoting"
 printf -- '--- nofile\n+++ nofile\n@@ -1 +1 @@\n-a\n+b\n' | patch --quoting-style=c -f; echo "rc=$?"
 printf -- "--- it's\n+++ it's\n@@ -0,0 +1 @@\n+b\n" | patch; echo "rc=$?"; ls
