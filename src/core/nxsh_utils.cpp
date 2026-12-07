@@ -23,6 +23,7 @@ void compress_help(std::map<std::string, std::string>& h);
 void archive_builtins(std::map<std::string, Builtin>& m);    // nxsh_tar.cpp, nxsh_zip.cpp
 void archive_help(std::map<std::string, std::string>& h);
 int c_patch(Cmd& c);                                          // nxsh_patch.cpp
+int c_bc(Cmd& c);                                             // nxsh_bc.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -35,6 +36,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     compress_builtins(m);
     archive_builtins(m);
     m["patch"] = c_patch;
+    m["bc"] = c_bc;
 }
 
 void util_help(std::map<std::string, std::string>& h) {
@@ -44,6 +46,7 @@ void util_help(std::map<std::string, std::string>& h) {
     file_help(h);
     compress_help(h);
     archive_help(h);
+    h["bc"] = "bc [-l] [-q] [-s] [-w] [FILE...]   arbitrary precision calculator (scale, ibase, obase, functions, -l math library)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
 }
 

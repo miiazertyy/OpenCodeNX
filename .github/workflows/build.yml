@@ -70,11 +70,12 @@ jobs:
       # So the size doesn't creep back up. Most of it is SDL2's graphics
       # stack (Mesa); the lighter renderer of Phase 2 is what brings it down.
       # Raised from 12 MB for the editor and explorer (Phase 5), from 12.5 MB
-      # for Phase 6's commands (awk, tar), and from 13.5 MB for bzip2, xz and
-      # zstd (zstd's compressor alone is half a megabyte).
+      # for Phase 6's commands (awk, tar), from 13.5 MB for bzip2, xz and
+      # zstd (zstd's compressor alone is half a megabyte), and from 14 MB for
+      # the rest of 6.1b (patch, bc, dc, nc, a web server).
       - name: Check the size
         env:
-          MAX_BYTES: 14000000
+          MAX_BYTES: 15000000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"
@@ -99,7 +100,7 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libsdl2-dev libsdl2-ttf-dev
+          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libsdl2-dev libsdl2-ttf-dev bc
       - name: Configure
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
       - name: Build

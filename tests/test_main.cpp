@@ -2123,6 +2123,19 @@ TEST(nxsh_patch) {
              std::string("rc=1\nt\nt.rej\n"));
 }
 
+TEST(nxsh_bc) {
+    // What the comparison with GNU bc can't show: history (GNU's readline
+    // build), random() before any seed, read() at the end of the input
+    // (GNU waits forever), and the version.
+    CHECK_EQ(sh("printf 'history\\nhistory=5;history\\nrandom()\\nrandom()\\n' | bc"),
+             std::string("-1\n5\n1804289383\n846930886\n"));
+    CHECK_EQ(sh("printf 'x = read(); x + 1\\ny = read(); y\\nhalt\\n' > /tmp/r.bc; printf '41\\n' | bc /tmp/r.bc"),
+             std::string("42\n0\n"));
+    CHECK_EQ(sh("printf '1+1\\n' | bc -l; bc --version | head -1"), std::string("2\nbc (nxsh) works like GNU bc 1.08.2\n"));
+    CHECK(sh("echo warranty | bc").find("GNU General Public License") != std::string::npos);
+    CHECK_EQ(sh("printf '2^64\\n' | bc -i | tail -1"), std::string("18446744073709551616\n"));
+}
+
 TEST(nxsh_bash_compat) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";
