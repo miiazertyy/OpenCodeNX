@@ -20,7 +20,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET      := OpenCodeNX
 BUILD       := build_switch
-SOURCES     := src/core src/core/tools src/server src/ui src/switch
+SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk
 DATA        := build_switch_data
 INCLUDES    := src src/core
 ROMFS       := romfs
@@ -44,6 +44,8 @@ CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) \
 CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DAPP_VERSION=\"$(APP_VERSION)\"
 CXXFLAGS := $(CFLAGS) -std=gnu++20 -fexceptions -frtti -Wno-psabi
 ASFLAGS  := -g $(ARCH)
+# The One True AWK, as written (src/third_party/awk).
+awk_%.o: CFLAGS += -Wno-char-subscripts
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lz -lnx

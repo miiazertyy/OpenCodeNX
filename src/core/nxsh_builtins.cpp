@@ -56,6 +56,8 @@ bool Cmd::read_input(const std::string& file, std::string& data) {
 const std::map<std::string, std::string>& help_table();
 void lang_builtins(std::map<std::string, Builtin>& m);
 void lang_help(std::map<std::string, std::string>& h);
+void util_builtins(std::map<std::string, Builtin>& m);   // nxsh_utils.cpp
+void util_help(std::map<std::string, std::string>& h);
 
 namespace {
 
@@ -1782,6 +1784,7 @@ const std::map<std::string, std::string>& help_table() {
         {"xargs", "xargs [-n N] [-I R] CMD...         build commands from input"},
         };
         lang_help(m);
+        util_help(m);
         return m;
     }();
     return k;
@@ -1805,6 +1808,7 @@ const std::map<std::string, Builtin>& builtins() {
             {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},
         };
         lang_builtins(m);
+        util_builtins(m);
         return m;
     }();
     return k;

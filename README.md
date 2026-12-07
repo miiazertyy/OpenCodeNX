@@ -298,7 +298,7 @@ chat.
 * **Checked against bash:** the scripts in `tests/shell/` run in nxsh and
   in the real bash on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in (`ls`, `grep`, `sed`,
-  `find`, `curl`, `jq`, `unzip`, `tar`…). A script that nests too deeply
+  `awk`, `find`, `curl`, `jq`, `unzip`…). A script that nests too deeply
   stops with an error instead of crashing the app.
 
 ---
@@ -412,6 +412,7 @@ touched.
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |
 | [Inter](https://github.com/rsms/inter) and OpenMono | The WebUI's fonts, as in OpenCode (SIL Open Font License 1.1, see `romfs/web/`) |
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
+| [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
 
 OpenCodeNX is licensed under the GNU GPL v3 (see [LICENSE](LICENSE)).

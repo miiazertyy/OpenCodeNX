@@ -2,7 +2,7 @@
 # desktop preview of the Switch UI and the unit tests. The Switch NRO itself is
 # built with the devkitPro Makefile next to this file.
 cmake_minimum_required(VERSION 3.16)
-project(OpenCodeNX CXX)
+project(OpenCodeNX C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,7 +24,11 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/server/*.cpp
 )
 
-add_library(occore STATIC ${CORE_SOURCES} src/platform/platform_host.cpp)
+# The One True AWK, run inside the app (src/third_party/awk/nxawk.h).
+file(GLOB AWK_SOURCES CONFIGURE_DEPENDS src/third_party/awk/*.c)
+set_source_files_properties(${AWK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-sign-compare")
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core)
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
