@@ -2170,6 +2170,40 @@ TEST(nxsh_nc) {
              std::string("nc: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused\n1\n"));
 }
 
+TEST(nxsh_jobs_layout) {
+    // bash 5.3's columns: the state padded to 27 (5.2 padded to 24).
+    CHECK_EQ(sh("sleep 0.5 & false & sleep 0.2; jobs; jobs -l | sed -E 's/ +[0-9]+ / PID /'; wait"),
+             std::string("[1]-  Running                    sleep 0.5 &\n"
+                         "[2]+  Exit 1                     false\n"
+                         "[1]+ PID Running                    sleep 0.5 &\n"));
+}
+
+TEST(nxsh_serve) {
+    auto run = [](const std::string& cmd) { return sh(cmd + " 2>&1"); };
+    // argparse's messages, as Python's http.server prints them.
+    const std::string usage =
+        "usage: serve [-h] [--cgi] [-b ADDRESS] [-d DIRECTORY] [-p VERSION]\n"
+        "             [--tls-cert PATH] [--tls-key PATH] [--tls-password-file PATH]\n"
+        "             [port]\n";
+    CHECK_EQ(run("serve x; echo $?"), usage + "serve: error: argument port: invalid int value: 'x'\n2\n");
+    CHECK_EQ(run("serve 1 2; echo $?"), usage + "serve: error: unrecognized arguments: 2\n2\n");
+    CHECK_EQ(run("serve -b; echo $?"), usage + "serve: error: argument -b/--bind: expected one argument\n2\n");
+    CHECK_EQ(run("serve --tls 1; echo $?"),
+             usage + "serve: error: ambiguous option: --tls could match --tls-cert, --tls-key, --tls-password-file\n2\n");
+    CHECK_EQ(run("serve --cgi=1; echo $?"), usage + "serve: error: argument --cgi: ignored explicit argument '1'\n2\n");
+    CHECK_EQ(run("serve --tls-key k; echo $?"), usage + "serve: error: --tls-key requires --tls-cert to be set\n2\n");
+    CHECK_EQ(run("serve -h x | sed -n '1p;5p'"), usage.substr(0, usage.find('\n') + 1) + "positional arguments:\n");
+    CHECK_EQ(run("serve --tls-cert c; echo $?"),
+             std::string("serve: HTTPS (--tls-cert) is not supported here; serve over plain HTTP\n1\n"));
+    CHECK_EQ(run("serve 70000; echo $?"), std::string("serve: port must be 0-65535.\n1\n"));
+    // A round trip on loopback; after kill the server says nothing more.
+    CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt; serve -b 127.0.0.1 -d /srv 39191 > /srv.log 2> /srv.err &"
+                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 39191 | tail -n 1;"
+                 " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
+             std::string("hi\nServing HTTP on 127.0.0.1 port 39191 (http://127.0.0.1:39191/) ...\n"
+                         "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.0\" 200 -\n"));
+}
+
 TEST(nxsh_bash_compat) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";

@@ -165,3 +165,12 @@ seq 5 | shuf | sort -n | tr '\n' ' '; echo
 shuf -i 1-3 | sort | tr '\n' ' '; echo
 shuf -n 2 -e a b c | wc -l
 shuf -r -n 4 -e x | tr -d '\n'; echo
+echo "== sed and grep: brackets and carriage returns"
+echo 'x [d/e] y a]b^' | sed 's/ \[[^]]*\]/ [D]/; s/[]]/X/; s/[^]a-z ]/-/g'
+printf 'a\r\nb\n' | sed -n '/\r$/p' | od -c | head -1
+printf 'a\r\nb\n' | sed 's/\r$/<CR>/'
+printf 'ab\n' | sed 's/b/\r/' | od -c | head -1
+printf 'a\r\nb\n' | grep -c "$(printf '\r')"
+printf 'a\r\nb\n' | head -n 1 | od -c | head -1
+printf 'p]q\nr\n' | grep -E '[]x]'
+echo '*a' | sed 's/*a/s/'

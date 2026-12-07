@@ -790,8 +790,8 @@ int c_jobs(Cmd& c) {
         }
         char mark = j.id == sh.cur_job ? '+' : j.id == sh.prev_job ? '-' : ' ';
         char b[512];
-        if (longf) snprintf(b, sizeof b, "[%d]%c %5d %-24s%s\n", j.id, mark, j.pid, state.c_str(), cmd.c_str());
-        else snprintf(b, sizeof b, "[%d]%c  %-24s%s\n", j.id, mark, state.c_str(), cmd.c_str());
+        if (longf) snprintf(b, sizeof b, "[%d]%c %5d %-27s%s\n", j.id, mark, j.pid, state.c_str(), cmd.c_str());
+        else snprintf(b, sizeof b, "[%d]%c  %-27s%s\n", j.id, mark, state.c_str(), cmd.c_str());
         c.out += b;
         if (done) j.notified = true;
     };

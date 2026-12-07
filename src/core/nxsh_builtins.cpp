@@ -124,23 +124,84 @@ Opts getopts(const std::vector<std::string>& args, const char* with_value, const
 std::string size_str(uint64_t n, bool human) { return human ? human_bytes(n) : std::to_string(n); }
 
 // GNU basic regular expression → ECMAScript.
-std::string bre_to_ecma(const std::string& p) {
+// Lines as GNU's text tools read them: a carriage return stays in its line.
+std::vector<std::string> text_lines(const std::string& d) {
+    std::vector<std::string> v;
+    split_records(d, '\n', v);
+    return v;
+}
+
+// A POSIX regular expression (basic, or extended) as ECMAScript: \( \) \{ \}
+// \| \+ \? of basic ones become groups and counts, ( ) { } | + ? in them
+// literals, bracket expressions keep a leading ']' and a backslash as
+// characters (GNU's \n \t \r in them stay escapes), and \< \> are word edges.
+std::string posix_to_ecma(const std::string& p, bool extended) {
     std::string out;
+    auto at_start = [&]() {
+        return out.empty() || out.back() == '(' || out.back() == '|' || (out.size() == 1 && out[0] == '^');
+    };
     for (size_t i = 0; i < p.size(); i++) {
         char c = p[i];
-        if (c == '\\' && i + 1 < p.size()) {
+        if (c == '[') {
+            size_t j = i + 1;
+            std::string cls = "[";
+            if (j < p.size() && p[j] == '^') cls += '^', j++;
+            if (j < p.size() && p[j] == ']') cls += "\\]", j++;
+            bool closed = false;
+            while (j < p.size()) {
+                char d = p[j];
+                if (d == ']') {
+                    closed = true;
+                    break;
+                }
+                if (d == '[' && j + 1 < p.size() && (p[j + 1] == ':' || p[j + 1] == '=' || p[j + 1] == '.')) {
+                    char kind = p[j + 1];
+                    size_t e = p.find(std::string(1, kind) + "]", j + 2);
+                    if (e != std::string::npos) {
+                        cls += p.substr(j, e + 2 - j);
+                        j = e + 2;
+                        continue;
+                    }
+                }
+                if (d == '\\') {
+                    if (j + 1 < p.size() && strchr("ntrfva", p[j + 1])) {
+                        cls += '\\';
+                        cls += p[j + 1];
+                        j += 2;
+                        continue;
+                    }
+                    cls += "\\\\";
+                } else if (d == '[') {
+                    cls += "\\[";
+                } else {
+                    cls += d;
+                }
+                j++;
+            }
+            if (!closed) {   // no closing bracket: std::regex reports it
+                out += p.substr(i);
+                break;
+            }
+            out += cls + "]";
+            i = j;
+        } else if (c == '\\' && i + 1 < p.size()) {
             char n = p[++i];
-            if (strchr("(){}|+?", n)) out += n;
+            if (n == '<' || n == '>') out += "\\b";
+            else if (!extended && strchr("(){}|+?", n)) out += n;
             else { out += '\\'; out += n; }
-        } else if (strchr("(){}|+?", c)) {
+        } else if (!extended && strchr("(){}|+?", c)) {
             out += '\\';
             out += c;
+        } else if (!extended && c == '*' && at_start()) {
+            out += "\\*";   // a leading star is a star
         } else {
             out += c;
         }
     }
     return out;
 }
+
+std::string bre_to_ecma(const std::string& p) { return posix_to_ecma(p, false); }
 
 bool make_regex(const std::string& pat, bool extended, bool icase, bool word, bool fixed, std::regex& re, std::string& err) {
     std::string p;
@@ -150,7 +211,7 @@ bool make_regex(const std::string& pat, bool extended, bool icase, bool word, bo
             p += c;
         }
     } else {
-        p = extended ? pat : bre_to_ecma(pat);
+        p = posix_to_ecma(pat, extended);
     }
     if (word) p = "\\b(?:" + p + ")\\b";
     try {
@@ -243,7 +304,7 @@ int c_head(Cmd& c) {
         if (!c.read_input(o.ops[i], d)) { status = 1; continue; }
         if (o.ops.size() > 1) c.out += (i ? "\n" : "") + std::string("==> ") + o.ops[i] + " <==\n";
         if (bytes >= 0) { c.out += d.substr(0, (size_t)bytes); continue; }
-        auto lines = split_lines(d);
+        auto lines = text_lines(d);
         long take = n >= 0 ? std::min<long>(n, (long)lines.size()) : std::max<long>(0, (long)lines.size() + n);
         for (long k = 0; k < take; k++) c.out += lines[(size_t)k] + "\n";
     }
@@ -267,7 +328,7 @@ int c_tail(Cmd& c) {
             c.out += d.size() > b ? d.substr(d.size() - b) : d;
             continue;
         }
-        auto lines = split_lines(d);
+        auto lines = text_lines(d);
         size_t start = from_start ? (size_t)std::max<long>(0, n - 1) : (lines.size() > (size_t)n ? lines.size() - (size_t)n : 0);
         for (size_t k = start; k < lines.size(); k++) c.out += lines[k] + "\n";
     }
@@ -370,7 +431,7 @@ int c_grep(Cmd& c) {
                 continue;
             }
         }
-        auto lines = split_lines(data);
+        auto lines = text_lines(data);
         long matches = 0;
         long last_printed = -1;
         long after_left = 0;
@@ -595,7 +656,7 @@ int c_uniq(Cmd& c) {
     Opts o = getopts(c.args, "");
     std::string d;
     if (!c.read_input(o.ops.empty() ? "-" : o.ops[0], d)) return 1;
-    auto lines = split_lines(d);
+    auto lines = text_lines(d);
     bool cnt = o.has('c'), dup = o.has('d'), uni = o.has('u'), ic = o.has('i');
     for (size_t i = 0; i < lines.size();) {
         size_t j = i + 1;
@@ -639,7 +700,7 @@ int c_cut(Cmd& c) {
         for (auto& r : ranges) if (n >= r.first && n <= r.second) return true;
         return false;
     };
-    for (auto& l : split_lines(d)) {
+    for (auto& l : text_lines(d)) {
         std::string out;
         if (chars) {
             for (size_t i = 0; i < l.size(); i++) if (in_range((int)i + 1)) out += l[i];
@@ -721,6 +782,10 @@ std::string sed_repl_to_ecma(const std::string& r) {
             if (isdigit((unsigned char)n)) { out += "$"; out += n; }
             else if (n == 'n') out += "\n";
             else if (n == 't') out += "\t";
+            else if (n == 'r') out += "\r";
+            else if (n == 'f') out += "\f";
+            else if (n == 'v') out += "\v";
+            else if (n == 'a') out += "\a";
             else if (n == '&') out += "&";
             else out += n;
         } else if (ch == '&') {
@@ -837,7 +902,7 @@ int c_sed(Cmd& c) {
     std::string err;
     if (!parse_sed(join(scripts, "\n"), ext, cmds, err)) return c.fail(err, 2);
     auto process = [&](const std::string& data, std::string& out) {
-        auto lines = split_lines(data);
+        auto lines = text_lines(data);
         bool quit = false;
         for (size_t ln = 0; ln < lines.size() && !quit; ln++) {
             std::string line = lines[ln];
@@ -1164,7 +1229,7 @@ int c_strings(Cmd& c) {
 int c_rev(Cmd& c) {
     std::string d;
     if (!c.read_input(c.args.size() > 1 ? c.args[1] : "-", d)) return 1;
-    for (auto& l : split_lines(d)) { std::string r(l.rbegin(), l.rend()); c.out += r + "\n"; }
+    for (auto& l : text_lines(d)) { std::string r(l.rbegin(), l.rend()); c.out += r + "\n"; }
     return 0;
 }
 
@@ -1172,7 +1237,7 @@ int c_nl(Cmd& c) {
     std::string d;
     if (!c.read_input(c.args.size() > 1 ? c.args[1] : "-", d)) return 1;
     int n = 1;
-    for (auto& l : split_lines(d)) {
+    for (auto& l : text_lines(d)) {
         char buf[16];
         if (trim(l).empty()) { c.out += "\n"; continue; }
         snprintf(buf, sizeof buf, "%6d\t", n++);

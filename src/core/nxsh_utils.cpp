@@ -26,6 +26,7 @@ int c_patch(Cmd& c);                                          // nxsh_patch.cpp
 int c_bc(Cmd& c);                                             // nxsh_bc.cpp
 int c_dc(Cmd& c);                                             // nxsh_bc.cpp
 int c_nc(Cmd& c);                                             // nxsh_net.cpp
+int c_serve(Cmd& c);                                          // nxsh_serve.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -42,6 +43,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["dc"] = c_dc;
     m["nc"] = c_nc;
     m["netcat"] = c_nc;
+    m["serve"] = c_serve;
 }
 
 void util_help(std::map<std::string, std::string>& h) {
@@ -55,6 +57,7 @@ void util_help(std::map<std::string, std::string>& h) {
     h["dc"] = "dc [-e EXPR] [-f FILE] [FILE...]   reverse-Polish calculator (registers, macros, arrays; GNU dc)";
     h["nc"] = "nc [-46CdklNnuvz] [-p port] [-q secs] [-s addr] [-w secs] [-x proxy] [host] port...   netcat: TCP/UDP connect and listen, port scans, proxies (OpenBSD netcat)";
     h["netcat"] = h["nc"];
+    h["serve"] = "serve [-b ADDRESS] [-d DIRECTORY] [-p VERSION] [port]   static file server on port 8000, like python3 -m http.server (listings, index.html, HEAD, 304)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
 }
 
