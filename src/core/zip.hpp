@@ -17,14 +17,26 @@ struct Entry {
     uint32_t crc = 0;
     uint64_t local_offset = 0;
     bool is_dir = false;
+    uint16_t flags = 0;        // bit 0: encrypted; bits 1-2: deflate level
+    uint16_t dos_time = 0, dos_date = 0;
+    int64_t mtime = 0;         // from the "UT" extra field (UTC), or 0
+    uint32_t attrs = 0;        // external attributes (Unix mode << 16)
+    uint16_t made_by = 0;
 };
 
 class Reader {
 public:
     bool open(const std::string& vpath, std::string* err = nullptr);
     ~Reader();
+    void close();   // done with the file (before replacing it)
     const std::vector<Entry>& entries() const { return entries_; }
     bool read(const Entry& e, std::string& out, std::string* err = nullptr);
+    // Streams an entry's data (checking its CRC) through sink.
+    bool stream(const Entry& e, const std::function<bool(const char*, size_t)>& sink, std::string* err = nullptr);
+    // Copies an entry's local header and compressed data as they are.
+    bool copy_raw(const Entry& e, const std::function<bool(const char*, size_t)>& sink, std::string* err = nullptr);
+    uint64_t raw_size(const Entry& e);   // local header + data (+ descriptor)
+    const std::string& comment() const { return comment_; }
     // Streams an entry to a virtual path (creates parent folders).
     bool extract_to(const Entry& e, const std::string& vpath, std::string* err = nullptr);
     // Extracts everything under dest_dir. `filter` may rename (return the new
@@ -36,6 +48,7 @@ private:
     bool data_offset(const Entry& e, uint64_t& off, std::string* err);
     void* f_ = nullptr;
     std::vector<Entry> entries_;
+    std::string comment_;
 };
 
 // A safe relative path from an archive name: no "..", no absolute paths.

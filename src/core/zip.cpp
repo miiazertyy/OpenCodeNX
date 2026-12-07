@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "codec.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -16,8 +17,11 @@ static uint16_t rd16(const unsigned char* p) { return (uint16_t)(p[0] | p[1] << 
 static uint32_t rd32(const unsigned char* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint64_t rd64(const unsigned char* p) { return (uint64_t)rd32(p) | (uint64_t)rd32(p + 4) << 32; }
 
-Reader::~Reader() {
+Reader::~Reader() { close(); }
+
+void Reader::close() {
     if (f_) fclose((FILE*)f_);
+    f_ = nullptr;
 }
 
 static bool fail(std::string* err, const std::string& msg) {
@@ -57,6 +61,8 @@ bool Reader::open(const std::string& vpath, std::string* err) {
     uint64_t count = rd16(e + 10);
     uint64_t cd_size = rd32(e + 12);
     uint64_t cd_off = rd32(e + 16);
+    uint16_t comment_len = rd16(e + 20);
+    if ((size_t)eocd + 22 + comment_len <= buf.size()) comment_.assign((const char*)e + 22, comment_len);
     // ZIP64 locator just before the EOCD.
     if ((count == 0xFFFF || cd_off == 0xFFFFFFFF) && eocd >= 20 && rd32(&buf[(size_t)eocd - 20]) == 0x07064b50) {
         uint64_t z64 = rd64(&buf[(size_t)eocd - 20 + 8]);
@@ -76,7 +82,12 @@ bool Reader::open(const std::string& vpath, std::string* err) {
     for (uint64_t i = 0; i < count; i++) {
         if (p + 46 > cd.size() || rd32(&cd[p]) != 0x02014b50) return fail(err, "corrupt central directory");
         Entry en;
+        en.made_by = rd16(&cd[p + 4]);
+        en.flags = rd16(&cd[p + 8]);
         en.method = rd16(&cd[p + 10]);
+        en.dos_time = rd16(&cd[p + 12]);
+        en.dos_date = rd16(&cd[p + 14]);
+        en.attrs = rd32(&cd[p + 38]);
         en.crc = rd32(&cd[p + 16]);
         en.compressed = rd32(&cd[p + 20]);
         en.size = rd32(&cd[p + 24]);
@@ -88,6 +99,7 @@ bool Reader::open(const std::string& vpath, std::string* err) {
         size_t x = p + 46 + nlen, xend = x + xlen;
         while (x + 4 <= xend) {
             uint16_t id = rd16(&cd[x]), len = rd16(&cd[x + 2]);
+            if (id == 0x5455 && len >= 5 && (cd[x + 4] & 1)) en.mtime = (int64_t)(int32_t)rd32(&cd[x + 5]);
             if (id == 0x0001) {
                 size_t q = x + 4;
                 if (en.size == 0xFFFFFFFF && q + 8 <= x + 4 + len) { en.size = rd64(&cd[q]); q += 8; }
@@ -152,10 +164,62 @@ static bool stream_entry(FILE* f, const Entry& e, uint64_t off, const std::funct
             }
         }
         inflateEnd(&zs);
+    } else if (e.method == 12 || e.method == 93 || e.method == 95) {
+        codec::Kind k = e.method == 12 ? codec::Kind::Bzip2 : e.method == 93 ? codec::Kind::Zstd : codec::Kind::Xz;
+        bool sink_failed = false;
+        auto dec = codec::decoder(k, [&](const char* d, size_t n) {
+            crc = crc32_update(crc, d, n);
+            if (!sink(d, n)) { sink_failed = true; return false; }
+            return true;
+        });
+        if (!dec->err.empty()) return fail(err, "unsupported compression method " + std::to_string(e.method) + " for " + e.name);
+        while (left > 0) {
+            size_t n = (size_t)(left < in.size() ? left : in.size());
+            if (fread(in.data(), 1, n, f) != n) return fail(err, "truncated archive");
+            left -= n;
+            if (!dec->feed(in.data(), n)) return fail(err, sink_failed ? "write failed" : "corrupt data in " + e.name);
+        }
+        if (!dec->finish()) return fail(err, "corrupt data in " + e.name);
     } else {
         return fail(err, "unsupported compression method " + std::to_string(e.method) + " for " + e.name);
     }
     if (crc != e.crc) return fail(err, "CRC mismatch in " + e.name);
+    return true;
+}
+
+bool Reader::stream(const Entry& e, const std::function<bool(const char*, size_t)>& sink, std::string* err) {
+    if (e.flags & 1) return fail(err, "encrypted entries are not supported");
+    uint64_t off;
+    if (!data_offset(e, off, err)) return false;
+    return stream_entry((FILE*)f_, e, off, sink, err);
+}
+
+uint64_t Reader::raw_size(const Entry& e) {
+    uint64_t off = 0;
+    if (!data_offset(e, off, nullptr)) return 0;
+    uint64_t n = off - e.local_offset + e.compressed;
+    if (e.flags & 8) {   // a data descriptor follows: 12 or 16 bytes (with its signature), 20/24 for ZIP64
+        FILE* f = (FILE*)f_;
+        unsigned char d[4];
+        fseeko(f, (off_t)(off + e.compressed), SEEK_SET);
+        bool sig = fread(d, 1, 4, f) == 4 && rd32(d) == 0x08074b50;
+        n += (sig ? 4 : 0) + (e.size >= 0xFFFFFFFFull || e.compressed >= 0xFFFFFFFFull ? 20 : 12);
+    }
+    return n;
+}
+
+bool Reader::copy_raw(const Entry& e, const std::function<bool(const char*, size_t)>& sink, std::string* err) {
+    FILE* f = (FILE*)f_;
+    uint64_t left = raw_size(e);
+    if (!left) return fail(err, "corrupt local header for " + e.name);
+    fseeko(f, (off_t)e.local_offset, SEEK_SET);
+    std::vector<char> buf(128 * 1024);
+    while (left) {
+        size_t n = (size_t)(left < buf.size() ? left : buf.size());
+        if (fread(buf.data(), 1, n, f) != n) return fail(err, "truncated archive");
+        if (!sink(buf.data(), n)) return fail(err, "write failed");
+        left -= n;
+    }
     return true;
 }
 

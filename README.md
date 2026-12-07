@@ -296,8 +296,8 @@ chat.
   brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
-  and in the real bash with GNU coreutils on every build, and must print
-  the same thing.
+  and in the real bash with GNU coreutils, GNU tar, gzip, xz and Info-ZIP
+  on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -308,9 +308,13 @@ chat.
     `cmp`, `od`, `xxd`, `hexdump`;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
+  * archives: `tar` (create, extract, list, append, update, `--delete`;
+    GNU, ustar and pax formats; it sees by itself how an archive is
+    compressed), `gzip`/`gunzip`/`zcat` (and old `.Z` files), `bzip2`,
+    `xz`/`lzma`, `zstd`, `zip` and `unzip`;
   * system: `date -d`, `timeout`, `uname`, `id`, `ps`, `free`, `uptime`,
     `nproc`;
-  * network: `curl`, `wget`; and `jq`, `unzip`, `base64`.
+  * network: `curl`, `wget`; and `jq`, `base64`.
 * **Safe:** a script that nests too deeply stops with an error instead of
   crashing the app.
 

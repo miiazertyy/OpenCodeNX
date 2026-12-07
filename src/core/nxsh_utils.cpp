@@ -18,6 +18,10 @@ void sys_builtins(std::map<std::string, Builtin>& m);    // nxsh_sys.cpp
 void sys_help(std::map<std::string, std::string>& h);
 void file_builtins(std::map<std::string, Builtin>& m);   // nxsh_files.cpp
 void file_help(std::map<std::string, std::string>& h);
+void compress_builtins(std::map<std::string, Builtin>& m);   // nxsh_compress.cpp
+void compress_help(std::map<std::string, std::string>& h);
+void archive_builtins(std::map<std::string, Builtin>& m);    // nxsh_tar.cpp, nxsh_zip.cpp
+void archive_help(std::map<std::string, std::string>& h);
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -27,6 +31,8 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     text_builtins(m);
     sys_builtins(m);
     file_builtins(m);
+    compress_builtins(m);
+    archive_builtins(m);
 }
 
 void util_help(std::map<std::string, std::string>& h) {
@@ -34,6 +40,8 @@ void util_help(std::map<std::string, std::string>& h) {
     text_help(h);
     sys_help(h);
     file_help(h);
+    compress_help(h);
+    archive_help(h);
 }
 
 }  // namespace oc::nxsh

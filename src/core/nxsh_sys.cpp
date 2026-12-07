@@ -50,6 +50,8 @@ int64_t local_epoch(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int
 
 }  // namespace
 
+int64_t utc_seconds(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s) { return utc_epoch(y, mo, d, h, mi, s); }
+
 void broken_down(int64_t t, bool utc, struct tm& out, int& off) {
     off = tz_offset(t, utc);
     time_t x = (time_t)(t + off);

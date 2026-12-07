@@ -24,6 +24,7 @@
 #include "core/agent.hpp"
 #include "core/automation.hpp"
 #include "core/catalog.hpp"
+#include "core/codec.hpp"
 #include "core/diff.hpp"
 #include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
@@ -1999,6 +2000,60 @@ TEST(nxsh_stack_guard) {
 }
 
 // Commands the host doesn't have, so tests/shell can't compare them.
+TEST(codecs) {
+    // Every compressor this build has: a round trip, two streams in a row,
+    // and the decoder's errors.
+    std::string text;
+    for (int i = 0; i < 20000; i++) text += "line " + std::to_string(i * 7919 % 10007) + "\n";
+    for (codec::Kind k : {codec::Kind::Gzip, codec::Kind::Bzip2, codec::Kind::Xz, codec::Kind::Lzma, codec::Kind::Zstd}) {
+        if (!codec::available(k)) continue;
+        std::string packed;
+        auto enc = codec::encoder(k, codec::kDefault, [&](const char* p, size_t n) { packed.append(p, n); return true; }, "a.txt", 1700000000);
+        CHECK(enc->err.empty());
+        for (size_t i = 0; i < text.size(); i += 777) CHECK(enc->feed(text.data() + i, std::min<size_t>(777, text.size() - i)));
+        CHECK(enc->finish());
+        CHECK(packed.size() < text.size() / 3);
+        CHECK(codec::sniff(packed.data(), packed.size()) == k);
+        std::string twice = packed + (k == codec::Kind::Lzma ? std::string() : packed), out;
+        auto dec = codec::decoder(k, [&](const char* p, size_t n) { out.append(p, n); return true; });
+        for (size_t i = 0; i < twice.size(); i += 1000) CHECK(dec->feed(twice.data() + i, std::min<size_t>(1000, twice.size() - i)));
+        CHECK(dec->finish());
+        CHECK(out == (k == codec::Kind::Lzma ? text : text + text));
+        CHECK(!dec->garbage);
+        if (k == codec::Kind::Gzip) {
+            CHECK_EQ(dec->orig_name, std::string("a.txt"));
+            CHECK(dec->orig_mtime == 1700000000);
+        }
+        // Cut short: an error at the end, never a silent success.
+        std::string cut = packed.substr(0, packed.size() / 2), junk;
+        auto d2 = codec::decoder(k, [&](const char* p, size_t n) { junk.append(p, n); return true; });
+        bool ok = d2->feed(cut.data(), cut.size()) && d2->finish();
+        CHECK(!ok);
+        CHECK(!d2->err.empty());
+    }
+    // gzip: garbage after the last stream is noticed, zeros are not.
+    std::string gz;
+    CHECK(zip::gzip("hello\n", gz));
+    for (auto& tail : {std::string("\0\0\0", 3), std::string("junk")}) {
+        std::string data = gz + tail, out;
+        auto dec = codec::decoder(codec::Kind::Gzip, [&](const char* p, size_t n) { out.append(p, n); return true; });
+        CHECK(dec->feed(data.data(), data.size()) && dec->finish());
+        CHECK_EQ(out, std::string("hello\n"));
+        CHECK(dec->garbage == (tail == "junk"));
+    }
+    std::string sink;
+    auto bad = codec::decoder(codec::Kind::Gzip, [&](const char* p, size_t n) { sink.append(p, n); return true; });
+    CHECK(!bad->feed("not gzip at all", 15));
+    CHECK_EQ(bad->err, std::string("not in gzip format"));
+    // compress (.Z): "TOBEORNOTTOBEORTOBEORNOT", as gzip -d reads it.
+    const unsigned char z[] = {0x1f, 0x9d, 0x90, 0x54, 0x9e, 0x08, 0x29, 0xf2, 0x44, 0x8a, 0x93,
+                               0x27, 0x54, 0x02, 0x0e, 0x2c, 0xa8, 0x90, 0xa0, 0x41, 0x84};
+    std::string zout;
+    auto lzw = codec::decoder(codec::Kind::Compress, [&](const char* p, size_t n) { zout.append(p, n); return true; });
+    CHECK(lzw->feed((const char*)z, sizeof z) && lzw->finish());
+    CHECK_EQ(zout, std::string("TOBEORNOTTOBEORTOBEORNOT"));
+}
+
 TEST(nxsh_text_commands) {
     CHECK_EQ(sh("printf 'a bb ccc\\ndddd e f\\n' | column -t"), std::string("a     bb  ccc\ndddd  e   f\n"));
     CHECK_EQ(sh("printf 'a,b\\ncc,d\\n' | column -t -s, -o '|'"), std::string("a |b\ncc|d\n"));

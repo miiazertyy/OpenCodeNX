@@ -36,6 +36,7 @@ struct Shell::State {
     std::map<std::string, std::string> aliases, traps;
     std::set<std::string> exported, readonly, integer, namerefs;
     Shell::FdTarget out_fd, err_fd;
+    std::string* err_sink = nullptr;
     std::map<int, Shell::FdTarget> fds;
     std::vector<std::string> pos;
     std::string arg0;
@@ -68,7 +69,7 @@ static std::string not_found_hint(const std::string& cmd) {
     if (cmd == "apt" || cmd == "apt-get" || cmd == "pip" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
         return "Install Switch homebrew with the appstore or github_install tools, or download files with curl/wget.";
     if (cmd == "7z" || cmd == "rar" || cmd == "unrar")
-        return "unzip and tar handle .zip, .tar, .tar.gz, .tar.xz and .tar.zst archives.";
+        return "unzip and tar handle .zip and .tar archives (.tar.gz, .tar.bz2, .tar.xz, .tar.zst); 7z and rar are not available.";
     if (cmd == "reboot" || cmd == "shutdown" || cmd == "poweroff")
         return "Use the power tool.";
     if (cmd == "nano" || cmd == "vim" || cmd == "vi")
@@ -1328,6 +1329,7 @@ std::unique_ptr<Shell::State> Shell::save() const {
     s->namerefs = namerefs;
     s->out_fd = out_fd;
     s->err_fd = err_fd;
+    s->err_sink = err_sink;
     s->fds = fds;
     s->pos = pos;
     s->arg0 = arg0;
@@ -1351,6 +1353,7 @@ void Shell::restore(std::unique_ptr<State> s) {
     namerefs = std::move(s->namerefs);
     out_fd = s->out_fd;
     err_fd = s->err_fd;
+    err_sink = s->err_sink;
     fds = std::move(s->fds);
     pos = std::move(s->pos);
     arg0 = std::move(s->arg0);
@@ -1932,7 +1935,11 @@ struct Exec {
     }
 
     // `exec` with only redirects: they stay for the rest of the script.
-    int exec_redirs(const std::vector<Redir>& rs) {
+    // out: where this command's stdout goes. Inside a redirection (a script
+    // run with 2>/dev/null, a block with 2>file) stderr follows err_sink, so
+    // `exec 2>&1` points err_sink at stdout; the redirection puts it back
+    // when it ends, as bash restores the descriptors it saved.
+    int exec_redirs(const std::vector<Redir>& rs, std::string& out) {
         for (const auto& rd : rs) {
             int fd = (rd.op == "&>" || rd.op == "&>>") ? -1 : rd.fd;
             if (rd.op == "<" || rd.op == "<<" || rd.op == "<<<" || fd == 0) continue;
@@ -1969,6 +1976,11 @@ struct Exec {
                     }
                     if (!append || !vfs::exists(t.path)) write_target(t.path, "", false);
                 }
+            }
+            if ((fd == 2 || fd == -1) && sh.err_sink) {
+                if (fd == 2 && rd.dup == 1 && sh.out_fd.kind == 0) { sh.err_sink = &out; continue; }
+                if (fd == 2 && rd.dup == 2) continue;
+                sh.err_sink = nullptr;   // from here on err_fd decides
             }
             if (fd == -1) { sh.out_fd = t; sh.err_fd = t; }
             else if (fd == 1) sh.out_fd = t;
@@ -2196,7 +2208,7 @@ struct Exec {
         }
         if (argv.size() == 1 && argv[0] == "exec" && !n->redirs.empty()) {
             restore_prev(prev);
-            int st = exec_redirs(n->redirs);
+            int st = exec_redirs(n->redirs, out);
             sh.last_status = st;
             return st;
         }
@@ -2354,6 +2366,7 @@ struct Exec {
         js->sh = std::make_unique<Shell>(js->opt);
         Shell& c = *js->sh;
         c.restore(sh.save());
+        c.err_sink = nullptr;   // the job writes its own stderr
         c.deadline_ms = sh.deadline_ms;
         c.parent_term = &sh;
         c.write_mu = std::make_shared<std::mutex>();   // its before_write already locks the parent's

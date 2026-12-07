@@ -35,6 +35,24 @@ target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romf
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
 
+# bzip2, xz and zstd for the shell's compressors and tar, when installed
+# (libbz2-dev liblzma-dev libzstd-dev); the Switch build always has them.
+foreach(lib bz2 lzma zstd)
+  string(TOUPPER ${lib} LIBU)
+  find_library(${LIBU}_LIBRARY NAMES ${lib})
+  if(lib STREQUAL "bz2")
+    find_path(${LIBU}_INCLUDE bzlib.h)
+  else()
+    find_path(${LIBU}_INCLUDE ${lib}.h)
+  endif()
+  if(${LIBU}_LIBRARY AND ${LIBU}_INCLUDE)
+    target_link_libraries(occore PUBLIC ${${LIBU}_LIBRARY})
+    target_compile_definitions(occore PUBLIC OC_HAVE_${LIBU}=1)
+  else()
+    message(STATUS "${lib} not found: the shell's ${lib} support is left out")
+  endif()
+endforeach()
+
 # Embed the WebUI into the host build as well.
 set(WEBUI_SRC ${CMAKE_SOURCE_DIR}/data/webui.html)
 set(WEBUI_GEN ${CMAKE_BINARY_DIR}/generated/webui_data.cpp)

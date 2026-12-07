@@ -1,6 +1,7 @@
 // nxsh_builtins.cpp — the built-in commands of nxsh.
 #include <algorithm>
 #include <cstring>
+#include <fnmatch.h>
 #include <ctime>
 #include <functional>
 #include <regex>
@@ -37,6 +38,11 @@ void Cmd::flush() {
     }
 }
 
+bool fnmatch_case(const std::string& pat, const std::string& s, bool icase, int flags) {
+    if (!icase) return fnmatch(pat.c_str(), s.c_str(), flags) == 0;
+    return fnmatch(to_lower(pat).c_str(), to_lower(s).c_str(), flags) == 0;
+}
+
 std::string& live_out(Cmd& c) {
     if (c.sink) {
         c.sink->append(c.out);
@@ -59,7 +65,15 @@ void Cmd::write_file(const std::string& vpath, const std::string& data, bool app
 }
 
 bool Cmd::read_input(const std::string& file, std::string& data) {
-    if (file == "-") { data = *in; return true; }
+    if (file == "-" || file == "/dev/stdin") { data = *in; return true; }
+    // Devices: endless ones give 1 MiB (enough for head -c and friends).
+    if (file == "/dev/null") { data.clear(); return true; }
+    if (file == "/dev/zero") { data.assign(1u << 20, '\0'); return true; }
+    if (file == "/dev/urandom" || file == "/dev/random") {
+        data.resize(1u << 20);
+        platform::random_bytes(&data[0], data.size());
+        return true;
+    }
     std::string p = path(file);
     vfs::Stat st = vfs::stat(p);
     if (!st.exists) { fail(file + ": No such file or directory"); return false; }
@@ -998,51 +1012,6 @@ int c_base64(Cmd& c) {
     return 0;
 }
 
-int c_unzip(Cmd& c) {
-    Opts o = getopts(c.args, "d");
-    if (o.ops.empty()) return c.fail("usage: unzip [-l] [-o] [-q] [-d DIR] FILE.zip [PATTERN...]", 2);
-    std::string zpath = c.path(o.ops[0]);
-    zip::Reader r;
-    std::string e;
-    if (!r.open(zpath, &e)) return c.fail(e);
-    std::vector<std::string> pats(o.ops.begin() + 1, o.ops.end());
-    auto wanted = [&](const zip::Entry& en) {
-        if (pats.empty()) return true;
-        for (auto& p : pats) if (wildcard_match(p, en.name)) return true;
-        return false;
-    };
-    if (o.has('l')) {
-        uint64_t total = 0;
-        int n = 0;
-        c.out += "    Length  Name\n----------  ----\n";
-        for (auto& en : r.entries()) {
-            if (!wanted(en)) continue;
-            char buf[32];
-            snprintf(buf, sizeof buf, "%10llu  ", (unsigned long long)en.size);
-            c.out += buf + en.name + "\n";
-            total += en.size;
-            n++;
-        }
-        c.out += "----------  ----\n" + std::to_string(total) + "  " + std::to_string(n) + " files\n";
-        return 0;
-    }
-    std::string dest = o.vals.count('d') ? c.path(o.val('d')) : c.sh->cwd;
-    int n = 0;
-    for (auto& en : r.entries()) {
-        if (!c.alive()) break;
-        if (!wanted(en)) continue;
-        std::string rel = zip::sanitize_entry_path(en.name);
-        if (rel.empty()) continue;
-        std::string target = vfs::join(dest, rel);
-        if (!en.is_dir) c.before_write(target);
-        if (!r.extract_to(en, target, &e)) return c.fail(e);
-        if (!o.has('q') && !en.is_dir) c.out += "  inflating: " + target + "\n";
-        if (!en.is_dir) n++;
-    }
-    if (!o.has('q')) c.out += std::to_string(n) + " files extracted to " + dest + "\n";
-    return 0;
-}
-
 int c_curl(Cmd& c) {
     Opts o = getopts(c.args, "oXdHAmw", {"output", "data", "header", "max-time", "request", "user-agent"});
     if (o.ops.empty()) return c.fail("usage: curl [-sSLfI] [-o FILE|-O] [-X METHOD] [-H HEADER] [-d DATA] URL", 2);
@@ -1341,7 +1310,6 @@ const std::map<std::string, std::string>& help_table() {
         {"truncate", "truncate -s SIZE FILE              set a file's size"},
         {"uniq", "uniq [-cdui] [FILE]                collapse repeated lines"},
         {"unset", "unset NAME...                      remove variables"},
-        {"unzip", "unzip [-l] [-q] [-d DIR] FILE.zip [PATTERN...]   extract archives"},
         {"wc", "wc [-lwc] [FILE...]                count lines/words/bytes"},
         {"wget", "wget [-q] [-O FILE|-] [-P DIR] URL download a file"},
         {"which", "which NAME...                      is it a built-in?"},
@@ -1364,7 +1332,7 @@ const std::map<std::string, Builtin>& builtins() {
             {"basename", c_basename}, {"dirname", c_dirname}, {"realpath", c_realpath},
             {"readlink", c_realpath},
             {"whoami", c_whoami}, {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"help", c_help},
-            {"base64", c_base64}, {"unzip", c_unzip},
+            {"base64", c_base64},
             {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"file", c_file},
             {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
             {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},

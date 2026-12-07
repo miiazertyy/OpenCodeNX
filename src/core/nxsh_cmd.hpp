@@ -57,6 +57,10 @@ std::string format_date(const std::string& fmt, int64_t t, long nsec, bool utc);
 // GNU date -d: "@1700000000", "2024-01-02 10:00", "tomorrow", "next friday",
 // "3 days ago", "Jan 5 2024 3pm UTC" and the like.
 bool parse_date(const std::string& s, int64_t now, bool utc, int64_t& out);
+// Seconds since 1970 of a UTC date and time (timegm, which the console lacks).
+int64_t utc_seconds(int64_t y, int64_t mo, int64_t d, int64_t h, int64_t mi, int64_t s);
+// fnmatch, ignoring case when asked (the console's fnmatch has no FNM_CASEFOLD).
+bool fnmatch_case(const std::string& pat, const std::string& s, bool icase, int flags = 0);
 // Records of a text split at `sep` (without it); a last record without one counts.
 void split_records(const std::string& d, char sep, std::vector<std::string>& out);
 

@@ -5,7 +5,8 @@
 #   make clean
 #
 # Needs devkitA64, libnx and the portlibs: switch-sdl2 switch-sdl2_ttf
-# switch-curl switch-zlib (dkp-pacman -S switch-dev switch-sdl2 switch-sdl2_ttf switch-curl).
+# switch-curl switch-zlib switch-bzip2 switch-liblzma switch-zstd
+# (dkp-pacman -S switch-dev switch-sdl2 switch-sdl2_ttf switch-curl switch-bzip2 switch-liblzma switch-zstd).
 # The host build (CLI, tests, desktop preview of the UI) uses CMake instead.
 #---------------------------------------------------------------------------------
 .SUFFIXES:
@@ -41,14 +42,14 @@ OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
 
 CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
-CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DAPP_VERSION=\"$(APP_VERSION)\"
+CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
 CXXFLAGS := $(CFLAGS) -std=gnu++20 -fexceptions -frtti -Wno-psabi
 ASFLAGS  := -g $(ARCH)
 # The One True AWK, as written (src/third_party/awk).
 awk_%.o: CFLAGS += -Wno-char-subscripts
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
-LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lz -lnx
+LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 #---------------------------------------------------------------------------------
