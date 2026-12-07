@@ -86,6 +86,8 @@ tar $O --format=pax -cf lp.tar d*; tar tf lp.tar | awk '{print length($0)}'
 mkdir ex3; tar xf l.tar -C ex3; cat ex3/$long
 tar $O -cf a.tar /tmp/nonexistent-file-xyz 2>&1; echo "abs=$?"
 tar $O -cf s.tar ./t/y; tar tf s.tar
+# -cvv lists the file as it is on disk: a fixed time, so a minute can't tick over between runs.
+touch -d '2024-01-02 03:04:05' t/y
 tar $O -cvvf v.tar t/y
 tar -tvf v.tar | wc -l
 # The archive says 0/0; who owns the files depends on who runs the test.
