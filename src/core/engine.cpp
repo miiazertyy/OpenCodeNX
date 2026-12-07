@@ -617,6 +617,15 @@ bool Engine::open_folder(const std::string& path, const std::string& session_id,
     return true;
 }
 
+std::string Engine::backup_file(const std::string& vpath) {
+    vfs::Stat st = vfs::stat(vpath);
+    if (!st.exists || st.is_dir) return "";
+    std::string stamp = replace_all(replace_all(local_time_string(now_ms()), " ", "_"), ":", "-");
+    std::string dest = config_.data_dir + "/backups/" + stamp + "_editor" + vpath;
+    vfs::mkdirs(vfs::dirname(dest));
+    return vfs::copy_file(vpath, dest) ? dest : "";
+}
+
 std::string Engine::workspace() const {
     Lock lk(mu_);
     return !config_.workspace.empty() ? config_.workspace : project_dir_;

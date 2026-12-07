@@ -67,10 +67,12 @@ jobs:
         run: |
           head -c 20 OpenCodeNX.nro | tail -c 4 | grep -q NRO0
           grep -aq "$VERSION" OpenCodeNX.nro
-      # So the size doesn't creep back up.
+      # So the size doesn't creep back up. Most of it is SDL2's graphics
+      # stack (Mesa); the lighter renderer of Phase 2 is what brings it down.
+      # Raised from 12 MB for the editor and explorer (Phase 5).
       - name: Check the size
         env:
-          MAX_BYTES: 12000000
+          MAX_BYTES: 12500000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"

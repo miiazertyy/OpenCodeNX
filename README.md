@@ -100,6 +100,10 @@ Nothing else needed, and nothing else on the network.
 <td width="50%" align="center"><img src="assets/screenshots/webui-phone.png" width="300" alt="The WebUI on a phone"></td>
 </tr>
 <tr>
+<td width="50%"><img src="assets/screenshots/console-editor.png" alt="The code editor: tabs for config.json, README.md and main.lua, the path as breadcrumbs, line numbers and Lua in colour, and the buttons at the bottom"></td>
+<td width="50%"><img src="assets/screenshots/console-explorer.png" alt="The explorer on the left: the SD card as a tree, with the files the agent changed marked in green and orange"></td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
 <td width="50%"><img src="assets/screenshots/console-keyboard-floating.png" alt="The floating keyboard in AZERTY, holding e to show è é ê ë and more"></td>
 </tr>
@@ -129,8 +133,8 @@ In a permission prompt: **A** allows once, **X** allows always, **B**
 rejects, and **Y** rejects with a message for the agent.
 
 Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
-`/compact`, `/models`, `/export`…), `!ls /switch` runs a shell command, and
-`@/path/to/file` attaches a file.
+`/compact`, `/models`, `/open`, `/edit`…), `!ls /switch` runs a shell
+command, and `@/path/to/file` attaches a file.
 
 ### The keyboard
 
@@ -206,6 +210,45 @@ of up to 14 keys. A layout with the id of a built-in one replaces it.
 layouts do.
 
 </details>
+
+### Folders, files and the editor
+
+Like VS Code, OpenCodeNX works in a folder of your SD card.
+
+* **Open folder** (**X › Open folder**, `/open`, or tap the folder in the
+  status bar): your recent folders, and places to start from such as
+  `/switch`, `/atmosphere`, `/config` and `/bootloader`. The agent works
+  there: relative paths, `AGENTS.md` and the project's config come from
+  it. Each session keeps its own folder, and new sessions start in the last
+  one you opened.
+* **Explorer** (`/files`): the folder as a tree on the left. **A** opens a
+  folder or a file, **X** creates, renames, duplicates and deletes, **Y**
+  attaches the file to your prompt as `@path`, and **−** searches every
+  file name in the folder. The files the agent changed in this session are
+  marked: green for new, orange for changed, red for deleted.
+* **Editor** (`/edit path`, or **A** on a file): tabs, line numbers, and
+  colours for JSON, INI and TOML, YAML, Lua, Python, JavaScript, C and C++,
+  Markdown, shell scripts and diffs.
+
+  | Button | Does |
+  |---|---|
+  | **A** | Type with the built-in keyboard. Its **ZR** starts a new, indented line, and the right stick moves the cursor |
+  | **X** | Save |
+  | **Y** | Find. **ZL / ZR** jump between the matches |
+  | **+** | Replace, go to line, reload, attach to the prompt, close tabs |
+  | **L / R** | Switch tabs |
+  | **−** | Undo |
+  | D-pad, left stick | Move the cursor. The right stick scrolls |
+  | **B** | Back to the chat. The tabs stay open |
+
+  When the agent edits an open file, the editor shows the new version
+  right away. If you have unsaved edits, it tells you instead of replacing
+  them. Saving system data (`/atmosphere`, `/bootloader`…) asks first and
+  keeps a copy of the old file in `backups/`.
+* **Changes** (`/changes`, or tap "3 files changed" in the status bar):
+  what the agent changed in this session, with each file's diff. **Y**
+  undoes one file and leaves the rest, like OpenCode's list of modified
+  files.
 
 ---
 

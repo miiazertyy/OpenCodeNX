@@ -323,6 +323,8 @@ std::vector<std::string> accents_for(const std::string& ch) {
 
 void Editor::set(const std::string& t) {
     text = t;
+    rev++;
+    changed_from = 0;
     cur = text.size();
     anchor = npos;
     undo_.clear();
@@ -350,8 +352,15 @@ void Editor::snapshot() {
     int64_t now = now_ms();
     if (now - last_snap_ > 1000 || undo_.empty()) {
         undo_.emplace_back(text, cur);
-        if (undo_.size() > 100) undo_.erase(undo_.begin());
+        // At most 100 steps and 24 MB: a big file keeps fewer.
+        size_t bytes = 0;
+        for (const auto& u : undo_) bytes += u.first.size();
+        while (undo_.size() > 1 && (undo_.size() > 100 || bytes > (24u << 20))) {
+            bytes -= undo_.front().first.size();
+            undo_.erase(undo_.begin());
+        }
     }
+    rev++;
     last_snap_ = now;
     redo_.clear();
 }
@@ -360,6 +369,7 @@ void Editor::insert(const std::string& s) {
     snapshot();
     auto sel = selection();
     text.replace(sel.first, sel.second - sel.first, s);
+    changed_from = std::min(changed_from, sel.first);
     cur = sel.first + s.size();
     anchor = npos;
 }
@@ -370,6 +380,7 @@ void Editor::backspace() {
     snapshot();
     size_t p = prev_char(text, cur);
     text.erase(p, cur - p);
+    changed_from = std::min(changed_from, p);
     cur = p;
 }
 
@@ -378,6 +389,7 @@ void Editor::del() {
     if (cur >= text.size()) return;
     snapshot();
     text.erase(cur, next_char(text, cur) - cur);
+    changed_from = std::min(changed_from, cur);
 }
 
 void Editor::move_to(size_t pos, bool select) {
@@ -459,6 +471,8 @@ bool Editor::undo() {
     if (undo_.empty()) return false;
     redo_.emplace_back(text, cur);
     text = undo_.back().first;
+    rev++;
+    changed_from = 0;
     cur = std::min(undo_.back().second, text.size());
     undo_.pop_back();
     anchor = npos;
@@ -470,6 +484,8 @@ bool Editor::redo() {
     if (redo_.empty()) return false;
     undo_.emplace_back(text, cur);
     text = redo_.back().first;
+    rev++;
+    changed_from = 0;
     cur = std::min(redo_.back().second, text.size());
     redo_.pop_back();
     anchor = npos;

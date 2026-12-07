@@ -1,6 +1,7 @@
 // test_main.cpp — unit tests for the portable core (no network needed).
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <atomic>
 #include <chrono>
 #include <thread>
@@ -26,6 +27,7 @@
 #include "core/engine.hpp"
 #include "core/http.hpp"
 #include "core/keyboard.hpp"
+#include "core/syntax.hpp"
 #include "core/json.hpp"
 #include "core/llm.hpp"
 #include "core/nxsh.hpp"
@@ -729,6 +731,106 @@ TEST(keyboard_editor) {
     e.move_to(0);
     e.del();
     CHECK(e.empty());
+}
+
+TEST(editor_changes) {
+    using namespace oc::kb;
+    Editor e;
+    e.set("one\ntwo\nthree");
+    uint64_t r = e.rev;
+    CHECK_EQ(e.changed_from, (size_t)0);
+    e.changed_from = Editor::npos;
+    e.move_to(5);
+    CHECK_EQ(e.rev, r);                      // moving isn't a change
+    e.insert("X");
+    CHECK(e.rev > r);
+    CHECK_EQ(e.changed_from, (size_t)5);
+    e.changed_from = Editor::npos;
+    e.move_to(9);
+    e.backspace();
+    CHECK_EQ(e.changed_from, (size_t)8);
+    e.changed_from = Editor::npos;
+    e.undo();
+    CHECK_EQ(e.changed_from, (size_t)0);
+    // A big text keeps fewer undo steps (24 MB at most).
+    Editor big;
+    big.set(std::string(5u << 20, 'a'));
+    for (int i = 0; i < 12; i++) {
+        big.move_to(0);
+        big.insert("b");
+        big.undo();
+        big.redo();   // each redo/undo pair makes a fresh snapshot below
+    }
+    int steps = 0;
+    while (big.undo() && steps < 100) steps++;
+    CHECK(steps >= 1 && steps <= 6);
+}
+
+TEST(syntax_colours) {
+    using namespace oc::syntax;
+    auto toks = [](const std::string& lang, const std::string& line, uint8_t st = 0, uint8_t* out_st = nullptr) {
+        std::vector<Span> v;
+        uint8_t o = oc::syntax::line(lang, line, st, v);
+        if (out_st) *out_st = o;
+        std::string r;
+        for (const auto& s : v) {
+            static const char* names[] = {"text", "kw", "type", "lit", "str", "num", "com", "key", "sec",
+                                          "code", "emph", "link", "add", "del", "hunk", "meta"};
+            r += std::string(names[(int)s.tok]) + ":" + line.substr(s.start, s.len) + " ";
+        }
+        return r;
+    };
+    CHECK_EQ(lang_for_path("/switch/a/config.json"), std::string("json"));
+    CHECK_EQ(lang_for_path("/atmosphere/config/system_settings.ini"), std::string("ini"));
+    CHECK_EQ(lang_for_path("/x/main.LUA"), std::string("lua"));
+    CHECK_EQ(lang_for_path("/x/run", "#!/bin/sh"), std::string("shell"));
+    CHECK_EQ(lang_for_path("/x/tool", "#!/usr/bin/env python3"), std::string("python"));
+    CHECK_EQ(lang_for_path("/x/notes.txt"), std::string("text"));
+    CHECK_EQ(lang_name("c"), std::string("C/C++"));
+    CHECK_EQ(toks("json", R"(  "size": 16, "on": true, "name": "x")"),
+             std::string(R"(key:"size" num:16 key:"on" lit:true key:"name" str:"x" )"));
+    CHECK_EQ(toks("c", "#include <stdio.h>"), std::string("meta:#include str:<stdio.h> "));
+    CHECK_EQ(toks("c", "int x = 0x1F; // hi"), std::string("type:int num:0x1F com:// hi "));
+    uint8_t st = 0;
+    CHECK_EQ(toks("c", "a /* open", 0, &st), std::string("com:/* open "));
+    CHECK(st != 0);
+    CHECK_EQ(toks("c", "still */ return 1;", st, &st), std::string("com:still */ kw:return num:1 "));
+    CHECK_EQ(st, 0);
+    CHECK_EQ(toks("lua", "local t = {} -- note"), std::string("kw:local com:-- note "));
+    CHECK_EQ(toks("lua", "--[[ long", 0, &st), std::string("com:--[[ long "));
+    CHECK(st != 0);
+    CHECK_EQ(toks("lua", "comment ]] x = nil", st, &st), std::string("com:comment ]] lit:nil "));
+    CHECK_EQ(toks("python", "def f(x): return None  # c"), std::string("kw:def kw:return lit:None com:# c "));
+    CHECK_EQ(toks("python", "s = \"\"\"doc", 0, &st), std::string("str:\"\"\"doc "));
+    CHECK(st != 0);
+    CHECK_EQ(toks("python", "end\"\"\" + 1", st, &st), std::string("str:end\"\"\" num:1 "));
+    CHECK_EQ(toks("js", "const s = `a ${b}`;"), std::string("kw:const str:`a ${b}` "));
+    CHECK_EQ(toks("shell", "echo $HOME # x"), std::string("type:echo key:$HOME com:# x "));
+    CHECK_EQ(toks("shell", "a#b"), std::string(""));   // # inside a word isn't a comment
+    CHECK_EQ(toks("ini", "[usb]"), std::string("sec:[usb] "));
+    CHECK_EQ(toks("ini", "usb30_force_enabled = u8!0x1 ; on"), std::string("key:usb30_force_enabled num:0x1 com:; on "));
+    CHECK_EQ(toks("ini", "autoboot=0"), std::string("key:autoboot num:0 "));
+    CHECK_EQ(toks("yaml", "name: \"Lumen\" # app"), std::string("key:name str:\"Lumen\" com:# app "));
+    CHECK_EQ(toks("markdown", "# Title"), std::string("sec:# Title "));
+    CHECK_EQ(toks("markdown", "- use `A` to **paint**"), std::string("meta:- code:`A` emph:**paint** "));
+    CHECK_EQ(toks("markdown", "```lua", 0, &st), std::string("code:```lua "));
+    CHECK_EQ(toks("markdown", "local x", st, &st), std::string("code:local x "));
+    CHECK_EQ(toks("markdown", "```", st, &st), std::string("code:``` "));
+    CHECK_EQ(st, 0);
+    CHECK_EQ(toks("diff", "@@ -1,2 +1,3 @@"), std::string("hunk:@@ -1,2 +1,3 @@ "));
+    CHECK_EQ(toks("diff", "+added"), std::string("add:+added "));
+    CHECK_EQ(toks("diff", "--- a/x"), std::string("meta:--- a/x "));
+    CHECK_EQ(toks("text", "anything \"here\""), std::string(""));
+    // Nothing runs past the end of a line, whatever is in it.
+    std::vector<Span> v;
+    for (const char* lang : {"c", "js", "lua", "python", "shell", "json", "ini", "yaml", "markdown", "diff"})
+        for (const char* l : {"\"", "'", "`", "/*", "--[[", "[[", "\"\"\"", "$", "${", "@", "#", "[", "0x", "1e", "**", "\\"}) {
+            v.clear();
+            oc::syntax::line(lang, l, 0, v);
+            bool ok = true;
+            for (const auto& sp : v) ok &= sp.start + sp.len <= strlen(l) && sp.len > 0;
+            CHECK(ok);
+        }
 }
 
 TEST(keyboard_compose) {

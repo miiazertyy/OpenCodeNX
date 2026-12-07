@@ -6,6 +6,7 @@
 #include <deque>
 #include <functional>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <memory>
 #include <mutex>
@@ -33,6 +34,7 @@ struct ListItem {
     bool header = false;   // a non-selectable section title
     bool note = false;     // a non-selectable line of explanation
     std::string badge;     // a small tag after the label ("Free")
+    int indent = 0;        // levels in a tree (the explorer)
     bool fixed() const { return header || note; }
 };
 
@@ -80,7 +82,8 @@ public:
     void key_backspace();
     void key_enter(bool shift);
     // Arrows, Home, End and Delete on a real keyboard: 0 left, 1 right, 2 home,
-    // 3 end, 4 delete, 5 undo, 6 redo, 7 select all. False: not typing.
+    // 3 end, 4 delete, 5 undo, 6 redo, 7 select all; in the editor also 8 save,
+    // 9 tab, 10 up, 11 down. False: not typing (or not for this).
     bool key_edit(int what, bool shift, bool word);
     void paste(const std::string& text);
     bool typing() const;            // an inline text field has focus
@@ -112,6 +115,10 @@ private:
         std::function<std::string()> qr;   // text for a QR code beside the rows ("" = none)
         std::string qr_caption;
         std::function<void()> tick;        // runs every frame while on top
+        bool side = false;                 // a full-height panel on the left (the explorer)
+        std::function<void()> on_plus;     // + while it is on top
+        std::string a_label;               // what A does ("Select" when empty)
+        std::string plus_label;
     };
     struct TextModal {
         std::string title;
@@ -124,7 +131,7 @@ private:
         std::string title, body;
         std::function<void()> yes;
     };
-    enum class Kind { List, Text, Confirm, Help };
+    enum class Kind { List, Text, Confirm, Help, Code };   // Code: the editor, on its tabs_
     struct Modal {
         Kind kind = Kind::List;
         ListModal list;
@@ -135,7 +142,7 @@ private:
         SDL_Rect rc;
         std::function<void()> fn;
     };
-    enum class Area { Chat, List, Perm };
+    enum class Area { Chat, List, Perm, Code };
     struct ScrollArea {
         SDL_Rect rc;
         Area area;
@@ -251,6 +258,66 @@ private:
     void open_keyboard_settings();
     void open_keyboard_layouts();
     void tap_editor(int x, int y);   // a tap in the prompt moves the cursor there
+
+    // Files (app_files.cpp): workspaces, the explorer, the editor and the changes.
+    struct CodeTab {
+        std::string path;            // the file; "" for a view (a diff)
+        std::string title;           // on the tab
+        std::string lang;
+        kb::Editor ed;
+        uint64_t saved_rev = 0;      // ed.rev when it last matched the disk
+        bool readonly = false;
+        int64_t disk_mtime = 0;
+        uint64_t disk_size = 0;
+        bool disk_changed = false;   // changed on disk under unsaved edits
+        Scroller sc;                 // vertical, in pixels
+        int left = 0;                // columns scrolled off to the left
+        bool reveal = true;          // bring the cursor into view at the next draw
+        std::string indent = "    "; // what Tab and a new block insert
+        uint64_t lines_rev = ~0ull;
+        std::vector<uint32_t> starts;   // where each line starts
+        std::vector<uint8_t> states;    // the colouring state at each line's start
+        size_t states_ok = 0;           // how many of them are up to date
+        uint64_t find_rev = ~0ull;
+        std::string find_key;
+        std::vector<uint32_t> matches;  // where find_ occurs
+        bool dirty() const { return !readonly && ed.rev != saved_rev; }
+    };
+    std::vector<CodeTab> tabs_;
+    size_t tab_ = 0;
+    std::string find_;                   // what the editor highlights and jumps to
+    std::set<std::string> expanded_;     // folders open in the explorer
+    std::string explorer_root_;
+    std::map<std::string, char> explorer_changed_;   // path → A, M or D (this session)
+    int64_t files_checked_ = 0;          // the last look at open files on disk
+    bool check_files_now_ = false;       // look now, contents too (a turn ended)
+    int changed_files_ = 0;              // files the session changed (status bar)
+    StickStepper rstep_;                 // the right stick moves the editor's cursor
+    int code_x_ = 0, code_y_ = 0, code_h_ = 0, gutter_w_ = 0;   // where the code was drawn
+
+    void open_folder_picker();
+    void browse_folder(const std::string& dir);
+    void set_workspace(const std::string& dir);
+    void open_explorer(const std::string& select = "");
+    void explorer_items(ListModal& l);
+    void explorer_actions(const ListItem& it);
+    void attach_path(const std::string& vpath);
+    void open_changes();
+    void open_diff(const std::string& path);
+    bool open_file(const std::string& path, int line = 0);
+    void open_editor();                  // back to the open tabs
+    void close_tab(size_t i, bool force = false);
+    void save_tab(size_t i, std::function<void()> then = nullptr);
+    void reload_tab(CodeTab& t);
+    void check_open_files();
+    void code_lines(CodeTab& t);         // line starts and colouring states
+    void code_press(Btn b);
+    void code_menu();
+    void code_find(int dir);             // jump to the next (1) or previous (-1) match
+    void code_newline();
+    void code_tap(int x, int y);
+    void draw_code();
+    std::string rel_path(const std::string& vpath) const;   // from the workspace
 
     Engine& eng_;
     Server* server_;

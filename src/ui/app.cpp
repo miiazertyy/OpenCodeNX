@@ -160,6 +160,8 @@ void App::update() {
         if (was) after_chat_scroll();
         any |= perm_sc_.step(dt);
         if (!modals_.empty() && modals_.back().kind == Kind::List) any |= modals_.back().list.sc.step(dt);
+        if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty())
+            any |= tabs_[std::min(tab_, tabs_.size() - 1)].sc.step(dt);
         if (any || was) dirty_ = true;
     }
     if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tick) {
@@ -229,6 +231,7 @@ void App::update() {
             std::lock_guard<std::mutex> lk(toast_mu_);
             retry_msg_.clear();
         }
+        if (!busy_) check_files_now_ = true;   // the agent may have edited open files
         was_busy_ = busy_;
         relayout = true;   // the last message's footer shows once the turn is over
     }
@@ -246,6 +249,8 @@ void App::update() {
             words_msgs_ = s.messages.size();
         });
     }
+
+    check_open_files();
 
     uint64_t v = sid_.empty() ? 0 : eng_.session_version(sid_);
     if (relayout || v != seen_version_ || layout_gen_ != seen_gen_ || chat_w() != layout_width_) {
@@ -367,6 +372,11 @@ void App::refresh_status(const SessionInfo& s) {
     agent_ = s.agent;
     title_ = s.title;
     cwd_ = s.cwd.empty() ? "/" : s.cwd;
+    {
+        std::set<std::string> paths;
+        for (const auto& c : s.changes) paths.insert(c.path);
+        changed_files_ = (int)paths.size();
+    }
     cost_ = s.cost;
     todos_ = s.todos;
     model_ref_ = s.model.empty() ? eng_.config().effective_model() : s.model;
@@ -906,13 +916,22 @@ void App::render() {
     chat_sc_.set_max((float)max_scroll());
     if (follow_ && !chat_sc_.held && !chat_sc_.moving()) chat_sc_.pos = chat_sc_.max;
 
-    draw_chat();
-    draw_top();
-    draw_input();
-    if (osk_h_ == 0) draw_status();
+    // The editor covers the screen: what is under it isn't drawn.
+    size_t from = 0;
+    for (size_t k = 0; k < modals_.size(); k++)
+        if (modals_[k].kind == Kind::Code) from = k + 1;
+    if (from == 0) {
+        draw_chat();
+        draw_top();
+        draw_input();
+        if (osk_h_ == 0) draw_status();
+    } else {
+        from--;
+    }
+    for (size_t k = from; k < modals_.size(); k++) draw_modal(modals_[k]);
+    // The agent's requests take the buttons, so they go on top of everything.
     if (!perm_id_.empty()) draw_permission();
     else if (!question_id_.empty()) draw_question();
-    for (auto& m : modals_) draw_modal(m);
     if (osk_on()) osk_.draw(g_, th, w_, h_, target(), frame_ms_);
     draw_toasts();
     g_.flush();
@@ -1228,7 +1247,14 @@ void App::draw_status() {
     int cw = g_.char_w();
 
     // Left: where the agent works, like OpenCode's "~/project:branch".
-    int x = g_.text(22, y, "sdmc:" + cwd_, th.muted);
+    int x0 = 22;
+    int x = g_.text(x0, y, "sdmc:" + cwd_, th.muted);
+    add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
+    if (changed_files_ > 0) {
+        int cx = x + cw * 3;
+        x = g_.text(cx, y, std::to_string(changed_files_) + (changed_files_ == 1 ? " file changed" : " files changed"), th.warning);
+        add_hit(cx - 6, y0, x - cx + 12, sh, [this] { open_changes(); });
+    }
     if (eng_.config().auto_approve) x = g_.text(x + cw * 3, y, "auto-approve", th.warning);
 
     // Right: context use, cost, key hints.
@@ -1280,6 +1306,10 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
 }
 
 void App::draw_modal(Modal& m) {
+    if (m.kind == Kind::Code) {   // full screen, opaque
+        draw_code();
+        return;
+    }
     // Dim what is behind; a tap outside closes.
     g_.fill(0, 0, w_, h_, 0x000000, 150);
     add_hit(0, 0, w_, h_, [this] {
@@ -1292,6 +1322,7 @@ void App::draw_modal(Modal& m) {
         case Kind::Text: draw_text_modal(m.text); break;
         case Kind::Confirm: draw_confirm(m.confirm); break;
         case Kind::Help: draw_help(); break;
+        case Kind::Code: break;
     }
 }
 
@@ -1363,6 +1394,7 @@ void App::draw_list(ListModal& l) {
     }
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
     bool show_filter = !l.filter.empty() || (physical_kb() && l.items.size() > 8);
+    if (l.side) rows = std::max(1, (h_ - (16 + lh + 12) - (show_filter ? row_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
     std::string qr_text = l.qr ? l.qr() : "";
     int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
     int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
@@ -1371,7 +1403,20 @@ void App::draw_list(ListModal& l) {
     int ph = 16 + lh + 12 + (show_filter ? row_h : 0) + rows * row_h + 16 + lh + 20;
     if (qr_n) ph = std::max(ph, 16 + lh + 12 + qr_px + lh + 24 + lh + 20);
     int x, y;
-    panel(pw, ph, l.title, x, y);
+    if (l.side) {
+        // A full-height panel on the left, like VS Code's side bar.
+        pw = std::min(560, std::max(420, w_ * 2 / 5));
+        g_.fill(0, 0, pw, h_, th.panel);
+        g_.fill(pw - 1, 0, 1, h_, th.border);
+        add_hit(0, 0, pw, h_, [] {});   // taps on the panel don't close it
+        g_.text(24, 16, l.title, th.text, kBold);
+        int ew = hint_width(g_, "B", "close");
+        hint(pw - ew - 8, 16, "B", "close", [this] { press(Btn::B); });
+        x = 24;
+        y = 16 + lh + 12;
+    } else {
+        panel(pw, ph, l.title, x, y);
+    }
     int inner = pw - 48 - (qr_n ? qr_px + 32 : 0);
     if (qr_n) {
         int qx = x + inner + 32, qy = y;
@@ -1422,10 +1467,12 @@ void App::draw_list(ListModal& l) {
             g_.fill(x - 6, ry, inner + 12, row_h - 2, th.element);
             g_.fill(x - 6, ry + 4, 3, row_h - 10, th.primary);
         }
-        int tx = x + 12;
+        int tx = x + 12 + it.indent * g_.char_w() * 2;
         if (it.has_color) {
             g_.fill(tx, ry + row_h / 2 - 5, 9, 9, it.color);
             tx += 20;
+        } else if (l.side) {
+            tx += 20;   // the tree lines up whether or not a file is marked
         }
         int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), inner / 2);
         int bw = it.badge.empty() ? 0 : g_.width(it.badge) + 12;
@@ -1456,17 +1503,27 @@ void App::draw_list(ListModal& l) {
         g_.fill(x + inner + 10, y + (int)((view_h - thumb) * f), 3, thumb, th.border);
         std::string more = std::to_string(l.first_vis + 1) + "–" + std::to_string(std::max(l.first_vis + 1, l.last_vis + 1)) +
                            " of " + std::to_string(n);
-        g_.text(x + inner - g_.width(more), y + view_h + 6, more, th.muted);
+        if (!l.side) g_.text(x + inner - g_.width(more), y + view_h + 6, more, th.muted);
     }
     int hy = y + rows * row_h + 6;
     int hx = x;
     bool selectable = false;
     for (int i : vis)
         if (!l.items[(size_t)i].fixed()) selectable = true;
-    if (selectable) hx = hint(hx, hy, "A", "Select", [this] { press(Btn::A); });
-    if (l.on_x) hx = hint(hx, hy, "X", l.x_label, [this] { press(Btn::X); });
-    if (l.on_y) hx = hint(hx, hy, "Y", l.y_label, [this] { press(Btn::Y); });
-    if (!physical_kb() && l.items.size() > 8) hx = hint(hx, hy, "-", "Search", [this] { press(Btn::Minus); });
+    // Button hints; in the side panel they wrap onto a second line.
+    auto put = [&](const char* b, const std::string& label, Btn btn) {
+        int w = hint_width(g_, b, label) - g_.char_w() * 3;
+        if (l.side && hx > x && hx + w > x + inner) {
+            hx = x;
+            hy += lh + 6;
+        }
+        hx = hint(hx, hy, b, label, [this, btn] { press(btn); });
+    };
+    if (selectable) put("A", !l.a_label.empty() ? l.a_label : l.side ? "Open" : "Select", Btn::A);
+    if (l.on_x) put("X", l.x_label, Btn::X);
+    if (l.on_y) put("Y", l.y_label, Btn::Y);
+    if (l.on_plus) put("+", l.plus_label, Btn::Plus);
+    if (!physical_kb() && (l.items.size() > 8 || l.side)) put("-", "Search", Btn::Minus);
 }
 
 void App::draw_text_modal(TextModal& t) {
@@ -1706,6 +1763,7 @@ bool App::typing() const {
     if (!perm_id_.empty() || !question_id_.empty()) return false;
     if (!modals_.empty()) {
         Kind k = modals_.back().kind;
+        if (k == Kind::Code) return osk_on() || physical_kb();
         return k == Kind::Text || (k == Kind::List && physical_kb());
     }
     return physical_kb() || osk_on();
@@ -1722,6 +1780,9 @@ void App::press(Btn b) {
         switch (m.kind) {
             case Kind::Help:
                 modals_.pop_back();
+                return;
+            case Kind::Code:
+                code_press(b);
                 return;
             case Kind::Confirm:
                 if (b == Btn::A) {
@@ -1780,6 +1841,10 @@ void App::press(Btn b) {
                         break;
                     case Btn::Plus:
                         if (l.tag == "settings") modals_.pop_back();
+                        else if (l.on_plus) {
+                            auto fn = l.on_plus;
+                            fn();
+                        }
                         break;
                     default: break;
                 }
@@ -1831,6 +1896,7 @@ void App::scroll_by(float px) {
     if (!question_id_.empty()) return;
     if (!modals_.empty()) {
         if (modals_.back().kind == Kind::List) modals_.back().list.sc.by(px);
+        if (modals_.back().kind == Kind::Code && !tabs_.empty()) tabs_[tab_].sc.by(px);
         return;
     }
     chat_sc_.by(px);
@@ -1848,6 +1914,7 @@ Scroller* App::scroller(Area area, size_t modal) {
         case Area::Chat: return &chat_sc_;
         case Area::Perm: return perm_id_.empty() ? nullptr : &perm_sc_;
         case Area::List: return modal < modals_.size() && modals_[modal].kind == Kind::List ? &modals_[modal].list.sc : nullptr;
+        case Area::Code: return tabs_.empty() ? nullptr : &tabs_[std::min(tab_, tabs_.size() - 1)].sc;
     }
     return nullptr;
 }
@@ -1855,6 +1922,8 @@ Scroller* App::scroller(Area area, size_t modal) {
 bool App::animating() const {
     if (chat_sc_.moving() || perm_sc_.moving()) return true;
     if (osk_on() && osk_.animating(frame_ms_)) return true;
+    if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty() && tabs_[std::min(tab_, tabs_.size() - 1)].sc.moving())
+        return true;
     return !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.sc.moving();
 }
 
@@ -1900,6 +1969,18 @@ void App::sticks(float lx, float ly, float rx, float ry) {
         int st = lstep_.update(horiz ? lx : ly, now);
         if (st) osk_.press(horiz ? (st > 0 ? Btn::Right : Btn::Left) : (st > 0 ? Btn::Up : Btn::Down), target(), now);
         if (st) dirty_ = true;
+        if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty()) {
+            // Right stick: the cursor in the code.
+            bool rh = std::fabs(rx) > std::fabs(ry);
+            int rs = rstep_.update(rh ? rx : ry, now);
+            if (rs) {
+                kb::Editor& e = tabs_[tab_].ed;
+                if (rh) rs > 0 ? e.right() : e.left();
+                else rs > 0 ? e.up() : e.down();
+                tabs_[tab_].reveal = true;
+                dirty_ = true;
+            }
+        }
         if (modals_.empty()) {
             float v = stick_speed(ry, 1800.0f);
             if (v != 0.0f) {
@@ -1907,6 +1988,24 @@ void App::sticks(float lx, float ly, float rx, float ry) {
                 after_chat_scroll();
                 dirty_ = true;
             }
+        }
+        return;
+    }
+    if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty()) {
+        // Left stick: the cursor, like the d-pad. Right stick: scrolls.
+        CodeTab& t = tabs_[std::min(tab_, tabs_.size() - 1)];
+        bool horiz = std::fabs(lx) > std::fabs(ly);
+        int st = lstep_.update(horiz ? lx : ly, now);
+        if (st) {
+            if (horiz) st > 0 ? t.ed.right() : t.ed.left();
+            else st > 0 ? t.ed.up() : t.ed.down();
+            t.reveal = true;
+            dirty_ = true;
+        }
+        float v = stick_speed(ry, 1800.0f);
+        if (v != 0.0f) {
+            t.sc.by(-v * dt);
+            dirty_ = true;
         }
         return;
     }
@@ -2038,7 +2137,12 @@ void App::text_input(const std::string& s) {
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         if (m.kind == Kind::Text) m.text.ed.insert(s);
-        else if (m.kind == Kind::List) {
+        else if (m.kind == Kind::Code) {
+            if (!tabs_.empty() && !tabs_[tab_].readonly) {
+                tabs_[tab_].ed.insert(s);
+                tabs_[tab_].reveal = true;
+            }
+        } else if (m.kind == Kind::List) {
             m.list.filter += s;
             m.list.sc.to(0);
             m.list.reveal = true;
@@ -2056,7 +2160,12 @@ void App::key_backspace() {
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         if (m.kind == Kind::Text) m.text.ed.backspace();
-        else if (m.kind == Kind::List) pop_utf8(m.list.filter);
+        else if (m.kind == Kind::Code) {
+            if (!tabs_.empty() && !tabs_[tab_].readonly) {
+                tabs_[tab_].ed.backspace();
+                tabs_[tab_].reveal = true;
+            }
+        } else if (m.kind == Kind::List) pop_utf8(m.list.filter);
         return;
     }
     in_.backspace();
@@ -2064,10 +2173,20 @@ void App::key_backspace() {
 
 bool App::key_edit(int what, bool shift, bool word) {
     if (!typing() || !perm_id_.empty() || !question_id_.empty()) return false;
-    if (!modals_.empty() && modals_.back().kind != Kind::Text) return false;
+    bool code = !modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty();
+    if (!modals_.empty() && modals_.back().kind != Kind::Text && !code) return false;
+    if (!code && what >= 8) return false;
     dirty_ = true;
     kb::Editor& e = target();
+    if (code) {
+        tabs_[tab_].reveal = true;
+        if (tabs_[tab_].readonly && (what == 4 || what == 5 || what == 6 || what == 9)) return true;
+    }
     switch (what) {
+        case 8: save_tab(tab_); break;
+        case 9: e.insert(tabs_[tab_].indent); break;
+        case 10: e.up(shift); break;
+        case 11: e.down(shift); break;
         case 0: word ? e.word_left(shift) : e.left(shift); break;
         case 1: word ? e.word_right(shift) : e.right(shift); break;
         case 2: e.home(shift); break;
@@ -2087,6 +2206,10 @@ void App::key_enter(bool shift) {
     if (!question_id_.empty()) { handle_question(Btn::A); return; }
     if (!modals_.empty()) {
         Modal& m = modals_.back();
+        if (m.kind == Kind::Code) {
+            code_newline();
+            return;
+        }
         if (m.kind == Kind::Text) {
             if (shift && m.text.multiline) { m.text.ed.insert("\n"); return; }
             auto fn = m.text.done;
@@ -2195,7 +2318,7 @@ void App::ask_text(const std::string& title, const std::string& initial, bool mu
     m.text.done = std::move(done);
     modals_.push_back(std::move(m));
     if (osk_allowed_ && !system_kb()) {
-        osk_prompt_ = osk_.shown() && modals_.size() == 1;
+        osk_prompt_ = osk_.shown() && (modals_.size() == 1 || modals_[modals_.size() - 2].kind == Kind::Code);
         osk_.enter_label = "ok";
         osk_.autocap = false;
         osk_.multiline = multiline;
@@ -2252,6 +2375,15 @@ void App::open(const std::string& what) {
     else if (what == "commands") open_commands();
     else if (what == "keyboard") open_keyboard_settings();
     else if (what == "new") new_session();
+    else if (what == "folder") open_folder_picker();
+    else if (what == "explorer") open_explorer();
+    else if (starts_with(what, "explorer:")) open_explorer(vfs::normalize(cwd_, what.substr(9)));
+    else if (what == "changes") open_changes();
+    else if (starts_with(what, "diff:")) open_diff(vfs::normalize(cwd_, what.substr(5)));
+    else if (starts_with(what, "edit:")) {
+        // "edit:a.json,b.lua:12" opens each; the last stays in front.
+        for (const auto& f : split(what.substr(5), ',', false)) run_slash("/edit " + f);
+    }
 }
 
 void App::edit_prompt() {
@@ -2385,6 +2517,36 @@ void App::run_slash(const std::string& line) {
         save_state();
         toast(cfg.auto_approve ? "Auto-approve on" : "Auto-approve off", cfg.auto_approve ? th_->warning : th_->success);
     } else if (name == "commands") open_commands();
+    else if (name == "open" || name == "folder" || name == "cd") {
+        if (!args.empty()) {
+            std::string p = vfs::normalize(cwd_, args);
+            if (vfs::is_dir(p)) set_workspace(p);
+            else if (vfs::is_file(p)) open_file(p);
+            else toast("No such folder: " + args, th_->error);
+        } else open_folder_picker();
+    } else if (name == "files" || name == "explorer" || name == "tree") open_explorer();
+    else if (name == "edit" || name == "editor") {
+        if (!args.empty()) {
+            // "/edit path" or "/edit path:12"
+            std::string p = args;
+            int line = 0;
+            size_t c = p.rfind(':');
+            if (c != std::string::npos && c + 1 < p.size() && isdigit((unsigned char)p[c + 1])) {
+                line = atoi(p.c_str() + c + 1);
+                p = p.substr(0, c);
+            }
+            std::string full = vfs::normalize(cwd_, p);
+            if (!vfs::exists(full)) {
+                // A new file.
+                std::string err;
+                if (!vfs::mkdirs(vfs::dirname(full), &err) || !vfs::write_file(full, "", false, &err)) {
+                    toast(err, th_->error);
+                    return;
+                }
+            }
+            open_file(full, line);
+        } else open_editor();
+    } else if (name == "changes" || name == "diff") open_changes();
     else if (name == "exit" || name == "quit" || name == "q") quit_ = true;
     else {
         for (const auto& c : eng_.commands()) {
@@ -2424,6 +2586,11 @@ void App::open_palette() {
                item("redo", "Redo", "/redo"),
                item("compact", "Compact session", "/compact"),
                item("export", "Export to Markdown", "/export"),
+               header("Files"),
+               item("folder", "Open folder…", "/open"),
+               item("explorer", "Explorer", "/files"),
+               item("editor", tabs_.empty() ? "Editor" : "Editor (" + std::to_string(tabs_.size()) + " open)", "/edit"),
+               item("changes", changed_files_ ? "Changes (" + std::to_string(changed_files_) + ")" : "Changes", "/changes"),
                header("Agent"),
                item("models", "Switch model", "/models"),
                item("agents", "Switch agent", "L R  /agents"),
@@ -2444,6 +2611,10 @@ void App::open_palette() {
         else if (id == "redo") do_redo();
         else if (id == "compact") do_compact();
         else if (id == "export") do_export();
+        else if (id == "folder") open_folder_picker();
+        else if (id == "explorer") open_explorer();
+        else if (id == "editor") open_editor();
+        else if (id == "changes") open_changes();
         else if (id == "models") open_models();
         else if (id == "agents") open_agents();
         else if (id == "commands") open_commands();
@@ -3584,11 +3755,12 @@ bool App::physical_kb() const { return !keyboard_ && !osk_allowed_; }
 bool App::osk_on() const {
     if (!osk_allowed_ || system_kb() || !osk_.shown()) return false;
     if (!perm_id_.empty() || !question_id_.empty()) return false;
-    return modals_.empty() || modals_.back().kind == Kind::Text;
+    return modals_.empty() || modals_.back().kind == Kind::Text || modals_.back().kind == Kind::Code;
 }
 
 kb::Editor& App::target() {
     if (!modals_.empty() && modals_.back().kind == Kind::Text) return modals_.back().text.ed;
+    if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty()) return tabs_[std::min(tab_, tabs_.size() - 1)].ed;
     return in_;
 }
 
@@ -3638,6 +3810,14 @@ void App::apply_osk_settings() {
 
 void App::show_osk() {
     osk_prompt_ = false;
+    if (!modals_.empty() && modals_.back().kind == Kind::Code) {
+        osk_.enter_label = "return";
+        osk_.autocap = false;
+        osk_.multiline = true;
+        osk_.show(!tapping_);
+        dirty_ = true;
+        return;
+    }
     osk_.enter_label = busy_ ? "queue" : "send";
     osk_.autocap = true;
     osk_.multiline = true;
@@ -3648,20 +3828,25 @@ void App::show_osk() {
 void App::osk_event(OskEvent e) {
     dirty_ = true;
     bool dialog = !modals_.empty() && modals_.back().kind == Kind::Text;
+    bool code = !modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty();
     switch (e) {
         case OskEvent::Enter:
-            if (dialog) key_enter(false);
+            if (code) code_newline();
+            else if (dialog) key_enter(false);
             else if (!trim(in_.text).empty()) send(in_.text);
             break;
         case OskEvent::Hide:
-            if (dialog) {
+            if (code) osk_.hide();
+            else if (dialog) {
                 modals_.pop_back();
                 if (osk_prompt_) show_osk();
                 else osk_.hide();
             } else osk_.hide();
             break;
         case OskEvent::Tab:
-            if (dialog) target().insert("\t");
+            if (code) {
+                if (!tabs_[tab_].readonly) tabs_[tab_].ed.insert(tabs_[tab_].indent);
+            } else if (dialog) target().insert("\t");
             else cycle_agent(1);
             break;
         case OskEvent::Moved: {
@@ -3700,7 +3885,8 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         std::vector<std::pair<std::string, std::string>> names;
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
-                                         "connect", "export", "rename", "details", "thinking", "help", "exit"};
+                                         "connect", "export", "rename", "details", "thinking", "help", "open",
+                                         "files", "edit", "changes", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

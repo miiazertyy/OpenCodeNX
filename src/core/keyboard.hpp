@@ -77,6 +77,8 @@ public:
     std::string text;
     size_t cur = 0;
     size_t anchor = npos;            // the other end of the selection, npos: none
+    uint64_t rev = 0;                // goes up with every change to the text
+    size_t changed_from = npos;      // the first byte changed since a reader reset it
 
     void set(const std::string& t);  // the cursor goes to the end; history cleared
     void clear() { set(""); }

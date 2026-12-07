@@ -270,6 +270,10 @@ int main(int argc, char** argv) {
                     else if (ctrl && k == SDLK_z) app.key_edit(5, false, false);
                     else if (ctrl && k == SDLK_y) app.key_edit(6, false, false);
                     else if (ctrl && k == SDLK_a) app.key_edit(7, false, false);
+                    else if (ctrl && k == SDLK_s) app.key_edit(8, false, false);   // save, in the editor
+                    else if (k == SDLK_TAB) app.key_edit(9, shift, false);
+                    else if (k == SDLK_UP) app.key_edit(10, shift, false);
+                    else if (k == SDLK_DOWN) app.key_edit(11, shift, false);
                 }
             }
 
@@ -603,8 +607,8 @@ int main(int argc, char** argv) {
                     if (k == SDLK_RETURN || k == SDLK_KP_ENTER) app.key_enter(shift);
                     else if (k == SDLK_BACKSPACE) app.key_backspace();
                     else if (k == SDLK_ESCAPE) app.press(app.keyboard_up() ? Btn::Minus : Btn::B);
-                    else if (k == SDLK_UP) app.press(Btn::Up);
-                    else if (k == SDLK_DOWN) app.press(Btn::Down);
+                    else if (k == SDLK_UP) { if (!app.key_edit(10, shift, false)) app.press(Btn::Up); }
+                    else if (k == SDLK_DOWN) { if (!app.key_edit(11, shift, false)) app.press(Btn::Down); }
                     else if (k == SDLK_LEFT) { if (!app.key_edit(0, shift, ctrl)) app.press(Btn::Left); }
                     else if (k == SDLK_RIGHT) { if (!app.key_edit(1, shift, ctrl)) app.press(Btn::Right); }
                     else if (k == SDLK_HOME) app.key_edit(2, shift, false);
@@ -615,9 +619,10 @@ int main(int argc, char** argv) {
                     else if (ctrl && k == SDLK_a) app.key_edit(7, false, false);
                     else if (k == SDLK_PAGEUP) app.press(Btn::ZL);
                     else if (k == SDLK_PAGEDOWN) app.press(Btn::ZR);
-                    else if (k == SDLK_TAB) app.press(shift ? Btn::L : Btn::R);
+                    else if (k == SDLK_TAB) { if (!app.key_edit(9, shift, false)) app.press(shift ? Btn::L : Btn::R); }
                     else if (k == SDLK_F1) app.press(Btn::Minus);
                     else if (k == SDLK_F2 || (ctrl && k == SDLK_p)) app.press(Btn::X);
+                    else if (ctrl && k == SDLK_s && app.key_edit(8, false, false)) {}   // save, in the editor
                     else if (k == SDLK_F3 || (ctrl && k == SDLK_s)) app.press(Btn::Y);
                     else if (k == SDLK_F4 || (ctrl && k == SDLK_o)) app.open("models");
                     else if (k == SDLK_F5 || (ctrl && k == SDLK_COMMA)) app.press(Btn::Plus);

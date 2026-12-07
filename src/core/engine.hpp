@@ -143,6 +143,9 @@ public:
     std::string workspace() const;   // where new sessions start
     // Puts one file back as it was before the session changed it.
     bool revert_file(const std::string& session_id, const std::string& path, std::string* err = nullptr);
+    // Copies a file to <data>/backups/ before someone changes it by hand
+    // (the editor saving system data). Returns where the copy went, or "".
+    std::string backup_file(const std::string& vpath);
     std::string fork_session(const std::string& id, const std::string& up_to_message_id = "");
     std::vector<std::string> children(const std::string& id);
 
