@@ -63,7 +63,14 @@ window. Nicer for long prompts and a real keyboard, with the same chat,
 permission prompts and model and agent pickers as the console.
 
 * **Side panel** (**Ctrl Shift R**): what the session changed, with the
-  diffs, its folder on the SD card, and the agent's to-do list.
+  diffs and an undo for each file; its folder on the SD card, where you
+  create, rename, delete and attach files; and the agent's to-do list.
+* **Editor**: click a file to edit it in the browser, with colours, line
+  numbers, Tab and auto-indent. **Ctrl S** saves. If the agent changes the
+  file while it's open, the editor reloads it, or asks first when you have
+  unsaved edits.
+* **Open folder**: click the folder in the header or on the new-session
+  page, or go to **Settings › Folders**.
 * **Automations**: prompts that run on a schedule, like "every weekday at
   9:00, check the SD card's free space". They run on the console while
   OpenCodeNX is open.
@@ -102,6 +109,10 @@ Nothing else needed, and nothing else on the network.
 <tr>
 <td width="50%"><img src="assets/screenshots/console-editor.png" alt="The code editor: tabs for config.json, README.md and main.lua, the path as breadcrumbs, line numbers and Lua in colour, and the buttons at the bottom"></td>
 <td width="50%"><img src="assets/screenshots/console-explorer.png" alt="The explorer on the left: the SD card as a tree, with the files the agent changed marked in green and orange"></td>
+</tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/webui-editor.png" alt="The WebUI's editor: main.lua with line numbers and Lua in colour, an unsaved comment, and the attach, copy path, download and save buttons"></td>
+<td width="50%"><img src="assets/screenshots/webui-folders.png" alt="The WebUI's Open folder window: places on the left, the folders of switch/lumen on the right, and the Open lumen button"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
@@ -249,6 +260,9 @@ Like VS Code, OpenCodeNX works in a folder of your SD card.
   what the agent changed in this session, with each file's diff. **Y**
   undoes one file and leaves the rest, like OpenCode's list of modified
   files.
+
+The WebUI has all of this too: the side panel's **Files** and **Changes**
+tabs, the editor, and **Settings › Folders**.
 
 ---
 

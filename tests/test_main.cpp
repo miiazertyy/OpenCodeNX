@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
+#include <mutex>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -1166,6 +1167,87 @@ TEST(server_permission_reply) {
     CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), "edit", {"/atmosphere/config/system_settings.ini"}), Effect::Allow);
     srv.stop();
     e.delete_session(sid);
+}
+
+// The WebUI's editor and file actions: save, new folder, rename, delete.
+TEST(server_file_routes) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47451; p < 47471 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    std::mutex mu;
+    std::vector<std::string> edited;
+    int sub = e.subscribe([&](const Event& ev) {
+        if (ev.type == "file.edited") { std::lock_guard<std::mutex> lk(mu); edited.push_back(ev.properties["file"].str()); }
+    });
+    vfs::remove_tree("/ftest");
+    int st = 0;
+    // Saving makes the folders it needs, and the file reads back the same.
+    Json r = Json::parse_or(http_call(port, "PUT", "/file?path=/ftest/a/b.txt", "line one\nline two\n", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK_EQ(r["size"].number(), 18.0);
+    CHECK(!r.has("backup"));
+    CHECK_EQ(http_call(port, "GET", "/file?path=/ftest/a/b.txt", "", "", &st), std::string("line one\nline two\n"));
+    http_call(port, "PUT", "/file?path=/ftest/a", "x", "", &st);
+    CHECK_EQ(st, 409);   // a folder
+    // New folders.
+    http_call(port, "POST", "/file/mkdir?path=/ftest/new", "", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK(vfs::is_dir("/ftest/new"));
+    http_call(port, "POST", "/file/mkdir?path=/ftest/new", "", "", &st);
+    CHECK_EQ(st, 409);
+    // Rename and move.
+    http_call(port, "POST", "/file/move", "{\"from\":\"/ftest/a/b.txt\",\"to\":\"/ftest/new/c.txt\"}", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK(!vfs::exists("/ftest/a/b.txt") && vfs::is_file("/ftest/new/c.txt"));
+    http_call(port, "POST", "/file/move", "{\"from\":\"/ftest/a/b.txt\",\"to\":\"/ftest/z.txt\"}", "", &st);
+    CHECK_EQ(st, 404);
+    http_call(port, "PUT", "/file?path=/ftest/d.txt", "d", "", &st);
+    http_call(port, "POST", "/file/move", "{\"from\":\"/ftest/d.txt\",\"to\":\"/ftest/new/c.txt\"}", "", &st);
+    CHECK_EQ(st, 409);   // never over another file
+    http_call(port, "POST", "/file/move", "{\"from\":\"/ftest\",\"to\":\"/ftest/new/in\"}", "", &st);
+    CHECK_EQ(st, 400);
+    http_call(port, "POST", "/file/move", "{\"from\":\"/switch\",\"to\":\"/sw2\"}", "", &st);
+    CHECK_EQ(st, 400);   // holds the app's folder
+    // Delete: files, folders, never the root or the app's folder.
+    http_call(port, "DELETE", "/file?path=/ftest/d.txt", "", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK(!vfs::exists("/ftest/d.txt"));
+    http_call(port, "DELETE", "/file?path=/ftest/d.txt", "", "", &st);
+    CHECK_EQ(st, 404);
+    for (const char* p : {"/", "/switch", "/switch/OpenCodeNX"}) {
+        http_call(port, "DELETE", std::string("/file?path=") + p, "", "", &st);
+        CHECK_EQ(st, 400);
+    }
+    CHECK(vfs::is_dir("/switch/OpenCodeNX"));
+    // System data keeps a copy of what it had.
+    vfs::mkdirs("/atmosphere/config");
+    bool had = vfs::is_file("/atmosphere/config/ftest.ini");
+    vfs::write_file("/atmosphere/config/ftest.ini", "[a]\nb = 1\n");
+    r = Json::parse_or(http_call(port, "PUT", "/file?path=/atmosphere/config/ftest.ini", "[a]\nb = 2\n", "", &st));
+    CHECK_EQ(st, 200);
+    std::string bk = r["backup"].str(), old;
+    CHECK(bk.find("/switch/OpenCodeNX/backups/") == 0);
+    CHECK(vfs::read_file(bk, old) && old == "[a]\nb = 1\n");
+    (void)had;
+    vfs::remove_file("/atmosphere/config/ftest.ini");
+    vfs::remove_file(bk);
+    http_call(port, "DELETE", "/file?path=/ftest", "", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK(!vfs::exists("/ftest"));
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        CHECK(std::find(edited.begin(), edited.end(), "/ftest/a/b.txt") != edited.end());
+        CHECK(std::find(edited.begin(), edited.end(), "/ftest/new/c.txt") != edited.end());
+        CHECK(std::find(edited.begin(), edited.end(), "/ftest") != edited.end());
+    }
+    e.unsubscribe(sub);
+    srv.stop();
 }
 
 // Scanning the QR code signs a browser in with a one-time code.

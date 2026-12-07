@@ -23,7 +23,7 @@
   --brand: #fab283;
 }
 [data-color-scheme="dark"] {
-  color-scheme: dark;
+  color-scheme: dark; --sx-kw: #c8a2ff;
   --deep: #080808; --base: #161616; --l1: #242424; --l2: #2e2e2e; --l3: #3a3a3a;
   --contrast: #5c5c5c; --contrast-text: #ffffff; --btn: #ffffff0f;
   --text: #fafafa; --muted: #aeaeae; --faint: #808080;
@@ -44,7 +44,7 @@
   --e-btn-c: 0 -0.5px 0 0 #ffffff4d, 0 0 0 0.5px #ffffff66, 0 1px 2px 0 #00000066;
 }
 [data-color-scheme="light"] {
-  color-scheme: light;
+  color-scheme: light; --sx-kw: #8a3ffc;
   --deep: #fafafa; --base: #ffffff; --l1: #fafafa; --l2: #f2f2f2; --l3: #eeeeee;
   --contrast: #242424; --contrast-text: #ffffff; --btn: #ffffff;
   --text: #161616; --muted: #5c5c5c; --faint: #808080;
@@ -591,6 +591,63 @@ svg.i.only-m { display: none; }
   .mfoot .ib { opacity: 1; }
   .cf > summary .ib { opacity: 1; }
 }
+
+/* The editor: line numbers, a coloured layer under a transparent textarea. */
+.dlg.viewer { width: min(1100px, 100%); }
+.fed { flex: 1; min-height: 0; display: flex; border-top: 1px solid var(--bm); font: 12.5px/1.6 var(--mono); tab-size: 4; position: relative; }
+.fgw { width: 56px; flex: none; overflow: hidden; background: var(--l0, transparent); }
+.fgut { margin: 0; padding: 8px 14px 12px 0; text-align: right; color: var(--faint); font: inherit; white-space: pre; user-select: none; will-change: transform; }
+.fwrap { flex: 1; min-width: 0; position: relative; overflow: hidden; }
+.fhl, .ftext { position: absolute; inset: 0; margin: 0; padding: 8px 16px 12px 4px; font: inherit; white-space: pre; tab-size: 4; letter-spacing: 0; word-spacing: 0; }
+.fhl { color: var(--text); pointer-events: none; will-change: transform; inset: 0 auto auto 0; min-width: 100%; }
+.ftext { width: 100%; height: 100%; resize: none; border: 0; outline: 0; background: transparent; color: transparent; caret-color: var(--brand); overflow: auto; }
+.ftext::selection { background: color-mix(in srgb, var(--accent-bg) 45%, transparent); color: transparent; }
+.fbar { display: flex; align-items: center; gap: 8px; padding: 6px 12px 6px 16px; font-size: 13px; border-top: 1px solid var(--bm); }
+.fbar .sp { flex: 1; }
+.fbar.warn { background: var(--warn-bg); color: var(--text); }
+.warnt { color: var(--warn); }
+.btn:disabled { opacity: .45; cursor: default; pointer-events: none; }
+.x-kw { color: var(--sx-kw); } .x-ty { color: var(--accent); } .x-lit, .x-num { color: var(--warn); } .x-str { color: var(--ok); }
+.x-com { color: var(--faint); font-style: italic; } .x-key, .x-sec { color: var(--brand); } .x-sec { font-weight: 600; }
+.x-meta { color: var(--sx-kw); } .x-code { color: var(--code-accent); } .x-emph { font-weight: 600; } .x-link { color: var(--accent); }
+.x-add { color: var(--ok); } .x-del { color: var(--bad); } .x-hunk { color: var(--info); }
+.frow .fmenu { opacity: 0; margin-right: -4px; }
+.frow:hover .fmenu, .frow .fmenu:focus-visible { opacity: 1; }
+button.fproot { background: none; border: 0; padding: 2px 4px; border-radius: 4px; cursor: pointer; text-align: left; }
+button.fproot:hover { background: var(--hover); color: var(--text); }
+/* Open folder */
+.dlg.fpdlg { width: min(860px, 100%); height: min(620px, 84vh); max-height: none; }
+.dlg.fpdlg .db { flex: 1; display: flex; flex-direction: column; min-height: 0; }
+.fpick { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.fppath { height: 32px; padding: 0 10px; border-radius: 6px; border: 0; background: var(--l1); box-shadow: 0 0 0 0.5px var(--bd); color: var(--text); font: 13px var(--mono); }
+.fpcols { flex: 1; min-height: 0; display: flex; gap: 12px; }
+.fpside { width: 230px; flex: none; overflow: auto; }
+.fph { font-size: 12px; color: var(--faint); padding: 8px 8px 4px; }
+.fpi { width: 100%; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 13px; text-align: left; }
+.fpi:hover, .fpi.on { background: var(--hover); color: var(--text); }
+.fpi svg { width: 16px; height: 16px; flex: none; }
+.fpi .n { flex: none; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fpi .d { flex: 1; min-width: 0; color: var(--faint); font: 11px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fplist { flex: 1; min-width: 0; overflow: auto; border-radius: 6px; box-shadow: 0 0 0 0.5px var(--bd); padding: 4px; font-size: 13px; }
+.fplist .frow { width: 100%; text-align: left; }
+.fpfoot { display: flex; align-items: center; gap: 8px; }
+.fpnote { flex: 1; font-size: 12px; color: var(--faint); }
+.projbtn { display: inline-flex; align-items: center; gap: 8px; height: 32px; margin-top: 18px; padding: 0 10px; border-radius: 6px; color: var(--muted); font-size: 13px; box-shadow: 0 0 0 0.5px var(--bd); background: var(--l1); }
+.projbtn:hover { color: var(--text); background: var(--hover); }
+.projbtn svg { width: 16px; height: 16px; flex: none; }
+.projbtn .n { color: var(--text); font-weight: 530; }
+.projbtn .d { color: var(--faint); font: 12px var(--mono); max-width: 280px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sgh { font-size: 12px; color: var(--faint); margin: 18px 0 2px; }
+@media (max-width: 700px) {
+  .fpcols { flex-direction: column; }
+  .fpside { width: auto; max-height: 38%; }
+  .fgw { width: 40px; }
+  .fgut { padding-right: 8px; }
+  .fvh .bl { display: none; }
+  .fvh .fvp { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+#crumb { cursor: pointer; border-radius: 4px; padding: 0 2px; }
+#crumb:hover { background: var(--hover); color: var(--text); }
 </style>
 </head>
 <body>
@@ -1256,11 +1313,15 @@ let tipIdx = Math.floor(Math.random() * TIPS.length);
 function renderEmpty() {
   const mi = modelInfo(currentModel());
   const usable = !!(mi && mi.connected) || S.providers.some(p => p.connected && p.needs_key);
+  const folder = (cur() && cur().cwd) || S.workspace || "/";
   $("#empty").innerHTML = wordmarkSVG("wm") +
     `<div class="sub">An AI coding agent running on your Nintendo Switch${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
+    `<button class="projbtn" data-act="folder" title="Open another folder">${icon("folder")}<span class="n">${esc(folder === "/" ? "SD card" : projectName(folder))}</span>` +
+    `<span class="d">sdmc:${esc(folder)}</span>${icon("chevron-down")}</button>` +
     (S.loaded && !usable ? `<div class="warn">This model needs a key. <a href="#" data-act="connect">Connect a provider</a> or pick a free model.</div>` : "");
   const a = $("#empty").querySelector("[data-act=connect]");
   if (a) a.onclick = e => { e.preventDefault(); openConnect(); };
+  $("#empty").querySelector("[data-act=folder]").onclick = openFolders;
   $("#tip").innerHTML = S.sid ? "" : TIPS[tipIdx % TIPS.length];
 }
 
@@ -1465,6 +1526,7 @@ async function loadAll() {
   S.app = app; S.config = config; S.providers = prov.providers || []; S.agents = agents || []; S.commands = cmds || [];
   S.sessions = sessions || [];
   S.sessions.forEach(s => S.busy[s.id] = s.busy);
+  api("GET", "/folder").then(f => { S.workspace = f.workspace; renderEmpty(); }).catch(() => {});
   S.loaded = true;
   if (!S.agent || !S.agents.find(a => a.name === S.agent)) S.agent = config.default_agent || "build";
   applyTheme(config.theme || "opencode");
@@ -1613,6 +1675,12 @@ function onEvent(e) {
       S.autos = S.autos.filter(x => x.id !== p.id);
       if (S.view === "automations") renderAutos();
       break;
+    case "session.diff":
+      if (p.sessionID === S.sid) panelSoon();
+      break;
+    case "file.edited":
+      if (p.file) { edDiskChanged(p.file); if (panelShown() && R.tab !== "todos") panelSoon(); }
+      break;
     case "todo.updated": {
       const s = S.sessions.find(s => s.id === p.sessionID);
       if (s) s.todos = p.todos;
@@ -1628,7 +1696,7 @@ const CLIENT_CMDS = [
   ["new", "Start a new session"], ["home", "Go home"], ["sessions", "Show sessions"], ["search", "Search sessions, commands and settings"],
   ["models", "Switch model"], ["agents", "Switch agent"],
   ["undo", "Undo the last message and its file changes"], ["redo", "Redo"], ["compact", "Summarize to free context"], ["fork", "Fork the session"],
-  ["export", "Download as Markdown"], ["rename", "Rename the session"], ["connect", "Providers & API keys"],
+  ["export", "Download as Markdown"], ["rename", "Rename the session"], ["connect", "Providers & API keys"], ["open", "Open a folder"],
   ["theme", "Change the theme"], ["settings", "Settings"], ["thinking", "Toggle showing thinking"], ["details", "Toggle tool details"],
 ];
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; }
@@ -1740,6 +1808,7 @@ async function runCommand(name, args) {
     case "connect": case "auth": case "login": return openConnect(args);
     case "theme": case "themes": return args ? setConfig({ theme: args }) : openSettings("appearance");
     case "settings": return openSettings();
+    case "open": case "folder": return args ? setFolder(args.replace(/^sdmc:/, "")) : openFolders();
     case "thinking": return setConfig({ show_thinking: S.config.show_thinking === false });
     case "details": return setConfig({ show_details: S.config.show_details === false });
   }
@@ -1966,6 +2035,7 @@ function changesHTML() {
         `<span class="fp" title="sdmc:${esc(f.file)}">${esc(name)}<span class="fd">${esc(dir)}</span></span>` +
         `<span class="add">${f.additions ? "+" + f.additions : ""}</span><span class="del">${f.deletions ? "−" + f.deletions : ""}</span>` +
         (f.status !== "deleted" ? `<button class="ib sm" data-view="${esc(f.file)}" title="Open the file" aria-label="Open the file">${icon("open-file")}</button>` : "") +
+        `<button class="ib sm" data-undo="${esc(f.file)}" title="Undo this file's changes" aria-label="Undo this file's changes">${icon("reset")}</button>` +
         `</summary>${body}</details>`;
     }).join("");
 }
@@ -1987,12 +2057,15 @@ function treeHTML(path, depth) {
     const dir = en.type === "directory", open = dir && R.openDirs.has(en.path);
     return `<div class="frow${dir ? " dir" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="sdmc:${esc(en.path)}">` +
       `<span class="chev">${dir ? icon(open ? "chevron-down" : "chevron-right") : ""}</span>${icon(dir ? "folder" : "file-document")}` +
-      `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}</div>` + (open ? treeHTML(en.path, depth + 1) : "");
+      `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}` +
+      `<button class="ib sm fmenu" data-fmenu="${esc(en.path)}" title="More" aria-label="More">${icon("outline-dots")}</button></div>` + (open ? treeHTML(en.path, depth + 1) : "");
   }).join("") + (list.length > MAX ? note(`… ${list.length - MAX} more`) : "");
 }
 function filesHTML() {
   const root = R.root || "/";
-  return `<div class="rsum"><span class="fproot" title="The session's folder">sdmc:${esc(root)}</span><span class="sp"></span>` +
+  return `<div class="rsum"><button class="fproot" data-ract="folder" title="The session's folder: open another">sdmc:${esc(root)}</button><span class="sp"></span>` +
+    `<button class="ib sm" data-ract="newfile" title="New file" aria-label="New file">${icon("plus")}</button>` +
+    `<button class="ib sm" data-ract="newdir" title="New folder" aria-label="New folder">${icon("folder")}</button>` +
     `<button class="ib sm" data-ract="reload" title="Reload" aria-label="Reload">${icon("outline-rotate-clockwise")}</button></div><div class="ftree">${treeHTML(root, 0)}</div>`;
 }
 function todosHTML() {
@@ -2004,33 +2077,384 @@ function todosHTML() {
     `<div class="td ${esc(t.status)}"><span class="tbox">${t.status === "completed" ? icon("check") : ""}</span><span class="tc">${esc(t.content)}</span>` +
     (t.status === "in_progress" ? `<span class="tag">Now</span>` : t.priority === "high" && t.status === "pending" ? `<span class="tag hi">High</span>` : "") + `</div>`).join("") + `</div>`;
 }
-// A file from the SD card, read-only, with a download button.
+// ─── Code: colours, and the editor for SD card files ─────────────────────────
+function langFor(path, first) {
+  const n = path.toLowerCase(), ext = (n.match(/\.[^./]+$/) || [""])[0];
+  const by = { json: ".json .jsonc .json5", ini: ".ini .cfg .conf .toml .properties", yaml: ".yaml .yml", lua: ".lua", python: ".py .pyw",
+    js: ".js .mjs .cjs .ts .tsx .jsx", c: ".c .h .cpp .hpp .cc .cxx .hh .inl .m .java .cs .rs .go", markdown: ".md .markdown", shell: ".sh .bash .zsh .nxsh .mk", diff: ".diff .patch" };
+  for (const k in by) if (ext && by[k].split(" ").includes(ext)) return k;
+  if (/(^|\/)makefile$/.test(n)) return "shell";
+  if (first && first.startsWith("#!")) return /python/.test(first) ? "python" : /node/.test(first) ? "js" : /lua/.test(first) ? "lua" : /sh/.test(first) ? "shell" : "text";
+  return "text";
+}
+const LANG_NAME = { json: "JSON", ini: "INI", yaml: "YAML", lua: "Lua", python: "Python", js: "JavaScript", c: "C/C++", markdown: "Markdown", shell: "Shell", diff: "Diff", text: "Plain text" };
+const WORDS = {
+  c: ["auto break case catch class const constexpr continue default delete do else enum explicit extern final for friend goto if inline namespace new noexcept operator override private protected public return sizeof static static_cast struct switch template this throw try typedef typename union using virtual volatile while",
+    "bool char double float int long short signed unsigned void size_t uint8_t uint16_t uint32_t uint64_t int8_t int16_t int32_t int64_t u8 u16 u32 u64 s8 s16 s32 s64 Result std string vector", "true false nullptr NULL"],
+  js: ["as async await break case catch class const continue default delete do else export extends finally for from function if import in instanceof interface let new of return static super switch this throw try type typeof var void while yield",
+    "string number boolean any unknown never object Array Object Promise Map Set JSON Math console", "true false null undefined NaN Infinity"],
+  lua: ["and break do else elseif end for function goto if in local not or repeat return then until while", "print pairs ipairs require string table math io os type tostring tonumber pcall error self", "true false nil"],
+  python: ["and as assert async await break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield match case",
+    "int float str bytes list dict set tuple bool object print len range open self super", "True False None"],
+  shell: ["if then else elif fi for while until do done case esac function in return break continue select", "echo cd export local readonly declare unset shift set source alias exit printf read test eval", "true false"],
+};
+const WSETS = {};
+function wclass(lang, w) {
+  const s = WSETS[lang] || (WSETS[lang] = (WORDS[lang] || []).map(x => new Set(x.split(" "))));
+  return s[0] && s[0].has(w) ? "kw" : s[2] && s[2].has(w) ? "lit" : s[1] && s[1].has(w) ? "ty" : "";
+}
+const END = "(?![\\s\\S])";   // the end of the text: a comment or string that doesn't close runs to it
+const RX = {
+  c: [new RegExp(`(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|${END}))|("(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?)|(^[ \\t]*#[ \\t]*[a-z]+(?:[ \\t]*<[^>\\n]*>)?)|(\\b\\d[\\w.]*|\\.\\d[\\w.]*)|([A-Za-z_]\\w*)`, "gm"), ["com", "str", "meta", "num"]],
+  js: [new RegExp(`(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|${END}))|("(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?|\`(?:[^\`\\\\]|\\\\[\\s\\S])*\`?)|(\\b\\d[\\w.]*|\\.\\d[\\w.]*)|([A-Za-z_$][\\w$]*)`, "g"), ["com", "str", "num"]],
+  lua: [new RegExp(`(--\\[\\[[\\s\\S]*?(?:\\]\\]|${END})|--[^\\n]*)|(\\[\\[[\\s\\S]*?(?:\\]\\]|${END})|"(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?)|(\\b\\d[\\w.]*)|([A-Za-z_]\\w*)`, "g"), ["com", "str", "num"]],
+  python: [new RegExp(`(#[^\\n]*)|("{3}[\\s\\S]*?(?:"{3}|${END})|'{3}[\\s\\S]*?(?:'{3}|${END})|"(?:[^"\\\\\\n]|\\\\.)*"?|'(?:[^'\\\\\\n]|\\\\.)*'?)|(@[\\w.]+)|(\\b\\d[\\w.]*)|([A-Za-z_]\\w*)`, "g"), ["com", "str", "meta", "num"]],
+  shell: [new RegExp(`((?:^|(?<=[\\s;]))#[^\\n]*)|("(?:[^"\\\\]|\\\\[\\s\\S])*"?|'[^']*'?)|(\\$(?:\\{[^}\\n]*\\}?|\\w+|[@*#?$!0-9-]))|(\\b\\d+\\b)|([A-Za-z_][\\w-]*)`, "gm"), ["com", "str", "key", "num"]],
+  json: [new RegExp(`(\\/\\/[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|${END}))|("(?:[^"\\\\\\n]|\\\\.)*"(?=\\s*:))|("(?:[^"\\\\\\n]|\\\\.)*"?)|(-?\\b\\d[\\d.eE+-]*)|(true|false|null)\\b`, "g"), ["com", "key", "str", "num", "lit"]],
+};
+const span = (c, s) => `<span class="x-${c}">${esc(s)}</span>`;
+function hlValue(v, ini) {
+  let out = "", last = 0, m;
+  const re = ini ? /("(?:[^"\\]|\\.)*"?)|((?:^|\s)[;#].*$)|(-?\b\d[\w.]*)|\b(true|false|yes|no|on|off|null)\b/g : /("(?:[^"\\]|\\.)*"?|'[^']*'?)|((?:^|\s)#.*$)|(-?\b\d[\w.]*)|\b(true|false|yes|no|on|off|null)\b/g;
+  while ((m = re.exec(v))) {
+    out += esc(v.slice(last, m.index)) + span(m[1] ? "str" : m[2] ? "com" : m[3] ? "num" : "lit", m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + esc(v.slice(last));
+}
+function hlLines(text, lang) {
+  let fence = false;
+  return text.split("\n").map(l => {
+    if (lang === "diff") {
+      const c = /^(\+\+\+|---|diff |index )/.test(l) ? "meta" : l.startsWith("@@") ? "hunk" : l[0] === "+" ? "add" : l[0] === "-" ? "del" : "";
+      return c ? span(c, l) : esc(l);
+    }
+    if (lang === "markdown") {
+      if (/^\s{0,3}(```|~~~)/.test(l)) { fence = !fence; return span("code", l); }
+      if (fence) return span("code", l);
+      if (/^\s{0,3}#/.test(l)) return span("sec", l);
+      return esc(l).replace(/(`[^`]+`)|(\*\*[^*]+\*\*)|(\[[^\]]*\]\([^)]*\))|^(\s*(?:[-*+]|\d+[.)]) )/g,
+        (s, a, bb, c) => `<span class="x-${a ? "code" : bb ? "emph" : c ? "link" : "meta"}">${s}</span>`);
+    }
+    const t = l.trimStart(), ini = lang === "ini";
+    if (t.startsWith("#") || (ini && t.startsWith(";"))) return span("com", l);
+    if (ini && t.startsWith("[")) { const e = l.indexOf("]") + 1 || l.length; return span("sec", l.slice(0, e)) + hlValue(l.slice(e), ini); }
+    const m = ini ? /^(\s*)([^=]+?)(\s*=)(.*)$/.exec(l) : /^(\s*-?\s*)([^:#"'\s][^:#"']*?)(:)(\s.*|$)/.exec(l);
+    return m ? esc(m[1]) + span("key", m[2]) + esc(m[3]) + hlValue(m[4], ini) : hlValue(l, ini);
+  }).join("\n");
+}
+// The text as HTML with its colours.
+function hlCode(text, lang) {
+  if (text.length > 300000) return esc(text);
+  if (lang === "ini" || lang === "yaml" || lang === "diff" || lang === "markdown") return hlLines(text, lang);
+  const spec = RX[lang];
+  if (!spec) return esc(text);
+  const [re, cls] = spec;
+  re.lastIndex = 0;
+  let out = "", last = 0, m;
+  while ((m = re.exec(text))) {
+    if (!m[0]) { re.lastIndex++; continue; }
+    let c = "";
+    for (let g = 1; g <= cls.length; g++) if (m[g] !== undefined) { c = cls[g - 1]; break; }
+    if (!c && m[cls.length + 1] !== undefined) c = wclass(lang, m[0]);
+    if (!c) continue;
+    out += esc(text.slice(last, m.index)) + span(c, m[0]);
+    last = m.index + m[0].length;
+  }
+  return out + esc(text.slice(last));
+}
+// The file's own indent: tabs, or the smallest step of spaces it uses.
+function detectIndent(t) {
+  let tabs = 0, spaces = 0, min = 9;
+  for (const m of t.slice(0, 200000).matchAll(/^(\t+|  +)(?=\S)/gm)) {
+    if (m[1][0] === "\t") tabs++;
+    else { spaces++; min = Math.min(min, m[1].length); }
+  }
+  return tabs > spaces ? "\t" : !spaces ? "  " : " ".repeat(Math.min(min, 8) >= 4 ? 4 : min);
+}
+function relPath(path) {
+  const c = (cur() && cur().cwd) || "/";
+  if (c === "/") return path.replace(/^\//, "") || ".";
+  return path === c ? "." : path.startsWith(c + "/") ? path.slice(c.length + 1) : path;
+}
+function attachPath(path) {
+  const r = relPath(path), tok = "@" + (/\s/.test(r) ? `"${r}"` : r) + " ";
+  const v = input.value, at = input.selectionStart ?? v.length;
+  const pre = v.slice(0, at), sep = pre && !/\s$/.test(pre) ? " " : "";
+  input.value = pre + sep + tok + v.slice(at);
+  closeModal();
+  if (S.view !== "session") setView("session");
+  input.focus();
+  input.selectionStart = input.selectionEnd = (pre + sep + tok).length;
+  autosize(); renderStatus();
+}
+// The open editor: one file at a time, in the viewer dialog.
+const ED = { path: "", saved: "", lang: "", indent: "  ", open: false, paintT: 0 };
+const edArea = () => $("#modal .ftext");
+const edDirty = () => ED.open && edArea() && edArea().value !== ED.saved;
+async function fetchFile(path) {
+  const r = await fetch("/file?path=" + encodeURIComponent(path), { headers: PW ? { Authorization: "Bearer " + PW } : {} });
+  if (r.status === 401) { await signIn(); connect(); return fetchFile(path); }
+  if (!r.ok) throw new Error((await r.text()) || r.statusText);
+  return r;
+}
 async function viewFile(path) {
+  if (edDirty() && ED.path !== path && !edGuard()) return;
   const name = path.slice(path.lastIndexOf("/") + 1) || path;
-  openModal(name, `<div class="fview"><div class="pnote">Loading…</div></div>`, null, "viewer");
+  ED.open = false;
+  openModal(name, `<div class="fview"><div class="pnote">Loading…</div></div>`, () => { ED.open = false; }, "viewer");
   let r;
-  try { r = await fetch("/file?path=" + encodeURIComponent(path), { headers: PW ? { Authorization: "Bearer " + PW } : {} }); }
-  catch (e) { return fail(e); }
-  if (r.status === 401) { closeModal(); await signIn(); connect(); return viewFile(path); }
+  try { r = await fetchFile(path); } catch (e) { const box = $("#modal .fview"); if (box) box.innerHTML = `<div class="pnote">${esc(e.message)}</div>`; return; }
   const box = $("#modal .fview");
   if (!box) return;
-  if (!r.ok) { box.innerHTML = `<div class="pnote">${esc((await r.text()) || r.statusText)}</div>`; return; }
-  const blob = await r.blob(), text = (r.headers.get("content-type") || "").startsWith("text/") ? await blob.text() : null;
-  const LIMIT = 300000;
-  const shown = text == null ? "" : text.length > LIMIT ? text.slice(0, LIMIT) : text;
-  const lines = shown.replace(/\n$/, "").split("\n");
-  box.innerHTML = `<div class="fvh"><span class="fvp">sdmc:${esc(path)}</span><span>${fmtSize(blob.size)}</span><span class="sp"></span>` +
-    `<button class="btn ghost sm" id="fvcopy">${icon("copy")}Copy path</button><button class="btn ghost sm" id="fvdl">${icon("download")}Download</button></div>` +
-    (text == null ? `<div class="pnote">A binary file: download it to open it.</div>` :
-      `<pre class="fcode">${lines.map(l => `<span>${esc(l) || " "}</span>`).join("")}</pre>` +
-      (text.length > LIMIT ? `<div class="pnote">Showing the first ${fmtSize(LIMIT)}. Download the file to see the rest.</div>` : ""));
-  $("#fvcopy").onclick = () => copyText("sdmc:" + path);
-  $("#fvdl").onclick = () => {
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob); a.download = name;
-    document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  const blob = await r.blob(), isText = (r.headers.get("content-type") || "").startsWith("text/");
+  const head = (extra) => `<div class="fvh"><span class="fvp">sdmc:${esc(path)}</span><span>${fmtSize(blob.size)}</span>${extra}<span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fvat">${icon("prompt")}<span class="bl">Attach</span></button><button class="btn ghost sm" id="fvcopy">${icon("copy")}<span class="bl">Copy path</span></button>` +
+    `<button class="btn ghost sm" id="fvdl">${icon("download")}<span class="bl">Download</span></button>${isText && blob.size <= 2e6 ? `<button class="btn pri sm" id="fvsave" disabled>Save</button>` : ""}</div>`;
+  const wire = () => {
+    $("#fvcopy").onclick = () => copyText("sdmc:" + path);
+    $("#fvat").onclick = () => { if (!edDirty() || edGuard(() => attachPath(path))) attachPath(path); };
+    $("#fvdl").onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(isText && edArea() ? new Blob([edArea().value]) : blob); a.download = name;
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    };
   };
+  if (!isText || blob.size > 2e6) {
+    const text = isText ? (await blob.text()).slice(0, 300000) : null;
+    box.innerHTML = head("") + (text == null ? `<div class="pnote">A binary file: download it to open it.</div>` :
+      `<pre class="fcode">${text.replace(/\n$/, "").split("\n").map(l => `<span>${esc(l) || " "}</span>`).join("")}</pre><div class="pnote">Too big to edit here: showing the first ${fmtSize(300000)}.</div>`);
+    return wire();
+  }
+  const text = await blob.text();
+  Object.assign(ED, { path, saved: text, lang: langFor(path, text.slice(0, text.indexOf("\n"))), indent: detectIndent(text), open: true });
+  box.innerHTML = head(`<span>${LANG_NAME[ED.lang]}</span><span id="fvstate"></span>`) +
+    `<div class="fbar" id="fvbar" hidden></div><div class="fed"><div class="fgw"><pre class="fgut" aria-hidden="true"></pre></div><div class="fwrap">` +
+    `<pre class="fhl" aria-hidden="true"></pre><textarea class="ftext" spellcheck="false" autocomplete="off" autocapitalize="off" wrap="off" aria-label="${esc(name)}"></textarea></div></div>`;
+  wire();
+  const ta = edArea();
+  ta.value = text;
+  edPaint();
+  ta.oninput = () => { clearTimeout(ED.paintT); ED.paintT = setTimeout(edPaint, ta.value.length > 100000 ? 160 : 0); edState(); };
+  ta.onscroll = edScroll;
+  ta.onkeydown = edKey;
+  $("#fvsave").onclick = () => edSave();
+  // Closing with unsaved edits asks first.
+  $("#mclose").onclick = () => { if (edGuard()) closeModal(); };
+  $("#modal").onmousedown = e => { if (e.target === $("#modal") && edGuard()) closeModal(); };
+  ta.setSelectionRange(0, 0);
+  ta.focus({ preventScroll: true });
+  ta.scrollTop = 0;
+  edScroll();
+}
+function edState() {
+  const d = edDirty(), st = $("#fvstate"), sv = $("#fvsave");
+  if (st) { st.textContent = d ? "Unsaved" : ""; st.className = d ? "warnt" : ""; }
+  if (sv) sv.disabled = !d;
+}
+function edPaint() {
+  const ta = edArea();
+  if (!ta) return;
+  const t = ta.value;
+  $("#modal .fhl").innerHTML = hlCode(t, ED.lang) + "\n";
+  const n = (t.match(/\n/g) || []).length + 1, g = $("#modal .fgut");
+  if (+g.dataset.n !== n) { g.dataset.n = n; g.textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n"); }
+  edScroll(); edState();
+}
+function edScroll() {
+  const ta = edArea();
+  if (!ta) return;
+  $("#modal .fhl").style.transform = `translate(${-ta.scrollLeft}px,${-ta.scrollTop}px)`;
+  $("#modal .fgut").style.transform = `translateY(${-ta.scrollTop}px)`;
+}
+function edInsert(s) {
+  const ta = edArea();
+  // insertText keeps the browser's undo; setRangeText where it isn't there.
+  if (!document.execCommand("insertText", false, s)) { ta.setRangeText(s, ta.selectionStart, ta.selectionEnd, "end"); ta.oninput(); }
+}
+function edKey(e) {
+  const ta = e.target;
+  if ((e.ctrlKey || e.metaKey) && (e.key === "s" || e.key === "S")) { e.preventDefault(); edSave(); return; }
+  if (e.key === "Tab" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    e.preventDefault();
+    if (!e.shiftKey) return edInsert(ED.indent);
+    // Shift Tab: one level less on this line.
+    const v = ta.value, ls = v.lastIndexOf("\n", ta.selectionStart - 1) + 1;
+    const lead = v.slice(ls).match(/^(\t| {1,4})/);
+    if (lead) { const s = ta.selectionStart; ta.setSelectionRange(ls, ls + lead[1].length); edInsert(""); ta.setSelectionRange(Math.max(ls, s - lead[1].length), Math.max(ls, s - lead[1].length)); }
+    return;
+  }
+  if (e.key === "Enter" && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    const v = ta.value, at = ta.selectionStart, ls = v.lastIndexOf("\n", at - 1) + 1;
+    const lead = v.slice(ls, at).match(/^[ \t]*/)[0], before = v.slice(ls, at).trimEnd(), last = before[before.length - 1];
+    const open = "{[(".includes(last || "x") || (last === ":" && ED.lang === "python") ||
+      (ED.lang === "lua" && /(\b(then|do|else|repeat)|\bfunction\b[^)]*\))$/.test(before)) || (ED.lang === "shell" && /\b(then|do|else)$/.test(before));
+    edInsert("\n" + lead + (open ? ED.indent : ""));
+    return;
+  }
+  if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); if (edGuard()) closeModal(); }
+}
+// Unsaved edits: a bar in the editor asks what to do. False: wait for the answer.
+function edGuard(then) {
+  if (!edDirty()) return true;
+  const bar = $("#fvbar");
+  bar.hidden = false;
+  bar.className = "fbar warn";
+  bar.innerHTML = `<span>${esc(ED.path.slice(ED.path.lastIndexOf("/") + 1))} has unsaved changes.</span><span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fbkeep">Keep editing</button><button class="btn ghost sm" id="fbdrop">Don't save</button><button class="btn pri sm" id="fbsave">Save</button>`;
+  const done = () => { ED.open = false; closeModal(); if (then) then(); };
+  $("#fbkeep").onclick = () => { bar.hidden = true; edArea().focus(); };
+  $("#fbdrop").onclick = done;
+  $("#fbsave").onclick = async () => { if (await edSave()) done(); };
+  return false;
+}
+async function edSave() {
+  const ta = edArea();
+  if (!ta || !ED.open) return false;
+  const v = ta.value;
+  try {
+    const r = await api("PUT", "/file?path=" + encodeURIComponent(ED.path), v);
+    ED.saved = v;
+    edState();
+    const bar = $("#fvbar");
+    if (bar && bar.classList.contains("disk")) bar.hidden = true;
+    toast("Saved " + relPath(ED.path) + (r && r.backup ? " (the old file is in backups/)" : ""), "ok");
+    panelSoon();
+    return true;
+  } catch (e) { fail(e); return false; }
+}
+// The agent (or the console) changed the open file.
+async function edDiskChanged(path) {
+  if (!ED.open || path !== ED.path) return;
+  let text;
+  try { text = await (await fetchFile(path)).text(); } catch (e) { return; }
+  const ta = edArea();
+  if (!ta || !ED.open || text === ta.value) { if (ta) { ED.saved = text === ta.value ? text : ED.saved; edState(); } return; }
+  if (!edDirty()) {
+    const s = ta.selectionStart, top = ta.scrollTop;
+    ta.value = ED.saved = text;
+    ta.setSelectionRange(Math.min(s, text.length), Math.min(s, text.length));
+    ta.scrollTop = top;
+    edPaint();
+    toast("The file changed on the console: reloaded", "info");
+    return;
+  }
+  const bar = $("#fvbar");
+  bar.hidden = false;
+  bar.className = "fbar warn disk";
+  bar.innerHTML = `<span>Changed on the console while you were editing.</span><span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fbreload">Reload</button><button class="btn pri sm" id="fbmine">Keep mine</button>`;
+  $("#fbreload").onclick = () => { ta.value = ED.saved = text; edPaint(); bar.hidden = true; };
+  $("#fbmine").onclick = () => { bar.hidden = true; ta.focus(); };
+}
+
+// ─── Files: new, rename, delete; the folder a session works in ─────────────
+const parentDir = p => p.replace(/\/[^/]*$/, "") || "/";
+const joinPath = (dir, name) => (dir === "/" ? "" : dir) + "/" + name.replace(/^\/+/, "");
+async function filesChanged(dir) {
+  if (dir) { R.openDirs.add(dir); if (R.dirs[dir]) R.dirs[dir].stale = true; }
+  for (const k in R.dirs) R.dirs[k].stale = true;
+  await refreshPanel();
+}
+async function newFile(dir, folder) {
+  const name = await promptText(folder ? "New folder" : "New file", "In sdmc:" + dir, "");
+  if (!name || !name.trim()) return;
+  const p = joinPath(dir, name.trim());
+  try {
+    if (folder) await api("POST", "/file/mkdir?path=" + encodeURIComponent(p));
+    else await api("PUT", "/file?path=" + encodeURIComponent(p), "");
+  } catch (e) { return fail(e); }
+  await filesChanged(dir);
+  if (!folder) viewFile(p);
+}
+async function renamePath(path) {
+  const old = path.slice(path.lastIndexOf("/") + 1);
+  const name = await promptText("Rename", "sdmc:" + path, old);
+  if (!name || !name.trim() || name.trim() === old) return;
+  try { await api("POST", "/file/move", { from: path, to: joinPath(parentDir(path), name.trim()) }); } catch (e) { return fail(e); }
+  filesChanged(parentDir(path));
+}
+async function deletePath(path, dir) {
+  if (!await confirmBox(dir ? "Delete folder?" : "Delete file?", `sdmc:${path}${dir ? " and everything in it" : ""} will be deleted. This can't be undone.`)) return;
+  try { await api("DELETE", "/file?path=" + encodeURIComponent(path)); } catch (e) { return fail(e); }
+  R.openDirs.delete(path);
+  filesChanged(parentDir(path));
+  toast("Deleted " + relPath(path), "ok");
+}
+async function undoFile(file) {
+  const name = file.slice(file.lastIndexOf("/") + 1);
+  if (!await confirmBox("Undo the changes to this file?", `${relPath(file)} goes back to how it was before this session changed it. The other files stay as they are.`)) return;
+  try { await api("POST", `/session/${S.sid}/restore`, { file }); } catch (e) { return fail(e); }
+  toast("Put back " + name, "ok");
+  R.stale = true;
+  refreshPanel();
+}
+function fileMenu(anchor, path, dir) {
+  const items = dir ? [
+    { icon: "plus", label: "New file…", act: () => newFile(path) },
+    { icon: "folder", label: "New folder…", act: () => newFile(path, true) },
+    { icon: "folder", label: "Work in this folder", act: () => setFolder(path) },
+  ] : [
+    { icon: "open-file", label: "Open", act: () => viewFile(path) },
+  ];
+  items.push({ icon: "prompt", label: "Attach to the prompt", act: () => attachPath(path) },
+    { icon: "copy", label: "Copy path", act: () => copyText("sdmc:" + path) }, "-",
+    { icon: "edit", label: "Rename…", act: () => renamePath(path) },
+    { icon: "trash", label: "Delete", danger: true, act: () => deletePath(path, dir) });
+  openMenu(anchor, items);
+}
+async function setFolder(path) {
+  try { await api("POST", "/folder", { path, sessionID: S.sid || "" }); } catch (e) { return fail(e); }
+  S.workspace = path;
+  const s = cur();
+  if (s) s.cwd = path;
+  toast("Working in sdmc:" + path, "ok");
+  renderStatus(); renderEmpty(); refreshPanel();
+}
+// Open folder: recent ones, places to start from, and a browser.
+async function openFolders() {
+  let info;
+  try { info = await api("GET", "/folder"); } catch (e) { return fail(e); }
+  const s = cur();
+  let at = (s && s.cwd) || info.workspace || "/";
+  openModal("Open folder", `<div class="fpick"><input class="fppath" id="fppath" autocomplete="off" spellcheck="false" aria-label="Path">` +
+    `<div class="fpcols"><div class="fpside" id="fpside"></div><div class="fplist" id="fplist"></div></div>` +
+    `<div class="fpfoot"><span class="fpnote">${S.sid ? "This session works there from now on, and new sessions start there." : "New sessions start there."}</span>` +
+    `<button class="btn ghost" id="fpcancel">Cancel</button><button class="btn pri" id="fpopen">Open</button></div></div>`, null, "fpdlg");
+  const label = p => p === "/" ? "SD card" : projectName(p);
+  const side = (title, list) => list.length ? `<div class="fph">${title}</div>` + list.map(p =>
+    `<button class="fpi" data-go="${esc(p)}" title="sdmc:${esc(p)}">${icon("folder")}<span class="n">${esc(label(p))}</span><span class="d">${esc(p)}</span></button>`).join("") : "";
+  $("#fpside").innerHTML = side("Recent", info.recent || []) + side("Places", info.pinned || []);
+  let seq = 0;
+  const go = async p => {
+    const my = ++seq;
+    at = p;
+    $("#fppath").value = "sdmc:" + p;
+    $("#fpopen").textContent = "Open " + label(p);
+    $("#fpside").querySelectorAll(".fpi").forEach(b => b.classList.toggle("on", b.dataset.go === p));
+    const box = $("#fplist");
+    box.innerHTML = `<div class="frow note">Loading…</div>`;
+    let list;
+    try { list = await api("GET", "/file/list?path=" + encodeURIComponent(p)); } catch (e) { if (my === seq) box.innerHTML = `<div class="frow note">${esc(e.message)}</div>`; return; }
+    if (my !== seq) return;
+    const dirs = list.filter(x => x.type === "directory").sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    const files = list.length - dirs.length;
+    const row = (path, name) => `<button class="frow dir" data-go="${esc(path)}" title="sdmc:${esc(path)}"><span class="chev"></span>${icon("folder")}<span class="fnm">${esc(name)}</span></button>`;
+    box.innerHTML = (p !== "/" ? row(parentDir(p), "..") : "") + dirs.map(d => row(d.path, d.name)).join("") +
+      (files ? `<div class="frow note">${files} file${files > 1 ? "s" : ""}</div>` : !dirs.length ? `<div class="frow note">No folders here</div>` : "");
+  };
+  $("#modal .fpick").onclick = e => { const b = e.target.closest("[data-go]"); if (b) go(b.dataset.go); };
+  $("#fppath").onkeydown = e => {
+    if (e.key !== "Enter") return;
+    let v = $("#fppath").value.trim().replace(/^sdmc:/, "");
+    if (!v.startsWith("/")) v = joinPath(at, v);
+    go(v.replace(/\/+$/, "") || "/");
+  };
+  $("#fpcancel").onclick = closeModal;
+  $("#fpopen").onclick = () => { closeModal(); setFolder(at); };
+  go(at);
 }
 
 // ─── Automations: prompts on a schedule (OpenCode's Automations page) ───────
@@ -2289,6 +2713,10 @@ $("#rbody").addEventListener("toggle", e => {
 $("#rbody").onclick = async e => {
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); return viewFile(v.dataset.view); }
+  const u = e.target.closest("[data-undo]");
+  if (u) { e.preventDefault(); return undoFile(u.dataset.undo); }
+  const fm = e.target.closest("[data-fmenu]");
+  if (fm) { e.preventDefault(); e.stopPropagation(); const row = fm.closest(".frow"); return fileMenu(fm, fm.dataset.fmenu, row.hasAttribute("data-dir")); }
   const a = e.target.closest("[data-ract]");
   if (a && a.dataset.ract === "expand") {
     const all = (R.diff || []).every(f => R.openFiles.has(f.file));
@@ -2296,6 +2724,8 @@ $("#rbody").onclick = async e => {
     return renderPanel();
   }
   if (a && a.dataset.ract === "reload") { R.dirs = {}; return refreshPanel(); }
+  if (a && a.dataset.ract === "folder") return openFolders();
+  if (a && (a.dataset.ract === "newfile" || a.dataset.ract === "newdir")) return newFile(R.root || "/", a.dataset.ract === "newdir");
   const row = e.target.closest(".frow[data-path]");
   if (!row) return;
   const path = row.dataset.path;
@@ -2307,6 +2737,7 @@ $("#rbody").onclick = async e => {
 };
 window.matchMedia("(min-width: 1200px)").addEventListener("change", () => renderPanel());
 $("#title").onclick = () => rename(S.sid);
+$("#crumb").onclick = () => openFolders();
 $("#agent").onclick = e => agentMenu(e.currentTarget);
 $("#model").onclick = () => openModels();
 $("#olderbtn").onclick = showOlder;
@@ -2432,6 +2863,7 @@ function openSearch() {
       { icon: "clock", label: "Automations", act: () => setView("automations") },
       { icon: "plus", label: "New automation", act: () => autoForm() },
       { icon: "layout-right", label: "Changes, files and to-dos", act: () => { if (S.view !== "session") setView("session"); setPanel(true); } },
+      { icon: "folder", label: "Open folder…", d: "sdmc:" + (((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
       ...(S.sid ? [
         { icon: "edit", label: "Rename session", act: () => rename(S.sid) },
         { icon: "fork", label: "Fork session", act: fork },
@@ -2686,7 +3118,7 @@ function openConnect(pid) {
 }
 
 // ─── Settings window (OpenCode's pages, kept to what means something on the console) ─
-const PAGES = [["general", "General", "settings-gear"], ["appearance", "Appearance", "appearance"], ["notifications", "Notifications", "notifications"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
+const PAGES = [["general", "General", "settings-gear"], ["folders", "Folders", "folder"], ["appearance", "Appearance", "appearance"], ["notifications", "Notifications", "notifications"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
   ["devices", "Phone & PC", "monitor"], ["shortcuts", "Shortcuts", "keyboard"], ["about", "About", "info"]];
 function openSettings(page) {
   page = page || S.setPage || "general";
@@ -2720,6 +3152,23 @@ async function settingsPage(page) {
       $("#sagent").onclick = e => openMenu(e.currentTarget, S.agents.filter(a => a.mode !== "subagent").map(a => ({ label: cap(a.name), sq: agentColor(a.name), on: a.name === S.agent,
         act: () => { setAgent(a.name); e.target.textContent = cap(a.name); } })));
       break;
+    case "folders": {
+      let info = { recent: [], pinned: [] };
+      try { info = await api("GET", "/folder"); } catch (e) { /* shown as empty */ }
+      const ws = info.workspace || "/";
+      const frow = p => srow(esc(p === "/" ? "SD card" : projectName(p)), "sdmc:" + esc(p), `<button class="btn ghost sm" data-open="${esc(p)}">Open</button>`);
+      el.innerHTML = `<h2>${title}</h2>` +
+        srow("Default folder", "Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it.",
+          `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? "SD card" : projectName(ws))}</button>`) +
+        (info.recent && info.recent.length ? `<div class="sgh">Recent</div>` + info.recent.map(frow).join("") : "") +
+        `<div class="sgh">Places</div>` + (info.pinned || []).map(frow).join("");
+      $("#sfolder").onclick = () => openFolders();
+      el.querySelectorAll("[data-open]").forEach(b2 => b2.onclick = async () => {
+        await setFolder(b2.dataset.open);
+        if (S.setPage === "folders" && $("#spage")) settingsPage("folders");
+      });
+      break;
+    }
     case "appearance": {
       const sch = schemePref();
       el.innerHTML = `<h2>${title}</h2>` +

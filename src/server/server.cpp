@@ -20,6 +20,7 @@
 #include "../core/catalog.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
+#include "../core/permission.hpp"
 #include "../core/updater.hpp"
 #include "../core/util.hpp"
 #include "../core/vfs.hpp"
@@ -911,6 +912,11 @@ void Server::handle(int fd) {
     // ── Files ──
     if (parts.size() >= 1 && parts[0] == "file") {
         std::string path = vfs::normalize("/", req.param("path"));
+        // The SD card's root and the folder the app keeps its data in stay where they are.
+        auto holds_app = [&](const std::string& p) {
+            const std::string& dd = e.data_dir();
+            return p == "/" || p == dd || dd.compare(0, p.size() + 1, p + "/") == 0;
+        };
         if (m == "GET" && parts.size() == 1) {
             std::string data;
             vfs::Stat st = vfs::stat(path);
@@ -937,9 +943,47 @@ void Server::handle(int fd) {
             return;
         }
         if ((m == "PUT" || m == "POST") && parts.size() == 1) {
+            // Saved from the WebUI's editor or uploaded. System data keeps a copy.
+            std::string err, backup;
+            if (path == "/" || vfs::is_dir(path)) { error(fd, 409, path + " is a folder"); return; }
+            if (is_system_path(path) && vfs::is_file(path)) backup = e.backup_file(path);
+            if (!vfs::mkdirs(vfs::dirname(path), &err) || !vfs::write_file_atomic(path, req.body, &err)) { error(fd, 500, err); return; }
+            e.emit("file.edited", Json::object().set("file", path));
+            Json r = Json::object().set("path", path).set("size", (double)req.body.size());
+            if (!backup.empty()) r["backup"] = backup;
+            json(fd, r);
+            return;
+        }
+        if (m == "DELETE" && parts.size() == 1) {
+            vfs::Stat st = vfs::stat(path);
+            if (!st.exists) { error(fd, 404, "not found"); return; }
+            if (holds_app(path)) { error(fd, 400, "won't delete " + path); return; }
             std::string err;
-            if (!vfs::write_file(path, req.body, false, &err)) { error(fd, 500, err); return; }
-            json(fd, Json::object().set("path", path).set("size", (double)req.body.size()));
+            if (!st.is_dir && is_system_path(path)) e.backup_file(path);
+            bool ok = st.is_dir ? vfs::remove_tree(path, &err) : vfs::remove_file(path, &err);
+            if (!ok) { error(fd, 500, err); return; }
+            e.emit("file.edited", Json::object().set("file", path));
+            json(fd, Json::object().set("path", path));
+            return;
+        }
+        if (m == "POST" && parts.size() == 2 && parts[1] == "mkdir") {
+            std::string err;
+            if (vfs::exists(path)) { error(fd, 409, path + " already exists"); return; }
+            if (!vfs::mkdirs(path, &err)) { error(fd, 500, err); return; }
+            json(fd, Json::object().set("path", path));
+            return;
+        }
+        if (m == "POST" && parts.size() == 2 && parts[1] == "move") {
+            Json body = Json::parse_or(req.body, Json::object());
+            std::string from = vfs::normalize("/", body["from"].str()), to = vfs::normalize("/", body["to"].str());
+            std::string err;
+            if (!vfs::exists(from)) { error(fd, 404, "not found: " + from); return; }
+            if (holds_app(from)) { error(fd, 400, "won't move " + from); return; }
+            if (to == from || to.compare(0, from.size() + 1, from + "/") == 0) { error(fd, 400, "can't move a folder into itself"); return; }
+            if (vfs::exists(to)) { error(fd, 409, to + " already exists"); return; }
+            if (!vfs::rename(from, to, &err)) { error(fd, 500, err); return; }
+            e.emit("file.edited", Json::object().set("file", to));
+            json(fd, Json::object().set("path", to));
             return;
         }
     }
