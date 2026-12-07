@@ -39,6 +39,7 @@ struct Redir {
     Word target;
     int dup = -1;        // N>&M
     bool close = false;  // N>&-
+    bool clobber = false;   // >| (writes even with set -C)
     // Here-documents.
     std::string body;
     bool expand = true;

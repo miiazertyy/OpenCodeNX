@@ -2187,12 +2187,21 @@ TEST(nxsh_bash_compat) {
         std::stringstream ss;
         ss << in.rdbuf();
         // "# needs: dc" — a script that compares with a tool this machine
-        // lacks is skipped (CI installs them all).
+        // lacks is skipped (CI installs them all). "# skip-unless: CMD" skips
+        // it when CMD fails here, e.g. when the tool is an older version.
         std::string missing;
         {
             std::istringstream hdr(ss.str());
             std::string l;
             while (std::getline(hdr, l) && l.rfind("#", 0) == 0) {
+                if (l.rfind("# skip-unless:", 0) == 0) {
+                    const std::string check = l.substr(14);
+                    setenv("OC_SKIP_CHECK", check.c_str(), 1);
+                    if (system("env -i PATH=/usr/bin:/bin OC_SKIP_CHECK=\"$OC_SKIP_CHECK\" "
+                               "bash -c 'eval \"$OC_SKIP_CHECK\"' >/dev/null 2>&1") != 0)
+                        missing += " (" + check.substr(check.find_first_not_of(' ')) + ")";
+                    continue;
+                }
                 if (l.rfind("# needs:", 0) != 0) continue;
                 std::istringstream tools(l.substr(8));
                 std::string t;

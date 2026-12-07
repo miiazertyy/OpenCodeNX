@@ -554,7 +554,13 @@ int c_eval(Cmd& c) {
     std::vector<std::string> rest(c.args.begin() + 1, c.args.end());
     std::string script = join(rest, " ");
     if (trim(script).empty()) return 0;
-    return c.sh->eval(script, c.in, c.has_in, dest(c));
+    Shell& sh = *c.sh;
+    int saved_base = sh.line_base, saved_line = sh.lineno;
+    sh.line_base = sh.lineno > 0 ? sh.lineno - 1 : 0;
+    int st = sh.eval(script, c.in, c.has_in, dest(c));
+    sh.line_base = saved_base;
+    sh.lineno = saved_line;
+    return st;
 }
 
 std::string find_script(Cmd& c, const std::string& name) {
@@ -562,13 +568,21 @@ std::string find_script(Cmd& c, const std::string& name) {
 }
 
 int c_source(Cmd& c) {
-    if (c.args.size() < 2) return c.fail("filename argument required", 2);
+    if (c.args.size() < 2) {
+        c.fail("filename argument required");
+        c.err += c.args[0] + ": usage: " + c.args[0] + " filename [arguments]\n";
+        return 2;
+    }
     std::string p = find_script(c, c.args[1]);
     std::string script;
     if (vfs::is_dir(p)) return c.fail(c.args[1] + ": is a directory");
-    if (!vfs::read_file(p, script)) return c.fail(c.args[1] + ": No such file or directory");
+    if (!vfs::read_file(p, script)) {
+        // file_error(): no builtin's name, as in bash.
+        c.err += c.sh->where() + c.args[1] + ": No such file or directory\n";
+        return 1;
+    }
     std::vector<std::string> args(c.args.begin() + 1, c.args.end());
-    return c.sh->run_script(script, args, c.in, c.has_in, dest(c), false);
+    return c.sh->run_script(script, args, c.in, c.has_in, dest(c), false, c.args[1]);
 }
 
 // sh / bash: `sh -c 'script' [name args…]`, `sh file [args…]`, a script on
@@ -609,7 +623,7 @@ int c_sh(Cmd& c) {
             }
         }
     }
-    std::string script;
+    std::string script, script_file;
     std::vector<std::string> args;
     const std::string* in = c.in;
     bool has_in = c.has_in;
@@ -629,6 +643,7 @@ int c_sh(Cmd& c) {
         if (vfs::is_dir(p)) return c.fail(c.args[i] + ": is a directory", 126);
         if (!vfs::read_file(p, script)) return c.fail(c.args[i] + ": No such file or directory", 127);
         args.assign(c.args.begin() + (long)i, c.args.end());
+        script_file = c.args[i];
     }
     if (check_only) {
         std::string err;
@@ -637,7 +652,7 @@ int c_sh(Cmd& c) {
     }
     Flags saved = sh.flags;
     sh.flags = flags;
-    int st = sh.run_script(script, args, in, has_in, dest(c), true);
+    int st = sh.run_script(script, args, in, has_in, dest(c), true, script_file);
     sh.flags = saved;
     return st;
 }
@@ -695,68 +710,203 @@ int c_trap(Cmd& c) {
 }
 
 // ─── Jobs ────────────────────────────────────────────────────────────────────
+// As bash's jobs, wait, kill, fg and disown (builtins/*.def, jobs.c).
 
-Shell::Job* find_job(Shell& sh, const std::string& spec) {
-    if (spec.empty()) return sh.jobs.empty() ? nullptr : &sh.jobs.back();
-    if (spec[0] == '%') {
-        std::string s = spec.substr(1);
-        if (s.empty() || s == "%" || s == "+") return sh.jobs.empty() ? nullptr : &sh.jobs.back();
-        if (s == "-") return sh.jobs.size() < 2 ? nullptr : &sh.jobs[sh.jobs.size() - 2];
-        int id = atoi(s.c_str());
-        for (auto& j : sh.jobs) if (j.id == id) return &j;
-        for (auto& j : sh.jobs) if (starts_with(j.cmd, s)) return &j;
-        return nullptr;
+// get_job_spec(): %N, %%, %+, %, %-, %name (prefix of the command), %?text.
+// Null with no such job; *ambiguous when a name fits more than one.
+Shell::Job* find_job(Shell& sh, const std::string& spec, bool* ambiguous = nullptr) {
+    if (ambiguous) *ambiguous = false;
+    std::string w = spec;
+    if (w.empty()) return nullptr;
+    if (w[0] == '%') w = w.substr(1);
+    if (!w.empty() && std::all_of(w.begin(), w.end(), [](char ch) { return ch >= '0' && ch <= '9'; }))
+        return w.size() < 9 ? sh.job_by_id(atoi(w.c_str())) : nullptr;
+    if (w.empty() || w == "%" || w == "+") return sh.job_by_id(sh.cur_job);
+    if (w == "-") return sh.job_by_id(sh.prev_job);
+    bool sub = w[0] == '?';
+    if (sub) w = w.substr(1);
+    Shell::Job* found = nullptr;
+    for (auto& j : sh.jobs) {
+        bool match = sub ? j.cmd.find(w) != std::string::npos : j.cmd.compare(0, w.size(), w) == 0;
+        if (!match) continue;
+        if (found) {
+            if (ambiguous) *ambiguous = true;
+            return nullptr;
+        }
+        found = &j;
     }
-    int pid = atoi(spec.c_str());
-    for (auto& j : sh.jobs) if (j.pid == pid) return &j;
+    return found;
+}
+
+// get_job_by_name() names the job without its % (and ?) when it is ambiguous.
+static std::string ambiguous(const std::string& cmd, std::string spec) {
+    if (!spec.empty() && spec[0] == '%') spec = spec.substr(1);
+    if (!spec.empty() && spec[0] == '?') spec = spec.substr(1);
+    return cmd + ": " + spec + ": ambiguous job spec\n";
+}
+
+static Shell::Job* job_by_pid(Shell& sh, int pid) {
+    for (auto& j : sh.jobs)
+        if (j.pid == pid) return &j;
     return nullptr;
 }
 
 int c_jobs(Cmd& c) {
     Shell& sh = *c.sh;
-    bool pids = false, only_running = false, only_done = false, longf = false;
-    for (size_t i = 1; i < c.args.size(); i++) {
-        if (c.args[i] == "-p") pids = true;
-        else if (c.args[i] == "-r") only_running = true;
-        else if (c.args[i] == "-s") only_done = true;
-        else if (c.args[i] == "-l") longf = true;
+    bool pids = false, only_running = false, only_stopped = false, longf = false, changed = false;
+    size_t i = 1;
+    for (; i < c.args.size(); i++) {
+        const std::string& a = c.args[i];
+        if (a == "--") { i++; break; }
+        if (a.size() < 2 || a[0] != '-') break;
+        for (size_t k = 1; k < a.size(); k++) {
+            switch (a[k]) {
+                case 'p': pids = true; break;
+                case 'r': only_running = true; break;
+                case 's': only_stopped = true; break;
+                case 'l': longf = true; break;
+                case 'n': changed = true; break;
+                case 'x': break;
+                default:
+                    c.err += "jobs: -" + std::string(1, a[k]) + ": invalid option\n"
+                             "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]\n";
+                    return 2;
+            }
+        }
     }
-    for (size_t k = 0; k < sh.jobs.size(); k++) {
-        auto& j = sh.jobs[k];
+    // pretty_print_job(): a job printed after it finished counts as reported.
+    auto print = [&](Shell::Job& j) {
         bool done = sh.job_done(j);
-        if ((only_running && done) || (only_done && !done)) continue;
-        if (pids) { c.out += std::to_string(j.pid) + "\n"; continue; }
-        std::string state = "Running";
+        if (changed && j.notified) return;
+        if (pids) {
+            c.out += std::to_string(j.pid) + "\n";
+            return;
+        }
+        std::string state = "Running", cmd = j.cmd + " &";
         if (done) {
             int st = sh.job_status(j);
             state = st == 0 ? "Done" : st == 143 ? "Terminated" : "Exit " + std::to_string(st);
+            cmd = j.cmd;
         }
-        char mark = k + 1 == sh.jobs.size() ? '+' : k + 2 == sh.jobs.size() ? '-' : ' ';
+        char mark = j.id == sh.cur_job ? '+' : j.id == sh.prev_job ? '-' : ' ';
         char b[512];
-        if (longf) snprintf(b, sizeof b, "[%d]%c %d %-22s%s\n", j.id, mark, j.pid, state.c_str(), j.cmd.c_str());
-        else snprintf(b, sizeof b, "[%d]%c  %-24s%s\n", j.id, mark, state.c_str(), j.cmd.c_str());
+        if (longf) snprintf(b, sizeof b, "[%d]%c %5d %-24s%s\n", j.id, mark, j.pid, state.c_str(), cmd.c_str());
+        else snprintf(b, sizeof b, "[%d]%c  %-24s%s\n", j.id, mark, state.c_str(), cmd.c_str());
         c.out += b;
+        if (done) j.notified = true;
+    };
+    int st = 0;
+    if (i >= c.args.size()) {
+        sh.cleanup_jobs();
+        std::vector<int> ids;
+        for (auto& j : sh.jobs) ids.push_back(j.id);
+        for (int id : ids) {
+            Shell::Job* j = sh.job_by_id(id);
+            if (!j) continue;
+            bool done = sh.job_done(*j);
+            if (only_stopped || (only_running && done)) continue;
+            print(*j);
+        }
+        if (!only_running && !only_stopped) sh.cleanup_jobs();
+        return 0;
     }
-    return 0;
+    for (; i < c.args.size(); i++) {
+        bool amb = false;
+        Shell::Job* j = find_job(sh, c.args[i], &amb);
+        if (!j) {
+            if (amb) c.err += ambiguous("jobs", c.args[i]);
+            c.err += "jobs: " + c.args[i] + ": no such job\n";
+            st = 1;
+            continue;
+        }
+        print(*j);
+        sh.cleanup_jobs();
+    }
+    return st;
 }
 
 int c_wait(Cmd& c) {
     Shell& sh = *c.sh;
-    std::vector<std::string> ids;
     bool any = false;
-    for (size_t i = 1; i < c.args.size(); i++) {
-        if (c.args[i] == "-n") { any = true; continue; }
-        if (c.args[i] == "-f") continue;
-        ids.push_back(c.args[i]);
+    std::string var;
+    size_t i = 1;
+    for (; i < c.args.size(); i++) {
+        const std::string& a = c.args[i];
+        if (a == "--") { i++; break; }
+        if (a.size() < 2 || a[0] != '-') break;
+        bool stop = false;
+        for (size_t k = 1; k < a.size() && !stop; k++) {
+            if (a[k] == 'n') any = true;
+            else if (a[k] == 'f') {}
+            else if (a[k] == 'p') {
+                if (k + 1 < a.size()) var = a.substr(k + 1);
+                else if (i + 1 < c.args.size()) var = c.args[++i];
+                else {
+                    c.err += "wait: -p: option requires an argument\n"
+                             "wait: usage: wait [-fn] [-p var] [id ...]\n";
+                    return 2;
+                }
+                stop = true;
+            } else {
+                c.err += "wait: -" + std::string(1, a[k]) + ": invalid option\n"
+                         "wait: usage: wait [-fn] [-p var] [id ...]\n";
+                return 2;
+            }
+        }
     }
+    std::vector<std::string> ids(c.args.begin() + (long)std::min(i, c.args.size()), c.args.end());
+    if (!var.empty()) sh.unsetvar(var);
+    auto set_pid = [&](int pid) {
+        if (!var.empty()) sh.setvar(var, std::to_string(pid));
+    };
+    // The job a pid or a job spec names, or null after saying why.
+    auto pick = [&](const std::string& w, int& saved) -> Shell::Job* {
+        saved = -1;
+        if (!w.empty() && w[0] >= '0' && w[0] <= '9') {
+            if (!std::all_of(w.begin(), w.end(), [](char ch) { return ch >= '0' && ch <= '9'; }) || w.size() > 9) {
+                c.err += "wait: `" + w + "': not a pid or valid job spec\n";
+                return nullptr;
+            }
+            int pid = atoi(w.c_str());
+            if (Shell::Job* j = job_by_pid(sh, pid)) return j;
+            auto b = sh.bgp.find(pid);
+            if (b != sh.bgp.end()) { saved = b->second; return nullptr; }
+            c.err += "wait: pid " + w + " is not a child of this shell\n";
+            return nullptr;
+        }
+        if (!w.empty() && w[0] == '%') {
+            bool amb = false;
+            Shell::Job* j = find_job(sh, w, &amb);
+            if (!j) c.err += amb ? ambiguous("wait", w) : "wait: " + w + ": no such job\n";
+            return j;
+        }
+        c.err += "wait: `" + w + "': not a pid or valid job spec\n";
+        return nullptr;
+    };
     if (any) {
-        // The next job to finish.
+        // wait_for_any_job(): a finished job not yet reported, else the next
+        // one to finish; it leaves the table.
+        std::vector<int> want;
+        for (auto& w : ids) {
+            int saved;
+            Shell::Job* j = pick(w, saved);
+            if (saved >= 0) {
+                set_pid(atoi(w.c_str()));
+                return saved;
+            }
+            if (j) want.push_back(j->id);
+        }
+        if (!ids.empty() && want.empty()) return 127;
         for (;;) {
             bool running = false;
             for (auto& j : sh.jobs) {
-                if (j.reported) continue;
-                if (sh.job_done(j)) { j.reported = true; return sh.job_status(j); }
-                running = true;
+                if (!want.empty() && std::find(want.begin(), want.end(), j.id) == want.end()) continue;
+                if (!sh.job_done(j)) { running = true; continue; }
+                if (j.notified) continue;
+                int st = sh.job_status(j), pid = j.pid;
+                sh.delete_job(j.id);
+                set_pid(pid);
+                return st;
             }
             if (!running || !c.alive()) return 127;
             struct timespec ts = {0, 20 * 1000 * 1000};
@@ -764,15 +914,42 @@ int c_wait(Cmd& c) {
         }
     }
     if (ids.empty()) {
-        for (auto& j : sh.jobs) sh.wait_job(j);
+        // wait_for_background_pids(): the running jobs, each reported once
+        // waited for; of those that had finished, all but $!'s are dropped.
+        for (;;) {
+            Shell::Job* r = nullptr;
+            for (auto& j : sh.jobs)
+                if (!sh.job_done(j)) { r = &j; break; }
+            if (!r) break;
+            sh.wait_job(*r);
+            if (!sh.job_done(*r)) return 130;   // interrupted
+            r->notified = true;
+        }
+        for (auto& j : sh.jobs)
+            if (sh.job_done(j) && j.pid != sh.last_bg_pid) j.notified = true;
+        sh.cleanup_jobs();
+        sh.bgp.clear();
         return 0;
     }
     int st = 0;
-    for (auto& id : ids) {
-        Shell::Job* j = find_job(sh, id);
-        if (!j) { c.fail("pid " + id + " is not a child of this shell"); st = 127; continue; }
+    for (auto& w : ids) {
+        int saved;
+        Shell::Job* j = pick(w, saved);
+        if (saved >= 0) {
+            st = saved;
+            set_pid(atoi(w.c_str()));
+            continue;
+        }
+        if (!j) {
+            st = !w.empty() && (w[0] == '%' || (w[0] >= '0' && w[0] <= '9' &&
+                                std::all_of(w.begin(), w.end(), [](char ch) { return ch >= '0' && ch <= '9'; })))
+                     ? 127 : 1;
+            if (st == 1 && !w.empty() && w[0] >= '0' && w[0] <= '9') return 1;
+            continue;
+        }
         st = sh.wait_job(*j);
-        j->reported = true;
+        if (sh.job_done(*j)) j->notified = true;
+        set_pid(j->pid);
     }
     return st;
 }
@@ -790,15 +967,32 @@ int c_kill(Cmd& c) {
         if (a == "-s" || a == "-n") { i++; continue; }
         if (a == "-0") { check = true; continue; }
         if (a.size() > 1 && a[0] == '-' && !isdigit((unsigned char)a[1])) continue;   // -TERM -KILL
-        if (a.size() > 1 && a[0] == '-' && isdigit((unsigned char)a[1])) { if (a == "-0") check = true; continue; }
+        if (a.size() > 1 && a[0] == '-' && isdigit((unsigned char)a[1])) continue;
         targets.push_back(a);
     }
-    if (targets.empty()) return c.fail("usage: kill [-s SIGNAL | -SIGNAL] PID | %JOB...", 2);
+    if (targets.empty()) return c.fail("usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]", 2);
     int st = 0;
     for (auto& t : targets) {
-        Shell::Job* j = find_job(sh, t);
+        Shell::Job* j = nullptr;
+        if (!t.empty() && t[0] == '%') {
+            bool amb = false;
+            j = find_job(sh, t, &amb);
+            if (!j) {
+                if (amb) c.err += ambiguous("kill", t);
+                else c.fail(t + ": no such job");
+                st = 1;
+                continue;
+            }
+        } else {
+            if (t.empty() || !std::all_of(t.begin(), t.end(), [](char ch) { return ch >= '0' && ch <= '9'; })) {
+                c.fail(t + ": arguments must be process or job IDs");
+                st = 1;
+                continue;
+            }
+            j = job_by_pid(sh, atoi(t.c_str()));
+        }
         if (!j || sh.job_done(*j)) {
-            c.fail(t[0] == '%' ? t + ": no such job" : "(" + t + ") - No such process");
+            c.fail("(" + (j ? std::to_string(j->pid) : t) + ") - No such process");
             st = 1;
             continue;
         }
@@ -807,14 +1001,72 @@ int c_kill(Cmd& c) {
     return st;
 }
 
-int c_disown(Cmd&) { return 0; }
+// disown [-ar] [jobspec ...]: the jobs leave the table.
+int c_disown(Cmd& c) {
+    Shell& sh = *c.sh;
+    bool all = false, running = false;
+    std::vector<std::string> specs;
+    for (size_t i = 1; i < c.args.size(); i++) {
+        const std::string& a = c.args[i];
+        if (a.size() > 1 && a[0] == '-' && specs.empty()) {
+            for (size_t k = 1; k < a.size(); k++) {
+                if (a[k] == 'a') all = true;
+                else if (a[k] == 'r') running = true;
+                else if (a[k] != 'h') {
+                    c.err += "disown: -" + std::string(1, a[k]) + ": invalid option\n"
+                             "disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]\n";
+                    return 2;
+                }
+            }
+            continue;
+        }
+        specs.push_back(a);
+    }
+    std::vector<int> gone;
+    if (specs.empty()) {
+        for (auto& j : sh.jobs) {
+            bool r = !sh.job_done(j);
+            if (all || running ? (!running || r) : j.id == sh.cur_job) gone.push_back(j.id);
+        }
+        if (!all && !running && gone.empty()) return c.fail("current: no such job");
+    }
+    int st = 0;
+    for (auto& s : specs) {
+        Shell::Job* j = !s.empty() && s[0] != '%' && isdigit((unsigned char)s[0]) ? job_by_pid(sh, atoi(s.c_str()))
+                                                                                   : find_job(sh, s);
+        if (!j) {
+            c.fail(s + ": no such job");
+            st = 1;
+            continue;
+        }
+        gone.push_back(j->id);
+    }
+    // The job keeps running; only the shell forgets it (the end still stops it).
+    for (int id : gone) {
+        if (Shell::Job* j = sh.job_by_id(id)) {
+            sh.orphans.push_back(*j);
+            sh.jobs.erase(sh.jobs.begin() + (j - sh.jobs.data()));
+            if (id == sh.cur_job || id == sh.prev_job) sh.reset_current();
+        }
+    }
+    return st;
+}
+
 int c_fg(Cmd& c) {
     Shell& sh = *c.sh;
-    Shell::Job* j = find_job(sh, c.args.size() > 1 ? c.args[1] : "");
-    if (!j) return c.fail("current: no such job");
+    std::string spec = c.args.size() > 1 ? c.args[1] : "%%";
+    bool amb = false;
+    Shell::Job* j = find_job(sh, spec, &amb);
+    if (amb) {
+        c.err += ambiguous(c.args[0], spec);
+        return 1;
+    }
+    if (!j) return c.fail((c.args.size() > 1 ? spec : "current") + ": no such job");
     c.out += j->cmd + "\n";
     c.flush();
-    return sh.wait_job(*j);
+    int st = sh.wait_job(*j);
+    if (sh.job_done(*j)) sh.delete_job(j->id);
+    return st;
 }
 
 // ─── Input ───────────────────────────────────────────────────────────────────
@@ -838,8 +1090,18 @@ int c_read(Cmd& c) {
                 std::string v = k + 1 < a.size() ? a.substr(k + 1) : (i + 1 < c.args.size() ? c.args[++i] : "");
                 if (o == 'a') array = v;
                 else if (o == 'd') { delim = v.empty() ? '\0' : v[0]; have_delim = true; }
-                else if (o == 'n') nchars = atol(v.c_str());
-                else if (o == 'N') { nchars = atol(v.c_str()); exact = true; }
+                else if (o == 'n' || o == 'N') {
+                    if (v.empty() || !std::all_of(v.begin(), v.end(), ::isdigit)) return c.fail(v + ": invalid number");
+                    nchars = atol(v.c_str());
+                    exact = o == 'N';
+                } else if (o == 't' && !v.empty()) {
+                    // uconvert(): digits, a point, digits.
+                    size_t d = v.find_first_not_of("0123456789");
+                    bool ok = v.find_first_of("0123456789") != std::string::npos;
+                    if (d != std::string::npos)
+                        ok = ok && v[d] == '.' && v.find_first_not_of("0123456789", d + 1) == std::string::npos;
+                    if (!ok) return c.fail(v + ": invalid timeout specification");
+                }
                 break;
             }
             if (o == 'r') raw = true;

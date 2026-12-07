@@ -299,7 +299,7 @@ private:
 };
 
 void Nc::help() {
-    say("nc (nxsh) works like OpenBSD netcat (Debian patchlevel 1.229-1)\n");
+    say("nc (nxsh) works like OpenBSD netcat (Debian patchlevel 1.234-1)\n");
     usage(false);
     say("\tCommand Summary:\n"
         "\t\t-4\t\tUse IPv4\n"
@@ -333,7 +333,7 @@ void Nc::help() {
         "\t\t-v\t\tVerbose\n"
         "\t\t-W recvlimit\tTerminate after receiving a number of packets\n"
         "\t\t-w timeout\tTimeout for connects and final net reads\n"
-        "\t\t-X proto\tProxy protocol: \"4\", \"5\" (SOCKS) or \"connect\"\n"
+        "\t\t-X proto\tProxy protocol: \"4\", \"4A\", \"5\" (SOCKS) or \"connect\"\n"
         "\t\t-x addr[:port]\tSpecify proxy address and port\n"
         "\t\t-Z\t\tDCCP mode\n"
         "\t\t-z\t\tZero-I/O mode [used for scanning]\n"
@@ -854,16 +854,27 @@ int Nc::socks_connect(const std::string& host, const std::string& port, const st
             } else {
                 errx("connection failed, unsupported address type");
             }
-        } else if (socksv == 4) {
-            memset(&addr, 0, sizeof addr);
-            decode(host, port, addr, true, false);
+        } else if (socksv == 4 || socksv == 44) {
+            // SOCKS 4 sends the address; 4A sends 0.0.0.1 and the host name
+            // after the (empty) user, for the proxy to look up.
             auto* in4 = (struct sockaddr_in*)&addr;
+            if (socksv == 4) {
+                memset(&addr, 0, sizeof addr);
+                decode(host, port, addr, true, false);
+            }
             buf[0] = 4;
             buf[1] = 1;
             memcpy(buf + 2, &in4->sin_port, 2);
-            memcpy(buf + 4, &in4->sin_addr, 4);
+            if (socksv == 4) memcpy(buf + 4, &in4->sin_addr, 4);
+            else { buf[4] = buf[5] = buf[6] = 0; buf[7] = 1; }
             buf[8] = 0;
-            write_all(fd, buf, 9, "write failed (%zu/%zu)");
+            size_t wlen = 9;
+            if (socksv == 44) {
+                if (host.size() >= sizeof buf - 9) errx("hostname too big");
+                memcpy(buf + 9, host.c_str(), host.size() + 1);
+                wlen = 9 + host.size() + 1;
+            }
+            write_all(fd, buf, wlen, "write failed (%zu/%zu)");
             size_t cnt = read_n(fd, buf, 8);
             if (cnt != 8) err("read failed (" + std::to_string(cnt) + "/8)", errno);
             if (buf[1] != 90)
@@ -922,6 +933,7 @@ int Nc::main(const std::vector<std::string>& args) {
                 case 'X':
                     if (strcasecmp(optarg.c_str(), "connect") == 0) socksv = -1;
                     else if (optarg == "4") socksv = 4;
+                    else if (strcasecmp(optarg.c_str(), "4A") == 0) socksv = 44;   // SOCKS 4A
                     else if (optarg == "5") socksv = 5;
                     else errx("unsupported proxy protocol");
                     break;

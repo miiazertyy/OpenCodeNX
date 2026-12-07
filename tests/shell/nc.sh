@@ -3,6 +3,7 @@
 # -W, -n, -s/-p, and SOCKS 5, SOCKS 4 and HTTP CONNECT proxies (fake ones,
 # made with nc -l). Everything is on 127.0.0.1.
 # needs: nc
+# skip-unless: nc -h 2>&1 | grep -q '"4A"'
 exec 2>&1
 nc -h 2>&1 | tail -n +2
 nc -y; echo "rc=$?"
@@ -84,6 +85,11 @@ printf '\000\132\000\120\012\000\000\001socks4 ok\n' | nc -l 127.0.0.1 $P > req 
 sleep 0.5
 nc -N -X 4 -x 127.0.0.1:$P 10.0.0.1 80 < /dev/null; echo "rc=$?"
 wait; od -An -tx1 req
+# SOCKS 4A: the proxy gets the name, not an address.
+printf '\000\132\000\120\000\000\000\001socks4a ok\n' | nc -l 127.0.0.1 $P > req &
+sleep 0.5
+nc -N -X 4a -x 127.0.0.1:$P example.com 80 < /dev/null; echo "rc=$?"
+wait; od -An -c req
 nc -x 127.0.0.1:1 10.0.0.1 80; echo "rc=$?"
 nc -v -x 127.0.0.1:1 10.0.0.1 80; echo "rc=$?"
 # -q: stdin ends, wait a little, quit.

@@ -577,7 +577,7 @@ private:
                 g.text = s_.substr(i_ + 2, m - 1 - (i_ + 2));
                 g.quote = '"';
                 t.word.segs.push_back(g);
-                i_ = m + 1;
+                advance(m + 1);
                 return true;
             }
         }
@@ -589,7 +589,6 @@ private:
                 t.type = Tok::Op;
                 t.op = op;
                 i_ += n;
-                if (t.op == ">|") t.op = ">";
                 return true;
             }
         }
@@ -615,6 +614,13 @@ private:
             else if (w == "=~" && cond_) regex_ = true;
         }
         return true;
+    }
+
+    // Moves on to `to`, counting the lines it passes ($( ), ${ }, `...`).
+    void advance(size_t to) {
+        for (size_t k = i_; k < to && k < s_.size(); k++)
+            if (s_[k] == '\n') line_++;
+        i_ = to;
     }
 
     // The old "$[expr]" form of arithmetic: kept as "$((expr))".
@@ -658,7 +664,7 @@ private:
                 for (auto& tk : toks)
                     if (tk.type == Tok::Word) w.items.push_back(tk.word);
                 w.is_array = true;
-                i_ = m + 1;
+                advance(m + 1);
                 break;
             }
             if ((c == '<' || c == '>') && !regex_ && !whole_ && !dq_ && i_ + 1 < s_.size() && s_[i_ + 1] == '(' &&
@@ -670,7 +676,7 @@ private:
                 ps.quote = c;
                 ps.text = s_.substr(i_ + 2, m - i_ - 2);
                 w.segs.push_back(ps);
-                i_ = m + 1;
+                advance(m + 1);
                 continue;
             }
             if (c == '(' && !regex_ && !whole_ && !cur.text.empty() && strchr("?*+@!", cur.text.back()) &&
@@ -679,7 +685,7 @@ private:
                 size_t m = ext_close(s_, i_);
                 if (m != std::string::npos && s_.find('\n', i_) > m) {
                     cur.text += s_.substr(i_, m - i_ + 1);
-                    i_ = m + 1;
+                    advance(m + 1);
                     continue;
                 }
             }
@@ -735,7 +741,7 @@ private:
                 lit.literal = true;
                 lit.quote = '\'';
                 w.segs.push_back(lit);
-                i_ = j + 1;
+                advance(j + 1);
                 continue;
             }
             if (c == '$' && i_ + 1 < s_.size() && s_[i_ + 1] == '"') { i_++; continue; }
@@ -765,7 +771,7 @@ private:
                         size_t m = match_paren(s_, i_ + 1, !(i_ + 2 < s_.size() && s_[i_ + 2] == '('));
                         if (m == std::string::npos) { err = "unterminated $("; return false; }
                         dq.text += s_.substr(i_, m - i_ + 1);
-                        i_ = m + 1;
+                        advance(m + 1);
                         continue;
                     }
                     if (d == '$' && old_arith(dq.text)) continue;
@@ -773,7 +779,7 @@ private:
                         size_t m = match_brace(s_, i_ + 1);
                         if (m == std::string::npos) { err = "unterminated ${"; return false; }
                         dq.text += s_.substr(i_, m - i_ + 1);
-                        i_ = m + 1;
+                        advance(m + 1);
                         continue;
                     }
                     if (d == '`') {
@@ -785,7 +791,7 @@ private:
                         }
                         if (e >= s_.size()) { err = "unterminated backquote"; return false; }
                         dq.text += "$(" + inner + ")";
-                        i_ = e + 1;
+                        advance(e + 1);
                         continue;
                     }
                     dq.text += d;
@@ -799,7 +805,7 @@ private:
                 size_t m = match_paren(s_, i_ + 1, !(i_ + 2 < s_.size() && s_[i_ + 2] == '('));
                 if (m == std::string::npos) { err = "unterminated $("; return false; }
                 cur.text += s_.substr(i_, m - i_ + 1);
-                i_ = m + 1;
+                advance(m + 1);
                 continue;
             }
             if (c == '`') {
@@ -811,7 +817,7 @@ private:
                 }
                 if (e >= s_.size()) { err = "unterminated backquote"; return false; }
                 cur.text += "$(" + inner + ")";
-                i_ = e + 1;
+                advance(e + 1);
                 continue;
             }
             if (c == '$' && old_arith(cur.text)) continue;
@@ -819,7 +825,7 @@ private:
                 size_t end = match_brace(s_, i_ + 1);
                 if (end == std::string::npos) { err = "unterminated ${"; return false; }
                 cur.text += s_.substr(i_, end - i_ + 1);
-                i_ = end + 1;
+                advance(end + 1);
                 continue;
             }
             cur.text += c;
@@ -1051,13 +1057,14 @@ private:
         const Token& t = peek();
         if (t.type != Tok::Op) return false;
         const std::string op = t.op;
-        static const char* rops[] = {">", ">>", "<", ">&", "<&", "&>", "&>>", "<<", "<<-", "<<<", "<>"};
+        static const char* rops[] = {">", ">|", ">>", "<", ">&", "<&", "&>", "&>>", "<<", "<<-", "<<<", "<>"};
         bool is_r = false;
         for (auto* r : rops)
             if (op == r) is_r = true;
         if (!is_r) return false;
         Redir r;
-        r.op = op == "<<-" ? "<<" : op == "<>" ? "<" : op;
+        r.op = op == "<<-" ? "<<" : op == "<>" ? "<" : op == ">|" ? ">" : op;
+        r.clobber = op == ">|";
         r.fd = t.fd >= 0 ? t.fd : (op[0] == '<' ? 0 : 1);
         p_++;
         if (peek().type != Tok::Word) { fail("syntax error: expected a file name after " + op); return true; }

@@ -202,7 +202,7 @@ struct Expander {
     Shell& sh;
 
     void error(const std::string& msg) {
-        sh.errout_msg("nxsh: " + msg + "\n");
+        sh.errout_msg(sh.where() + msg + "\n");
         sh.expand_error = true;
     }
     void fatal(const std::string& msg) {
@@ -637,13 +637,19 @@ struct Expander {
         if (t.size() > 1 && t[0] == '<' && t[1] != '<' && t.find_first_of(";|&\n") == std::string::npos) {
             std::string file = word_str(lex_word(trim(t.substr(1)), false));
             if (!vfs::read_file(vfs::normalize(sh.cwd, file), out)) {
-                sh.errout_msg("nxsh: " + file + ": No such file or directory\n");
+                sh.errout_msg(sh.where() + file + ": No such file or directory\n");
                 sh.subst_status = 1;
                 return "";
             }
             sh.subst_status = 0;
         } else {
+            sh.comsub_level++;
+            int saved_base = sh.line_base, saved_line = sh.lineno;
+            sh.line_base = sh.lineno > 0 ? sh.lineno - 1 : 0;
             sh.subst_status = sh.subshell(inner, nullptr, false, out);
+            sh.line_base = saved_base;
+            sh.lineno = saved_line;
+            sh.comsub_level--;
         }
         out.erase(std::remove(out.begin(), out.end(), '\0'), out.end());
         while (!out.empty() && out.back() == '\n') out.pop_back();
@@ -674,6 +680,13 @@ struct Expander {
 
     // Value of name[sub].
     bool element(const std::string& name, const std::string& sub, std::string& val) {
+        if (name == "BASH_SOURCE") {
+            long long k = sh.arith(str(sub));
+            long long n = (long long)sh.sources.size();
+            if (k < 0 || k >= n) return false;
+            val = sh.sources[(size_t)(n - 1 - k)];
+            return true;
+        }
         if (name == "FUNCNAME") {
             long long k = sh.arith(str(sub));
             long long n = (long long)sh.funcnames.size();
@@ -705,6 +718,7 @@ struct Expander {
     }
 
     std::vector<std::string> list_of(const std::string& name) {
+        if (name == "BASH_SOURCE") return std::vector<std::string>(sh.sources.rbegin(), sh.sources.rend());
         if (name == "FUNCNAME") {
             std::vector<std::string> v(sh.funcnames.rbegin(), sh.funcnames.rend());
             if (!v.empty()) v.push_back("main");
@@ -1117,6 +1131,38 @@ Shell::Shell(const Options& o) : cwd(o.cwd.empty() ? "/" : o.cwd), opt(o) {
 
 Shell::~Shell() { stop_jobs(); }
 
+// Out of line: the command runner recurses with every function call, and
+// these must not add to its frame.
+__attribute__((noinline)) std::string Shell::where() const {
+    if (script_level == 0) return "nxsh: ";
+    std::string name = !sources.empty() && !sources.back().empty() ? sources.back() : arg0;
+    return name + ": line " + std::to_string(lineno > 0 ? lineno : 1) + ": ";
+}
+
+// builtin_error(): bash's own builtins say where they were run from.
+__attribute__((noinline)) void Shell::locate_errors(const std::string& name, std::string& err) const {
+    static const std::set<std::string> kBash = {
+        "alias", "bg", "bind", "break", "builtin", "caller", "cd", "command", "compgen", "complete", "compopt",
+        "continue", "declare", "dirs", "disown", "echo", "enable", "eval", "exec", "exit", "export", "false", "fc",
+        "fg", "getopts", "hash", "help", "history", "jobs", "kill", "let", "local", "logout", "mapfile", "popd",
+        "printf", "pushd", "pwd", "read", "readarray", "readonly", "return", "set", "shift", "shopt", "source",
+        "suspend", "test", "times", "trap", "true", "type", "typeset", "ulimit", "umask", "unalias", "unset", "wait",
+        ".", ":", "["};
+    if (script_level == 0 || err.empty() || !kBash.count(name)) return;
+    const std::string mine = name + ": ", usage = name + ": usage:";
+    std::string w = where(), outp;
+    size_t i = 0;
+    while (i < err.size()) {
+        size_t e = err.find('\n', i);
+        e = e == std::string::npos ? err.size() : e + 1;
+        std::string line = err.substr(i, e - i);
+        if (line.compare(0, mine.size(), mine) == 0 && line.compare(0, usage.size(), usage) != 0) outp += w;
+        outp += line;
+        i = e;
+    }
+    err = std::move(outp);
+}
+
 bool Shell::alive() {
     if (opt.cancel && opt.cancel->load()) { cancelled = true; return false; }
     if (killed.load()) { cancelled = true; return false; }
@@ -1386,23 +1432,91 @@ const std::set<std::string>& decl_builtins() {
     return s;
 }
 
-std::string describe(Node* n) {
+// A command as bash prints it for jobs (print_cmd.c): words, "( list )",
+// "{ list; }", && and ||, and redirections spelled "> file", "2>&1", "&> f";
+// here-documents follow at the end.
+// A word as it was written: its quotes put back.
+static std::string word_src(const Word& w) {
+    std::string s;
+    for (auto& g : w.segs) {
+        switch (g.quote) {
+            case '\'': s += "'" + g.text + "'"; break;
+            case '"': s += "\"" + g.text + "\""; break;
+            case '\\': s += "\\" + g.text; break;
+            case '<': s += "<(" + g.text + ")"; break;
+            case '>': s += ">(" + g.text + ")"; break;
+            default: s += g.text; break;
+        }
+    }
+    return s;
+}
+
+static std::string describe_redir(const Redir& r, std::string& heredocs) {
+    const std::string raw = word_src(r.target);
+    if (r.op == "&>" || r.op == "&>>") return r.op + " " + raw;
+    bool in = r.op[0] == '<';
+    std::string pre = (in ? r.fd != 0 : r.fd != 1) ? std::to_string(r.fd) : "";
+    if (r.op == "<<") {
+        std::string delim;
+        for (char ch : raw)
+            if (ch != '\'' && ch != '"' && ch != '\\') delim += ch;
+        heredocs += "\n" + r.body + delim + "\n";
+        return pre + "<<" + raw;
+    }
+    if (r.op == "<<<") return pre + "<<< " + raw;
+    if (r.op == ">&" || r.op == "<&") {
+        if (r.close) return pre + r.op + "-";
+        if (r.dup >= 0) return pre + r.op + std::to_string(r.dup);
+        return pre + r.op + " " + raw;
+    }
+    return pre + (r.clobber ? ">|" : r.op) + " " + raw;
+}
+
+static std::string describe_node(Node* n, std::string& heredocs) {
     if (!n) return "";
+    std::string s;
     switch (n->kind) {
         case Node::Simple: {
             std::vector<std::string> w;
-            for (auto& a : n->assigns) w.push_back(a.name + "=" + a.value.raw());
-            for (auto& x : n->words) w.push_back(x.raw());
-            return join(w, " ");
+            for (auto& a : n->assigns) w.push_back(a.name + "=" + word_src(a.value));
+            for (auto& x : n->words) w.push_back(word_src(x));
+            s = join(w, " ");
+            break;
         }
-        case Node::Pipeline: case Node::AndOr: case Node::List: {
+        case Node::Pipeline: {
             std::vector<std::string> w;
-            for (auto& k : n->kids) w.push_back(describe(k.get()));
-            return join(w, n->kind == Node::Pipeline ? " | " : n->kind == Node::AndOr ? " && " : "; ");
+            for (auto& k : n->kids) w.push_back(describe_node(k.get(), heredocs));
+            s = join(w, " | ");
+            break;
         }
-        case Node::Group: return n->negate ? "( ... )" : "{ ... }";
-        default: return "...";
+        case Node::AndOr: {
+            for (size_t i = 0; i < n->kids.size(); i++) {
+                if (i) s += " " + (i - 1 < n->ops.size() ? n->ops[i - 1] : std::string("&&")) + " ";
+                s += describe_node(n->kids[i].get(), heredocs);
+            }
+            break;
+        }
+        case Node::List: {
+            std::vector<std::string> w;
+            for (auto& k : n->kids) w.push_back(describe_node(k.get(), heredocs));
+            s = join(w, "; ");
+            break;
+        }
+        case Node::Group: {
+            std::string inner = n->kids.empty() ? "" : describe_node(n->kids[0].get(), heredocs);
+            s = n->negate ? "( " + inner + " )" : "{ " + inner + "; }";
+            break;
+        }
+        default: s = "..."; break;
     }
+    for (auto& r : n->redirs) s += " " + describe_redir(r, heredocs);
+    return s;
+}
+
+std::string describe(Node* n) {
+    std::string heredocs;
+    std::string s = describe_node(n, heredocs);
+    return s + heredocs;
 }
 
 struct Exec {
@@ -1498,14 +1612,7 @@ struct Exec {
             case Node::Group: {
                 if (!n->negate)
                     return with_redirs(n, in, has_in, out, [&](const std::string* i2, bool h2, std::string& o2) { return run(n->kids[0].get(), i2, h2, o2); });
-                auto saved = sh.save();
-                int st = with_redirs(n, in, has_in, out, [&](const std::string* i2, bool h2, std::string& o2) { return run(n->kids[0].get(), i2, h2, o2); });
-                if (sh.exit_requested) { sh.exit_requested = false; st = sh.exit_code; }
-                if (sh.return_flag) { sh.return_flag = false; st = sh.return_code; }
-                sh.break_depth = sh.continue_depth = 0;
-                sh.restore(std::move(saved));
-                sh.last_status = st;
-                return st;
+                return subshell_group(n, in, has_in, out);
             }
             case Node::Case:
                 return with_redirs(n, in, has_in, out, [&](const std::string* i2, bool h2, std::string& o2) {
@@ -1529,6 +1636,7 @@ struct Exec {
                 });
             case Node::Func:
                 sh.funcs[n->var] = n->body;
+                sh.func_src[n->var] = sh.sources.empty() ? std::string() : sh.sources.back();
                 sh.last_status = 0;
                 return 0;
             case Node::Cond:
@@ -1547,7 +1655,7 @@ struct Exec {
                     bool ok = true;
                     std::string err;
                     long long v = sh.arith(e, &ok, &err);
-                    if (!ok) { errout("nxsh: " + err + "\n"); sh.last_status = 1; return 1; }
+                    if (!ok) { errout(sh.where() + err + "\n"); sh.last_status = 1; return 1; }
                     if (sh.flags.xtrace) errout(sh.get("PS4") + "(( " + e + " ))\n");
                     int st = v != 0 ? 0 : 1;
                     sh.last_status = st;
@@ -1557,7 +1665,23 @@ struct Exec {
         return 0;
     }
 
-    int pipeline(Node* n, const std::string* in, bool has_in, std::string& out) {
+    // Out of line, as subshell() below: run() recurses with every function
+    // call and must keep a small frame.
+    // ( list ): a copy of the shell.
+    __attribute__((noinline)) int subshell_group(Node* n, const std::string* in, bool has_in, std::string& out) {
+        auto saved = sh.save();
+        auto saved_jobs = sh.enter_sub();
+        int st = with_redirs(n, in, has_in, out, [&](const std::string* i2, bool h2, std::string& o2) { return run(n->kids[0].get(), i2, h2, o2); });
+        sh.leave_sub(saved_jobs);
+        if (sh.exit_requested) { sh.exit_requested = false; st = sh.exit_code; }
+        if (sh.return_flag) { sh.return_flag = false; st = sh.return_code; }
+        sh.break_depth = sh.continue_depth = 0;
+        sh.restore(std::move(saved));
+        sh.last_status = st;
+        return st;
+    }
+
+    __attribute__((noinline)) int pipeline(Node* n, const std::string* in, bool has_in, std::string& out) {
         int64_t t0 = n->timed ? now_ms() : 0;
         if (n->negate) sh.cond_depth++;
         int st = 0;
@@ -1574,7 +1698,9 @@ struct Exec {
                 std::string stage;
                 bool last = i + 1 == n->kids.size();
                 auto saved = sh.save();
+                auto saved_jobs = sh.enter_sub();
                 int s = run(n->kids[i].get(), cur_in, cur_has, last ? out : stage);
+                sh.leave_sub(saved_jobs);
                 if (sh.exit_requested) { sh.exit_requested = false; s = sh.exit_code; }
                 if (sh.return_flag) { sh.return_flag = false; s = sh.return_code; }
                 sh.break_depth = sh.continue_depth = 0;
@@ -1636,7 +1762,7 @@ struct Exec {
                     bool ok = true;
                     std::string err;
                     long long v = sh.arith(ex.str(e), &ok, &err);
-                    if (!ok) { errout("nxsh: " + err + "\n"); sh.exit_requested = !sh.exit_requested ? false : true; return 0; }
+                    if (!ok) { errout(sh.where() + err + "\n"); sh.exit_requested = !sh.exit_requested ? false : true; return 0; }
                     return v;
                 };
                 int st = 0;
@@ -1669,7 +1795,7 @@ struct Exec {
             for (auto& it : items) {
                 if (!sh.alive()) break;
                 std::string err;
-                if (!sh.setvar(n->var, it, &err)) { errout("nxsh: " + err + "\n"); return 1; }
+                if (!sh.setvar(n->var, it, &err)) { errout(sh.where() + err + "\n"); return 1; }
                 st = run(n->kids[0].get(), i2, h2, o2);
                 if (sh.break_depth) { sh.break_depth--; break; }
                 if (sh.continue_depth) {
@@ -1710,7 +1836,7 @@ struct Exec {
                 long long k = atoll(trim(line).c_str());
                 std::string err;
                 if (!sh.setvar(n->var, (k >= 1 && (size_t)k <= items.size()) ? items[(size_t)k - 1] : "", &err)) {
-                    errout("nxsh: " + err + "\n");
+                    errout(sh.where() + err + "\n");
                     return 1;
                 }
                 st = run(n->kids[0].get(), i2, h2, o2);
@@ -1805,7 +1931,7 @@ struct Exec {
                 sh.arrays["BASH_REMATCH"] = br;
                 return 0;
             } catch (const std::regex_error&) {
-                errout("nxsh: [[ =~ ]]: invalid regular expression: " + re + "\n");
+                errout(sh.where() + "[[ =~ ]]: invalid regular expression: " + re + "\n");
                 return 2;
             }
         }
@@ -1821,7 +1947,7 @@ struct Exec {
         bool ok1 = true, ok2 = true;
         std::string err;
         long long x = sh.arith(a, &ok1, &err), y = sh.arith(b, &ok2, &err);
-        if (!ok1 || !ok2) { errout("nxsh: " + err + "\n"); return 2; }
+        if (!ok1 || !ok2) { errout(sh.where() + err + "\n"); return 2; }
         if (op == "-eq") return x == y ? 0 : 1;
         if (op == "-ne") return x != y ? 0 : 1;
         if (op == "-lt") return x < y ? 0 : 1;
@@ -1874,7 +2000,7 @@ struct Exec {
                 if (rd.dup == 0) continue;
                 if (rd.dup >= 3) {
                     auto it = sh.fds.find(rd.dup);
-                    if (it == sh.fds.end()) { errout("nxsh: " + std::to_string(rd.dup) + ": Bad file descriptor\n"); return false; }
+                    if (it == sh.fds.end()) { errout(sh.where() + std::to_string(rd.dup) + ": Bad file descriptor\n"); return false; }
                     src = Target{it->second.kind, it->second.path, true};
                 }
                 if (rd.fd == 1) r.fd1 = src;
@@ -1898,7 +2024,7 @@ struct Exec {
             auto f = ex.expand(rd.target);
             if (sh.expand_error) return false;
             if (f.size() != 1) {
-                errout("nxsh: " + rd.target.raw() + ": ambiguous redirect\n");
+                errout(sh.where() + rd.target.raw() + ": ambiguous redirect\n");
                 return false;
             }
             const std::string& name = f[0];
@@ -1908,8 +2034,8 @@ struct Exec {
                 if (name == "/dev/null" || name == "/dev/zero") { r.in_data.clear(); continue; }
                 if (name == "/dev/stdin") { r.in = false; continue; }
                 std::string p = vfs::normalize(sh.cwd, name);
-                if (vfs::is_dir(p)) { errout("nxsh: " + name + ": Is a directory\n"); return false; }
-                if (!vfs::read_file(p, r.in_data)) { errout("nxsh: " + name + ": No such file or directory\n"); return false; }
+                if (vfs::is_dir(p)) { errout(sh.where() + name + ": Is a directory\n"); return false; }
+                if (!vfs::read_file(p, r.in_data)) { errout(sh.where() + name + ": No such file or directory\n"); return false; }
                 continue;
             }
             Target t;
@@ -1920,9 +2046,9 @@ struct Exec {
                 t.kind = 2;
                 t.path = vfs::normalize(sh.cwd, name);
                 t.append = rd.op == ">>" || rd.op == "&>>";
-                if (vfs::is_dir(t.path)) { errout("nxsh: " + name + ": Is a directory\n"); return false; }
-                if (sh.flags.noclobber && rd.op == ">" && vfs::exists(t.path)) {
-                    errout("nxsh: " + name + ": cannot overwrite existing file\n");
+                if (vfs::is_dir(t.path)) { errout(sh.where() + name + ": Is a directory\n"); return false; }
+                if (sh.flags.noclobber && rd.op == ">" && !rd.clobber && vfs::exists(t.path)) {
+                    errout(sh.where() + name + ": cannot overwrite existing file\n");
                     return false;
                 }
             }
@@ -1955,23 +2081,23 @@ struct Exec {
                 else if (rd.dup == 2) t = sh.err_fd;
                 else if (rd.dup >= 3) {
                     auto it = sh.fds.find(rd.dup);
-                    if (it == sh.fds.end()) { errout("nxsh: " + std::to_string(rd.dup) + ": Bad file descriptor\n"); return 1; }
+                    if (it == sh.fds.end()) { errout(sh.where() + std::to_string(rd.dup) + ": Bad file descriptor\n"); return 1; }
                     t = it->second;
                 } else continue;
             } else {
                 auto f = ex.expand(rd.target);
                 if (sh.expand_error) return 1;
-                if (f.size() != 1) { errout("nxsh: " + rd.target.raw() + ": ambiguous redirect\n"); return 1; }
+                if (f.size() != 1) { errout(sh.where() + rd.target.raw() + ": ambiguous redirect\n"); return 1; }
                 const std::string& name = f[0];
                 if (name == "/dev/null") t = {3, ""};
                 else if (name == "/dev/stderr" || name == "/dev/tty") t = {1, ""};
                 else if (name == "/dev/stdout") t = sh.out_fd;
                 else {
                     t = {2, vfs::normalize(sh.cwd, name)};
-                    if (vfs::is_dir(t.path)) { errout("nxsh: " + name + ": Is a directory\n"); return 1; }
+                    if (vfs::is_dir(t.path)) { errout(sh.where() + name + ": Is a directory\n"); return 1; }
                     bool append = rd.op == ">>" || rd.op == "&>>";
-                    if (sh.flags.noclobber && !append && rd.op != ">|" && vfs::exists(t.path)) {
-                        errout("nxsh: " + name + ": cannot overwrite existing file\n");
+                    if (sh.flags.noclobber && !append && !rd.clobber && vfs::exists(t.path)) {
+                        errout(sh.where() + name + ": cannot overwrite existing file\n");
                         return 1;
                     }
                     if (!append || !vfs::exists(t.path)) write_target(t.path, "", false);
@@ -1993,7 +2119,7 @@ struct Exec {
     void write_target(const std::string& path, const std::string& data, bool append) {
         sh.check_write(path);
         std::string err;
-        if (!vfs::write_file(path, data, append, &err)) errout("nxsh: " + path + ": " + err + "\n");
+        if (!vfs::write_file(path, data, append, &err)) errout(sh.where() + path + ": " + err + "\n");
     }
 
     void deliver(const Target& t, const std::string& data, std::string& out) {
@@ -2029,7 +2155,7 @@ struct Exec {
             return assign(b);
         }
         std::string err;
-        if (sh.readonly.count(a.name)) { errout("nxsh: " + a.name + ": readonly variable\n"); return false; }
+        if (sh.readonly.count(a.name)) { errout(sh.where() + a.name + ": readonly variable\n"); return false; }
         if (a.value.is_array) {
             auto ex_it = sh.arrays.find(a.name);
             Array na;
@@ -2088,9 +2214,9 @@ struct Exec {
             } else {
                 bool ok = true;
                 long long k = sh.arith(ex.str(a.sub), &ok, &err);
-                if (!ok) { errout("nxsh: " + err + "\n"); return false; }
+                if (!ok) { errout(sh.where() + err + "\n"); return false; }
                 if (k < 0 && !arr.idx.empty()) k += arr.idx.rbegin()->first + 1;
-                if (k < 0) { errout("nxsh: " + a.name + "[" + a.sub + "]: bad array subscript\n"); return false; }
+                if (k < 0) { errout(sh.where() + a.name + "[" + a.sub + "]: bad array subscript\n"); return false; }
                 if (sh.integer.count(a.name)) v = std::to_string((a.append ? sh.arith(arr.idx[k]) : 0) + sh.arith(v));
                 else if (a.append) v = arr.idx[k] + v;
                 arr.idx[k] = v;
@@ -2105,11 +2231,11 @@ struct Exec {
                 sh.integer.erase(a.name);
                 bool r = sh.setvar(a.name, v, &err);
                 sh.integer.insert(a.name);
-                if (!r) { errout("nxsh: " + err + "\n"); return false; }
+                if (!r) { errout(sh.where() + err + "\n"); return false; }
                 return true;
             }
         }
-        if (!sh.setvar(a.name, v, &err)) { errout("nxsh: " + err + "\n"); return false; }
+        if (!sh.setvar(a.name, v, &err)) { errout(sh.where() + err + "\n"); return false; }
         return true;
     }
 
@@ -2139,7 +2265,7 @@ struct Exec {
     }
 
     int simple_body(Node* n, const std::string* in, bool has_in, std::string& out) {
-        sh.lineno = n->line;
+        sh.lineno = sh.line_base + n->line;
         sh.subst_status = -1;
         sh.expand_error = false;
         std::vector<Word> words = alias_words(n->words);
@@ -2286,25 +2412,26 @@ struct Exec {
                     }
                 }
                 if (!bi.count(interp)) {
-                    std::string m = "nxsh: " + name + ": " + interp + ": bad interpreter: not available on this console. " + not_found_hint(interp) + "\n";
+                    std::string m = sh.where() + name + ": " + interp + ": bad interpreter: not available on this console. " + not_found_hint(interp) + "\n";
                     if (ebuf) *ebuf += m; else errout(m);
                     return 126;
                 }
                 c.args.insert(c.args.begin(), interp);
                 it = bi.find(interp);
             } else if (vfs::is_dir(p)) {
-                std::string m = "nxsh: " + name + ": Is a directory\n";
+                std::string m = sh.where() + name + ": Is a directory\n";
                 if (ebuf) *ebuf += m; else errout(m);
                 return 126;
             }
         }
         if (it == bi.end()) {
-            std::string m = "nxsh: " + name + ": command not found. " + not_found_hint(name) + "\n";
+            std::string m = sh.where() + name + ": command not found. " + not_found_hint(name) + "\n";
             if (ebuf) *ebuf += m; else errout(m);
             return 127;
         }
         int st = it->second(c);
         out += c.out;
+        if (sh.script_level > 0 && !c.err.empty()) sh.locate_errors(name, c.err);
         if (ebuf) *ebuf += c.err;
         else errout(c.err);
         return st;
@@ -2313,19 +2440,23 @@ struct Exec {
     int call(const std::string& name, std::shared_ptr<Node> body, const std::vector<std::string>& argv, const std::string* in, bool has_in,
              std::string& out) {
         if ((int)sh.funcnames.size() >= kMaxFuncDepth) {
-            errout("nxsh: " + name + ": maximum function nesting level exceeded (" + std::to_string(kMaxFuncDepth) + ")\n");
+            errout(sh.where() + name + ": maximum function nesting level exceeded (" + std::to_string(kMaxFuncDepth) + ")\n");
             return 1;
         }
         std::vector<std::string> saved = std::move(sh.pos);
         sh.pos.assign(argv.begin() + 1, argv.end());
         sh.frames.emplace_back();
         sh.funcnames.push_back(name);
+        auto fs = sh.func_src.find(name);
+        sh.sources.push_back(fs != sh.func_src.end() ? fs->second : std::string());
         auto saved_tree = tree;
         tree = body;
-        int saved_loops = sh.loop_depth;
+        int saved_loops = sh.loop_depth, saved_base = sh.line_base;
         sh.loop_depth = 0;
+        sh.line_base = 0;   // the body's lines are the file's
         int st = run(body.get(), in, has_in, out);
         sh.loop_depth = saved_loops;
+        sh.line_base = saved_base;
         tree = saved_tree;
         if (sh.return_flag) { sh.return_flag = false; st = sh.return_code; }
         sh.break_depth = sh.continue_depth = 0;
@@ -2347,6 +2478,7 @@ struct Exec {
         }
         sh.frames.pop_back();
         sh.funcnames.pop_back();
+        sh.sources.pop_back();
         sh.pos = std::move(saved);
         sh.last_status = st;
         return st;
@@ -2373,12 +2505,11 @@ struct Exec {
         js->tree = tree;
         js->node = kid;
         Shell::Job j;
-        j.id = (int)sh.jobs.size() + 1;
         j.pid = sh.next_pid++;
         j.cmd = describe(kid);
         j.st = js;
         sh.last_bg_pid = j.pid;
-        sh.jobs.push_back(j);
+        sh.add_job(j);
         platform::spawn_thread(
             [js] {
                 char base = 0;
@@ -2433,7 +2564,15 @@ int Shell::subshell(const std::string& script, const std::string* in, bool has_i
     auto saved = save();
     std::string* saved_top = top_out;
     top_out = nullptr;
+    auto saved_jobs = enter_sub();
+    if (comsub_level > 0) {
+        // notify_of_job_status() in a command substitution: finished jobs
+        // are dropped quietly, but for the one $! names.
+        for (auto& j : jobs)
+            if (job_done(j) && j.pid != last_bg_pid) j.notified = true;
+    }
     int st = eval(script, in, has_in, out);
+    leave_sub(saved_jobs);
     top_out = saved_top;
     if (exit_requested) { exit_requested = false; st = exit_code; }
     if (return_flag) { return_flag = false; st = return_code; }
@@ -2458,7 +2597,7 @@ int Shell::run_argv(const std::vector<std::string>& argv, const std::string* in,
 }
 
 int Shell::run_script(const std::string& script, const std::vector<std::string>& args, const std::string* in, bool has_in, std::string& out,
-                      bool sub) {
+                      bool sub, const std::string& source) {
     std::unique_ptr<State> saved;
     if (sub) saved = save();
     std::vector<std::string> saved_pos = pos;
@@ -2474,7 +2613,26 @@ int Shell::run_script(const std::string& script, const std::vector<std::string>&
     } else {
         source_depth++;
     }
+    // A new bash process has a job table of its own.
+    std::unique_ptr<JobsSave> saved_jobs;
+    int saved_comsub = comsub_level;
+    if (sub) {
+        saved_jobs = enter_sub(true);
+        comsub_level = 0;
+    }
+    // BASH_SOURCE and where errors say they come from.
+    std::vector<std::string> saved_sources;
+    if (sub) saved_sources.swap(sources);
+    sources.push_back(source);
+    int saved_line = lineno, saved_base = line_base;
+    line_base = 0;
+    script_level++;
     int st = eval(script, in, has_in, out);
+    script_level--;
+    lineno = saved_line;
+    line_base = saved_base;
+    if (sub) sources.swap(saved_sources);
+    else sources.pop_back();
     if (!sub) {
         source_depth--;
         if (return_flag) { return_flag = false; st = return_code; }
@@ -2495,6 +2653,8 @@ int Shell::run_script(const std::string& script, const std::vector<std::string>&
         restore(std::move(saved));
         pos = saved_pos;
         arg0 = saved_arg0;
+        leave_sub(saved_jobs);
+        comsub_level = saved_comsub;
     }
     return st;
 }
@@ -2552,7 +2712,97 @@ void Shell::kill_job(Job& j) {
     if (j.st && j.st->sh) j.st->sh->killed = true;
 }
 
+Shell::Job* Shell::job_by_id(int id) {
+    for (auto& j : jobs)
+        if (j.id == id) return &j;
+    return nullptr;
+}
+
+// stop_pipeline(): clean up, then one past the highest job left.
+void Shell::add_job(Job j) {
+    cleanup_jobs();
+    j.id = 1;
+    for (auto& o : jobs) j.id = std::max(j.id, o.id + 1);
+    jobs.push_back(std::move(j));
+    reset_current();
+}
+
+// delete_job(): the status stays for `wait PID` (bgp_add).
+void Shell::delete_job(int id) {
+    for (size_t i = 0; i < jobs.size(); i++) {
+        if (jobs[i].id != id) continue;
+        if (job_done(jobs[i])) bgp[jobs[i].pid] = job_status(jobs[i]);
+        jobs.erase(jobs.begin() + (long)i);
+        if (id == cur_job || id == prev_job) reset_current();
+        return;
+    }
+}
+
+void Shell::cleanup_jobs() {
+    std::vector<int> gone;
+    for (auto& j : jobs)
+        if (j.notified && job_done(j)) gone.push_back(j.id);
+    for (int id : gone) delete_job(id);
+}
+
+// reset_current() and set_current_job(), for jobs that never stop: the newest
+// running job is current, the newest running one before it previous.
+void Shell::reset_current() {
+    int cand = 0;
+    for (auto& j : jobs)
+        if (!job_done(j)) cand = std::max(cand, j.id);
+    if (cand) set_current_job(cand);
+    else cur_job = prev_job = 0;
+}
+
+void Shell::set_current_job(int id) {
+    if (cur_job != id) {
+        prev_job = cur_job;
+        cur_job = id;
+    }
+    Job* c = job_by_id(cur_job);
+    bool running = c && !job_done(*c);
+    int cand = 0;
+    for (auto& j : jobs)
+        if (!job_done(j) && (!running || j.id < cur_job)) cand = std::max(cand, j.id);
+    prev_job = cand ? cand : cur_job;
+}
+
+std::unique_ptr<Shell::JobsSave> Shell::enter_sub(bool new_process) {
+    auto s = std::make_unique<JobsSave>();
+    s->jobs = jobs;
+    s->cur = cur_job;
+    s->prev = prev_job;
+    s->bgp = bgp;
+    s->last_bg_pid = last_bg_pid;
+    if (new_process) {
+        jobs.clear();
+        bgp.clear();
+        cur_job = prev_job = 0;
+    }
+    sub_level++;
+    return s;
+}
+
+void Shell::leave_sub(std::unique_ptr<JobsSave>& s) {
+    if (!s) return;
+    sub_level--;
+    for (auto& j : jobs) {
+        bool old = false;
+        for (auto& o : s->jobs) old = old || o.st == j.st;
+        if (!old) orphans.push_back(j);
+    }
+    jobs = std::move(s->jobs);
+    cur_job = s->cur;
+    prev_job = s->prev;
+    bgp = std::move(s->bgp);
+    last_bg_pid = s->last_bg_pid;
+    s.reset();
+}
+
 void Shell::stop_jobs() {
+    for (auto& j : orphans) jobs.push_back(j);
+    orphans.clear();
     for (auto& j : jobs) kill_job(j);
     for (auto& j : jobs) {
         std::unique_lock<std::mutex> lk(j.st->m);

@@ -160,6 +160,17 @@ public:
     int subst_status = -1;   // status of the last $( ) in the current command
     bool expand_error = false;
     int lineno = 0;
+    int line_base = 0;                     // $( ) and eval count lines from the command they are in
+    // BASH_SOURCE: the file each level runs from (a script, a sourced file,
+    // the file a function was defined in); "" for bash -c and stdin.
+    std::vector<std::string> sources;
+    std::map<std::string, std::string> func_src;
+    int script_level = 0;                  // inside bash FILE, bash -c, or source
+    // Where an error comes from, as bash says it: "t.sh: line 3: " in a
+    // script, "nxsh: " at the prompt.
+    std::string where() const;
+    // A bash builtin's errors get where() in front, but its usage lines.
+    void locate_errors(const std::string& name, std::string& err) const;
     int getopts_sub = 0;     // position inside a bundle of short options
     int getopts_ind = 0;     // OPTIND when getopts_sub was set
     int loop_depth = 0;      // for/while/until loops running (break, continue)
@@ -200,7 +211,7 @@ public:
     int run_argv(const std::vector<std::string>& argv, const std::string* in, bool has_in, std::string& out, bool functions = true);
     // sh FILE / bash -c / source: $0 is args[0], $1… the rest.
     int run_script(const std::string& script, const std::vector<std::string>& args, const std::string* in, bool has_in,
-                   std::string& out, bool sub);
+                   std::string& out, bool sub, const std::string& source = std::string());
     int call_function(const std::string& name, const std::vector<std::string>& argv, const std::string* in, bool has_in,
                       std::string& out);
     bool has_function(const std::string& name) const { return funcs.count(name) > 0; }
@@ -249,20 +260,46 @@ public:
     void run_trap(const std::string& name);
 
     // ── Background jobs (cmd &) ──
+    // The table works as bash's does (jobs.c): a finished job stays until it
+    // has been reported (by jobs or wait) and the table is cleaned up, which
+    // happens when jobs lists or a new job starts; + and - mark bash's current
+    // and previous jobs; the statuses of jobs that left are kept by pid for
+    // `wait PID` until a plain `wait`.
     struct Job {
         int id = 0;
         int pid = 0;
         std::string cmd;
         std::shared_ptr<JobState> st;
-        bool reported = false;
+        bool notified = false;            // reported since it finished
     };
     std::vector<Job> jobs;
+    std::vector<Job> orphans;             // started in a subshell that ended; stopped at the end
+    int cur_job = 0, prev_job = 0;        // ids of the current (+) and previous (-) jobs, 0: none
+    std::map<int, int> bgp;               // pid → status of background jobs that left the table
     int next_pid = 1000;
     int last_bg_pid = 0;
     int wait_job(Job& j);
     bool job_done(const Job& j) const;
     int job_status(const Job& j) const;   // once done
     void kill_job(Job& j);
+    Job* job_by_id(int id);
+    void add_job(Job j);                  // numbers it and makes it current
+    void delete_job(int id);
+    void cleanup_jobs();                  // finished and reported jobs leave
+    void reset_current();
+    void set_current_job(int id);
+    // A subshell works on a copy of the table (a new bash process on an empty
+    // one); what it starts is stopped at the end, and the copy is dropped.
+    struct JobsSave {
+        std::vector<Job> jobs;
+        int cur = 0, prev = 0, last_bg_pid = 0;
+        std::map<int, int> bgp;
+    };
+    // On the heap: the runner's frame stays small for deep recursion.
+    std::unique_ptr<JobsSave> enter_sub(bool new_process = false);
+    void leave_sub(std::unique_ptr<JobsSave>& s);
+    int sub_level = 0;                    // inside ( ), $( ), a pipeline stage or a script run as bash
+    int comsub_level = 0;                 // inside $( )
     void stop_jobs();
     std::shared_ptr<std::mutex> out_mu;      // terminal() is shared with background jobs
     std::shared_ptr<std::mutex> write_mu;    // before_write() is not re-entrant
