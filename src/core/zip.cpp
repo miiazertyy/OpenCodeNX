@@ -172,8 +172,8 @@ bool Reader::extract_to(const Entry& e, const std::string& vpath, std::string* e
     if (e.is_dir) return vfs::mkdirs(vpath, err);
     uint64_t off;
     if (!data_offset(e, off, err)) return false;
-    if (!vfs::mkdirs(vfs::dirname(vpath), err)) return false;
     std::string tmp = vpath + ".part";
+    if (!vfs::mkdirs(vfs::dirname(vpath), err) || !vfs::writable(tmp, err)) return false;
     FILE* out = fopen(vfs::real(tmp).c_str(), "wb");
     if (!out) return fail(err, "cannot write " + vpath + ": " + vfs::errno_string());
     bool ok = stream_entry((FILE*)f_, e, off, [&](const char* d, size_t n) { return fwrite(d, 1, n, out) == n; }, err);

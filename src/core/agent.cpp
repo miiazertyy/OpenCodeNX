@@ -49,6 +49,17 @@ std::string default_system_prompt() {
 - If you are unsure what the user wants, ask with the question tool rather than guessing.)";
 }
 
+std::string places_prompt(const std::string& storage) {
+    return "Beyond the SD card, under /@ (not listed in \"/\"; list /@ to start):\n"
+           "  - /@saves/<user>/<game [id]>: game saves, like JKSV. Written back when you save; \"Device\" holds the saves that belong to no user. Close a game before changing its save.\n"
+           "  - /@nand/system, /@nand/user: the NAND partitions. /@nand/safe and /@nand/prodinfof are read-only.\n"
+           "  - /@system-saves/<id>: the system's own saves.\n"
+           "  - /@romfs/<game [id]>: installed games' files, read-only (LayeredFS mods go in /atmosphere/contents/<id>/romfs).\n"
+           "  Storage: " + (storage.empty() ? std::string("unknown") : storage) +
+           ". Writes there are system data: say what you will change first, and remind the user that going online after "
+           "changing system files can get a console banned.\n";
+}
+
 std::string plan_system_prompt() {
     return default_system_prompt() + R"(
 

@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <algorithm>
 #include <mutex>
+#include <sys/stat.h>
 #include <cctype>
 #include <filesystem>
 #include <fstream>
@@ -1167,6 +1168,76 @@ TEST(server_permission_reply) {
     CHECK_EQ(evaluate_all(e.rules_for(sid, "build"), "edit", {"/atmosphere/config/system_settings.ini"}), Effect::Allow);
     srv.stop();
     e.delete_session(sid);
+}
+
+// The console beyond the SD card: places under "/@", read-only ones, and
+// save data committed after each write.
+TEST(vfs_places) {
+    std::string dir = vfs::root() + "_places";
+    ::mkdir(dir.c_str(), 0777);
+    auto fp = std::make_shared<vfs::FolderPlaces>(dir);
+    CHECK(!vfs::is_place("/@nand/system"));   // no provider: a plain SD card path
+    CHECK(!is_system_path("/@nand/system"));
+    vfs::set_provider(fp);
+    CHECK(vfs::is_place("/@nand/system") && vfs::is_place("/@"));
+    CHECK(!vfs::is_place("/switch/@x"));
+    CHECK(vfs::mkdirs("/@nand/system/Contents"));
+    CHECK(vfs::mkdirs("/@nand/prodinfof"));
+    CHECK(vfs::mkdirs("/@saves/Mia/Lumen [0100000000001234]"));
+    fp->read_only = {"/@nand/prodinfof"};
+    fp->journaled = {"/@saves/Mia/Lumen [0100000000001234]"};
+    // "/@" lists the places, "/" doesn't.
+    std::vector<vfs::Entry> list;
+    CHECK(vfs::list_dir("/@", list));
+    std::vector<std::string> names;
+    for (const auto& e : list) names.push_back(e.name);
+    CHECK_EQ(join(names, ","), std::string("nand,saves"));
+    CHECK(vfs::list_dir("/", list));
+    for (const auto& e : list) CHECK(e.name[0] != '@');
+    CHECK(vfs::is_dir("/@") && vfs::is_dir("/@nand/system"));
+    // Read and write.
+    CHECK(vfs::write_file("/@nand/system/Contents/a.txt", "hello"));
+    std::string data, err;
+    CHECK(vfs::read_file("/@nand/system/Contents/a.txt", data) && data == "hello");
+    CHECK(is_system_path("/@nand/system/Contents/a.txt"));
+    CHECK_EQ(vfs::display("/@nand/system"), std::string("/@nand/system"));
+    CHECK_EQ(vfs::display("/switch"), std::string("sdmc:/switch"));
+    // Read-only places refuse every kind of write, and say why.
+    CHECK(!vfs::write_file("/@nand/prodinfof/x.bin", "x", false, &err));
+    CHECK(err.find("read-only") == 0);
+    CHECK(!vfs::writable("/@nand/prodinfof/x.bin"));
+    CHECK(!vfs::mkdirs("/@nand/prodinfof/d"));
+    CHECK(!vfs::copy_file("/@nand/system/Contents/a.txt", "/@nand/prodinfof/a.txt"));
+    CHECK(!vfs::exists("/@nand/prodinfof/x.bin"));
+    // Save data: every change is committed.
+    const std::string save = "/@saves/Mia/Lumen [0100000000001234]";
+    CHECK(vfs::write_file_atomic(save + "/save.json", "{\"level\":3}"));
+    CHECK(!vfs::exists(save + "/save.json.tmp"));
+    CHECK_EQ(fp->commits(save), 1);
+    CHECK(vfs::mkdirs(save + "/slots"));
+    CHECK_EQ(fp->commits(save), 2);
+    vfs::write_file("/vfs_places_src.txt", "from the SD card");
+    CHECK(vfs::copy_file("/vfs_places_src.txt", save + "/slots/1.txt"));
+    CHECK_EQ(fp->commits(save), 3);
+    CHECK(vfs::rename("/vfs_places_src.txt", save + "/slots/2.txt"));
+    CHECK(vfs::read_file(save + "/slots/2.txt", data) && data == "from the SD card");
+    CHECK(!vfs::exists("/vfs_places_src.txt"));
+    int before = fp->commits(save);
+    CHECK(vfs::remove_tree(save + "/slots"));
+    CHECK(fp->commits(save) > before);
+    // System data rules: edits there ask first.
+    CHECK_EQ(evaluate_all(default_rules(), "edit", {save + "/save.json"}), Effect::Ask);
+    // The folder pickers offer them, with the warning.
+    CHECK(console_places().size() >= 5);
+    CHECK(places_warning().find("banned") != std::string::npos);
+    CHECK(places_prompt("emuMMC").find("/@saves/<user>/<game [id]>") != std::string::npos);
+    // Clean up.
+    fp->read_only.clear();
+    CHECK(vfs::remove_tree("/@nand"));
+    CHECK(vfs::remove_tree("/@saves"));
+    vfs::set_provider(nullptr);
+    CHECK(console_places().empty());
+    ::rmdir(dir.c_str());
 }
 
 // The WebUI's editor and file actions: save, new folder, rename, delete.

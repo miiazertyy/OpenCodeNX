@@ -339,6 +339,7 @@ static void usage() {
         "  --kb-layouts IDS    with --osk: layouts, comma-separated (en-us,fr-azerty,ru,ko,ja...)\n"
         "  --buttons LIST      with --screenshot: press controller buttons in turn (A,B,X,Y,L,R,ZL,ZR,Plus,Minus,Up,Down,Left,Right)\n"
         "  --taps X,Y;X,Y...   with --screenshot: tap these points in turn (after --buttons)\n"
+        "  --places DIR        show DIR's folders as the console's /@ places (a preview)\n"
         "  --hold X,Y,MS       with --screenshot: hold a finger at X,Y for MS ms and take the shot before it lifts\n"
         "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
@@ -347,7 +348,7 @@ static void usage() {
 
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
-    std::string kb_place, kb_layouts, buttons, hold, type_text, taps;
+    std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places;
     bool osk = false, kb_dual = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false, with_server = false, bench_mode = false;
@@ -380,6 +381,7 @@ int main(int argc, char** argv) {
         else if (a == "--hold") hold = next();
         else if (a == "--type") type_text = next();
         else if (a == "--taps") taps = next();
+        else if (a == "--places") places = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
@@ -391,6 +393,8 @@ int main(int argc, char** argv) {
     if (realpath(romfs.c_str(), real_romfs)) vfs::set_romfs(real_romfs);
     vfs::set_home(kDataDir);
     platform::init();
+    char real_places[PATH_MAX];
+    if (!places.empty() && realpath(places.c_str(), real_places)) vfs::set_provider(vfs::FolderPlaces::preview(real_places));
     http::global_init();
     http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
     if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);

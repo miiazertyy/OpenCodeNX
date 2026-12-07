@@ -9,6 +9,7 @@
 #include "core/syntax.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
+#include "platform/platform.hpp"
 
 namespace oc::ui {
 
@@ -168,7 +169,7 @@ void App::set_workspace(const std::string& dir) {
     explorer_root_ = cwd_;
     expanded_.clear();
     layout_gen_++;
-    toast("Workspace: sdmc:" + cwd_, th_->success);
+    toast("Workspace: " + vfs::display(cwd_), th_->success);
 }
 
 void App::open_folder_picker() {
@@ -176,7 +177,7 @@ void App::open_folder_picker() {
     l.title = "Open folder";
     l.tag = "folders";
     std::string now = sid_.empty() ? eng_.workspace() : cwd_;
-    l.items.push_back(note("Now", "sdmc:" + now));
+    l.items.push_back(note("Now", vfs::display(now)));
     const auto& recent = eng_.config().recent_folders;
     bool any = false;
     for (const auto& r : recent) {
@@ -194,6 +195,14 @@ void App::open_folder_picker() {
         if (vfs::is_dir(p.path)) l.items.push_back(row(std::string("browse:") + p.path, p.path, p.what));
     std::string home = vfs::home();
     if (!home.empty() && vfs::is_dir(home)) l.items.push_back(row("browse:" + home, home, "OpenCodeNX's own folder"));
+    // Beyond the SD card: the NAND, saves and games.
+    auto places = console_places();
+    if (!places.empty()) {
+        std::string kind = platform::storage_kind();
+        l.items.push_back(header("Console" + (kind.empty() ? std::string() : " · " + kind)));
+        for (const auto& p : places) l.items.push_back(row("browse:" + p.path, p.name, p.what));
+        l.items.push_back(note("Going online after changing system files can get a console banned."));
+    }
     l.a_label = "Open";
     l.on_pick = [this](const ListItem& it) {
         if (starts_with(it.id, "open:")) set_workspace(it.id.substr(5));
@@ -210,7 +219,7 @@ void App::open_folder_picker() {
 void App::browse_folder(const std::string& dir_in) {
     std::string dir = vfs::normalize("/", dir_in);
     ListModal l;
-    l.title = "sdmc:" + dir;
+    l.title = vfs::display(dir);
     l.tag = "browse";
     l.items.push_back(row("here", "Open this folder", dir == cwd_ ? "the workspace now" : ""));
     if (dir != "/") l.items.push_back(row("up", "..", "up a folder"));
@@ -610,7 +619,7 @@ bool App::open_file(const std::string& path_in, int line) {
         t.path = path;
         t.title = vfs::basename(path);
         t.lang = syntax::lang_for_path(path, std::string_view(text).substr(0, text.find('\n')));
-        t.readonly = vfs::is_romfs(path);
+        t.readonly = vfs::is_romfs(path) || !vfs::writable(path);
         t.indent = detect_indent(text);
         t.ed.set(text);
         t.ed.cur = 0;

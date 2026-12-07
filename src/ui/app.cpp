@@ -14,6 +14,7 @@
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "core/updater.hpp"
+#include "core/permission.hpp"
 #include "core/vfs.hpp"
 
 namespace oc::ui {
@@ -1248,7 +1249,7 @@ void App::draw_status() {
 
     // Left: where the agent works, like OpenCode's "~/project:branch".
     int x0 = 22;
-    int x = g_.text(x0, y, "sdmc:" + cwd_, th.muted);
+    int x = g_.text(x0, y, vfs::display(cwd_), th.muted);
     add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
     if (changed_files_ > 0) {
         int cx = x + cw * 3;
@@ -1636,6 +1637,13 @@ void App::draw_permission() {
             if (r == "*" || (!md["diff"].str().empty() && perm_.resources.size() == 1)) continue;
             Line l;
             wrap(ctx, {run("▪ ", th.muted), run(r, th.text)}, l, perm_lines_);
+        }
+        bool place = false;
+        for (const auto& r : perm_.resources)
+            if (vfs::is_place(r)) place = true;
+        if (place) {
+            perm_lines_.push_back(Line{});
+            plain(ctx, places_warning(), th.error, base, perm_lines_);
         }
         if (!perm_.always.empty() && !(perm_.always.size() == 1 && perm_.always[0] == "*")) {
             perm_lines_.push_back(Line{});

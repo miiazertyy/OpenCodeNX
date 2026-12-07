@@ -20,6 +20,8 @@ std::string name();                    // "Nintendo Switch" / "Linux (host)"
 // Facts for the system prompt and the `sysinfo` tool.
 Json system_info();
 std::string short_env_summary();       // one line per fact, for the prompt
+// Where the system runs from: "sysMMC", "emuMMC", or "" (not a console).
+std::string storage_kind();
 
 struct Title {
     uint64_t id = 0;

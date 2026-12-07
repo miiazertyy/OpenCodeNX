@@ -646,6 +646,10 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
   .fvh .bl { display: none; }
   .fvh .fvp { flex-basis: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
+.pwarn { display: flex; gap: 8px; align-items: flex-start; margin: 4px 8px 8px; padding: 8px 10px; border-radius: 6px; background: var(--warn-bg); box-shadow: inset 0 0 0 0.5px var(--warn-bd); font-size: 12px; line-height: 18px; color: var(--text); }
+.pwarn svg { width: 16px; height: 16px; flex: none; color: var(--warn); margin-top: 1px; }
+.fbar svg { width: 16px; height: 16px; flex: none; }
+.fbar.warn svg { color: var(--warn); }
 #crumb { cursor: pointer; border-radius: 4px; padding: 0 2px; }
 #crumb:hover { background: var(--hover); color: var(--text); }
 </style>
@@ -983,6 +987,9 @@ function toast(msg, kind) {
   setTimeout(() => t.remove(), 4000);
 }
 const fail = e => toast(e.message || String(e), "error");
+// How a path is shown: "sdmc:/switch", or a place beyond the SD card as it is ("/@nand/system").
+const disp = p => p && p.startsWith("/@") ? p : "sdmc:" + p;
+const placeName = p => ((S.places || []).find(x => x.path === p) || {}).name;
 function copyText(text) {
   const done = () => toast("Copied", "success");
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done, fail);
@@ -1316,8 +1323,8 @@ function renderEmpty() {
   const folder = (cur() && cur().cwd) || S.workspace || "/";
   $("#empty").innerHTML = wordmarkSVG("wm") +
     `<div class="sub">An AI coding agent running on your Nintendo Switch${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
-    `<button class="projbtn" data-act="folder" title="Open another folder">${icon("folder")}<span class="n">${esc(folder === "/" ? "SD card" : projectName(folder))}</span>` +
-    `<span class="d">sdmc:${esc(folder)}</span>${icon("chevron-down")}</button>` +
+    `<button class="projbtn" data-act="folder" title="Open another folder">${icon("folder")}<span class="n">${esc(folder === "/" ? "SD card" : placeName(folder) || projectName(folder))}</span>` +
+    `<span class="d">${esc(disp(folder))}</span>${icon("chevron-down")}</button>` +
     (S.loaded && !usable ? `<div class="warn">This model needs a key. <a href="#" data-act="connect">Connect a provider</a> or pick a free model.</div>` : "");
   const a = $("#empty").querySelector("[data-act=connect]");
   if (a) a.onclick = e => { e.preventDefault(); openConnect(); };
@@ -1408,7 +1415,7 @@ function renderHome() {
   for (const s of all) { const c = s.cwd || "/"; projects.set(c, (projects.get(c) || 0) + 1); }
   if (S.project && !projects.has(S.project)) S.project = "";
   $("#projects").innerHTML = `<button class="pr${!S.project ? " on" : ""}" data-p="">${icon("sessions-stack")}<span class="n">All sessions</span><span class="c">${all.length}</span></button>` +
-    [...projects].sort((a, b) => b[1] - a[1]).map(([c, n]) => `<button class="pr${S.project === c ? " on" : ""}" data-p="${esc(c)}" title="sdmc:${esc(c)}">${icon("folder")}<span class="n">${esc(projectName(c))}</span><span class="c">${n}</span></button>`).join("");
+    [...projects].sort((a, b) => b[1] - a[1]).map(([c, n]) => `<button class="pr${S.project === c ? " on" : ""}" data-p="${esc(c)}" title="${esc(disp(c))}">${icon("folder")}<span class="n">${esc(placeName(c) || projectName(c))}</span><span class="c">${n}</span></button>`).join("");
   const q = $("#hsearch").value.toLowerCase();
   const list = all.filter(s => (!S.project || (s.cwd || "/") === S.project) && (!q || (s.title || "").toLowerCase().includes(q)));
   $("#hlist").innerHTML = list.length ? grouped(list, s => `<div class="hr" data-id="${esc(s.id)}"><span class="t">${esc(s.title || "Untitled")}</span>${markHTML(s.id)}` +
@@ -1424,8 +1431,8 @@ function renderStatus() {
   $("#model .nm").textContent = mi ? mi.name : "Pick a model";
   $("#model").title = mi ? `${mi.name} · ${mi.provider}` : "Model";
   $("#model .fr").hidden = !(mi && mi.free);
-  $("#crumb").textContent = projectName(s && s.cwd);
-  $("#crumb").title = "sdmc:" + ((s && s.cwd) || "/");
+  $("#crumb").textContent = placeName(s && s.cwd) || projectName(s && s.cwd);
+  $("#crumb").title = disp((s && s.cwd) || "/");
   $("#title").textContent = s ? (s.title || "Untitled") : "New session";
   let tokens = 0;
   for (let i = S.msgs.length - 1; i >= 0; i--) {
@@ -1526,7 +1533,7 @@ async function loadAll() {
   S.app = app; S.config = config; S.providers = prov.providers || []; S.agents = agents || []; S.commands = cmds || [];
   S.sessions = sessions || [];
   S.sessions.forEach(s => S.busy[s.id] = s.busy);
-  api("GET", "/folder").then(f => { S.workspace = f.workspace; renderEmpty(); }).catch(() => {});
+  api("GET", "/folder").then(folderInfo).catch(() => {});
   S.loaded = true;
   if (!S.agent || !S.agents.find(a => a.name === S.agent)) S.agent = config.default_agent || "build";
   applyTheme(config.theme || "opencode");
@@ -1989,7 +1996,7 @@ async function refreshPanel() {
       if (seq !== panelSeq) return;
       R.todos = t; R.todosFor = sid;
     } else {
-      const root = (cur() && cur().cwd) || "/";
+      const root = (cur() && cur().cwd) || S.workspace || "/";
       if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); }
       await Promise.all([R.root, ...R.openDirs].filter(p => !R.dirs[p] || R.dirs[p].stale).map(loadDir));
       if (seq !== panelSeq) return;
@@ -2032,7 +2039,7 @@ function changesHTML() {
       const body = f.patch ? diffHTML(f.patch) : `<div class="pnote">${f.binary ? "A binary file or a folder: no diff to show." : f.truncated ? "Too big to show here." : "No diff to show."}</div>`;
       return `<details class="cf" data-file="${esc(f.file)}"${R.openFiles.has(f.file) ? " open" : ""}><summary>${icon("chevron-right", "chev")}` +
         `<span class="fs ${esc(f.status)}" title="${esc(cap(f.status))}">${({ added: "A", deleted: "D" })[f.status] || "M"}</span>` +
-        `<span class="fp" title="sdmc:${esc(f.file)}">${esc(name)}<span class="fd">${esc(dir)}</span></span>` +
+        `<span class="fp" title="${esc(disp(f.file))}">${esc(name)}<span class="fd">${esc(dir)}</span></span>` +
         `<span class="add">${f.additions ? "+" + f.additions : ""}</span><span class="del">${f.deletions ? "−" + f.deletions : ""}</span>` +
         (f.status !== "deleted" ? `<button class="ib sm" data-view="${esc(f.file)}" title="Open the file" aria-label="Open the file">${icon("open-file")}</button>` : "") +
         `<button class="ib sm" data-undo="${esc(f.file)}" title="Undo this file's changes" aria-label="Undo this file's changes">${icon("reset")}</button>` +
@@ -2055,7 +2062,7 @@ function treeHTML(path, depth) {
   const MAX = 400;
   return list.slice(0, MAX).map(en => {
     const dir = en.type === "directory", open = dir && R.openDirs.has(en.path);
-    return `<div class="frow${dir ? " dir" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="sdmc:${esc(en.path)}">` +
+    return `<div class="frow${dir ? " dir" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="${esc(disp(en.path))}">` +
       `<span class="chev">${dir ? icon(open ? "chevron-down" : "chevron-right") : ""}</span>${icon(dir ? "folder" : "file-document")}` +
       `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}` +
       `<button class="ib sm fmenu" data-fmenu="${esc(en.path)}" title="More" aria-label="More">${icon("outline-dots")}</button></div>` + (open ? treeHTML(en.path, depth + 1) : "");
@@ -2063,10 +2070,12 @@ function treeHTML(path, depth) {
 }
 function filesHTML() {
   const root = R.root || "/";
-  return `<div class="rsum"><button class="fproot" data-ract="folder" title="The session's folder: open another">sdmc:${esc(root)}</button><span class="sp"></span>` +
+  return `<div class="rsum"><button class="fproot" data-ract="folder" title="The session's folder: open another">${esc(disp(root))}</button><span class="sp"></span>` +
     `<button class="ib sm" data-ract="newfile" title="New file" aria-label="New file">${icon("plus")}</button>` +
     `<button class="ib sm" data-ract="newdir" title="New folder" aria-label="New folder">${icon("folder")}</button>` +
-    `<button class="ib sm" data-ract="reload" title="Reload" aria-label="Reload">${icon("outline-rotate-clockwise")}</button></div><div class="ftree">${treeHTML(root, 0)}</div>`;
+    `<button class="ib sm" data-ract="reload" title="Reload" aria-label="Reload">${icon("outline-rotate-clockwise")}</button></div>` +
+    (root.startsWith("/@") && S.placesWarning ? `<div class="pwarn">${icon("warning")}<span>${esc(S.placesWarning)}</span></div>` : "") +
+    `<div class="ftree">${treeHTML(root, 0)}</div>`;
 }
 function todosHTML() {
   const list = R.todosFor === S.sid && R.todos ? R.todos : null;
@@ -2173,9 +2182,10 @@ function detectIndent(t) {
   return tabs > spaces ? "\t" : !spaces ? "  " : " ".repeat(Math.min(min, 8) >= 4 ? 4 : min);
 }
 function relPath(path) {
-  const c = (cur() && cur().cwd) || "/";
-  if (c === "/") return path.replace(/^\//, "") || ".";
-  return path === c ? "." : path.startsWith(c + "/") ? path.slice(c.length + 1) : path;
+  const c = (cur() && cur().cwd) || S.workspace || "/";
+  if (path === c) return ".";
+  if (c !== "/" && path.startsWith(c + "/")) return path.slice(c.length + 1);
+  return c === "/" && !path.startsWith("/@") ? path.slice(1) : path;
 }
 function attachPath(path) {
   const r = relPath(path), tok = "@" + (/\s/.test(r) ? `"${r}"` : r) + " ";
@@ -2208,11 +2218,14 @@ async function viewFile(path) {
   const box = $("#modal .fview");
   if (!box) return;
   const blob = await r.blob(), isText = (r.headers.get("content-type") || "").startsWith("text/");
-  const head = (extra) => `<div class="fvh"><span class="fvp">sdmc:${esc(path)}</span><span>${fmtSize(blob.size)}</span>${extra}<span class="sp"></span>` +
+  const ro = r.headers.get("x-read-only");
+  const head = (extra) => `<div class="fvh"><span class="fvp">${esc(disp(path))}</span><span>${fmtSize(blob.size)}</span>${extra}<span class="sp"></span>` +
     `<button class="btn ghost sm" id="fvat">${icon("prompt")}<span class="bl">Attach</span></button><button class="btn ghost sm" id="fvcopy">${icon("copy")}<span class="bl">Copy path</span></button>` +
-    `<button class="btn ghost sm" id="fvdl">${icon("download")}<span class="bl">Download</span></button>${isText && blob.size <= 2e6 ? `<button class="btn pri sm" id="fvsave" disabled>Save</button>` : ""}</div>`;
+    `<button class="btn ghost sm" id="fvdl">${icon("download")}<span class="bl">Download</span></button>${isText && blob.size <= 2e6 && !ro ? `<button class="btn pri sm" id="fvsave" disabled>Save</button>` : ""}</div>` +
+    (ro ? `<div class="fbar">${icon("info")}<span>Read-only: ${esc(ro.replace(/^read-only: /, ""))}</span></div>` :
+      path.startsWith("/@") && S.placesWarning ? `<div class="fbar warn">${icon("warning")}<span>${esc(S.placesWarning)} Saving keeps a copy of the old file in backups/.</span></div>` : "");
   const wire = () => {
-    $("#fvcopy").onclick = () => copyText("sdmc:" + path);
+    $("#fvcopy").onclick = () => copyText(disp(path));
     $("#fvat").onclick = () => { if (!edDirty() || edGuard(() => attachPath(path))) attachPath(path); };
     $("#fvdl").onclick = () => {
       const a = document.createElement("a");
@@ -2235,11 +2248,12 @@ async function viewFile(path) {
   wire();
   const ta = edArea();
   ta.value = text;
+  ta.readOnly = !!ro;
   edPaint();
   ta.oninput = () => { clearTimeout(ED.paintT); ED.paintT = setTimeout(edPaint, ta.value.length > 100000 ? 160 : 0); edState(); };
   ta.onscroll = edScroll;
   ta.onkeydown = edKey;
-  $("#fvsave").onclick = () => edSave();
+  if ($("#fvsave")) $("#fvsave").onclick = () => edSave();
   // Closing with unsaved edits asks first.
   $("#mclose").onclick = () => { if (edGuard()) closeModal(); };
   $("#modal").onmousedown = e => { if (e.target === $("#modal") && edGuard()) closeModal(); };
@@ -2312,7 +2326,7 @@ function edGuard(then) {
 }
 async function edSave() {
   const ta = edArea();
-  if (!ta || !ED.open) return false;
+  if (!ta || !ED.open || ta.readOnly) return false;
   const v = ta.value;
   try {
     const r = await api("PUT", "/file?path=" + encodeURIComponent(ED.path), v);
@@ -2359,7 +2373,7 @@ async function filesChanged(dir) {
   await refreshPanel();
 }
 async function newFile(dir, folder) {
-  const name = await promptText(folder ? "New folder" : "New file", "In sdmc:" + dir, "");
+  const name = await promptText(folder ? "New folder" : "New file", "In " + disp(dir), "");
   if (!name || !name.trim()) return;
   const p = joinPath(dir, name.trim());
   try {
@@ -2371,13 +2385,13 @@ async function newFile(dir, folder) {
 }
 async function renamePath(path) {
   const old = path.slice(path.lastIndexOf("/") + 1);
-  const name = await promptText("Rename", "sdmc:" + path, old);
+  const name = await promptText("Rename", disp(path), old);
   if (!name || !name.trim() || name.trim() === old) return;
   try { await api("POST", "/file/move", { from: path, to: joinPath(parentDir(path), name.trim()) }); } catch (e) { return fail(e); }
   filesChanged(parentDir(path));
 }
 async function deletePath(path, dir) {
-  if (!await confirmBox(dir ? "Delete folder?" : "Delete file?", `sdmc:${path}${dir ? " and everything in it" : ""} will be deleted. This can't be undone.`)) return;
+  if (!await confirmBox(dir ? "Delete folder?" : "Delete file?", `${disp(path)}${dir ? " and everything in it" : ""} will be deleted.${path.startsWith("/@") && S.placesWarning ? " " + S.placesWarning : " This can't be undone."}`)) return;
   try { await api("DELETE", "/file?path=" + encodeURIComponent(path)); } catch (e) { return fail(e); }
   R.openDirs.delete(path);
   filesChanged(parentDir(path));
@@ -2400,38 +2414,49 @@ function fileMenu(anchor, path, dir) {
     { icon: "open-file", label: "Open", act: () => viewFile(path) },
   ];
   items.push({ icon: "prompt", label: "Attach to the prompt", act: () => attachPath(path) },
-    { icon: "copy", label: "Copy path", act: () => copyText("sdmc:" + path) }, "-",
+    { icon: "copy", label: "Copy path", act: () => copyText(disp(path)) }, "-",
     { icon: "edit", label: "Rename…", act: () => renamePath(path) },
     { icon: "trash", label: "Delete", danger: true, act: () => deletePath(path, dir) });
   openMenu(anchor, items);
+}
+function folderInfo(f) {
+  Object.assign(S, { workspace: f.workspace, places: f.places || [], storage: f.storage || "", placesWarning: f.warning || "" });
+  renderEmpty();
+  return f;
 }
 async function setFolder(path) {
   try { await api("POST", "/folder", { path, sessionID: S.sid || "" }); } catch (e) { return fail(e); }
   S.workspace = path;
   const s = cur();
   if (s) s.cwd = path;
-  toast("Working in sdmc:" + path, "ok");
+  toast("Working in " + disp(path), "ok");
   renderStatus(); renderEmpty(); refreshPanel();
 }
 // Open folder: recent ones, places to start from, and a browser.
 async function openFolders() {
   let info;
-  try { info = await api("GET", "/folder"); } catch (e) { return fail(e); }
+  try { info = folderInfo(await api("GET", "/folder")); } catch (e) { return fail(e); }
   const s = cur();
   let at = (s && s.cwd) || info.workspace || "/";
   openModal("Open folder", `<div class="fpick"><input class="fppath" id="fppath" autocomplete="off" spellcheck="false" aria-label="Path">` +
     `<div class="fpcols"><div class="fpside" id="fpside"></div><div class="fplist" id="fplist"></div></div>` +
     `<div class="fpfoot"><span class="fpnote">${S.sid ? "This session works there from now on, and new sessions start there." : "New sessions start there."}</span>` +
     `<button class="btn ghost" id="fpcancel">Cancel</button><button class="btn pri" id="fpopen">Open</button></div></div>`, null, "fpdlg");
-  const label = p => p === "/" ? "SD card" : projectName(p);
-  const side = (title, list) => list.length ? `<div class="fph">${title}</div>` + list.map(p =>
-    `<button class="fpi" data-go="${esc(p)}" title="sdmc:${esc(p)}">${icon("folder")}<span class="n">${esc(label(p))}</span><span class="d">${esc(p)}</span></button>`).join("") : "";
-  $("#fpside").innerHTML = side("Recent", info.recent || []) + side("Places", info.pinned || []);
+  const label = p => p === "/" ? "SD card" : placeName(p) || projectName(p);
+  const side = (title, list, what) => list.length ? `<div class="fph">${esc(title)}</div>` + list.map(p =>
+    `<button class="fpi" data-go="${esc(p)}" title="${esc(disp(p))}">${icon("folder")}<span class="n">${esc(label(p))}</span><span class="d">${esc(what ? what(p) : p)}</span></button>`).join("") : "";
+  const places = info.places || [];
+  $("#fpside").innerHTML = side("Recent", info.recent || []) + side("Places", info.pinned || []) +
+    side("Console" + (info.storage ? " · " + info.storage : ""), places.map(x => x.path), p => places.find(x => x.path === p).what);
+  const note = $("#modal .fpnote"), noteText = note.textContent;
   let seq = 0;
   const go = async p => {
     const my = ++seq;
     at = p;
-    $("#fppath").value = "sdmc:" + p;
+    $("#fppath").value = disp(p);
+    const beyond = p.startsWith("/@") && info.warning;
+    note.textContent = beyond ? info.warning : noteText;
+    note.classList.toggle("warnt", !!beyond);
     $("#fpopen").textContent = "Open " + label(p);
     $("#fpside").querySelectorAll(".fpi").forEach(b => b.classList.toggle("on", b.dataset.go === p));
     const box = $("#fplist");
@@ -2441,7 +2466,7 @@ async function openFolders() {
     if (my !== seq) return;
     const dirs = list.filter(x => x.type === "directory").sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
     const files = list.length - dirs.length;
-    const row = (path, name) => `<button class="frow dir" data-go="${esc(path)}" title="sdmc:${esc(path)}"><span class="chev"></span>${icon("folder")}<span class="fnm">${esc(name)}</span></button>`;
+    const row = (path, name) => `<button class="frow dir" data-go="${esc(path)}" title="${esc(disp(path))}"><span class="chev"></span>${icon("folder")}<span class="fnm">${esc(name)}</span></button>`;
     box.innerHTML = (p !== "/" ? row(parentDir(p), "..") : "") + dirs.map(d => row(d.path, d.name)).join("") +
       (files ? `<div class="frow note">${files} file${files > 1 ? "s" : ""}</div>` : !dirs.length ? `<div class="frow note">No folders here</div>` : "");
   };
@@ -2523,7 +2548,7 @@ function autoDetail(a) {
     `<dl class="adl">` +
     (a.status === "active" && a.time.next_run ? `<dt>Next run</dt><dd>${esc(clock(a.time.next_run))}<span class="dim"> · ${esc(inTime(a.time.next_run))}</span></dd>` : "") +
     `<dt>Last run</dt><dd>${a.time.last_run ? esc(clock(a.time.last_run)) + (sess ? `<span class="dim"> · </span>${link(sess.id, sess.title || "Open the session")}` : "") : "Not yet"}</dd>` +
-    `<dt>Runs in</dt><dd class="mono">sdmc:${esc(a.cwd || "/")}</dd>` +
+    `<dt>Runs in</dt><dd class="mono">${esc(disp(a.cwd || "/"))}</dd>` +
     `<dt>Model</dt><dd>${mi ? esc(mi.name) : "The agent’s model"}</dd>` +
     `</dl><p class="anote">Runs on the console while OpenCodeNX is open; a run missed while it was closed is skipped. Tools still ask for permission unless auto-approve is on.</p></article>`;
 }
@@ -2863,7 +2888,7 @@ function openSearch() {
       { icon: "clock", label: "Automations", act: () => setView("automations") },
       { icon: "plus", label: "New automation", act: () => autoForm() },
       { icon: "layout-right", label: "Changes, files and to-dos", act: () => { if (S.view !== "session") setView("session"); setPanel(true); } },
-      { icon: "folder", label: "Open folder…", d: "sdmc:" + (((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
+      { icon: "folder", label: "Open folder…", d: disp(((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
       ...(S.sid ? [
         { icon: "edit", label: "Rename session", act: () => rename(S.sid) },
         { icon: "fork", label: "Fork session", act: fork },
@@ -3154,14 +3179,18 @@ async function settingsPage(page) {
       break;
     case "folders": {
       let info = { recent: [], pinned: [] };
-      try { info = await api("GET", "/folder"); } catch (e) { /* shown as empty */ }
+      try { info = folderInfo(await api("GET", "/folder")); } catch (e) { /* shown as empty */ }
       const ws = info.workspace || "/";
-      const frow = p => srow(esc(p === "/" ? "SD card" : projectName(p)), "sdmc:" + esc(p), `<button class="btn ghost sm" data-open="${esc(p)}">Open</button>`);
+      const frow = p => srow(esc(p === "/" ? "SD card" : placeName(p) || projectName(p)), esc(disp(p)), `<button class="btn ghost sm" data-open="${esc(p)}">Open</button>`);
+      const places = info.places || [];
       el.innerHTML = `<h2>${title}</h2>` +
         srow("Default folder", "Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it.",
-          `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? "SD card" : projectName(ws))}</button>`) +
+          `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? "SD card" : placeName(ws) || projectName(ws))}</button>`) +
         (info.recent && info.recent.length ? `<div class="sgh">Recent</div>` + info.recent.map(frow).join("") : "") +
-        `<div class="sgh">Places</div>` + (info.pinned || []).map(frow).join("");
+        `<div class="sgh">Places</div>` + (info.pinned || []).map(frow).join("") +
+        (places.length ? `<div class="sgh">Console${info.storage ? " · " + esc(info.storage) : ""}</div>` +
+          `<div class="pwarn">${icon("warning")}<span>${esc(info.warning || "")}</span></div>` +
+          places.map(x => srow(esc(x.name), esc(x.path) + " · " + esc(x.what), `<button class="btn ghost sm" data-open="${esc(x.path)}">Open</button>`)).join("") : "");
       $("#sfolder").onclick = () => openFolders();
       el.querySelectorAll("[data-open]").forEach(b2 => b2.onclick = async () => {
         await setFolder(b2.dataset.open);

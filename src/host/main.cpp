@@ -61,6 +61,7 @@ struct Options {
     int port = 4096;
     std::string password;
     bool no_pairing = false;
+    std::string places;
     std::vector<std::string> args;
 };
 
@@ -89,7 +90,8 @@ void usage() {
            "  --json                 print events as JSON lines (run)\n"
            "  --port N               server port (serve, default 4096)\n"
            "  --password PW          server password\n"
-           "  --no-pairing           serve without sign-in (anyone on the network can use it)\n");
+           "  --no-pairing           serve without sign-in (anyone on the network can use it)\n"
+           "  --places DIR           show DIR's folders as the console's /@ places (a preview)\n");
 }
 
 // Events are queued and printed by the main thread.
@@ -433,6 +435,7 @@ int main(int argc, char** argv) {
         else if (a == "--port") o.port = atoi(next().c_str());
         else if (a == "--password") o.password = next();
         else if (a == "--no-pairing") o.no_pairing = true;
+        else if (a == "--places") o.places = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else if (a == "-v" || a == "--version") { printf("%s\n", APP_VERSION); return 0; }
         else if (cmd.empty()) cmd = a;
@@ -453,6 +456,12 @@ int main(int argc, char** argv) {
     vfs::set_root(real_root);
     vfs::set_home(o.data);
     platform::init();
+    if (!o.places.empty()) {
+        // Preview the console's /@ places with a folder (nand/, saves/, system-saves/, romfs/).
+        char real_places[4096];
+        if (!realpath(o.places.c_str(), real_places)) { fprintf(stderr, "bad --places %s\n", o.places.c_str()); return 1; }
+        vfs::set_provider(vfs::FolderPlaces::preview(real_places));
+    }
     http::global_init();
     http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
     if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);

@@ -264,6 +264,25 @@ Like VS Code, OpenCodeNX works in a folder of your SD card.
 The WebUI has all of this too: the side panel's **Files** and **Changes**
 tabs, the editor, and **Settings › Folders**.
 
+#### Beyond the SD card
+
+**Open folder › Console** opens what's on the console itself, and the agent
+can work there too:
+
+| Folder | What it is |
+|---|---|
+| `/@saves/<user>/<game [id]>` | Each user's game saves, like JKSV. **Device** holds the saves that belong to no user |
+| `/@nand/system`, `/@nand/user` | The NAND partitions |
+| `/@system-saves/<id>` | The system's own saves |
+| `/@romfs/<game [id]>` | Installed games' files, read-only. Mods go in `/atmosphere/contents/<id>/romfs` |
+| `/@nand/safe`, `/@nand/prodinfof` | Read-only: PRODINFOF holds the console's calibration data, which can't be made again |
+
+Changes there are system data: they ask first and keep a copy of the old
+file in `backups/`, and a save is written back as soon as you save it.
+Close a game before changing its save. The folder picker shows whether
+you're on sysMMC or emuMMC. Going online after changing system files can
+get a console banned.
+
 ---
 
 ## Install

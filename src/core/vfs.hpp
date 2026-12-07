@@ -8,6 +8,8 @@
 #pragma once
 #include <cstdint>
 #include <functional>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -75,6 +77,60 @@ bool walk(const std::string& vpath, const WalkOptions& opt,
           const std::function<bool(const std::string& vpath, const Entry& e)>& cb);
 
 bool disk_space(const std::string& vpath, uint64_t& total, uint64_t& free_bytes);
+
+// ── Places beyond the SD card ──
+// On the Switch, the NAND partitions, game saves, system saves and installed
+// games' romfs show up under "/@" ("/@nand/system", "/@saves/<user>/<game>",
+// "/@system-saves/<id>", "/@romfs/<game>"). They are never listed in "/", so
+// walks of the SD card stay out of them. A provider opens each one the first
+// time it's used; without one (the host), "/@..." is a plain SD card path.
+struct Place {
+    std::string real;          // the real path, e.g. "ocbis1:/Contents"
+    bool read_only = false;
+    bool virtual_dir = false;  // a folder that only lists other places ("/@saves")
+    std::string device;        // committed after a write (save data), or ""
+    std::string why_read_only; // shown when a write is refused
+};
+class Provider {
+public:
+    virtual ~Provider() = default;
+    // Where a path under "/@" is. False, with err, when there is no such place
+    // or it can't be opened.
+    virtual bool resolve(const std::string& vpath, Place& out, std::string* err) = 0;
+    // The entries of a virtual folder.
+    virtual bool list(const std::string& vpath, std::vector<Entry>& out, std::string* err) = 0;
+    // Keeps what was written to save data.
+    virtual bool commit(const std::string& device, std::string* err) { (void)device; (void)err; return true; }
+};
+void set_provider(std::shared_ptr<Provider> p);
+bool has_places();
+bool is_place(const std::string& vpath);
+// False, with the reason, when the path can't be written (a read-only place).
+bool writable(const std::string& vpath, std::string* why = nullptr);
+// After writing to a place through real() (downloads, archives): commits it.
+void written(const std::string& vpath);
+// How a path is shown to people: "sdmc:/switch" or "/@nand/system".
+std::string display(const std::string& vpath);
+
+// Places kept in a folder of the host: "/@x/y" is "<dir>/x/y". For tests and
+// the desktop preview.
+class FolderPlaces : public Provider {
+public:
+    explicit FolderPlaces(std::string real_dir) : dir_(std::move(real_dir)) {}
+    std::vector<std::string> read_only;   // place roots that can't be written, e.g. "/@nand/prodinfof"
+    std::vector<std::string> journaled;   // roots committed after each write, like save data
+    bool resolve(const std::string& vpath, Place& out, std::string* err) override;
+    bool list(const std::string& vpath, std::vector<Entry>& out, std::string* err) override;
+    bool commit(const std::string& device, std::string* err) override;
+    int commits(const std::string& root);
+    // For the desktop preview's --places: SAFE, PRODINFOF and romfs read-only, as on the console.
+    static std::shared_ptr<FolderPlaces> preview(const std::string& real_dir);
+
+private:
+    std::string dir_;
+    std::vector<std::pair<std::string, int>> commits_;
+    std::mutex mu_;
+};
 
 // True when the data looks like a binary file (NUL bytes / invalid UTF-8).
 bool looks_binary(std::string_view data);

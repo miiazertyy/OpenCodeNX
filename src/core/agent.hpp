@@ -56,6 +56,8 @@ Json parse_simple_yaml(const std::string& text);
 
 // Prompts.
 std::string default_system_prompt();
+// The console's places beyond the SD card (vfs places), for the prompt's <env>.
+std::string places_prompt(const std::string& storage);
 std::string plan_system_prompt();
 std::string explore_system_prompt();
 std::string title_system_prompt();

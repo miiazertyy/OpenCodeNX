@@ -1904,6 +1904,7 @@ std::string Engine::system_prompt(const SessionInfo& s, const AgentInfo& agent, 
     sys += "Today's date: " + local_time_string(now_ms()).substr(0, 10) + "\n";
     sys += "Model: " + model.name + "\n";
     sys += platform::short_env_summary();
+    if (vfs::has_places()) sys += places_prompt(platform::storage_kind());
     sys += "</env>";
     sys += instructions_text(s);
     return sys;

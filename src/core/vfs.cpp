@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 
 #include "util.hpp"
 
@@ -58,10 +59,94 @@ std::string normalize(const std::string& cwd, const std::string& path_in) {
     return out;
 }
 
-std::string real(const std::string& vpath) {
+static std::string real_sd(const std::string& vpath) {
     if (is_romfs(vpath)) return g_romfs + vpath.substr(6);
     if (vpath.empty() || vpath[0] != '/') return g_root + "/" + vpath;
     return g_root + vpath;
+}
+
+// ── Places ("/@...") ──
+static std::mutex g_pmu;
+static std::shared_ptr<Provider> g_provider;
+static std::shared_ptr<Provider> provider() {
+    std::lock_guard<std::mutex> lk(g_pmu);
+    return g_provider;
+}
+void set_provider(std::shared_ptr<Provider> p) {
+    std::lock_guard<std::mutex> lk(g_pmu);
+    g_provider = std::move(p);
+}
+bool has_places() { return provider() != nullptr; }
+static bool place_path(const std::string& v) { return v.size() >= 2 && v[0] == '/' && v[1] == '@'; }
+bool is_place(const std::string& v) { return place_path(v) && has_places(); }
+
+namespace {
+// Where a virtual path really is.
+struct Loc {
+    std::string real;
+    bool vdir = false, ro = false;
+    std::string device, why;
+};
+}  // namespace
+
+static bool locate(const std::string& vpath, Loc& out, std::string* err) {
+    if (place_path(vpath))
+        if (auto p = provider()) {
+            Place pl;
+            std::string e;
+            if (!p->resolve(vpath, pl, &e)) {
+                if (err) *err = e.empty() ? "no such place: " + vpath : e;
+                return false;
+            }
+            out.real = pl.real;
+            out.vdir = pl.virtual_dir;
+            out.ro = pl.read_only || pl.virtual_dir;
+            out.device = pl.device;
+            out.why = !pl.why_read_only.empty() ? pl.why_read_only : pl.virtual_dir ? vpath + " only holds other places" : vpath;
+            return true;
+        }
+    out.real = real_sd(vpath);
+    return true;
+}
+static bool locate_w(const std::string& vpath, Loc& out, std::string* err) {
+    if (!locate(vpath, out, err)) return false;
+    if (out.ro) {
+        if (err) *err = "read-only: " + out.why;
+        return false;
+    }
+    return true;
+}
+static bool commit(const Loc& l, std::string* err) {
+    if (l.device.empty()) return true;
+    auto p = provider();
+    std::string e;
+    if (!p || p->commit(l.device, &e)) return true;
+    if (err) *err = "couldn't save the changes: " + e;
+    return false;
+}
+static std::string child_real(const std::string& r, const std::string& name) {
+    return !r.empty() && r.back() == '/' ? r + name : r + "/" + name;
+}
+
+std::string real(const std::string& vpath) {
+    Loc l;
+    if (!locate(vpath, l, nullptr) || l.vdir) return "";
+    return l.real;
+}
+
+bool writable(const std::string& vpath, std::string* why) {
+    Loc l;
+    return locate_w(vpath, l, why);
+}
+
+void written(const std::string& vpath) {
+    Loc l;
+    if (locate(vpath, l, nullptr)) commit(l, nullptr);
+}
+
+std::string display(const std::string& vpath) {
+    if (is_romfs(vpath) || is_place(vpath)) return vpath;
+    return "sdmc:" + vpath;
 }
 
 std::string dirname(const std::string& p) {
@@ -94,10 +179,13 @@ std::string join(const std::string& a, const std::string& b) {
 Stat stat(const std::string& vpath) {
     Stat out;
     struct stat st;
-    std::string r = real(vpath);
+    Loc l;
+    if (!locate(vpath, l, nullptr)) return out;
+    if (l.vdir) { out.exists = out.is_dir = true; return out; }
+    const std::string& r = l.real;
     if (::stat(r.c_str(), &st) != 0) {
         // The root of a device ("sdmc:/") can fail stat on some setups.
-        if (vpath == "/") { out.exists = true; out.is_dir = true; }
+        if (vpath == "/" || (r.size() > 2 && r.compare(r.size() - 2, 2, ":/") == 0)) { out.exists = true; out.is_dir = true; }
         return out;
     }
     out.exists = true;
@@ -113,7 +201,10 @@ bool is_file(const std::string& vpath) { auto s = stat(vpath); return s.exists &
 
 bool read_file(const std::string& vpath, std::string& out, size_t max_bytes, std::string* err) {
     out.clear();
-    FILE* f = fopen(real(vpath).c_str(), "rb");
+    Loc l;
+    if (!locate(vpath, l, err)) return false;
+    if (l.vdir) { if (err) *err = "Is a directory"; return false; }
+    FILE* f = fopen(l.real.c_str(), "rb");
     if (!f) { if (err) *err = errno_string(); return false; }
     char buf[64 * 1024];
     size_t n;
@@ -135,29 +226,38 @@ bool mkdirs(const std::string& vpath, std::string* err) {
     if (is_dir(vpath)) return true;
     std::string parent = dirname(vpath);
     if (parent != vpath && !mkdirs(parent, err)) return false;
-    if (::mkdir(real(vpath).c_str(), 0777) != 0 && errno != EEXIST) {
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    if (::mkdir(l.real.c_str(), 0777) != 0 && errno != EEXIST) {
         if (err) *err = errno_string();
         return false;
     }
-    return true;
+    return commit(l, err);
 }
 
 bool write_file(const std::string& vpath, std::string_view data, bool append, std::string* err) {
     if (!mkdirs(dirname(vpath), err)) return false;
-    FILE* f = fopen(real(vpath).c_str(), append ? "ab" : "wb");
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    FILE* f = fopen(l.real.c_str(), append ? "ab" : "wb");
     if (!f) { if (err) *err = errno_string(); return false; }
     bool ok = data.empty() || fwrite(data.data(), 1, data.size(), f) == data.size();
     if (fclose(f) != 0) ok = false;
-    if (!ok && err) *err = "write error (SD card full?)";
-    return ok;
+    if (!ok && err) *err = l.device.empty() ? "write error (SD card full?)" : "write error (the save data is full?)";
+    return ok && commit(l, err);
 }
 
 bool write_file_atomic(const std::string& vpath, std::string_view data, std::string* err) {
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    // Save data keeps a journal: the commit is what makes it stick, all or nothing.
+    if (!l.device.empty()) return write_file(vpath, data, false, err);
     std::string tmp = vpath + ".tmp";
     if (!write_file(tmp, data, false, err)) return false;
     // exFAT/FAT: rename fails if the target exists.
-    ::remove(real(vpath).c_str());
-    if (::rename(real(tmp).c_str(), real(vpath).c_str()) != 0) {
+    std::string rt = real(tmp);
+    ::remove(l.real.c_str());
+    if (::rename(rt.c_str(), l.real.c_str()) != 0) {
         if (err) *err = errno_string();
         return false;
     }
@@ -165,27 +265,38 @@ bool write_file_atomic(const std::string& vpath, std::string_view data, std::str
 }
 
 bool remove_file(const std::string& vpath, std::string* err) {
-    if (::unlink(real(vpath).c_str()) != 0) { if (err) *err = errno_string(); return false; }
-    return true;
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    if (::unlink(l.real.c_str()) != 0) { if (err) *err = errno_string(); return false; }
+    return commit(l, err);
 }
 
 bool list_dir(const std::string& vpath, std::vector<Entry>& out, std::string* err) {
     out.clear();
-    DIR* d = opendir(real(vpath).c_str());
-    if (!d) { if (err) *err = errno_string(); return false; }
-    struct dirent* de;
-    while ((de = readdir(d)) != nullptr) {
-        std::string name = de->d_name;
-        if (name == "." || name == "..") continue;
-        Entry e;
-        e.name = name;
-        Stat st = stat(join(vpath, name));
-        e.is_dir = st.is_dir;
-        e.size = st.size;
-        e.mtime = st.mtime;
-        out.push_back(std::move(e));
+    Loc l;
+    if (!locate(vpath, l, err)) return false;
+    if (l.vdir) {
+        auto p = provider();
+        if (!p || !p->list(vpath, out, err)) return false;
+    } else {
+        DIR* d = opendir(l.real.c_str());
+        if (!d) { if (err) *err = errno_string(); return false; }
+        struct dirent* de;
+        while ((de = readdir(d)) != nullptr) {
+            std::string name = de->d_name;
+            if (name == "." || name == "..") continue;
+            Entry e;
+            e.name = name;
+            struct stat st;
+            if (::stat(child_real(l.real, name).c_str(), &st) == 0) {
+                e.is_dir = S_ISDIR(st.st_mode);
+                e.size = e.is_dir ? 0 : (uint64_t)st.st_size;
+                e.mtime = (int64_t)st.st_mtime;
+            }
+            out.push_back(std::move(e));
+        }
+        closedir(d);
     }
-    closedir(d);
     std::sort(out.begin(), out.end(), [](const Entry& a, const Entry& b) {
         if (a.is_dir != b.is_dir) return a.is_dir;
         return to_lower(a.name) < to_lower(b.name);
@@ -201,15 +312,19 @@ bool remove_tree(const std::string& vpath, std::string* err) {
     if (!list_dir(vpath, entries, err)) return false;
     for (auto& e : entries)
         if (!remove_tree(join(vpath, e.name), err)) return false;
-    if (::rmdir(real(vpath).c_str()) != 0) { if (err) *err = errno_string(); return false; }
-    return true;
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    if (::rmdir(l.real.c_str()) != 0) { if (err) *err = errno_string(); return false; }
+    return commit(l, err);
 }
 
 bool copy_file(const std::string& from, const std::string& to, std::string* err) {
-    FILE* in = fopen(real(from).c_str(), "rb");
+    Loc lf, lt;
+    if (!locate(from, lf, err)) return false;
+    FILE* in = fopen(lf.real.c_str(), "rb");
     if (!in) { if (err) *err = errno_string(); return false; }
-    if (!mkdirs(dirname(to), err)) { fclose(in); return false; }
-    FILE* out = fopen(real(to).c_str(), "wb");
+    if (!mkdirs(dirname(to), err) || !locate_w(to, lt, err)) { fclose(in); return false; }
+    FILE* out = fopen(lt.real.c_str(), "wb");
     if (!out) { if (err) *err = errno_string(); fclose(in); return false; }
     std::vector<char> buf(256 * 1024);
     size_t n;
@@ -221,7 +336,7 @@ bool copy_file(const std::string& from, const std::string& to, std::string* err)
     fclose(in);
     if (fclose(out) != 0) ok = false;
     if (!ok && err) *err = "copy failed (SD card full?)";
-    return ok;
+    return ok && commit(lt, err);
 }
 
 bool copy_tree(const std::string& from, const std::string& to, std::string* err) {
@@ -238,7 +353,9 @@ bool copy_tree(const std::string& from, const std::string& to, std::string* err)
 
 bool rename(const std::string& from, const std::string& to, std::string* err) {
     if (!mkdirs(dirname(to), err)) return false;
-    if (::rename(real(from).c_str(), real(to).c_str()) == 0) return true;
+    Loc lf, lt;
+    if (!locate_w(from, lf, err) || !locate_w(to, lt, err)) return false;
+    if (::rename(lf.real.c_str(), lt.real.c_str()) == 0) return commit(lf, err) && (lt.device == lf.device || commit(lt, err));
     // Different devices or an existing target: copy then delete.
     if (!copy_tree(from, to, err)) return false;
     return remove_tree(from, err);
@@ -270,7 +387,8 @@ bool walk(const std::string& vpath, const WalkOptions& opt,
 
 bool disk_space(const std::string& vpath, uint64_t& total, uint64_t& free_bytes) {
     struct statvfs sv;
-    if (statvfs(real(vpath).c_str(), &sv) != 0) return false;
+    Loc l;
+    if (!locate(vpath, l, nullptr) || l.vdir || statvfs(l.real.c_str(), &sv) != 0) return false;
     total = (uint64_t)sv.f_blocks * sv.f_frsize;
     free_bytes = (uint64_t)sv.f_bavail * sv.f_frsize;
     return true;
@@ -286,6 +404,80 @@ bool looks_binary(std::string_view data) {
     }
     if (n && ctrl * 10 > n) return true;
     return !utf8_valid(utf8_truncate(data, n));
+}
+
+}  // namespace oc::vfs
+
+namespace oc::vfs {
+
+static bool under(const std::string& p, const std::string& root) {
+    return p == root || (p.size() > root.size() && p.compare(0, root.size(), root) == 0 && p[root.size()] == '/');
+}
+
+bool FolderPlaces::resolve(const std::string& vpath, Place& out, std::string* err) {
+    (void)err;
+    if (vpath == "/@") {
+        out.virtual_dir = true;
+        return true;
+    }
+    out.real = dir_ + "/" + vpath.substr(2);
+    for (const auto& r : read_only)
+        if (under(vpath, r)) {
+            out.read_only = true;
+            out.why_read_only = r + " is read-only";
+        }
+    for (const auto& r : journaled)
+        if (under(vpath, r)) out.device = r;
+    return true;
+}
+
+bool FolderPlaces::list(const std::string& vpath, std::vector<Entry>& out, std::string* err) {
+    if (vpath != "/@") {
+        if (err) *err = "Not a directory";
+        return false;
+    }
+    out.clear();
+    DIR* d = opendir(dir_.c_str());
+    if (!d) {
+        if (err) *err = errno_string();
+        return false;
+    }
+    for (struct dirent* de; (de = readdir(d)) != nullptr;) {
+        std::string name = de->d_name;
+        struct stat st;
+        if (name == "." || name == ".." || ::stat((dir_ + "/" + name).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        Entry e;
+        e.name = name;
+        e.is_dir = true;
+        out.push_back(e);
+    }
+    closedir(d);
+    return true;
+}
+
+bool FolderPlaces::commit(const std::string& device, std::string* err) {
+    (void)err;
+    std::lock_guard<std::mutex> lk(mu_);
+    for (auto& c : commits_)
+        if (c.first == device) {
+            c.second++;
+            return true;
+        }
+    commits_.push_back({device, 1});
+    return true;
+}
+
+std::shared_ptr<FolderPlaces> FolderPlaces::preview(const std::string& real_dir) {
+    auto p = std::make_shared<FolderPlaces>(real_dir);
+    p->read_only = {"/@nand/safe", "/@nand/prodinfof", "/@romfs"};
+    return p;
+}
+
+int FolderPlaces::commits(const std::string& root) {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& c : commits_)
+        if (c.first == root) return c.second;
+    return 0;
 }
 
 }  // namespace oc::vfs

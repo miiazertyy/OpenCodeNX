@@ -26,6 +26,10 @@ void init() {}
 void shutdown() {}
 bool is_switch() { return false; }
 std::string name() { return "Linux host (simulated SD card)"; }
+std::string storage_kind() {
+    const char* s = getenv("OC_STORAGE");   // the desktop preview can pretend
+    return s ? s : "";
+}
 
 Json system_info() {
     Json j = Json::object();

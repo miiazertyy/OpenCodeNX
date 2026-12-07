@@ -922,7 +922,14 @@ void Server::handle(int fd) {
             vfs::Stat st = vfs::stat(path);
             if (!st.exists || st.is_dir) { error(fd, 404, "not found"); return; }
             if (st.size > 32u * 1024 * 1024 || !vfs::read_file(path, data)) { error(fd, 413, "too large"); return; }
-            respond(fd, 200, data, vfs::looks_binary(data) ? "application/octet-stream" : "text/plain; charset=utf-8");
+            // A read-only place (a game's romfs, PRODINFOF...) says so, with the reason.
+            std::string why, extra;
+            if (!vfs::writable(path, &why)) {
+                for (char& c : why)
+                    if (c == '\r' || c == '\n' || (unsigned char)c >= 0x80) c = ' ';
+                extra = "X-Read-Only: " + why + "\r\n";
+            }
+            respond(fd, 200, data, vfs::looks_binary(data) ? "application/octet-stream" : "text/plain; charset=utf-8", extra);
             return;
         }
         if (m == "GET" && parts.size() == 2 && parts[1] == "list") {
@@ -999,6 +1006,15 @@ void Server::handle(int fd) {
             if (vfs::is_dir(p)) pins.push_back(p);
         pins.push_back(e.data_dir());
         j["pinned"] = pins;
+        // Beyond the SD card (on the console): the NAND, saves and games.
+        Json places = Json::array();
+        for (const auto& p : console_places())
+            places.push_back(Json::object().set("path", p.path).set("name", p.name).set("what", p.what));
+        j["places"] = places;
+        if (!places.empty()) {
+            j["storage"] = platform::storage_kind();
+            j["warning"] = places_warning();
+        }
         json(fd, j);
         return;
     }

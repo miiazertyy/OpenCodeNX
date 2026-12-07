@@ -182,7 +182,7 @@ Response download(const std::string& url, const std::string& vpath,
                   const std::atomic<bool>* cancel) {
     std::string part = vpath + ".part";
     std::string err;
-    if (!vfs::mkdirs(vfs::dirname(vpath), &err)) { Response r; r.error = err; return r; }
+    if (!vfs::mkdirs(vfs::dirname(vpath), &err) || !vfs::writable(part, &err)) { Response r; r.error = err; return r; }
     FILE* f = fopen(vfs::real(part).c_str(), "wb");
     if (!f) { Response r; r.error = "cannot write " + part + ": " + vfs::errno_string(); return r; }
     Request req;

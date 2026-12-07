@@ -40,6 +40,14 @@ std::string canonical_action(const std::string& action);
 // "system data" prompt, are backed up to <data>/backups/ first, and are only
 // auto-approved in Expert mode.
 bool is_system_path(const std::string& vpath);
+
+// The places beyond the SD card that the folder pickers offer (none on the host).
+struct PlaceInfo {
+    std::string path, name, what;
+};
+std::vector<PlaceInfo> console_places();
+// Said before a write beyond the SD card: which NAND, and the ban risk.
+std::string places_warning();
 const std::vector<std::string>& system_dirs();
 const std::vector<std::string>& system_files();
 

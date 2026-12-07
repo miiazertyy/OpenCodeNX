@@ -13,6 +13,8 @@
 
 namespace oc::platform {
 
+std::shared_ptr<vfs::Provider> make_places();   // places_switch.cpp
+
 namespace {
 
 std::atomic<bool> g_exit{false};
@@ -86,9 +88,11 @@ void init() {
     g_spl = R_SUCCEEDED(splInitialize());
     g_psm = R_SUCCEEDED(psmInitialize());
     g_ns = R_SUCCEEDED(nsInitialize());
+    vfs::set_provider(make_places());   // /@nand, /@saves, /@system-saves, /@romfs
 }
 
 void shutdown() {
+    vfs::set_provider(nullptr);   // unmounts them
     if (g_ns) nsExit();
     if (g_psm) psmExit();
     if (g_spl) splExit();
@@ -99,6 +103,11 @@ void shutdown() {
 }
 
 bool is_switch() { return true; }
+std::string storage_kind() {
+    bool emummc = false;
+    if (atmosphere_version(&emummc).empty()) return "sysMMC";
+    return emummc ? "emuMMC" : "sysMMC";
+}
 std::string name() { return "Nintendo Switch"; }
 
 Json system_info() {

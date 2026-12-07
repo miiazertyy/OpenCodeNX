@@ -2,6 +2,8 @@
 #include "permission.hpp"
 
 #include "util.hpp"
+#include "vfs.hpp"
+#include "../platform/platform.hpp"
 
 namespace oc {
 
@@ -128,11 +130,33 @@ const std::vector<std::string>& system_files() {
 }
 
 bool is_system_path(const std::string& vpath) {
+    if (vfs::is_place(vpath)) return true;   // the NAND, saves and games beyond the SD card
     for (const auto& d : system_dirs())
         if (vpath == d || (vpath.size() > d.size() && vpath.compare(0, d.size(), d) == 0 && vpath[d.size()] == '/')) return true;
     for (const auto& f : system_files())
         if (vpath == f) return true;
     return false;
+}
+
+std::vector<PlaceInfo> console_places() {
+    if (!vfs::has_places()) return {};
+    return {
+        {"/@saves", "Game saves", "each user's saves, like JKSV"},
+        {"/@nand/system", "NAND · SYSTEM", "the system's files and saves"},
+        {"/@nand/user", "NAND · USER", "installed games, updates and saves"},
+        {"/@system-saves", "System saves", "the system's own settings and data"},
+        {"/@romfs", "Game files", "installed games' romfs, read-only"},
+        {"/@nand/safe", "NAND · SAFE", "read-only"},
+        {"/@nand/prodinfof", "NAND · PRODINFOF", "calibration data, read-only"},
+    };
+}
+
+std::string places_warning() {
+    std::string kind = platform::storage_kind();
+    std::string where = kind == "emuMMC" ? "your emuMMC (the sysMMC stays as it is)"
+                        : kind == "sysMMC" ? "the console's own NAND (sysMMC)"
+                                           : "the console";
+    return "Beyond the SD card: this changes " + where + ". Going online after changing system files can get a console banned.";
 }
 
 Ruleset default_rules() {
@@ -144,6 +168,7 @@ Ruleset default_rules() {
         r.push_back({"edit", dir + "/*", Effect::Ask});
     }
     for (const auto& f : system_files()) r.push_back({"edit", f, Effect::Ask});
+    r.push_back({"edit", "/@*", Effect::Ask});   // the NAND, saves and games (vfs places)
     // nxsh commands that change or remove files ask first.
     for (const char* c : {"rm *", "rmdir *", "mv *", "cp *", "sed -i *", "truncate *", "unzip *", "dd *"})
         r.push_back({"shell", c, Effect::Ask});
