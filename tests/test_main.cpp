@@ -2300,6 +2300,25 @@ TEST(engine_effort_command) {
     CHECK_EQ(rm.reasoning_effort, std::string("max"));
 }
 
+TEST(prompts_belong_to_their_session) {
+    // A sub-agent's prompt shows in the session that started it; a prompt from
+    // any other session stays there.
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    std::string top = e.create_session();
+    std::string child = e.create_session(top, "explore");
+    std::string grandchild = e.create_session(child, "deeper");
+    std::string other = e.create_session();
+    CHECK_EQ(e.root_session(top), top);
+    CHECK_EQ(e.root_session(child), top);
+    CHECK_EQ(e.root_session(grandchild), top);
+    CHECK_EQ(e.root_session(other), other);
+    CHECK(e.root_session(other) != e.root_session(child));
+    // Unknown ids are their own root, so nothing claims them by mistake.
+    CHECK_EQ(e.root_session("ses_missing"), std::string("ses_missing"));
+    CHECK_EQ(e.root_session(""), std::string(""));
+}
+
 TEST(nxsh_stack_guard) {
     nxsh::Options o;
     o.cwd = "/";

@@ -48,6 +48,10 @@ norm() {
 }
 r() { printf '%b' "$1" | nc -N 127.0.0.1 $P | norm; echo "--"; }
 r2() { printf '%b' "$1" | nc -N 127.0.0.1 $Q | norm; echo "--"; }
+# A bad request line: older CPython (3.14.2 included) sends only the error
+# page, newer ones (and serve) put the status line and headers first. Only
+# the page is compared.
+rp() { printf '%b' "$1" | nc -N 127.0.0.1 $P | norm | awk 'NR == 1 && /^HTTP\// { h = 1 } h { if ($0 == "") h = 0; next } { print }'; echo "--"; }
 r 'GET /a.txt HTTP/1.0\r\n\r\n'
 r 'HEAD /a.txt HTTP/1.0\r\n\r\n'
 r 'GET / HTTP/1.0\r\n\r\n'
@@ -78,14 +82,14 @@ r 'GET /a.txt HTTP/1.0\r\nIf-Modified-Since: garbage\r\n\r\n'
 r 'GET /a.txt HTTP/1.0\r\nIf-Modified-Since: Tue, 02 Jan 2024 03:04:05 GMT\r\nIf-None-Match: "x"\r\n\r\n'
 r 'GET /a.txt\r\n'
 r 'GET /nope\r\n'
-r 'POST /\r\n'
+rp 'POST /\r\n'
 r 'POST / HTTP/1.0\r\n\r\n'
-r 'GET / HTTP/2.0\r\n\r\n'
-r "GET / HTTP'1\r\n\r\n"
-r 'GET / HTTP/1.x\r\n\r\n'
-r 'GET / HTTP/01.0000000000001\r\n\r\n'
-r 'GET\r\n\r\n'
-r 'GET / a b\r\n\r\n'
+rp 'GET / HTTP/2.0\r\n\r\n'
+rp "GET / HTTP'1\r\n\r\n"
+rp 'GET / HTTP/1.x\r\n\r\n'
+rp 'GET / HTTP/01.0000000000001\r\n\r\n'
+rp 'GET\r\n\r\n'
+rp 'GET / a b\r\n\r\n'
 r 'GET /\x01\\ HTTP/1.0\r\n\r\n'
 r '\r\n'
 awk 'BEGIN { printf "HEAD / HTTP/1.0\r\n"; for (i = 0; i < 99; i++) printf "X%d: y\r\n", i; printf "\r\n" }' | nc -N 127.0.0.1 $P | norm

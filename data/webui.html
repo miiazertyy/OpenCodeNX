@@ -1367,7 +1367,18 @@ function renderEmpty() {
 }
 
 // ─── Sessions: sidebar, tabs, home ──────────────────────────────────────────
-function attention(id) { return S.perms.some(p => p.sessionID === id) || S.questions.some(q => q.sessionID === id); }
+// A prompt belongs to the top-level session it was asked in (a subagent's
+// to its parent): it shows only there, and marks that session elsewhere.
+function rootOf(id) {
+  for (let i = 0; i < 32 && id; i++) {
+    const s = S.sessions.find(x => x.id === id);
+    if (!s || !s.parentID) break;
+    id = s.parentID;
+  }
+  return id;
+}
+const reqSession = r => r.sessionID || (r.request && r.request.sessionID) || "";
+function attention(id) { return S.perms.some(p => rootOf(reqSession(p)) === id) || S.questions.some(q => rootOf(reqSession(q)) === id); }
 function markHTML(id) {
   if (attention(id)) return '<span class="mark attention" title="Needs you"></span>';
   if (S.busy[id]) return '<span class="mark busy" title="Working"></span>';
@@ -1501,7 +1512,8 @@ setInterval(() => { if (S.busy[S.sid]) renderStatus(); }, 500);
 let qState = {};
 function renderDock() {
   const dock = $("#dock");
-  const p = S.perms[0], q = S.questions[0];
+  const here = S.sid ? rootOf(S.sid) : "";
+  const p = here && S.perms.find(x => rootOf(reqSession(x)) === here), q = here && S.questions.find(x => rootOf(reqSession(x)) === here);
   if (p) {
     const md_ = p.metadata || {};
     let body = "";
@@ -1711,8 +1723,12 @@ function onEvent(e) {
     }
     case "permission.asked": case "permission.replied": case "question.asked": case "question.replied":
       loadRequests();
-      if (e.type === "permission.asked" || e.type === "question.asked")
-        notify("ask", e.type === "question.asked" ? "The agent has a question" : "The agent asks for permission", sessionTitle(p.sessionID || (p.request && p.request.sessionID)));
+      if (e.type === "permission.asked" || e.type === "question.asked") {
+        const root = rootOf(reqSession(p));
+        notify("ask", e.type === "question.asked" ? "The agent has a question" : "The agent asks for permission", sessionTitle(root));
+        // Asked in another session: it waits there, marked in the sidebar.
+        if (root && root !== rootOf(S.sid) && !document.hidden) toast(`"${sessionTitle(root)}" is waiting for you`, "warning");
+      }
       break;
     case "automation.updated": {
       const a = p.automation, i = S.autos.findIndex(x => x.id === a.id);

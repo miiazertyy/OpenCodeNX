@@ -223,9 +223,13 @@ std::string read_line(const char* prompt) {
     return line;
 }
 
-// Answers permission requests and questions from the terminal.
-void handle_requests(Engine& eng, Printer& pr, bool yes) {
+// Answers this session's permission requests and questions from the terminal.
+// A prompt from a sub-agent counts as this session's; one from another session
+// (an automation, the WebUI) is left for whoever owns that session.
+void handle_requests(Engine& eng, Printer& pr, const std::string& sid, bool yes) {
+    std::string here = eng.root_session(sid);
     for (const auto& req : eng.pending_permissions()) {
+        if (eng.root_session(req.session_id) != here) continue;
         pr.drain();
         pr.end_reasoning();
         if (pr.line_open) { printf("\n"); pr.line_open = false; }
@@ -246,6 +250,7 @@ void handle_requests(Engine& eng, Printer& pr, bool yes) {
         else eng.reply_permission(req.id, "reject");
     }
     for (const auto& q : eng.pending_questions()) {
+        if (eng.root_session(q.session_id) != here) continue;
         pr.drain();
         if (pr.line_open) { printf("\n"); pr.line_open = false; }
         Json answers = Json::array();
@@ -285,7 +290,7 @@ void wait_turn(Engine& eng, Printer& pr, const std::string& sid, bool yes) {
             eng.abort(sid);
         }
         pr.drain();
-        handle_requests(eng, pr, yes);
+        handle_requests(eng, pr, sid, yes);
         std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     pr.drain();

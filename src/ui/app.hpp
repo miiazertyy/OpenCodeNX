@@ -409,6 +409,8 @@ private:
     std::vector<Line> perm_lines_;
     std::string perm_lines_id_;
     std::string question_id_;
+    std::set<std::string> waiting_;    // top-level sessions with a prompt not on screen
+    std::set<std::string> notified_;   // requests already toasted
     QuestionRequest question_;
     size_t q_index_ = 0;
     int q_sel_ = 0;

@@ -1663,6 +1663,17 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
     return false;
 }
 
+std::string Engine::root_session(const std::string& id) {
+    Lock lk(mu_);
+    std::string cur = id;
+    for (int depth = 0; depth < 32; depth++) {
+        SessionRt* r = rt(cur);
+        if (!r || r->info.parent_id.empty()) break;
+        cur = r->info.parent_id;
+    }
+    return cur;
+}
+
 std::vector<PermissionRequest> Engine::pending_permissions(const std::string& session_id) {
     Lock lk(mu_);
     std::vector<PermissionRequest> out;

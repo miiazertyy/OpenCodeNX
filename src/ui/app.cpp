@@ -193,8 +193,27 @@ void App::update() {
         last_info_ = frame_ms_;
     }
 
-    // The engine's requests become dialogs.
-    auto perms = eng_.pending_permissions();
+    // The engine's requests become dialogs, but only for the session on
+    // screen (and its subagents). Another session's wait shows as a badge in
+    // the session list, a count in the status bar and one toast.
+    std::string here = sid_.empty() ? std::string() : eng_.root_session(sid_);
+    std::set<std::string> pending_ids;
+    waiting_.clear();
+    auto belongs_here = [&](const std::string& request_id, const std::string& session_id) {
+        pending_ids.insert(request_id);
+        std::string root = eng_.root_session(session_id);
+        if (!here.empty() && root == here) return true;
+        waiting_.insert(root);
+        if (notified_.insert(request_id).second) {
+            std::string title;
+            eng_.with_session(root, [&](const SessionInfo& si) { title = si.title; });
+            toast("\"" + shorten(title.empty() ? std::string("Untitled") : title, 40) + "\" is waiting for you (Y: sessions)", th_->warning);
+        }
+        return false;
+    };
+    std::vector<PermissionRequest> perms;
+    for (auto& p : eng_.pending_permissions())
+        if (belongs_here(p.id, p.session_id)) perms.push_back(p);
     bool still = false;
     for (auto& p : perms)
         if (p.id == perm_id_) still = true;
@@ -207,7 +226,11 @@ void App::update() {
             perm_lines_id_.clear();
         }
     }
-    auto qs = eng_.pending_questions();
+    std::vector<QuestionRequest> qs;
+    for (auto& q : eng_.pending_questions())
+        if (belongs_here(q.id, q.session_id)) qs.push_back(q);
+    for (auto it = notified_.begin(); it != notified_.end();)
+        it = pending_ids.count(*it) ? std::next(it) : notified_.erase(it);
     still = false;
     for (auto& q : qs)
         if (q.id == question_id_) still = true;
@@ -1271,6 +1294,11 @@ void App::draw_status() {
         add_hit(cx - 6, y0, x - cx + 12, sh, [this] { open_changes(); });
     }
     if (eng_.config().auto_approve) x = g_.text(x + cw * 3, y, "auto-approve", th.warning);
+    if (!waiting_.empty()) {
+        int wx = x + cw * 3;
+        x = g_.text(wx, y, std::to_string(waiting_.size()) + (waiting_.size() == 1 ? " session waits for you" : " sessions wait for you"), th.warning);
+        add_hit(wx - 6, y0, x - wx + 12, sh, [this] { open_sessions(); });
+    }
 
     // Right: context use, cost, key hints.
     std::string info;
@@ -2677,8 +2705,10 @@ void App::open_sessions() {
         it.label = s.title.empty() ? s.id : s.title;
         it.detail = relative_time(s.updated) + " · " + std::to_string(s.message_count) + " msg";
         if (eng_.busy(s.id)) it.detail = "working · " + it.detail;
+        bool needs_you = waiting_.count(s.id) > 0;
+        if (needs_you) it.detail = "needs you · " + it.detail;
         it.has_color = true;
-        it.color = s.id == sid_ ? th_->primary : th_->border;
+        it.color = needs_you ? th_->warning : s.id == sid_ ? th_->primary : th_->border;
         if (s.id == sid_) sel = (int)l.items.size();
         l.items.push_back(it);
     }

@@ -165,6 +165,9 @@ public:
     std::string backup_file(const std::string& vpath);
     std::string fork_session(const std::string& id, const std::string& up_to_message_id = "");
     std::vector<std::string> children(const std::string& id);
+    // The top-level session a session belongs to: itself, or the session
+    // whose subagent it is (following parents). Its prompts show there.
+    std::string root_session(const std::string& id);
 
     // ── Prompting ──
     // Queues a prompt; runs it on a worker thread. False if the session is
