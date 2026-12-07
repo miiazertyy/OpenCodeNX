@@ -492,11 +492,11 @@ bool parse_date(const std::string& str, int64_t now, bool utc, int64_t& out) {
         h = mi = sec = 0;
     }
     if (p.has_time) { h = p.h; mi = p.mi; sec = p.sec; }
-    if (p.has_wday && !p.has_date) {
+    // A weekday moves to that day, also after a date ("2023-11-14 friday"),
+    // as current GNU date does: "next" skips today, "last" goes back a week.
+    if (p.has_wday) {
         int curw = (int)((days_from_civil(Y, M, D) % 7 + 11) % 7);   // 1970-01-01 was a Thursday
-        int delta = (p.wday - curw + 7) % 7;
-        if (p.wday_ord > 0 && delta == 0) delta = 7;
-        if (p.wday_ord < 0) delta = delta == 0 ? -7 : delta - 7;
+        int delta = (p.wday - curw + 7) % 7 + 7 * (p.wday_ord - (p.wday_ord > 0 && curw != p.wday));
         D += delta;
         if (!p.has_time) h = mi = sec = 0;
     }

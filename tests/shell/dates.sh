@@ -20,9 +20,6 @@ date -u -d '2023-11-14 3pm' +%T
 date -u -d '2023-11-14 next day' +%F
 date -u -d '2023-11-14 +2 weeks' +%F
 date -u -d '1 year ago 2024-06-01' +%F
-date -u -d '2023-11-14 friday' +%F
-date -u -d '2023-11-14 next tuesday' +%F
-date -u -d '2023-11-14 last tuesday' +%F
 date -u -d '@1700000000' '+%10s|%-H|%^a|%#Z|%5N'
 date -d 'garbage words' 2>&1; echo "st $?"
 date -u -d '1970-01-01 00:00:00 UTC + 1 hour' +%s 2>&1

@@ -1,4 +1,4 @@
-// nxsh_patch.cpp — patch, as GNU patch 2.7 does it (Phase 6.1b). It reads
+// nxsh_patch.cpp — patch, as GNU patch 2.8 does it (Phase 6.1b). It reads
 // unified, context and normal diffs, ed scripts and git's headers (new,
 // deleted, renamed and copied files), finds where each hunk goes with the
 // same offsets and fuzz, notices reversed patches, and writes rejects and
@@ -1877,21 +1877,21 @@ struct Patcher {
             move_into(*data, to, backup, mtime);
         }
     }
-    // Nothing changed: only the backup, a copy of the file as it is. (GNU
-    // patch then tries the copy even when the file isn't there.)
+    // Nothing changed: only the backup, a copy of the file as it is.
     void backup_copy(const std::string& name) {
-        St st = stat_file(name);
-        std::string bak = backup_name(name), data, e;
-        if (!st.exists || st.dir) {
-            write_out(bak, "");   // made before the copy fails
-            pfatal("Can't reopen file " + quote(name), st.dir ? "Is a directory" : "No such file or directory");
-        }
+        std::string data, e;
         if (!vfs::read_file(vpath(name), data, (size_t)-1, &e)) pfatal("Can't reopen file " + quote(name), e);
-        write_out(bak, data);
+        write_out(backup_name(name), data);
     }
     void output_backup_only(const std::string& name, bool backup) {
+        if (!backup) return;
+        St st = stat_file(name);
+        if (!st.exists || st.dir) {
+            say("Cannot stat file " + name + ", skipping backup\n");
+            return;
+        }
         if (p_git_diff && p_says_nonexistent[reverse] != 2) queued.push_back({false, "", name, backup, -1});
-        else if (backup) backup_copy(name);
+        else backup_copy(name);
     }
 
     // ── Reading the file to patch ──
@@ -2087,7 +2087,7 @@ struct Patcher {
             rej.clear();
             if (!skip_rest_of_patch && !file_type) {
                 char b[160];
-                snprintf(b, sizeof b, "File %s: can't change file type from 0%o to 0%o.\n", quote(inname).c_str(),
+                snprintf(b, sizeof b, "File %s: can't change file type from %#o to %#o.\n", quote(inname).c_str(),
                          (unsigned)(p_mode[reverse] & kFmt), (unsigned)(p_mode[!reverse] & kFmt));
                 say(b);
                 skip_rest_of_patch = true;
@@ -2165,7 +2165,6 @@ struct Patcher {
                         if (renamed || skip_rename)
                             say(std::string("(") + (skip_rename ? "already " : "") + (pch_copy() ? "copied" : pch_rename() ? "renamed" : "read") +
                                 " from " + (!skip_rename ? inname : p_name[inname == p_name[OLD] ? NEW : OLD]) + ")\n");
-                        if (verbosity == VERBOSE) say("Using Plan A...\n");
                     }
                 }
                 while (another_hunk(diff_type, reverse) > 0) {
@@ -2448,7 +2447,7 @@ int c_patch(Cmd& c) {
                 case 'T': pt.set_time = true; break;
                 case 'u': forced = UNI_DIFF; break;
                 case 'v':
-                    c.out += "patch (nxsh) works like GNU patch 2.7.6\n";
+                    c.out += "patch (nxsh) works like GNU patch 2.8\n";
                     return -1;
                 case 'V': pt.version_control = val; break;
                 case 'x': numeric(val, true, "debugging option"); break;

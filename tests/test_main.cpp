@@ -2093,12 +2093,31 @@ TEST(nxsh_system_commands) {
     CHECK(sh("free -m").find("Mem:") != std::string::npos);
     CHECK(sh("uptime").find(" up ") != std::string::npos);
     CHECK_EQ(sh("date -u -d @0"), std::string("Thu Jan  1 00:00:00 UTC 1970\n"));
+    // A weekday after a date moves to it, as current GNU date does (older
+    // ones ignored it, so this isn't in tests/shell/dates.sh).
+    CHECK_EQ(sh("date -u -d '2023-11-14 friday' +%F"), std::string("2023-11-17\n"));
+    CHECK_EQ(sh("date -u -d '2023-11-14 next tuesday' +%F"), std::string("2023-11-21\n"));
+    CHECK_EQ(sh("date -u -d '2023-11-14 last tuesday' +%F"), std::string("2023-11-07\n"));
+    CHECK_EQ(sh("date -u -d '2023-11-14 tuesday' +%F"), std::string("2023-11-14\n"));
     CHECK_EQ(sh("echo x | xargs -t echo 2>&1"), std::string("echo x\nx\n"));
     sh("rm -rf /t");
 }
 
 // Every script in tests/shell runs in nxsh and in the host's real bash, each
 // in a fresh folder, and must print the same thing.
+// What tests/shell/patch.sh can't check: GNU patch 2.8 changed it.
+TEST(nxsh_patch) {
+    sh("rm -rf /pt; mkdir -p /pt && cd /pt && seq 1 5 > k && printf -- '--- k\\n+++ k\\n@@ -1,3 +1,3 @@\\n 1\\n-2\\n+TWO\\n 3\\n' > k.diff");
+    // A file named on the command line that isn't there: the hunks fail and
+    // the backup is skipped (2.7 stopped with "Can't reopen file").
+    CHECK_EQ(sh("cd /pt && patch nothere k.diff 2>&1; echo rc=$?; ls"),
+             std::string("patching file nothere\nHunk #1 FAILED at 1.\nCannot stat file nothere, skipping backup\n"
+                         "1 out of 1 hunk FAILED -- saving rejects to file nothere.rej\nrc=1\nk\nk.diff\nnothere.rej\n"));
+    CHECK_EQ(sh("cd /pt && patch -s k k.diff; cat k | tr '\\n' ' '"), std::string("1 TWO 3 4 5 "));
+    CHECK_EQ(sh("cd /pt && patch --verbose -R k k.diff | grep -c Plan"), std::string("0\n"));
+    CHECK_EQ(sh("patch --version"), std::string("patch (nxsh) works like GNU patch 2.8\n"));
+}
+
 TEST(nxsh_bash_compat) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";

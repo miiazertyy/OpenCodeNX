@@ -28,16 +28,18 @@ bunzip2 -c b.txt.bz2 | wc -l
 cat b.txt.bz2 b.txt.bz2 | bzcat | wc -l
 echo junk > j.bz2; bunzip2 j.bz2; echo "bj=$?"
 bzip2 nosuch; echo "bm=$?"; bzip2 d; echo "bd=$?"
-xz -k b.txt; xzcat b.txt.xz; xz -l b.txt.xz; xz -t b.txt.xz; echo "xt=$?"
+# -T1: xz 5.6 and later compress in threads by default, which adds sizes to
+# the block headers; one thread gives the same bytes with every version.
+xz -T1 -k b.txt; xzcat b.txt.xz; xz -l b.txt.xz; xz -t b.txt.xz; echo "xt=$?"
 xz -tv b.txt.xz
 xz -k b.txt; echo "xe=$?"
-xz -k b.txt.xz; echo "xs=$?"
+{ xz -k b.txt.xz; echo "xs=$?"; } 2>&1 | tr '`' "'"   # xz before 5.6 quoted `like this'
 xz d; echo "xd=$?"; xz nosuch; echo "xm=$?"
 echo junk > j.xz; unxz j.xz; echo "xj=$?"
 head -c 20 b.txt.xz > tr.xz; xz -dc tr.xz; echo "xtr=$?"
 xz -dk b.txt; echo "xu=$?"
 lzma -k b.txt; ls b.txt.lzma; unlzma -c b.txt.lzma; xz -dc b.txt.lzma | wc -l
-seq 1 20000 > big; gzip -9 -k big; bzip2 -k big; xz -k big; zcat big.gz | tail -1; bzcat big.bz2 | md5sum; xzcat big.xz | md5sum; md5sum < big
+seq 1 20000 > big; gzip -9 -k big; bzip2 -k big; xz -T1 -k big; zcat big.gz | tail -1; bzcat big.bz2 | md5sum; xzcat big.xz | md5sum; md5sum < big
 ls -l big.bz2 big.xz | awk '{print $5, $9}'
 xz -l big.xz b.txt.xz
 gzip -l a.txt.gz

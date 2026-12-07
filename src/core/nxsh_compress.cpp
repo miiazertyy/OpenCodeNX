@@ -411,7 +411,7 @@ void run_file(Cmd& c, Job& j, const std::string& name) {
                         break;
                     case Tool::Bzip2: c.err += j.prog + ": Input file " + name + " already has " + s.first + " suffix.\n"; worst(j, 1); break;
                     case Tool::Zstd: c.err += "zstd: " + name + " already has " + s.first + " suffix -- ignored \n"; break;
-                    default: c.err += j.prog + ": " + name + ": File already has `" + s.first + "' suffix, skipping\n"; worst(j, 2); break;
+                    default: c.err += j.prog + ": " + name + ": File already has '" + s.first + "' suffix, skipping\n"; worst(j, 2); break;
                 }
                 return;
             }

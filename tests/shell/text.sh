@@ -124,7 +124,7 @@ cmp a1 a1 && echo same
 cmp a1 b1; echo "status $?"
 cmp -s a1 b1; echo "status $?"
 cmp -l a1 b1 2>/dev/null
-cmp a1 c3 2>&1; echo "status $?"
+{ cmp a1 c3 2>&1; echo "status $?"; } | tr -d "'"   # diffutils 3.11 and later quote the name
 
 echo "== diff"
 printf 'a\nb\nc\nd\n' > d1; printf 'a\nB\nc\nd\ne\n' > d2

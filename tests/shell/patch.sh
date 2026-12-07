@@ -56,8 +56,6 @@ patch -p1 < u.diff; echo "rc=$?"; cat a.rej; ls; rm -f a.orig a.rej
 echo "== -F0"
 seq 1 20 | sed 's/^2$/TWO/' > a
 patch -F0 -p1 < u.diff; echo "rc=$?"; rm -f a.orig a.rej
-echo "== missing file"
-patch -p1 -i u.diff nothere; echo "rc=$?"; ls
 echo "== cant find"
 mkdir sub; mv u.diff sub/; cd sub
 patch -p1 < u.diff; echo "rc=$?"

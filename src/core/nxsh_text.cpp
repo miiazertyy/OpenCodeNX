@@ -1891,12 +1891,12 @@ int c_cmp(Cmd& c) {
         const std::string& shorter = A.size() < B.size() ? ops[0] : ops[1];
         const std::string& sd = A.size() < B.size() ? A : B;
         if (!silent) {
-            if (sd.empty()) c.err += "cmp: EOF on " + shorter + " which is empty\n";
-            else if (list) c.err += "cmp: EOF on " + shorter + " after byte " + std::to_string(n) + "\n";
+            if (sd.empty()) c.err += "cmp: EOF on '" + shorter + "' which is empty\n";
+            else if (list) c.err += "cmp: EOF on '" + shorter + "' after byte " + std::to_string(n) + "\n";
             else {
                 size_t lines = (size_t)std::count(sd.begin(), sd.end(), '\n');
                 bool complete = sd.back() == '\n';
-                c.err += "cmp: EOF on " + shorter + " after byte " + std::to_string(n) + ", " +
+                c.err += "cmp: EOF on '" + shorter + "' after byte " + std::to_string(n) + ", " +
                          (complete ? "line " + std::to_string(lines) : "in line " + std::to_string(lines + 1)) + "\n";
             }
         }
