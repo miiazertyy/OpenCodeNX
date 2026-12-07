@@ -8,11 +8,13 @@
 #include <set>
 
 #include "core/http.hpp"
+#include "core/nxsh.hpp"
 #include "core/util.hpp"
 #include "core/claude_oauth.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "core/updater.hpp"
+#include "core/vfs.hpp"
 
 namespace oc::ui {
 
@@ -216,6 +218,8 @@ void App::update() {
         }
     }
 
+    if (osk_on()) osk_.tick(target(), frame_ms_);
+
     busy_ = !sid_.empty() && eng_.busy(sid_);
     bool relayout = false;
     if (busy_ != was_busy_) {
@@ -227,6 +231,20 @@ void App::update() {
         }
         was_busy_ = busy_;
         relayout = true;   // the last message's footer shows once the turn is over
+    }
+    // Words from the chat, for the keyboard's suggestions (between turns).
+    if (osk_allowed_ && !busy_ && !sid_.empty() && (sid_ != words_sid_ || relayout)) {
+        if (sid_ != words_sid_) {
+            words_sid_ = sid_;
+            words_msgs_ = 0;
+        }
+        eng_.with_session(sid_, [&](const SessionInfo& s) {
+            size_t from = std::max(words_msgs_, s.messages.size() > 30 ? s.messages.size() - 30 : (size_t)0);
+            for (size_t i = from; i < s.messages.size(); i++)
+                for (const auto& p : s.messages[i].parts)
+                    if (p.type == "text" && !p.synthetic) words_.add_text(p.text.substr(0, 20000));
+            words_msgs_ = s.messages.size();
+        });
     }
 
     uint64_t v = sid_.empty() ? 0 : eng_.session_version(sid_);
@@ -257,6 +275,7 @@ uint64_t App::visual_key() const {
     mix(std::hash<std::string>{}(clock_));
     mix((uint64_t)(battery_ + 1) * 2 + (charging_ ? 1 : 0));
     mix(eng_.config().perf_overlay ? (uint64_t)perf_.window + 1 : 0);
+    mix(osk_.shown() ? osk_.state_key() : 0);
     return k;
 }
 
@@ -872,13 +891,13 @@ void App::render() {
     int top_h = lh + 16;
     int status_h = lh + 16;
 
+    // The built-in keyboard takes the bottom of the screen (docked or split);
+    // the prompt sits right above it and the status bar makes way.
+    osk_h_ = osk_on() ? osk_.reserved(g_, w_, h_) : 0;
+    if (osk_h_ > 0) status_h = osk_h_;
     // Input height depends on the wrapped prompt.
     {
-        LayoutCtx ctx = layout_ctx(w_ - 32 - 48);
-        std::vector<Line> tmp;
-        Run r = run(input_.empty() ? " " : input_, th.text);
-        wrap(ctx, {r}, Line{}, tmp);
-        int n = std::clamp((int)tmp.size(), 1, 5);
+        int n = std::clamp((int)wrap_edit(g_, in_.text, w_ - 32 - 48).size(), 1, 5);
         input_h_ = n * lh + lh + 40;   // text + the agent/model line
     }
     chat_y_ = top_h;
@@ -890,10 +909,11 @@ void App::render() {
     draw_chat();
     draw_top();
     draw_input();
-    draw_status();
+    if (osk_h_ == 0) draw_status();
     if (!perm_id_.empty()) draw_permission();
     else if (!question_id_.empty()) draw_question();
     for (auto& m : modals_) draw_modal(m);
+    if (osk_on()) osk_.draw(g_, th, w_, h_, target(), frame_ms_);
     draw_toasts();
     g_.flush();
     perf_.calls = g_.draw_calls();
@@ -1124,34 +1144,29 @@ void App::draw_home() {
 void App::draw_input() {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    int y0 = h_ - (lh + 16) - input_h_;
+    int y0 = h_ - (osk_h_ > 0 ? osk_h_ : lh + 16) - input_h_;
     g_.fill(0, y0, w_, input_h_, th.bg);
     int bx = 16, bw = w_ - 32, by = y0 + 6, bh = input_h_ - 12;
     uint32_t ac = agent_color(agent_);
     g_.fill(bx, by, bw, bh, th.element);
     g_.fill(bx, by, 3, bh, ac);
     int tx = bx + 22, ty = by + 12;
-    bool caret = typing() && modals_.empty() && (frame_ms_ / 500) % 2 == 0;
-    if (input_.empty()) {
-        std::string ph = keyboard_ ? "Press A to ask anything…   @file to attach · /command · !shell"
-                                   : "Ask anything…   @file to attach · /command · !shell";
+    bool editing = typing() && modals_.empty();
+    bool caret = editing && (frame_ms_ / 500) % 2 == 0;
+    if (in_.empty()) {
+        std::string ph = !editing ? "Press A to ask anything…   @file to attach · /command · !shell"
+                                  : "Ask anything…   @file to attach · /command · !shell";
         if (busy_) ph = "The agent is working. You can queue another prompt…";
         g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 48);
         if (caret) g_.fill(tx - 4, ty + 3, 2, lh - 6, th.primary);
+        in_lines_.clear();
     } else {
-        LayoutCtx ctx = layout_ctx(bw - 48);
-        std::vector<Line> tmp;
-        wrap(ctx, {run(input_, th.text)}, Line{}, tmp);
-        size_t start = tmp.size() > 5 ? tmp.size() - 5 : 0;
-        int y = ty, last_x = tx;
-        for (size_t i = start; i < tmp.size(); i++, y += lh) {
-            int x = tx;
-            for (const auto& r : tmp[i].runs) x = g_.text(x, y + 1, r.text, r.fg, r.style);
-            last_x = x;
-        }
-        if (caret) g_.fill(last_x + 1, y - lh + 3, 2, lh - 6, th.primary);
+        draw_editor(in_, tx, ty + 1, bw - 48, 5, caret, false, th.text);
     }
-    add_hit(bx, by, bw, bh - lh - 12, [this] { edit_prompt(); });
+    add_hit(bx, by, bw, bh - lh - 12, [this] {
+        if (osk_on() && modals_.empty()) tap_editor(tap_x_, tap_y_);
+        else edit_prompt();
+    });
 
     // "Build · Model Provider", as in OpenCode's prompt.
     int iy = by + bh - lh - 10;
@@ -1245,15 +1260,20 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
     const Theme& th = *th_;
     w = std::min(w, w_ - 40);
     h = std::min(h, h_ - 40);
+    int avail = osk_h_ > 0 && !modals_.empty() && modals_.back().kind == Kind::Text ? h_ - osk_h_ : h_;
     x = (w_ - w) / 2;
-    y = (h_ - h) / 2;
+    y = std::max(20, (avail - h) / 2);
     g_.fill(x, y, w, h, th.panel);
     g_.rect(x, y, w, h, th.border);
     int lh = g_.line_h();
     g_.text(x + 24, y + 16, title, th.text, kBold);
-    std::string esc = "B";
-    int ew = hint_width(g_, "B", "close");
-    hint(x + w - ew - 8, y + 16, "B", "close", [this] { press(Btn::B); });
+    bool kbd = osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text;
+    const char* esc = kbd ? "−" : "B";
+    int ew = hint_width(g_, esc, "close");
+    hint(x + w - ew - 8, y + 16, esc, "close", [this] {
+        if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
+        else press(Btn::B);
+    });
     (void)esc;
     x += 24;
     y += 16 + lh + 12;
@@ -1262,7 +1282,10 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
 void App::draw_modal(Modal& m) {
     // Dim what is behind; a tap outside closes.
     g_.fill(0, 0, w_, h_, 0x000000, 150);
-    add_hit(0, 0, w_, h_, [this] { press(Btn::B); });
+    add_hit(0, 0, w_, h_, [this] {
+        if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
+        else press(Btn::B);
+    });
     scroll_areas_.clear();   // nothing behind a dialog scrolls
     switch (m.kind) {
         case Kind::List: draw_list(m.list); break;
@@ -1339,7 +1362,7 @@ void App::draw_list(ListModal& l) {
             if (!l.items[(size_t)i].fixed()) { l.sel = i; break; }
     }
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
-    bool show_filter = !l.filter.empty() || (!keyboard_ && l.items.size() > 8);
+    bool show_filter = !l.filter.empty() || (physical_kb() && l.items.size() > 8);
     std::string qr_text = l.qr ? l.qr() : "";
     int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
     int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
@@ -1362,7 +1385,7 @@ void App::draw_list(ListModal& l) {
         g_.fill(x, y, inner, row_h - 4, th.element);
         int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
         fx = g_.text(fx, y + 3, l.filter, th.text);
-        if (!keyboard_ && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
+        if (physical_kb() && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
         y += row_h;
     }
     size_t mi = 0;
@@ -1443,41 +1466,38 @@ void App::draw_list(ListModal& l) {
     if (selectable) hx = hint(hx, hy, "A", "Select", [this] { press(Btn::A); });
     if (l.on_x) hx = hint(hx, hy, "X", l.x_label, [this] { press(Btn::X); });
     if (l.on_y) hx = hint(hx, hy, "Y", l.y_label, [this] { press(Btn::Y); });
-    if (keyboard_ && l.items.size() > 8) hx = hint(hx, hy, "-", "Search", [this] { press(Btn::Minus); });
+    if (!physical_kb() && l.items.size() > 8) hx = hint(hx, hy, "-", "Search", [this] { press(Btn::Minus); });
 }
 
 void App::draw_text_modal(TextModal& t) {
     const Theme& th = *th_;
     int lh = g_.line_h();
     int pw = std::min(900, w_ - 120);
-    LayoutCtx ctx = layout_ctx(pw - 48 - 20);
-    std::vector<Line> tmp;
-    std::string shown = t.text;
+    int max_nl = osk_h_ > 0 ? std::max(2, (h_ - osk_h_ - 40 - (16 + lh + 12 + 20 + 16 + lh + 20)) / lh) : 10;
+    max_nl = std::min(max_nl, 10);
+    std::string shown = t.ed.text;
     if (t.secret) {
         shown.clear();
-        size_t i = 0, n = 0;
-        while (i < t.text.size()) { utf8_next(t.text, i); n++; }
-        for (size_t k = 0; k < n; k++) shown += "*";
+        size_t i = 0;
+        while (i < t.ed.text.size()) { utf8_next(t.ed.text, i); shown += "*"; }
     }
-    wrap(ctx, {run(shown.empty() ? " " : shown, th.text)}, Line{}, tmp);
-    int nl = std::clamp((int)tmp.size(), 1, 10);
+    int nl = std::clamp((int)wrap_edit(g_, shown, pw - 48 - 20).size(), 1, max_nl);
     int ph = 16 + lh + 12 + nl * lh + 20 + 16 + lh + 20;
     int x, y;
     panel(pw, ph, t.title, x, y);
     g_.fill(x, y, pw - 48, nl * lh + 12, th.element);
-    size_t start = tmp.size() > 10 ? tmp.size() - 10 : 0;
-    int ly = y + 6, lx = x + 10;
-    for (size_t i = start; i < tmp.size(); i++, ly += lh) {
-        lx = x + 10;
-        if (!shown.empty())
-            for (const auto& r : tmp[i].runs) lx = g_.text(lx, ly, r.text, r.fg, r.style);
-    }
-    if ((frame_ms_ / 500) % 2 == 0) g_.fill(lx + 1, ly - lh + 3, 2, lh - 6, th.primary);
+    draw_editor(t.ed, x + 10, y + 6, pw - 48 - 20, max_nl, (frame_ms_ / 500) % 2 == 0, t.secret, th.text);
     int hy = y + nl * lh + 26;
     int hx = x;
-    hx = hint(hx, hy, "enter", "ok", [this] { key_enter(false); });
-    hx = hint(hx, hy, "esc", "cancel", [this] { press(Btn::B); });
-    if (t.multiline) hint(hx, hy, "shift+enter", "new line");
+    if (osk_on()) {
+        hx = hint(hx, hy, "ZR", "ok", [this] { key_enter(false); });
+        hx = hint(hx, hy, "−", "cancel", [this] { osk_event(OskEvent::Hide); });
+        if (t.multiline) hint(hx, hy, "⇧ ⏎", "new line");
+    } else {
+        hx = hint(hx, hy, "enter", "ok", [this] { key_enter(false); });
+        hx = hint(hx, hy, "esc", "cancel", [this] { press(Btn::B); });
+        if (t.multiline) hint(hx, hy, "shift+enter", "new line");
+    }
 }
 
 void App::draw_confirm(ConfirmModal& c) {
@@ -1515,6 +1535,8 @@ void App::draw_help() {
         {"+", "Menu & settings"},
         {"-", "This help"},
         {"Touch", "Tap anything, drag to scroll"},
+        {"Keyboard", "A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor"},
+        {"", "ZL suggestion · ZR send · + layout · − hide · hold A: accents"},
         {"", ""},
         {"@path", "Attach a file to the prompt"},
         {"/command", "Run a command (/new /undo /models /compact…)"},
@@ -1684,9 +1706,9 @@ bool App::typing() const {
     if (!perm_id_.empty() || !question_id_.empty()) return false;
     if (!modals_.empty()) {
         Kind k = modals_.back().kind;
-        return k == Kind::Text || (k == Kind::List && !keyboard_);
+        return k == Kind::Text || (k == Kind::List && physical_kb());
     }
-    return !keyboard_;
+    return physical_kb() || osk_on();
 }
 
 void App::press(Btn b) {
@@ -1694,6 +1716,7 @@ void App::press(Btn b) {
     int lh = g_.line_h();
     if (!perm_id_.empty()) { handle_permission(b); return; }
     if (!question_id_.empty()) { handle_question(b); return; }
+    if (osk_on() && osk_.press(b, target(), frame_ms_ ? frame_ms_ : now_ms())) return;
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         switch (m.kind) {
@@ -1710,8 +1733,10 @@ void App::press(Btn b) {
                 }
                 return;
             case Kind::Text:
-                if (b == Btn::B) modals_.pop_back();
-                else if (b == Btn::A) key_enter(false);
+                if (b == Btn::B) {
+                    modals_.pop_back();
+                    if (osk_.shown() && !osk_prompt_) osk_.hide();
+                } else if (b == Btn::A) key_enter(false);
                 return;
             case Kind::List: {
                 ListModal& l = m.list;
@@ -1745,7 +1770,7 @@ void App::press(Btn b) {
                         break;
                     }
                     case Btn::Minus:
-                        if (keyboard_) {
+                        if (!physical_kb()) {
                             size_t idx = modals_.size() - 1;
                             std::string cur = l.filter;
                             ask_text("Search", cur, false, [this, idx](const std::string& t) {
@@ -1792,7 +1817,7 @@ void App::press(Btn b) {
             if (b == Btn::Left) history_pos_ = history_pos_ < 0 ? n - 1 : std::max(0, history_pos_ - 1);
             else history_pos_ = history_pos_ < 0 ? -1 : history_pos_ + 1;
             if (history_pos_ >= n) history_pos_ = -1;
-            input_ = history_pos_ < 0 ? "" : history_[(size_t)history_pos_];
+            in_.set(history_pos_ < 0 ? "" : history_[(size_t)history_pos_]);
             break;
         }
         case Btn::Plus: open_settings(); break;
@@ -1829,11 +1854,11 @@ Scroller* App::scroller(Area area, size_t modal) {
 
 bool App::animating() const {
     if (chat_sc_.moving() || perm_sc_.moving()) return true;
+    if (osk_on() && osk_.animating(frame_ms_)) return true;
     return !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.sc.moving();
 }
 
 void App::sticks(float lx, float ly, float rx, float ry) {
-    (void)lx;
     (void)rx;
     int64_t now = now_ms();
     float dt = stick_ms_ ? std::min(0.1f, (float)(now - stick_ms_) / 1000.0f) : 0.0f;
@@ -1851,6 +1876,38 @@ void App::sticks(float lx, float ly, float rx, float ry) {
     if (!question_id_.empty()) {
         int st = lstep_.update(ly, now);
         if (st) handle_question(st > 0 ? Btn::Up : Btn::Down);
+        return;
+    }
+    if (osk_on() && osk_.dual()) {
+        lstep_.update(0, now);
+        uint64_t before = osk_.state_key();
+        osk_.sticks(lx, ly, rx, ry);
+        if (osk_.state_key() != before) dirty_ = true;
+        return;
+    }
+    if (osk_on() && osk_.moving()) {
+        lstep_.update(0, now);
+        float vx = stick_speed(rx, 900.0f), vy = stick_speed(ry, 900.0f);
+        if (vx != 0.0f || vy != 0.0f) {
+            osk_.nudge(vx * dt, -vy * dt);
+            dirty_ = true;
+        }
+        return;
+    }
+    if (osk_on()) {
+        // Left stick: the highlight, like the d-pad. Right stick: the chat.
+        bool horiz = std::fabs(lx) > std::fabs(ly);
+        int st = lstep_.update(horiz ? lx : ly, now);
+        if (st) osk_.press(horiz ? (st > 0 ? Btn::Right : Btn::Left) : (st > 0 ? Btn::Up : Btn::Down), target(), now);
+        if (st) dirty_ = true;
+        if (modals_.empty()) {
+            float v = stick_speed(ry, 1800.0f);
+            if (v != 0.0f) {
+                chat_sc_.by(-v * dt);
+                after_chat_scroll();
+                dirty_ = true;
+            }
+        }
         return;
     }
     if (!modals_.empty()) {
@@ -1883,6 +1940,12 @@ void App::sticks(float lx, float ly, float rx, float ry) {
 
 void App::touch_down(int x, int y) {
     dirty_ = true;
+    osk_touch_ = false;
+    if (osk_on() && osk_.touch_down(x, y, target(), now_ms())) {
+        osk_touch_ = true;
+        touch_on_ = false;
+        return;
+    }
     touch_on_ = true;
     touch_drag_ = false;
     touch_caught_ = false;
@@ -1904,6 +1967,11 @@ void App::touch_down(int x, int y) {
 }
 
 void App::touch_move(int x, int y) {
+    if (osk_touch_) {
+        if (osk_on()) osk_.touch_move(x, y, target(), now_ms());
+        dirty_ = true;
+        return;
+    }
     if (!touch_on_) return;
     int64_t now = now_ms();
     if (!touch_drag_ && (std::abs(y - touch_y0_) > 8 || std::abs(x - touch_x0_) > 8)) {
@@ -1924,8 +1992,12 @@ void App::touch_move(int x, int y) {
 }
 
 void App::touch_up(int x, int y) {
-    (void)x;
-    (void)y;
+    if (osk_touch_) {
+        osk_touch_ = false;
+        if (osk_on()) osk_.touch_up(x, y, target(), now_ms());
+        dirty_ = true;
+        return;
+    }
     if (!touch_on_) return;
     touch_on_ = false;
     dirty_ = true;
@@ -1941,11 +2013,20 @@ void App::touch_up(int x, int y) {
 
 void App::tap(int x, int y) {
     dirty_ = true;
+    if (osk_on() && osk_.contains(x, y)) {
+        int64_t now = now_ms();
+        if (osk_.touch_down(x, y, target(), now)) osk_.touch_up(x, y, target(), now);
+        return;
+    }
+    tap_x_ = x;
+    tap_y_ = y;
     for (auto it = hits_.rbegin(); it != hits_.rend(); ++it) {
         const SDL_Rect& r = it->rc;
         if (x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h) {
             auto fn = it->fn;   // the handler may rebuild hits_
+            tapping_ = true;
             if (fn) fn();
+            tapping_ = false;
             return;
         }
     }
@@ -1956,7 +2037,7 @@ void App::text_input(const std::string& s) {
     if (!perm_id_.empty() || !question_id_.empty()) return;
     if (!modals_.empty()) {
         Modal& m = modals_.back();
-        if (m.kind == Kind::Text) m.text.text += s;
+        if (m.kind == Kind::Text) m.text.ed.insert(s);
         else if (m.kind == Kind::List) {
             m.list.filter += s;
             m.list.sc.to(0);
@@ -1964,7 +2045,7 @@ void App::text_input(const std::string& s) {
         }
         return;
     }
-    input_ += s;
+    in_.insert(s);
     history_pos_ = -1;
 }
 
@@ -1974,11 +2055,30 @@ void App::key_backspace() {
     dirty_ = true;
     if (!modals_.empty()) {
         Modal& m = modals_.back();
-        if (m.kind == Kind::Text) pop_utf8(m.text.text);
+        if (m.kind == Kind::Text) m.text.ed.backspace();
         else if (m.kind == Kind::List) pop_utf8(m.list.filter);
         return;
     }
-    pop_utf8(input_);
+    in_.backspace();
+}
+
+bool App::key_edit(int what, bool shift, bool word) {
+    if (!typing() || !perm_id_.empty() || !question_id_.empty()) return false;
+    if (!modals_.empty() && modals_.back().kind != Kind::Text) return false;
+    dirty_ = true;
+    kb::Editor& e = target();
+    switch (what) {
+        case 0: word ? e.word_left(shift) : e.left(shift); break;
+        case 1: word ? e.word_right(shift) : e.right(shift); break;
+        case 2: e.home(shift); break;
+        case 3: e.end(shift); break;
+        case 4: e.del(); break;
+        case 5: e.undo(); break;
+        case 6: e.redo(); break;
+        case 7: e.select_all(); break;
+        default: return false;
+    }
+    return true;
 }
 
 void App::key_enter(bool shift) {
@@ -1988,18 +2088,22 @@ void App::key_enter(bool shift) {
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         if (m.kind == Kind::Text) {
-            if (shift && m.text.multiline) { m.text.text += "\n"; return; }
+            if (shift && m.text.multiline) { m.text.ed.insert("\n"); return; }
             auto fn = m.text.done;
-            std::string t = m.text.text;
+            std::string t = m.text.ed.text;
             modals_.pop_back();
+            if (osk_.shown()) {
+                if (osk_prompt_) show_osk();
+                else osk_.hide();
+            }
             if (fn) fn(t);
             return;
         }
         press(Btn::A);
         return;
     }
-    if (shift) { input_ += "\n"; return; }
-    if (!trim(input_).empty()) send(input_);
+    if (shift) { in_.insert("\n"); return; }
+    if (!trim(in_.text).empty()) send(in_.text);
 }
 
 void App::handle_permission(Btn b) {
@@ -2077,7 +2181,7 @@ void App::handle_question(Btn b) {
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
 void App::ask_text(const std::string& title, const std::string& initial, bool multiline, TextCallback done, bool secret) {
-    if (keyboard_) {
+    if (system_kb()) {
         std::string out;
         if (keyboard_(title, initial, multiline, secret, out)) done(out);
         return;
@@ -2085,11 +2189,18 @@ void App::ask_text(const std::string& title, const std::string& initial, bool mu
     Modal m;
     m.kind = Kind::Text;
     m.text.title = title;
-    m.text.text = initial;
+    m.text.ed.set(initial);
     m.text.multiline = multiline;
     m.text.secret = secret;
     m.text.done = std::move(done);
     modals_.push_back(std::move(m));
+    if (osk_allowed_ && !system_kb()) {
+        osk_prompt_ = osk_.shown() && modals_.size() == 1;
+        osk_.enter_label = "ok";
+        osk_.autocap = false;
+        osk_.multiline = multiline;
+        osk_.show(!tapping_);
+    }
 }
 
 void App::confirm(const std::string& title, const std::string& body, std::function<void()> yes) {
@@ -2139,19 +2250,24 @@ void App::open(const std::string& what) {
     else if (what == "openrouter") open_phone_connect("openrouter", true);
     else if (what == "help") open_help();
     else if (what == "commands") open_commands();
+    else if (what == "keyboard") open_keyboard_settings();
     else if (what == "new") new_session();
 }
 
 void App::edit_prompt() {
-    if (keyboard_) {
-        std::string initial = input_;
+    if (system_kb()) {
+        std::string initial = in_.text;
         ask_text(busy_ ? "Queue a prompt" : "Ask OpenCodeNX", initial, true, [this](const std::string& t) {
-            input_ = t;
+            in_.set(t);
             if (!trim(t).empty()) send(t);
         });
         return;
     }
-    if (!trim(input_).empty()) send(input_);
+    if (osk_allowed_) {
+        show_osk();
+        return;
+    }
+    if (!trim(in_.text).empty()) send(in_.text);
 }
 
 void App::ensure_session() {
@@ -2184,15 +2300,18 @@ void App::send(const std::string& text) {
     if (t.empty()) return;
     if (history_.empty() || history_.back() != t) history_.push_back(t);
     history_pos_ = -1;
+    words_.add_text(t);
     if (t[0] == '/') {
-        input_.clear();
+        in_.clear();
+        if (osk_.shown()) osk_.hide();
         run_slash(t);
         return;
     }
     ensure_session();
     std::string err;
     if (t[0] == '!') {
-        input_.clear();
+        in_.clear();
+        if (osk_.shown()) osk_.hide();
         follow_ = true;
         std::string cmd = trim(t.substr(1));
         std::string sid = sid_;
@@ -2221,7 +2340,8 @@ void App::send(const std::string& text) {
         toast(err, th_->error);
         return;
     }
-    input_.clear();
+    in_.clear();
+    if (osk_.shown()) osk_.hide();
     follow_ = true;
 }
 
@@ -2684,6 +2804,7 @@ void App::open_settings() {
                item("perf", "Performance overlay", onoff(cfg.perf_overlay)),
                item("theme", "Theme", theme_label(th_->name)),
                item("font", "Text size", pct),
+               item("keyboard", "Keyboard", cfg.keyboard == "nintendo" ? "Nintendo" : "built-in"),
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
@@ -2731,6 +2852,9 @@ void App::open_settings() {
             c.font_scale = steps[k];
             apply_font_scale();
             save_state();
+        } else if (id == "keyboard") {
+            open_keyboard_settings();
+            return;
         } else if (id == "models") {
             open_models();
             return;
@@ -3409,7 +3533,7 @@ void App::do_undo() {
     }
     std::string err, text;
     if (eng_.undo(sid_, &err, &text)) {
-        input_ = text;
+        in_.set(text);
         toast("Undid the last message and its file changes", th_->success);
     } else
         toast(err.empty() ? "Nothing to undo" : err, th_->warning);
@@ -3419,7 +3543,7 @@ void App::do_redo() {
     if (sid_.empty()) return;
     std::string err;
     if (eng_.redo(sid_, &err)) {
-        input_.clear();
+        in_.clear();
         toast("Redone", th_->success);
     } else
         toast(err.empty() ? "Nothing to redo" : err, th_->warning);
@@ -3449,6 +3573,421 @@ void App::rename_session() {
     ask_text("Rename session", title_, false, [this, sid](const std::string& t) {
         if (!trim(t).empty()) eng_.rename_session(sid, trim(t));
     });
+}
+
+// ─── Keyboards ───────────────────────────────────────────────────────────────
+
+bool App::system_kb() const { return keyboard_ && (!osk_allowed_ || eng_.config().keyboard == "nintendo"); }
+
+bool App::physical_kb() const { return !keyboard_ && !osk_allowed_; }
+
+bool App::osk_on() const {
+    if (!osk_allowed_ || system_kb() || !osk_.shown()) return false;
+    if (!perm_id_.empty() || !question_id_.empty()) return false;
+    return modals_.empty() || modals_.back().kind == Kind::Text;
+}
+
+kb::Editor& App::target() {
+    if (!modals_.empty() && modals_.back().kind == Kind::Text) return modals_.back().text.ed;
+    return in_;
+}
+
+void App::set_osk_allowed(bool on) {
+    osk_allowed_ = on;
+    if (!on) {
+        osk_.hide();
+        return;
+    }
+    osk_.suggest = [this](const kb::Editor& e) { return suggestions(e); };
+    osk_.on_event = [this](OskEvent e) { osk_event(e); };
+    apply_osk_settings();
+}
+
+void App::apply_osk_settings() {
+    auto& c = eng_.config();
+    if (c.kb_layouts.empty()) c.kb_layouts.push_back(kb::layout_for_language(platform::system_info()["language"].str()));
+    OskSettings s;
+    s.layouts = c.kb_layouts;
+    s.place = c.kb_place;
+    s.scale = (float)c.kb_scale;
+    s.opacity = (float)c.kb_opacity;
+    s.code_row = c.kb_code_row;
+    s.suggest = c.kb_suggest;
+    s.dual = c.kb_dual;
+    s.float_x = c.kb_float_x;
+    s.float_y = c.kb_float_y;
+    std::vector<std::string> errs;
+    auto custom = kb::load_custom(eng_.data_dir() + "/keyboards", &errs);
+    if (!errs.empty()) toast("Keyboard layout " + errs[0], th_->warning);
+    osk_.configure(s, std::move(custom));
+    osk_.on_click = [this] {
+        if (eng_.config().kb_rumble) platform::haptic_click();
+    };
+    // Snippets: ;name in the prompt offers the text saved under that name.
+    snippets_.clear();
+    std::string text;
+    if (vfs::read_file(eng_.data_dir() + "/snippets.json", text, 256 * 1024)) {
+        Json j = Json::parse_or(text, Json());
+        if (j.is_object()) {
+            for (const auto& m : j.items())
+                if (m.second.is_string() && !m.first.empty()) snippets_.emplace_back(m.first, m.second.str());
+        } else toast("snippets.json is not a JSON object of names and texts", th_->warning);
+    }
+    dirty_ = true;
+}
+
+void App::show_osk() {
+    osk_prompt_ = false;
+    osk_.enter_label = busy_ ? "queue" : "send";
+    osk_.autocap = true;
+    osk_.multiline = true;
+    osk_.show(!tapping_);
+    dirty_ = true;
+}
+
+void App::osk_event(OskEvent e) {
+    dirty_ = true;
+    bool dialog = !modals_.empty() && modals_.back().kind == Kind::Text;
+    switch (e) {
+        case OskEvent::Enter:
+            if (dialog) key_enter(false);
+            else if (!trim(in_.text).empty()) send(in_.text);
+            break;
+        case OskEvent::Hide:
+            if (dialog) {
+                modals_.pop_back();
+                if (osk_prompt_) show_osk();
+                else osk_.hide();
+            } else osk_.hide();
+            break;
+        case OskEvent::Tab:
+            if (dialog) target().insert("\t");
+            else cycle_agent(1);
+            break;
+        case OskEvent::Moved: {
+            auto& c = eng_.config();
+            c.kb_float_x = osk_.settings().float_x;
+            c.kb_float_y = osk_.settings().float_y;
+            save_state();
+            break;
+        }
+    }
+}
+
+// What the suggestion bar offers for the text being typed: earlier prompts
+// when it is empty, /commands, @files, shell commands after "!", and words
+// from the chat.
+std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
+    std::vector<Suggestion> out;
+    const std::string& t = ed.text;
+    bool dialog = !modals_.empty() && modals_.back().kind == Kind::Text;
+    if (dialog && modals_.back().text.secret) return out;
+    if (t.empty()) {
+        if (dialog) return out;
+        for (auto it = history_.rbegin(); it != history_.rend() && out.size() < 3; ++it) {
+            Suggestion s;
+            std::string first = it->substr(0, it->find('\n'));
+            s.label = shorten(first, 40);
+            s.text = *it;
+            out.push_back(s);
+        }
+        return out;
+    }
+    if (ed.has_selection()) return out;
+    size_t first_break = t.find_first_of(" \n");
+    if (!dialog && t[0] == '/' && (first_break == std::string::npos || ed.cur <= first_break)) {
+        std::string typed = to_lower(t.substr(1, ed.cur - 1));
+        std::vector<std::pair<std::string, std::string>> names;
+        for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
+        static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
+                                         "connect", "export", "rename", "details", "thinking", "help", "exit"};
+        for (const char* n : kBuiltin) names.emplace_back(n, "");
+        for (const auto& n : names) {
+            if (out.size() >= 4) break;
+            if (n.first.size() <= typed.size() || to_lower(n.first).compare(0, typed.size(), typed) != 0) continue;
+            bool dup = false;
+            for (const auto& o : out) dup |= o.label == "/" + n.first;
+            if (dup) continue;
+            Suggestion s;
+            s.label = "/" + n.first;
+            s.detail = shorten(n.second, 30);
+            s.text = "/" + n.first + " ";
+            s.extra = "/-_";
+            out.push_back(s);
+        }
+        return out;
+    }
+    const std::string kPath = "/@._-~";
+    std::string w = ed.word_before(kPath);
+    if (starts_with(w, "@")) {
+        std::string path = w.substr(1);
+        size_t slash = path.rfind('/');
+        std::string dir = slash == std::string::npos ? "" : path.substr(0, slash + 1);
+        std::string prefix = to_lower(slash == std::string::npos ? path : path.substr(slash + 1));
+        std::string base = vfs::normalize(cwd_, dir.empty() ? "." : dir);
+        std::vector<vfs::Entry> entries;
+        if (!vfs::list_dir(base, entries)) return out;
+        std::sort(entries.begin(), entries.end(), [](const vfs::Entry& a, const vfs::Entry& b) {
+            return a.is_dir != b.is_dir ? a.is_dir : to_lower(a.name) < to_lower(b.name);
+        });
+        for (const auto& e : entries) {
+            if (out.size() >= 4) break;
+            if (e.name[0] == '.' && (prefix.empty() || prefix[0] != '.')) continue;
+            if (to_lower(e.name).compare(0, prefix.size(), prefix) != 0) continue;
+            Suggestion s;
+            s.label = e.name + (e.is_dir ? "/" : "");
+            s.text = "@" + dir + e.name + (e.is_dir ? "/" : " ");
+            s.extra = kPath;
+            out.push_back(s);
+        }
+        return out;
+    }
+    if (!dialog && t[0] == '!' && (first_break == std::string::npos || ed.cur <= first_break)) {
+        std::string typed = ed.word_before("-_");
+        for (const auto& n : nxsh::builtin_names()) {
+            if (out.size() >= 4) break;
+            if (n.size() > typed.size() && n.compare(0, typed.size(), typed) == 0) {
+                Suggestion s;
+                s.label = n;
+                s.text = n + " ";
+                s.extra = "-_";
+                out.push_back(s);
+            }
+        }
+        return out;
+    }
+    std::string sw = ed.word_before(";-_");
+    if (starts_with(sw, ";") && !snippets_.empty()) {
+        std::string typed = to_lower(sw.substr(1));
+        for (const auto& sn : snippets_) {
+            if (out.size() >= 4) break;
+            if (to_lower(sn.first).compare(0, typed.size(), typed) != 0) continue;
+            Suggestion s;
+            s.label = ";" + sn.first;
+            s.detail = shorten(sn.second.substr(0, sn.second.find('\n')), 30);
+            s.text = sn.second;
+            s.extra = ";-_";
+            out.push_back(s);
+        }
+        return out;
+    }
+    std::string word = ed.word_before();
+    if (word.size() >= 2)
+        for (const auto& c : words_.complete(word, 3)) {
+            Suggestion s;
+            s.label = c;
+            s.text = c + " ";
+            out.push_back(s);
+        }
+    return out;
+}
+
+int App::draw_editor(const kb::Editor& ed, int x, int y, int w, int max_lines, bool caret, bool secret, uint32_t fg) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    const std::string* text = &ed.text;
+    std::string stars;
+    size_t cur = ed.cur;
+    auto sel = ed.selection();
+    if (secret) {
+        auto count = [&](size_t upto) {
+            size_t n = 0, i = 0;
+            while (i < upto && i < ed.text.size()) { utf8_next(ed.text, i); n++; }
+            return n;
+        };
+        stars.assign(count(ed.text.size()), '*');
+        cur = count(ed.cur);
+        sel = {count(sel.first), count(sel.second)};
+        text = &stars;
+    }
+    auto lines = wrap_edit(g_, *text, w);
+    int cl = edit_line_of(lines, cur);
+    int n = (int)lines.size();
+    int first = n > max_lines ? std::clamp(cl - max_lines + 1, 0, n - max_lines) : 0;
+    int last = std::min(n, first + max_lines);
+    for (int i = first; i < last; i++) {
+        const EditLine& L = lines[(size_t)i];
+        int ly = y + (i - first) * lh;
+        if (sel.first != sel.second) {
+            size_t a = std::max(sel.first, L.start), b = std::min(sel.second, L.end);
+            bool past_end = sel.first <= L.end && sel.second > L.end && i + 1 < n;   // the newline is selected too
+            if (a < b || past_end) {
+                int xa = edit_x_of(g_, *text, L, a), xb = edit_x_of(g_, *text, L, std::max(a, b));
+                if (past_end) xb += g_.char_w() / 2;
+                g_.fill(x + xa, ly, std::max(2, xb - xa), lh, blend(th.primary, th.element, 0.65f));
+            }
+        }
+        if (L.end > L.start) g_.text(x, ly, text->substr(L.start, L.end - L.start), fg);
+        if (caret && i == cl) g_.fill(x + edit_x_of(g_, *text, L, cur) - 1, ly + 3, 2, lh - 6, th.primary);
+    }
+    if (&ed == &in_) {
+        in_lines_ = std::move(lines);
+        in_x_ = x;
+        in_y_ = y;
+        in_first_ = first;
+    }
+    return (last - first) * lh;
+}
+
+void App::tap_editor(int x, int y) {
+    if (in_lines_.empty()) return;
+    int lh = std::max(1, g_.line_h());
+    int li = std::clamp(in_first_ + (y - in_y_) / lh, 0, (int)in_lines_.size() - 1);
+    in_.move_to(edit_offset_at(g_, in_.text, in_lines_[(size_t)li], x - in_x_));
+    dirty_ = true;
+}
+
+void App::release(Btn b) {
+    if (osk_on()) {
+        osk_.release(b, target(), now_ms());
+        dirty_ = true;
+    }
+}
+
+void App::open_keyboard_settings() {
+    auto& c = eng_.config();
+    ListModal l;
+    l.title = "Keyboard";
+    l.tag = "keyboard";
+    l.close_on_pick = false;
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto onoff = [](bool b) { return std::string(b ? "on" : "off"); };
+    auto pct = [](double v) { return std::to_string((int)std::lround(v * 100)) + "%"; };
+    std::vector<std::string> errs;
+    auto custom = kb::load_custom(eng_.data_dir() + "/keyboards", &errs);
+    std::string names;
+    for (const auto& id : c.kb_layouts)
+        if (const kb::Layout* L = kb::find_layout(id, custom)) names += (names.empty() ? "" : ", ") + L->name;
+    std::string place = c.kb_place == "floating" ? "floating (drag its bar, or ZL + right stick)"
+                        : c.kb_place == "split"  ? "split, for thumbs"
+                        : c.kb_place == "left"   ? "one-handed, left"
+                        : c.kb_place == "right"  ? "one-handed, right"
+                                                 : "docked at the bottom";
+    ListItem note;
+    note.note = true;
+    note.label = "Your own layouts: JSON files in " + eng_.data_dir() + "/keyboards. Snippets: " + eng_.data_dir() +
+                 "/snippets.json, typed as ;name";
+    l.items = {item("kind", "Keyboard", c.keyboard == "nintendo" ? "Nintendo (system)" : "OpenCodeNX (built-in)"),
+               item("layouts", "Layouts", shorten(names, 48)),
+               item("place", "Position", place),
+               item("size", "Key size", pct(c.kb_scale)),
+               item("opacity", "Opacity", pct(c.kb_opacity)),
+               item("code", "Code keys (Tab, Esc, Ctrl, arrows, brackets)", onoff(c.kb_code_row)),
+               item("suggest", "Suggestions", onoff(c.kb_suggest)),
+               item("dual", "Dual-stick typing (each stick picks a key, L and R type)", onoff(c.kb_dual)),
+               item("rumble", "Rumble on each key", onoff(c.kb_rumble)),
+               item("try", "Try it", ""),
+               note,
+               item("reload", "Reload layouts from the SD card",
+                    std::to_string(custom.size()) + " found" + (errs.empty() ? "" : ", " + std::to_string(errs.size()) + " with errors"))};
+    l.on_pick = [this](const ListItem& it) {
+        auto& c = eng_.config();
+        const std::string& id = it.id;
+        if (id == "kind") {
+            c.keyboard = c.keyboard == "nintendo" ? "builtin" : "nintendo";
+            if (c.keyboard == "nintendo") osk_.hide();
+        } else if (id == "layouts") {
+            open_keyboard_layouts();
+            return;
+        } else if (id == "place") {
+            const char* order[] = {"docked", "floating", "split", "left", "right"};
+            size_t k = 0;
+            for (size_t i = 0; i < 5; i++)
+                if (c.kb_place == order[i]) k = (i + 1) % 5;
+            c.kb_place = order[k];
+        } else if (id == "size") {
+            const double steps[] = {0.8, 0.9, 1.0, 1.1, 1.25};
+            size_t k = 0;
+            for (size_t i = 0; i < 5; i++)
+                if (std::fabs(steps[i] - c.kb_scale) < 0.01) k = (i + 1) % 5;
+            c.kb_scale = steps[k];
+        } else if (id == "opacity") {
+            c.kb_opacity = c.kb_opacity > 0.95 ? 0.85 : c.kb_opacity > 0.8 ? 0.7 : 1.0;
+        } else if (id == "code") {
+            c.kb_code_row = !c.kb_code_row;
+        } else if (id == "suggest") {
+            c.kb_suggest = !c.kb_suggest;
+        } else if (id == "dual") {
+            c.kb_dual = !c.kb_dual;
+        } else if (id == "rumble") {
+            c.kb_rumble = !c.kb_rumble;
+            if (c.kb_rumble) platform::haptic_click();
+        } else if (id == "try") {
+            ask_text("Try the keyboard", "", true, [](const std::string&) {});
+            return;
+        } else if (id == "reload") {
+            std::vector<std::string> errs;
+            auto custom = kb::load_custom(eng_.data_dir() + "/keyboards", &errs);
+            if (!errs.empty()) toast(errs[0], th_->warning);
+            else toast(std::to_string(custom.size()) + " layout" + (custom.size() == 1 ? "" : "s") + " loaded", th_->success);
+        }
+        apply_osk_settings();
+        save_state();
+        open_keyboard_settings();   // refresh in place
+    };
+    push_list(std::move(l));
+}
+
+void App::open_keyboard_layouts() {
+    auto& c = eng_.config();
+    ListModal l;
+    l.title = "Keyboard layouts";
+    l.tag = "kb-layouts";
+    l.close_on_pick = false;
+    std::vector<std::string> errs;
+    auto custom = kb::load_custom(eng_.data_dir() + "/keyboards", &errs);
+    std::vector<const kb::Layout*> all;
+    for (const auto& L : custom) all.push_back(&L);
+    for (const auto& L : kb::builtin_layouts())
+        if (!kb::find_layout(L.id, custom) || kb::find_layout(L.id, custom) == &L) all.push_back(&L);
+    ListItem note;
+    note.note = true;
+    note.label = "A turns a layout on or off · X makes it the first · + on the keyboard switches between them";
+    l.items.push_back(note);
+    for (const kb::Layout* L : all) {
+        auto pos = std::find(c.kb_layouts.begin(), c.kb_layouts.end(), L->id);
+        ListItem it;
+        it.id = L->id;
+        it.label = L->name;
+        if (pos != c.kb_layouts.end()) {
+            it.detail = pos == c.kb_layouts.begin() ? "on · first" : "on";
+            it.has_color = true;
+            it.color = th_->success;
+        } else it.detail = "off";
+        if (L->custom) it.badge = "Yours";
+        l.items.push_back(it);
+    }
+    l.on_pick = [this](const ListItem& it) {
+        auto& v = eng_.config().kb_layouts;
+        auto pos = std::find(v.begin(), v.end(), it.id);
+        if (pos != v.end()) {
+            if (v.size() == 1) {
+                toast("Keep at least one layout", th_->warning);
+                return;
+            }
+            v.erase(pos);
+        } else if (v.size() < 16) v.push_back(it.id);
+        apply_osk_settings();
+        save_state();
+        open_keyboard_layouts();
+    };
+    l.on_x = [this](const ListItem& it) {
+        auto& v = eng_.config().kb_layouts;
+        auto pos = std::find(v.begin(), v.end(), it.id);
+        if (pos != v.end()) v.erase(pos);
+        v.insert(v.begin(), it.id);
+        apply_osk_settings();
+        save_state();
+        open_keyboard_layouts();
+    };
+    l.x_label = "First";
+    push_list(std::move(l));
 }
 
 }  // namespace oc::ui

@@ -278,6 +278,49 @@ bool online() {
     return R_SUCCEEDED(nifmGetInternetConnectionStatus(&type, &strength, &status)) && status == NifmInternetConnectionStatus_Connected;
 }
 
+namespace {
+// Vibration handles by controller style: handheld, Joy-Con pair, Pro Controller.
+struct VibGroup {
+    HidVibrationDeviceHandle h[2];
+    int n = 0;
+};
+VibGroup g_vib[3];
+bool g_vib_ready = false, g_vib_on = false;
+int64_t g_vib_until = 0;
+
+void vib_send(float amp) {
+    for (auto& grp : g_vib) {
+        if (!grp.n) continue;
+        HidVibrationValue v[2];
+        for (int i = 0; i < grp.n; i++) {
+            v[i].amp_low = amp;
+            v[i].freq_low = 160.0f;
+            v[i].amp_high = amp;
+            v[i].freq_high = 320.0f;
+        }
+        hidSendVibrationValues(grp.h, v, grp.n);
+    }
+}
+}  // namespace
+
+void haptic_click() {
+    if (!g_vib_ready) {
+        g_vib_ready = true;
+        if (R_SUCCEEDED(hidInitializeVibrationDevices(g_vib[0].h, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld))) g_vib[0].n = 2;
+        if (R_SUCCEEDED(hidInitializeVibrationDevices(g_vib[1].h, 2, HidNpadIdType_No1, HidNpadStyleTag_NpadJoyDual))) g_vib[1].n = 2;
+        if (R_SUCCEEDED(hidInitializeVibrationDevices(g_vib[2].h, 1, HidNpadIdType_No1, HidNpadStyleTag_NpadFullKey))) g_vib[2].n = 1;
+    }
+    vib_send(0.22f);
+    g_vib_on = true;
+    g_vib_until = now_ms() + 18;
+}
+
+void haptic_update(int64_t now) {
+    if (!g_vib_on || now < g_vib_until) return;
+    vib_send(0.0f);
+    g_vib_on = false;
+}
+
 void set_busy(bool busy) {
     int n = busy ? ++g_busy : --g_busy;
     if (busy && n == 1) {

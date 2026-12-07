@@ -99,6 +99,10 @@ Nothing else needed, and nothing else on the network.
 <td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: sessions, undo and redo, compact, export, models and agents"></td>
 <td width="50%" align="center"><img src="assets/screenshots/webui-phone.png" width="300" alt="The WebUI on a phone"></td>
 </tr>
+<tr>
+<td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
+<td width="50%"><img src="assets/screenshots/console-keyboard-floating.png" alt="The floating keyboard in AZERTY, holding e to show è é ê ë and more"></td>
+</tr>
 </table>
 
 </details>
@@ -109,7 +113,7 @@ Nothing else needed, and nothing else on the network.
 
 | Button | Does |
 |---|---|
-| **A** | Type a prompt (software keyboard). A USB keyboard also works |
+| **A** | Type a prompt with the built-in keyboard (see below). A USB keyboard also works |
 | **X** | Command palette |
 | **Y** | Sessions |
 | **L / R** | Switch agent (Build, Plan…) |
@@ -127,6 +131,81 @@ rejects, and **Y** rejects with a message for the agent.
 Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
 `/compact`, `/models`, `/export`…), `!ls /switch` runs a shell command, and
 `@/path/to/file` attaches a file.
+
+### The keyboard
+
+**A** opens OpenCodeNX's own keyboard under the chat, so you can still
+read while you type. Tap the keys, or use the controller:
+
+| Button | Does |
+|---|---|
+| D-pad, left stick | Move between the keys |
+| **A** | Press the key. Hold it for accents (é è ê ë…) |
+| **B** | Delete. Hold it to keep deleting, then whole words |
+| **Y** | Space |
+| **X** | Shift. Twice quickly for caps lock |
+| **L / R** | Move the cursor |
+| **ZL** | Take the first suggestion |
+| **ZR** | Send |
+| **+** | Next layout |
+| **−** | Hide the keyboard |
+
+With your fingers: hold a key for its accents, slide on the space bar to
+move the cursor, hold delete to keep deleting, and tap in the prompt to put
+the cursor there. The bar above the keys suggests `/commands`, files and
+folders after `@`, shell commands after `!`, words from your chat, and your
+last prompts when the prompt is empty.
+
+**+ › Keyboard** sets the rest:
+
+* **Where it sits:** docked at the bottom, floating (drag it by its bar,
+  or hold **ZL** and push the right stick; it snaps to the edges), split
+  for thumbs, or one-handed on the left or the right.
+* **Key size and opacity**, and a row of **code keys**: Tab, Esc, Ctrl,
+  arrows and brackets. Ctrl + A, C, X, V, Z and Y select all, copy, cut,
+  paste, undo and redo.
+* **Dual-stick typing:** each stick points at a key on its half of the
+  keyboard, and **L** and **R** type them. Faster than the d-pad once you
+  are used to it.
+* **Snippets:** put `{"fix": "Fix the failing tests and run them again"}`
+  in `sdmc:/switch/OpenCodeNX/snippets.json`, then type `;fix` and pick it.
+* **Rumble on each key**, a short HD Rumble click.
+* The **Nintendo keyboard**, if you prefer it.
+
+Built-in layouts: English (US and UK), Français (AZERTY), Deutsch and
+Schweiz (QWERTZ), Español, Italiano, Português, Svenska / Suomi, Norsk /
+Dansk, Polski, Türkçe, Dvorak, Colemak, Русский, Українська, Ελληνικά,
+한국어 (2-set, letters join into syllables as you type) and 日本語 (romaji
+turns into kana). The first time, the layout follows the console's language.
+
+<details>
+<summary><b>Making your own layout</b></summary>
+
+<br>
+
+Put a JSON file in `sdmc:/switch/OpenCodeNX/keyboards/` and pick it in
+**+ › Keyboard › Layouts**. A row is a string of keys, or a list where a key
+can say what shift types, its long-press choices and its width:
+
+```json
+{
+  "id": "my-azerty",
+  "name": "My AZERTY",
+  "currency": "€",
+  "rows": [
+    "azertyuiop",
+    "qsdfghjklm",
+    ["w", "x", "c", "v", "b", "n", {"out": "é", "shift": "É", "more": ["è", "ê"]}]
+  ]
+}
+```
+
+Shift, delete and the bottom row are added around your rows. Up to 5 rows
+of up to 14 keys. A layout with the id of a built-in one replaces it.
+`"compose": "hangul"` or `"kana"` joins letters as the Korean and Japanese
+layouts do.
+
+</details>
 
 ---
 
@@ -167,6 +246,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
+| `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |
 | `cache/models.tsv.gz` | The model catalog from models.dev and OpenCode Zen, refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
 
 ```json

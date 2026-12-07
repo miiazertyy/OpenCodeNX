@@ -194,6 +194,7 @@ int main(int argc, char** argv) {
         App app(eng, &srv, gfx, 1280, 720);
         app.set_base_font_px(base_px);
         app.set_keyboard(swkbd_input);
+        app.set_osk_allowed(true);
         if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
 
         Repeat rep_up, rep_down, rep_left, rep_right;
@@ -219,6 +220,11 @@ int main(int argc, char** argv) {
                                 {HidNpadButton_Minus, Btn::Minus}};
             for (const auto& m : maps)
                 if (down & m.mask) app.press(m.b);
+            u64 up = padGetButtonsUp(&pad);
+            if (up & HidNpadButton_A) app.release(Btn::A);
+            if (up & HidNpadButton_B) app.release(Btn::B);
+            if (up & HidNpadButton_ZL) app.release(Btn::ZL);
+            platform::haptic_update(now);
             if (rep_up.fire(held & HidNpadButton_Up, now)) app.press(Btn::Up);
             if (rep_down.fire(held & HidNpadButton_Down, now)) app.press(Btn::Down);
             if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);
@@ -252,8 +258,18 @@ int main(int argc, char** argv) {
                 if (ev.type == SDL_QUIT) platform::request_exit();
                 else if (ev.type == SDL_TEXTINPUT) app.text_input(ev.text.text);
                 else if (ev.type == SDL_KEYDOWN) {
-                    if (ev.key.keysym.sym == SDLK_BACKSPACE) app.key_backspace();
-                    else if (ev.key.keysym.sym == SDLK_RETURN) app.key_enter((ev.key.keysym.mod & KMOD_SHIFT) != 0);
+                    SDL_Keycode k = ev.key.keysym.sym;
+                    bool shift = (ev.key.keysym.mod & KMOD_SHIFT) != 0, ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0;
+                    if (k == SDLK_BACKSPACE) app.key_backspace();
+                    else if (k == SDLK_RETURN) app.key_enter(shift);
+                    else if (k == SDLK_LEFT) app.key_edit(0, shift, ctrl);
+                    else if (k == SDLK_RIGHT) app.key_edit(1, shift, ctrl);
+                    else if (k == SDLK_HOME) app.key_edit(2, shift, false);
+                    else if (k == SDLK_END) app.key_edit(3, shift, false);
+                    else if (k == SDLK_DELETE) app.key_edit(4, false, false);
+                    else if (ctrl && k == SDLK_z) app.key_edit(5, false, false);
+                    else if (ctrl && k == SDLK_y) app.key_edit(6, false, false);
+                    else if (ctrl && k == SDLK_a) app.key_edit(7, false, false);
                 }
             }
 
@@ -312,6 +328,14 @@ static void usage() {
         "  --timeout SEC       with --wait (default 300)\n"
         "  --drag X,Y,DY[,MS]  with --screenshot: drag a finger DY px from X,Y over MS ms (default 150), then let it fling\n"
         "  --stick LY[,MS]     with --screenshot: hold the left stick at LY (-1..1, up is +) for MS ms (default 1000)\n"
+        "  --osk               use the built-in on-screen keyboard (the mouse is a finger)\n"
+        "  --type TEXT         type TEXT into the prompt without sending it\n"
+        "  --kb-place P        with --osk: docked, floating or split\n"
+        "  --kb-dual           with --osk: dual-stick typing\n"
+        "  --kb-layouts IDS    with --osk: layouts, comma-separated (en-us,fr-azerty,ru,ko,ja...)\n"
+        "  --buttons LIST      with --screenshot: press controller buttons in turn (A,B,X,Y,L,R,ZL,ZR,Plus,Minus,Up,Down,Left,Right)\n"
+        "  --taps X,Y;X,Y...   with --screenshot: tap these points in turn (after --buttons)\n"
+        "  --hold X,Y,MS       with --screenshot: hold a finger at X,Y for MS ms and take the shot before it lifts\n"
         "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
         "      F3 sessions · F4 models · F5 menu · PgUp/PgDn scroll · a/x/b/y answer dialogs\n");
@@ -319,6 +343,8 @@ static void usage() {
 
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
+    std::string kb_place, kb_layouts, buttons, hold, type_text, taps;
+    bool osk = false, kb_dual = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false, with_server = false, bench_mode = false;
     for (int i = 1; i < argc; i++) {
@@ -342,6 +368,14 @@ int main(int argc, char** argv) {
         else if (a == "--drag") drag = next();
         else if (a == "--stick") stick = next();
         else if (a == "--bench") bench_mode = true;
+        else if (a == "--osk") osk = true;
+        else if (a == "--kb-place") kb_place = next();
+        else if (a == "--kb-layouts") kb_layouts = next();
+        else if (a == "--kb-dual") kb_dual = true;
+        else if (a == "--buttons") buttons = next();
+        else if (a == "--hold") hold = next();
+        else if (a == "--type") type_text = next();
+        else if (a == "--taps") taps = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
@@ -430,12 +464,19 @@ int main(int argc, char** argv) {
 
     App app(eng, srvp, gfx, w, h);
     app.set_base_font_px(font_px);
+    if (osk) {
+        if (!kb_place.empty()) eng.config().kb_place = kb_place;
+        if (!kb_layouts.empty()) eng.config().kb_layouts = split(kb_layouts, ',', false);
+        if (kb_dual) eng.config().kb_dual = true;
+        app.set_osk_allowed(true);
+    }
     if (!session.empty()) app.open_session(session);
     if (!prompt.empty()) {
         app.paste(prompt);
         app.key_enter(false);
     }
     if (!open_what.empty()) app.open(open_what);
+    if (!type_text.empty()) app.paste(type_text);
 
     if (bench_mode) {
         int rc = bench::run(eng, app, gfx, bench_id);
@@ -482,6 +523,36 @@ int main(int argc, char** argv) {
             }
             app.touch_up(dx, dy0 + ddy);
             for (int i = 0; i < 300 && app.animating(); i++) frame();
+        }
+        if (!buttons.empty()) {
+            static const std::pair<const char*, Btn> kNames[] = {
+                {"A", Btn::A}, {"B", Btn::B}, {"X", Btn::X}, {"Y", Btn::Y}, {"L", Btn::L}, {"R", Btn::R}, {"ZL", Btn::ZL},
+                {"ZR", Btn::ZR}, {"Plus", Btn::Plus}, {"Minus", Btn::Minus}, {"Up", Btn::Up}, {"Down", Btn::Down},
+                {"Left", Btn::Left}, {"Right", Btn::Right}};
+            for (const auto& name : split(buttons, ',', false)) {
+                for (const auto& n : kNames)
+                    if (name == n.first) {
+                        app.press(n.second);
+                        frame();
+                        app.release(n.second);
+                    }
+                frame();
+            }
+        }
+        for (const auto& t : split(taps, ';', false)) {
+            int tx = 0, ty = 0;
+            if (sscanf(t.c_str(), "%d,%d", &tx, &ty) != 2) continue;
+            app.touch_down(tx, ty);
+            frame();
+            app.touch_up(tx, ty);
+            frame();
+        }
+        int hx = 0, hy = 0, hms = 600;
+        bool holding = !hold.empty() && sscanf(hold.c_str(), "%d,%d,%d", &hx, &hy, &hms) >= 2;
+        if (holding) {
+            app.touch_down(hx, hy);
+            int64_t end = now_ms() + hms;
+            while (now_ms() < end) frame();
         }
         float sly = 0;
         int sms = 1000;
@@ -531,11 +602,17 @@ int main(int argc, char** argv) {
                     bool ctrl = (ev.key.keysym.mod & KMOD_CTRL) != 0, shift = (ev.key.keysym.mod & KMOD_SHIFT) != 0;
                     if (k == SDLK_RETURN || k == SDLK_KP_ENTER) app.key_enter(shift);
                     else if (k == SDLK_BACKSPACE) app.key_backspace();
-                    else if (k == SDLK_ESCAPE) app.press(Btn::B);
+                    else if (k == SDLK_ESCAPE) app.press(app.keyboard_up() ? Btn::Minus : Btn::B);
                     else if (k == SDLK_UP) app.press(Btn::Up);
                     else if (k == SDLK_DOWN) app.press(Btn::Down);
-                    else if (k == SDLK_LEFT) app.press(Btn::Left);
-                    else if (k == SDLK_RIGHT) app.press(Btn::Right);
+                    else if (k == SDLK_LEFT) { if (!app.key_edit(0, shift, ctrl)) app.press(Btn::Left); }
+                    else if (k == SDLK_RIGHT) { if (!app.key_edit(1, shift, ctrl)) app.press(Btn::Right); }
+                    else if (k == SDLK_HOME) app.key_edit(2, shift, false);
+                    else if (k == SDLK_END) app.key_edit(3, shift, false);
+                    else if (k == SDLK_DELETE) app.key_edit(4, false, false);
+                    else if (ctrl && k == SDLK_z) app.key_edit(5, false, false);
+                    else if (ctrl && k == SDLK_y) app.key_edit(6, false, false);
+                    else if (ctrl && k == SDLK_a) app.key_edit(7, false, false);
                     else if (k == SDLK_PAGEUP) app.press(Btn::ZL);
                     else if (k == SDLK_PAGEDOWN) app.press(Btn::ZR);
                     else if (k == SDLK_TAB) app.press(shift ? Btn::L : Btn::R);
@@ -580,6 +657,10 @@ int main(int argc, char** argv) {
                     break;
                 case SDL_CONTROLLERDEVICEADDED:
                     if (!pad) pad = SDL_GameControllerOpen(ev.cdevice.which);
+                    break;
+                case SDL_CONTROLLERBUTTONUP:
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_A) app.release(Btn::A);
+                    if (ev.cbutton.button == SDL_CONTROLLER_BUTTON_B) app.release(Btn::B);
                     break;
                 case SDL_CONTROLLERBUTTONDOWN: {
                     switch (ev.cbutton.button) {

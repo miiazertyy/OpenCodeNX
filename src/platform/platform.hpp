@@ -55,6 +55,11 @@ int utc_offset(int64_t epoch_ms);
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
 
+// A short HD Rumble click (the keyboard's keys), and stopping it: call
+// haptic_update every pass of the main loop. Nothing on other platforms.
+void haptic_click();
+void haptic_update(int64_t now_ms);
+
 // Runs `fn` on a new thread with a large stack (detached).
 void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);
 

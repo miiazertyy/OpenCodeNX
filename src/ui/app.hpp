@@ -12,9 +12,12 @@
 #include <string>
 #include <vector>
 
+#include "buttons.hpp"
 #include "core/engine.hpp"
+#include "core/keyboard.hpp"
 #include "gfx.hpp"
 #include "layout.hpp"
+#include "osk.hpp"
 #include "scroll.hpp"
 
 namespace oc {
@@ -22,8 +25,6 @@ class Server;
 }
 
 namespace oc::ui {
-
-enum class Btn { A, B, X, Y, L, R, ZL, ZR, Plus, Minus, Up, Down, Left, Right };
 
 struct ListItem {
     std::string id, label, detail;
@@ -48,11 +49,15 @@ public:
 
     void set_keyboard(KeyboardFn fn) { keyboard_ = std::move(fn); }
     bool has_system_keyboard() const { return (bool)keyboard_; }
+    // The built-in keyboard can be used (on the console; on the desktop with --osk).
+    void set_osk_allowed(bool on);
+    bool keyboard_up() const { return osk_on(); }
     void set_base_font_px(int px) { base_px_ = px; }
 
     void update();                  // engine state → layout, dialogs
     void render();                  // draw one frame (no present)
     void press(Btn b);
+    void release(Btn b);            // a button came up (holding A for accents, B to delete)
     void scroll_by(float pixels);   // mouse wheel: scrolls the top area at once
     // Sticks, every frame: -1..1, y positive = up (as libnx reports them).
     void sticks(float lx, float ly, float rx, float ry);
@@ -74,6 +79,9 @@ public:
     void text_input(const std::string& utf8);   // USB/desktop keyboard
     void key_backspace();
     void key_enter(bool shift);
+    // Arrows, Home, End and Delete on a real keyboard: 0 left, 1 right, 2 home,
+    // 3 end, 4 delete, 5 undo, 6 redo, 7 select all. False: not typing.
+    bool key_edit(int what, bool shift, bool word);
     void paste(const std::string& text);
     bool typing() const;            // an inline text field has focus
     bool quit_requested() const { return quit_; }
@@ -106,7 +114,8 @@ private:
         std::function<void()> tick;        // runs every frame while on top
     };
     struct TextModal {
-        std::string title, text;
+        std::string title;
+        kb::Editor ed;
         bool multiline = false;
         bool secret = false;
         TextCallback done;
@@ -169,6 +178,9 @@ private:
     void draw_help();
     void draw_toasts();
     void draw_perf();
+    // Text being edited, wrapped, with the cursor and the selection.
+    // Returns the lines' height; draws only the `max_lines` around the cursor.
+    int draw_editor(const kb::Editor& ed, int x, int y, int w, int max_lines, bool caret, bool secret, uint32_t fg);
     uint64_t visual_key() const;
     void draw_spinner(int x, int y, uint32_t color);
     int draw_wordmark(int x, int y, int cell, bool nx);   // returns the right edge
@@ -227,6 +239,19 @@ private:
     std::string model_label(const std::string& ref) const;
     void save_state();
 
+    // Keyboards.
+    bool system_kb() const;     // the Nintendo keyboard
+    bool physical_kb() const;   // typing on a real keyboard (desktop), no on-screen one
+    bool osk_on() const;        // the built-in keyboard is up and types into target()
+    kb::Editor& target();       // what typing edits: the text dialog on top, or the prompt
+    void show_osk();
+    void osk_event(OskEvent e);
+    void apply_osk_settings();
+    std::vector<Suggestion> suggestions(const kb::Editor& ed);
+    void open_keyboard_settings();
+    void open_keyboard_layouts();
+    void tap_editor(int x, int y);   // a tap in the prompt moves the cursor there
+
     Engine& eng_;
     Server* server_;
     Gfx& g_;
@@ -234,6 +259,20 @@ private:
     const Theme* th_;
     KeyboardFn keyboard_;
     int base_px_ = 20;
+    Osk osk_;
+    bool osk_allowed_ = false;
+    bool osk_touch_ = false;       // the finger now down started on the keyboard
+    bool osk_prompt_ = false;      // the keyboard was up for the prompt before a text dialog opened
+    int osk_h_ = 0;                // height it covers at the bottom
+    kb::WordBank words_;
+    std::vector<std::pair<std::string, std::string>> snippets_;   // snippets.json: name, text
+    size_t words_msgs_ = 0;        // assistant messages already added to words_
+    std::string words_sid_;
+    // Where the prompt's text was drawn, for taps.
+    std::vector<EditLine> in_lines_;
+    int in_x_ = 0, in_y_ = 0, in_first_ = 0;
+    int tap_x_ = 0, tap_y_ = 0;    // the tap being handled
+    bool tapping_ = false;         // a tap's handler is running (not a button)
 
     std::string sid_;
     uint64_t seen_version_ = ~0ull;
@@ -260,7 +299,7 @@ private:
     std::vector<const Line*> lines_;
     bool last_compact_ = false;   // the previous block was a one-line tool
     bool has_visible_ = false;    // the session has something to show
-    std::string input_;
+    kb::Editor in_;   // the prompt
     std::vector<std::string> history_;
     int history_pos_ = -1;
 

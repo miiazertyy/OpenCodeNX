@@ -25,6 +25,7 @@
 #include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
 #include "core/http.hpp"
+#include "core/keyboard.hpp"
 #include "core/json.hpp"
 #include "core/llm.hpp"
 #include "core/nxsh.hpp"
@@ -559,6 +560,197 @@ TEST(automation_schedules) {
         CHECK(e.automations().list().empty());
     }
     vfs::remove_file(file);
+}
+
+TEST(keyboard_layouts) {
+    using namespace oc::kb;
+    CHECK(builtin_layouts().size() >= 18);
+    const Layout* fr = find_layout("fr-azerty", {});
+    CHECK(fr != nullptr);
+    if (fr) {
+        CHECK_EQ(fr->rows[0][0].out, std::string("a"));
+        CHECK_EQ(fr->currency, std::string("€"));
+    }
+    const Layout* tr = find_layout("tr", {});
+    CHECK(tr != nullptr);
+    if (tr) {
+        CHECK_EQ(tr->rows[0][7].typed(true), std::string("I"));    // ı → I
+        CHECK_EQ(tr->rows[1][10].typed(true), std::string("İ"));   // i → İ
+    }
+    const Layout* ko = find_layout("ko", {});
+    CHECK(ko && ko->compose == "hangul");
+    if (ko) CHECK_EQ(ko->rows[0][0].typed(true), std::string("ㅃ"));
+    CHECK(find_layout("nope", {}) == nullptr);
+    auto sym = symbol_page(0, "£");
+    CHECK_EQ(sym[1][6].out, std::string("£"));
+    CHECK_EQ(sym[0].size(), (size_t)10);
+    CHECK(!code_row().empty());
+
+    // Every built-in layout: a unique id, 3 to 5 rows of at most 14 keys that
+    // type something, with and without shift.
+    std::vector<std::string> ids;
+    for (const auto& L : builtin_layouts()) {
+        CHECK(std::find(ids.begin(), ids.end(), L.id) == ids.end());
+        ids.push_back(L.id);
+        CHECK(!L.name.empty());
+        CHECK(!L.space.empty());
+        CHECK(L.rows.size() >= 3 && L.rows.size() <= 5);
+        for (const auto& r : L.rows) {
+            CHECK(!r.empty() && r.size() <= 14);
+            for (const auto& k : r) {
+                CHECK(!k.out.empty());
+                CHECK(!k.typed(true).empty());
+                if (L.compose == "hangul") CHECK_EQ(hangul_add("", k.out), k.out);   // every key is a letter that composes
+            }
+        }
+        CHECK(find_layout(L.id, {}) == &L);
+    }
+    CHECK_EQ(layout_for_language("fr"), std::string("fr-azerty"));
+    CHECK_EQ(layout_for_language("en-GB"), std::string("en-gb"));
+    CHECK_EQ(layout_for_language("ja"), std::string("ja"));
+    CHECK_EQ(layout_for_language("zh-CN"), std::string("en-us"));
+
+    CHECK_EQ(upper("éàçñ"), std::string("ÉÀÇÑ"));
+    CHECK_EQ(upper("straße"), std::string("STRAßE"));
+    CHECK_EQ(upper("привет"), std::string("ПРИВЕТ"));
+    CHECK_EQ(upper("ёґ"), std::string("ЁҐ"));
+    CHECK_EQ(upper("ςάλφα"), std::string("ΣΆΛΦΑ"));
+    CHECK_EQ(upper("łžő"), std::string("ŁŽŐ"));
+    CHECK_EQ(upper("ㅂ1"), std::string("ㅂ1"));
+
+    auto e = accents_for("e");
+    CHECK(std::find(e.begin(), e.end(), "é") != e.end());
+    auto E = accents_for("E");
+    CHECK(std::find(E.begin(), E.end(), "É") != E.end());
+    CHECK(accents_for("q").empty());
+
+    Layout l;
+    std::string err;
+    Json j = Json::parse_or(R"({"id":"my-kb","name":"Mine","currency":"€","rows":["azer",[{"out":"q","more":["ǫ"]},"s",{"out":"ß","shift":"ẞ","w":1.5}]]})");
+    CHECK(parse_layout(j, l, &err));
+    CHECK_EQ(l.rows.size(), (size_t)2);
+    CHECK_EQ(l.rows[1][0].more.size(), (size_t)1);
+    CHECK_EQ(l.rows[1][2].typed(true), std::string("ẞ"));
+    CHECK(l.custom);
+    CHECK(!parse_layout(Json::parse_or(R"({"id":"bad id","rows":["a"]})"), l, &err));
+    CHECK(!parse_layout(Json::parse_or(R"({"id":"x","rows":[]})"), l, &err));
+    CHECK(!parse_layout(Json::parse_or(R"({"id":"x","compose":"emoji","rows":["a"]})"), l, &err));
+    CHECK(!parse_layout(Json::parse_or(R"({"id":"x","rows":[[{"label":"?"}]]})"), l, &err));
+
+    vfs::mkdirs("/switch/OpenCodeNX/keyboards");
+    vfs::write_file_atomic("/switch/OpenCodeNX/keyboards/a.json", R"({"id":"fr-azerty","name":"Mon AZERTY","rows":["azertyuiop"]})");
+    vfs::write_file_atomic("/switch/OpenCodeNX/keyboards/b.json", "{not json");
+    vfs::write_file_atomic("/switch/OpenCodeNX/keyboards/c.txt", "ignored");
+    std::vector<std::string> errs;
+    auto custom = load_custom("/switch/OpenCodeNX/keyboards", &errs);
+    CHECK_EQ(custom.size(), (size_t)1);
+    CHECK_EQ(errs.size(), (size_t)1);
+    const Layout* mine = find_layout("fr-azerty", custom);
+    CHECK(mine && mine->name == "Mon AZERTY");   // a custom layout replaces a built-in one
+}
+
+TEST(keyboard_editor) {
+    using namespace oc::kb;
+    Editor e;
+    e.insert("héllo");
+    CHECK_EQ(e.cur, e.text.size());
+    e.left();
+    e.left();
+    e.left();
+    e.left();
+    CHECK_EQ(e.cur, (size_t)1);   // after h; é is 2 bytes
+    e.right();
+    CHECK_EQ(e.cur, (size_t)3);
+    e.backspace();
+    CHECK_EQ(e.text, std::string("hllo"));
+    e.insert("e");
+    CHECK_EQ(e.text, std::string("hello"));
+    e.end();
+    e.insert(" world");
+    e.word_left(true);
+    CHECK_EQ(e.selected(), std::string("world"));
+    e.insert("there");
+    CHECK_EQ(e.text, std::string("hello there"));
+    CHECK_EQ(e.word_before(), std::string("there"));
+    e.replace_word("friend");
+    CHECK_EQ(e.text, std::string("hello friend"));
+    CHECK(e.undo());
+    CHECK(e.text != "hello friend");
+    CHECK(e.redo());
+    CHECK_EQ(e.text, std::string("hello friend"));
+    e.select_all();
+    e.backspace();
+    CHECK(e.empty());
+
+    e.set("ab\ncdef\ng");
+    e.move_to(6);   // cd|ef... column 3 on line 2 ("cde|f")
+    e.up();
+    CHECK_EQ(e.cur, (size_t)2);   // end of "ab"
+    e.move_to(5);
+    e.down();
+    CHECK_EQ(e.cur, (size_t)9);   // end of "g"
+    e.home();
+    CHECK_EQ(e.cur, (size_t)8);
+    e.set("say @src/ma");
+    CHECK_EQ(e.word_before("/@."), std::string("@src/ma"));
+    e.replace_word("@src/main.cpp", "/@.");
+    CHECK_EQ(e.text, std::string("say @src/main.cpp"));
+    e.set("x");
+    e.move_to(0);
+    e.del();
+    CHECK(e.empty());
+}
+
+TEST(keyboard_compose) {
+    using namespace oc::kb;
+    CHECK_EQ(hangul_add("", "ㄱ"), std::string("ㄱ"));
+    CHECK_EQ(hangul_add("ㄱ", "ㅏ"), std::string("가"));
+    CHECK_EQ(hangul_add("가", "ㄴ"), std::string("간"));
+    CHECK_EQ(hangul_add("간", "ㅏ"), std::string("가나"));
+    CHECK_EQ(hangul_add("갈", "ㄱ"), std::string("갉"));
+    CHECK_EQ(hangul_add("갉", "ㅏ"), std::string("갈가"));
+    CHECK_EQ(hangul_add("고", "ㅏ"), std::string("과"));
+    CHECK_EQ(hangul_add("가", "ㄸ"), std::string("가ㄸ"));   // not a final
+    CHECK_EQ(hangul_add("a", "ㄱ"), std::string("aㄱ"));
+    CHECK_EQ(hangul_remove("갉"), std::string("갈"));
+    CHECK_EQ(hangul_remove("간"), std::string("가"));
+    CHECK_EQ(hangul_remove("과"), std::string("고"));
+    CHECK_EQ(hangul_remove("가"), std::string("ㄱ"));
+    CHECK_EQ(hangul_remove("ㄱ"), std::string(""));
+
+    Editor e;
+    for (const char* j : {"ㅎ", "ㅏ", "ㄴ", "ㄱ", "ㅡ", "ㄹ"}) e.compose(j, "hangul", false);
+    CHECK_EQ(e.text, std::string("한글"));
+    e.compose_backspace("hangul");
+    CHECK_EQ(e.text, std::string("한그"));
+    e.compose_backspace("hangul");
+    e.compose_backspace("hangul");
+    CHECK_EQ(e.text, std::string("한"));
+
+    std::string rest;
+    CHECK_EQ(romaji_to_kana("ka", rest, false), std::string("か"));
+    CHECK(rest.empty());
+    CHECK_EQ(romaji_to_kana("k", rest, false), std::string(""));
+    CHECK_EQ(rest, std::string("k"));
+    CHECK_EQ(romaji_to_kana("kk", rest, false), std::string("っ"));
+    CHECK_EQ(rest, std::string("k"));
+    CHECK_EQ(romaji_to_kana("nt", rest, false), std::string("ん"));
+    CHECK_EQ(rest, std::string("t"));
+    CHECK_EQ(romaji_to_kana("shi", rest, true), std::string("シ"));
+    Editor k;
+    for (const char* c : {"n", "i", "h", "o", "n", "g", "o"}) k.compose(c, "kana", false);
+    CHECK_EQ(k.text, std::string("にほんご"));
+    k.clear();
+    for (const char* c : {"t", "o", "k", "y", "o", "-"}) k.compose(c, "kana", true);
+    CHECK_EQ(k.text, std::string("トキョー"));
+
+    WordBank w;
+    w.add_text("refactor the parser, then refactor the lexer and rerun the tests");
+    auto c = w.complete("ref");
+    CHECK(!c.empty() && c[0] == "refactor");
+    CHECK_EQ(w.complete("Pa").size(), (size_t)1);
+    CHECK_EQ(w.complete("Pa")[0], std::string("Parser"));
+    CHECK(w.complete("").empty());
 }
 
 TEST(session_index_and_saves) {

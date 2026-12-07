@@ -464,6 +464,22 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         show_thinking = st["show_thinking"].boolean(show_thinking);
         show_details = st["show_details"].boolean(show_details);
         font_scale = st["font_scale"].number(font_scale);
+        keyboard = st["keyboard"].str(keyboard) == "nintendo" ? "nintendo" : "builtin";
+        if (st["kb_layouts"].is_array()) {
+            kb_layouts.clear();
+            for (auto& l : st["kb_layouts"].elements())
+                if (l.is_string() && !l.str().empty() && kb_layouts.size() < 16) kb_layouts.push_back(l.str());
+        }
+        std::string place = st["kb_place"].str(kb_place);
+        if (place == "docked" || place == "floating" || place == "split" || place == "left" || place == "right") kb_place = place;
+        kb_scale = std::clamp(st["kb_scale"].number(kb_scale), 0.8, 1.25);
+        kb_opacity = std::clamp(st["kb_opacity"].number(kb_opacity), 0.6, 1.0);
+        kb_code_row = st["kb_code_row"].boolean(kb_code_row);
+        kb_suggest = st["kb_suggest"].boolean(kb_suggest);
+        kb_dual = st["kb_dual"].boolean(kb_dual);
+        kb_rumble = st["kb_rumble"].boolean(kb_rumble);
+        kb_float_x = (int)st["kb_float_x"].number(kb_float_x);
+        kb_float_y = (int)st["kb_float_y"].number(kb_float_y);
         recent_models.clear();
         for (auto& r : st["recent_models"].elements())
             if (r.is_string()) recent_models.push_back(r.str());
@@ -593,6 +609,19 @@ bool Config::save_state(std::string* err) const {
     st["show_details"] = show_details;
     st["font_scale"] = font_scale;
     st["show_deprecated"] = show_deprecated;
+    st["keyboard"] = keyboard;
+    Json kl = Json::array();
+    for (auto& l : kb_layouts) kl.push_back(l);
+    st["kb_layouts"] = kl;
+    st["kb_place"] = kb_place;
+    st["kb_scale"] = kb_scale;
+    st["kb_opacity"] = kb_opacity;
+    st["kb_code_row"] = kb_code_row;
+    st["kb_suggest"] = kb_suggest;
+    st["kb_dual"] = kb_dual;
+    st["kb_rumble"] = kb_rumble;
+    st["kb_float_x"] = kb_float_x;
+    st["kb_float_y"] = kb_float_y;
     Json rm = Json::array();
     for (auto& r : recent_models) rm.push_back(r);
     st["recent_models"] = rm;

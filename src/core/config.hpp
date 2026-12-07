@@ -116,6 +116,17 @@ public:
     bool show_details = true;
     std::vector<std::string> recent_models;
     double font_scale = 1.0;
+    // The keyboard: OpenCodeNX's own ("builtin") or the system one ("nintendo").
+    std::string keyboard = "builtin";
+    std::vector<std::string> kb_layouts;   // enabled layouts, in order (empty: from the console's language)
+    std::string kb_place = "docked";       // docked | floating | split | left | right
+    double kb_scale = 1.0;                 // key size, 0.8–1.25
+    double kb_opacity = 1.0;               // 0.6–1
+    bool kb_code_row = false;              // Tab, Esc, Ctrl, arrows and brackets above the letters
+    bool kb_suggest = true;                // the suggestion bar
+    bool kb_dual = false;                  // dual-stick typing: each stick picks a key on its half, L and R type them
+    bool kb_rumble = false;                // a short HD Rumble click on each key
+    int kb_float_x = -1, kb_float_y = -1;  // where the floating keyboard was left (-1: default)
 
     std::string data_dir;             // virtual path, e.g. /switch/OpenCodeNX
 

@@ -145,6 +145,8 @@ void random_bytes(void* out, size_t n) {
     for (size_t i = got; i < n; i++) ((unsigned char*)out)[i] = (unsigned char)random_u64();
 }
 void set_busy(bool) {}
+void haptic_click() {}
+void haptic_update(int64_t) {}
 
 void spawn_thread(std::function<void()> fn, size_t) {
     std::thread(std::move(fn)).detach();
