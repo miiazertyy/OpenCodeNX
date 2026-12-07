@@ -1,5 +1,6 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
+#include "automation.hpp"
 #include "catalog.hpp"
 #include "diff.hpp"
 
@@ -123,7 +124,7 @@ bool disabled_by_rules(const Ruleset& rules, const std::string& action) {
 
 // ─────────────────────────────── setup ───────────────────────────────
 
-Engine::Engine() = default;
+Engine::Engine() : automations_(std::make_unique<Automations>(*this)) {}
 
 Engine::~Engine() { shutdown(); }
 
@@ -181,6 +182,12 @@ void Engine::saver_loop() {
         }
         write_pending();
         if (stop) break;
+        // Automations that are due start from here, every 10 s.
+        int64_t now = now_ms();
+        if (now - automations_tick_ >= 10000 && !shut_down_) {
+            automations_tick_ = now;
+            automations_->tick(now);
+        }
         // A streaming turn changes the session many times a second: let the
         // changes gather.
         Lock lk(mu_);
@@ -280,6 +287,7 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
         vfs::mkdirs(data_dir_ + sub);
     if (tools_.all().empty()) register_builtin_tools(tools_);
     store_.set_dir(data_dir_ + "/sessions");
+    automations_->load(data_dir_ + "/automations.json", now_ms());
     if (!saver_started_) {
         saver_started_ = true;
         platform::spawn_thread([this] { saver_loop(); }, 256 * 1024);

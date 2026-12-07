@@ -155,6 +155,81 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 #panel { flex: 1; min-width: 0; min-height: 0; background: var(--base); border-radius: 10px; box-shadow: var(--e-raised); display: flex; flex-direction: column; overflow: hidden; position: relative; }
 #scrim { display: none; }
 
+/* Automations (OpenCode's two columns: the list and the automation) */
+#autos { flex: 1; min-height: 0; display: flex; container: autos / inline-size; }
+.alay { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.acol { display: flex; flex-direction: column; min-height: 0; max-height: 42%; flex: none; padding: 12px 16px; border-bottom: 1px solid var(--bm); }
+.atop { display: flex; align-items: center; gap: 8px; height: 32px; margin-bottom: 8px; }
+.atop h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 560; letter-spacing: -0.01em; }
+#alist { overflow-y: auto; min-height: 0; margin: 0 -4px; padding: 0 4px; }
+.agh { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 6px; margin-top: 8px; font-size: 12px; color: var(--faint); font-weight: var(--w-medium); }
+.agh .alink { width: auto; padding: 0 6px; font-size: 12px; color: var(--faint); }
+.arow { width: 100%; display: flex; align-items: flex-start; gap: 8px; padding: 6px; border-radius: 6px; text-align: left; color: var(--muted); }
+.arow:hover { background: var(--hover); color: var(--text); }
+.arow.on { background: var(--pressed); color: var(--text); }
+.aic { position: relative; width: 16px; height: 16px; flex: none; display: grid; place-items: center; color: var(--icon-muted); }
+.aic svg { width: 16px; height: 16px; }
+.arow.on .aic, .arow:hover .aic { color: var(--icon); }
+.aic .adot { position: absolute; top: -1px; right: -2px; box-shadow: 0 0 0 1.5px var(--base); }
+.adot { display: inline-block; width: 6px; height: 6px; border-radius: 2px; background: currentColor; flex: none; }
+.adot.ok { background: var(--ok); } .adot.bad { background: var(--bad); }
+.atx { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.atx .an { font-size: 13px; line-height: 16px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.atx .am { font-size: 11px; line-height: 14px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.arow.on .am { color: var(--muted); }
+.amain { flex: 1; min-width: 0; min-height: 0; overflow-y: auto; padding: 24px 20px 48px; }
+.adet { display: flex; flex-direction: column; gap: 28px; }
+.ahd { display: flex; align-items: flex-start; justify-content: space-between; gap: 24px; padding-bottom: 24px; border-bottom: 1px solid var(--bm); }
+.ahl { min-width: 0; flex: 1; }
+.ahd h2 { margin: 0; font-size: 15px; line-height: 20px; font-weight: 560; letter-spacing: -0.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ahd p { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; color: var(--muted); }
+.ast { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.ast.ok { color: var(--ok); } .ast.bad { color: var(--bad); }
+.ast .spin { width: 12px; height: 12px; }
+.dim { color: var(--faint); }
+.aact { display: flex; align-items: center; gap: 8px; flex: none; }
+.aerr { display: flex; gap: 16px; padding: 14px 16px; border-radius: 8px; background: var(--l1); box-shadow: inset 0 0 0 0.5px var(--bm); font-size: 13px; line-height: 20px; }
+.aet { color: var(--bad); font-weight: var(--w-medium); }
+.aet span { color: var(--muted); font-weight: var(--w-regular, 440); }
+.aerr pre { margin: 6px 0 0; max-height: 128px; overflow: auto; white-space: pre-wrap; word-break: break-word; font: 12px/20px var(--mono); color: var(--muted); }
+.asec { display: flex; flex-direction: column; gap: 10px; }
+.asec h3 { margin: 0; font-size: 13px; line-height: 20px; font-weight: var(--w-medium); }
+.asd { font-size: 13px; line-height: 20px; color: var(--muted); margin-top: -8px; }
+.apr { position: relative; border-radius: 8px; background: var(--l1); box-shadow: inset 0 0 0 0.5px var(--bm); }
+.apr pre { margin: 0; max-height: 256px; overflow: auto; white-space: pre-wrap; word-break: break-word; padding: 10px 40px 10px 14px; font: 13px/20px var(--sans, inherit); color: var(--text); }
+.apr .acp { position: absolute; top: 6px; right: 6px; }
+.alink2 { color: var(--text); font-weight: var(--w-medium); text-decoration: underline; text-decoration-color: var(--bs); text-underline-offset: 3px; text-align: left; }
+.alink2:hover { text-decoration-color: currentColor; }
+.adl { display: grid; grid-template-columns: 88px minmax(0, 1fr); align-items: baseline; gap: 6px 16px; margin: 0; padding-top: 20px; border-top: 1px solid var(--bm); font-size: 12px; line-height: 20px; }
+.adl dt { color: var(--faint); }
+.adl dd { margin: 0; min-width: 0; color: var(--muted); overflow-wrap: anywhere; }
+.adl .mono { font-family: var(--mono); }
+.anote { margin: -12px 0 0; font-size: 12px; line-height: 18px; color: var(--faint); }
+.aempty { padding-top: 96px; }
+.aempty .btn { margin-top: 12px; }
+.aform label { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); font-weight: var(--w-medium); margin-bottom: 12px; flex: 1; min-width: 0; }
+.aform textarea { width: 100%; resize: vertical; min-height: 88px; font: inherit; font-size: 14px; color: var(--text); background: var(--l1); border: 0; border-radius: 6px; padding: 8px 10px; box-shadow: var(--e-input); outline: none; }
+.aform textarea:focus { box-shadow: var(--e-input), 0 0 0 2px var(--focus); }
+.aform input[type=time], .aform input[type=number], .aform input[type=datetime-local] { height: 32px; font: inherit; font-size: 14px; color: var(--text); background: var(--l1); border: 0; border-radius: 6px; padding: 0 10px; box-shadow: var(--e-input); outline: none; color-scheme: inherit; }
+.aform select.sel { width: 100%; height: 32px; }
+.arowf { display: flex; gap: 12px; }
+.arowf[hidden], .adays[hidden] { display: none; }
+.adays { display: flex; gap: 4px; margin: -4px 0 12px; flex-wrap: wrap; }
+.aday { height: 28px; min-width: 44px; padding: 0 8px; border-radius: 6px; font-size: 13px; color: var(--muted); background: var(--btn); box-shadow: var(--e-btn); }
+.aday.on { background: var(--contrast); color: var(--contrast-text); box-shadow: none; }
+.aform .acheck { flex-direction: row; align-items: center; gap: 8px; font-weight: var(--w-regular, 440); }
+.dlg.aformdlg { width: min(560px, 100%); }
+@container autos (max-width: 560px) {
+  .ahd { flex-direction: column; gap: 12px; padding-bottom: 20px; }
+  .ahd h2 { white-space: normal; }
+  .amain { padding: 20px 16px 40px; }
+}
+@container autos (min-width: 800px) {
+  .alay { flex-direction: row; align-items: flex-start; padding-inline: max(24px, calc((100% - 1056px) / 2 + 24px)); overflow-y: auto; scrollbar-width: none; }
+  .acol { position: sticky; top: 0; width: 256px; min-width: 256px; max-height: 100%; height: 100%; padding: 44px 12px 48px 0; border-bottom: 0; }
+  .amain { flex: 1; min-width: 0; max-width: 728px; margin-inline: 28px -4px; overflow: visible; padding: 48px 0 64px; }
+}
+
 /* Side panel: changes, files, to-dos */
 #review { width: 420px; flex: none; min-height: 0; background: var(--base); border-radius: 10px; box-shadow: var(--e-raised); display: flex; flex-direction: column; overflow: hidden; }
 #review[hidden] { display: none; }
@@ -524,6 +599,7 @@ svg.i.only-m { display: none; }
     <button class="ib" id="sidetoggle" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
     <button class="ib" id="homebtn" title="Home" aria-label="Home"></button>
     <button class="ib" id="searchbtn" title="Search (Ctrl+K)" aria-label="Search"></button>
+    <button class="ib" id="autobtn" title="Automations" aria-label="Automations"></button>
     <nav id="tabs" aria-label="Open sessions"></nav>
     <button class="ib" id="newtab" title="New session" aria-label="New session"></button>
     <button class="ib" id="reviewbtn" title="Changes, files and to-dos (Ctrl+Shift+R)" aria-label="Side panel"></button>
@@ -534,6 +610,7 @@ svg.i.only-m { display: none; }
         <button class="nav" id="nnew"></button>
         <button class="nav" id="nhome"></button>
         <button class="nav" id="nsearch"></button>
+        <button class="nav" id="nauto"></button>
         <button class="nav" id="nsettings"></button>
         <button class="nav" id="nhelp"></button>
       </div>
@@ -549,6 +626,16 @@ svg.i.only-m { display: none; }
           <div class="field"><span id="hsicon"></span><input type="text" id="hsearch" placeholder="Search sessions" autocomplete="off"></div>
           <div id="hlist"></div>
         </div></div>
+      </section>
+      <section id="autos" hidden>
+        <div class="alay">
+          <aside class="acol">
+            <div class="atop"><h1>Automations</h1><button class="btn pri sm" id="anew"></button></div>
+            <div class="field"><span id="asicon"></span><input type="text" id="asearch" placeholder="Search" autocomplete="off"></div>
+            <div id="alist"></div>
+          </aside>
+          <div class="amain" id="adetail"></div>
+        </div>
       </section>
       <section id="sess">
         <header id="shead">
@@ -1212,6 +1299,7 @@ function renderSessions() {
     `<div class="hempty">No sessions yet.</div>`;
   renderTabs();
   if (S.view === "home") renderHome();
+  $("#autobtn").classList.toggle("on", S.view === "automations");
 }
 function saveTabs() { localStorage.setItem("oc.tabs", JSON.stringify(S.tabs)); }
 function renderTabs() {
@@ -1224,6 +1312,7 @@ function renderTabs() {
   }).join("");
   if (S.view === "session" && !S.sid) h += `<div class="tab on" data-id=""><button class="tl"><span class="tt">New session</span></button><button class="ib x" data-close="" title="Close tab">${icon("close")}</button></div>`;
   if (S.view === "home") h = `<div class="tab on hometab"><button class="tl"><span class="tt">Home</span></button></div>` + h;
+  if (S.view === "automations") h = `<div class="tab on hometab"><button class="tl"><span class="tt">Automations</span></button></div>` + h;
   $("#tabs").innerHTML = h;
   const tb = $("#tabs"), on = tb.querySelector(".tab.on");
   if (on) {
@@ -1245,6 +1334,8 @@ function setView(v) {
   localStorage.setItem("oc.view", v);
   $("#home").hidden = v !== "home";
   $("#sess").hidden = v !== "session";
+  $("#autos").hidden = v !== "automations";
+  if (v === "automations") loadAutos();
   renderSessions();
   closeSide();
   refreshPanel();
@@ -1378,7 +1469,7 @@ async function loadAll() {
   if (!S.agent || !S.agents.find(a => a.name === S.agent)) S.agent = config.default_agent || "build";
   applyTheme(config.theme || "opencode");
   if (S.sid && !S.sessions.find(s => s.id === S.sid)) S.sid = "";
-  if (S.view === "home") { setView("home"); if (S.sid) await openSession(S.sid, true); }
+  if (S.view === "home" || S.view === "automations") { setView(S.view); if (S.sid) await openSession(S.sid, true); }
   else await openSession(S.sid);
   loadRequests();
   readyResolve();
@@ -1510,6 +1601,17 @@ function onEvent(e) {
       loadRequests();
       if (e.type === "permission.asked" || e.type === "question.asked")
         notify("ask", e.type === "question.asked" ? "The agent has a question" : "The agent asks for permission", sessionTitle(p.sessionID || (p.request && p.request.sessionID)));
+      break;
+    case "automation.updated": {
+      const a = p.automation, i = S.autos.findIndex(x => x.id === a.id);
+      a.describe = a.describe || (i >= 0 ? S.autos[i].describe : "");
+      if (i >= 0) S.autos[i] = a; else S.autos.push(a);
+      if (!a.describe || i < 0) loadAutos(); else if (S.view === "automations") renderAutos();
+      break;
+    }
+    case "automation.deleted":
+      S.autos = S.autos.filter(x => x.id !== p.id);
+      if (S.view === "automations") renderAutos();
       break;
     case "todo.updated": {
       const s = S.sessions.find(s => s.id === p.sessionID);
@@ -1931,6 +2033,157 @@ async function viewFile(path) {
   };
 }
 
+// ─── Automations: prompts on a schedule (OpenCode's Automations page) ───────
+S.autos = []; S.autoSel = ""; S.autoQ = ""; S.autoDone = false;
+const AUTO_STATUS = { active: "Active", paused: "Paused", completed: "Completed" };
+function inTime(ms) {
+  const d = (ms - Date.now()) / 1000;
+  if (d <= 60) return "in a minute";
+  if (d < 3600) return `in ${Math.round(d / 60)} min`;
+  if (d < 86400) return `in ${Math.round(d / 3600)} h`;
+  return `in ${Math.round(d / 86400)} days`;
+}
+const clock = ms => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+let autosLoading = null;
+function loadAutos() {
+  if (autosLoading) return autosLoading;
+  autosLoading = api("GET", "/automation").then(list => { S.autos = list; renderAutos(); })
+    .catch(e => { $("#adetail").innerHTML = pempty("warning", "Couldn’t load automations.", e.message); })
+    .finally(() => { autosLoading = null; });
+  return autosLoading;
+}
+function autoMeta(a) {
+  if (S.busy[a.sessionID] && a.time.last_run > Date.now() - 6 * 3600e3) return "Running";
+  if (a.status === "active" && a.time.next_run) return `${a.describe} · next run ${inTime(a.time.next_run)}`;
+  return a.status === "active" ? a.describe : AUTO_STATUS[a.status] + " · " + a.describe;
+}
+function renderAutos() {
+  const q = S.autoQ.toLowerCase();
+  const list = S.autos.filter(a => !q || (a.name + " " + a.prompt).toLowerCase().includes(q)).sort((a, b) => (b.time.created || 0) - (a.time.created || 0));
+  if (S.autoSel && !S.autos.some(a => a.id === S.autoSel)) S.autoSel = "";
+  if (!S.autoSel && list.length) S.autoSel = list[0].id;
+  const row = a => `<button class="arow${a.id === S.autoSel ? " on" : ""}" data-aid="${esc(a.id)}"><span class="aic">${icon("prompt")}` +
+    (a.last_error ? `<i class="adot bad"></i>` : a.status === "active" ? `<i class="adot ok"></i>` : "") + `</span>` +
+    `<span class="atx"><bdi class="an">${esc(a.name)}</bdi><span class="am">${esc(autoMeta(a))}</span></span></button>`;
+  let h = "";
+  for (const st of ["active", "paused", "completed"]) {
+    const g = list.filter(a => a.status === st);
+    if (!g.length) continue;
+    const fold = st === "completed";
+    h += `<div class="agh"><span>${AUTO_STATUS[st]}</span>${fold ? `<button class="ib sm alink" data-afold>${S.autoDone ? "Hide" : "Show"}</button>` : ""}</div>`;
+    if (!fold || S.autoDone || g.some(a => a.id === S.autoSel)) h += g.map(row).join("");
+  }
+  $("#alist").innerHTML = h || (q ? `<div class="hempty">No automations match your search.</div>` : "");
+  const a = S.autos.find(x => x.id === S.autoSel);
+  $("#adetail").innerHTML = a ? autoDetail(a) :
+    `<div class="pempty aempty">${icon("clock")}<div class="pt">No automations yet</div><div class="pd">Describe a trigger and what should happen in a new session. They run on the console while OpenCodeNX is open.</div>` +
+    `<button class="btn pri" data-anew>Create an automation</button></div>`;
+}
+function autoDetail(a) {
+  const running = S.busy[a.sessionID] && a.time.last_run > Date.now() - 6 * 3600e3;
+  const tone = running ? "run" : a.last_error ? "bad" : a.status === "active" ? "ok" : "";
+  const sess = S.sessions.find(s => s.id === a.sessionID);
+  const ag = a.agent || S.config.default_agent || "build";
+  const mi = modelInfo(a.model);
+  const link = (id, t) => `<button class="alink2" data-asess="${esc(id)}">${esc(t)}</button>`;
+  return `<article class="adet"><header class="ahd"><div class="ahl"><h2>${esc(a.name)}</h2><p>` +
+    `<span class="ast ${tone}">${tone && tone !== "run" ? `<i class="adot ${tone}"></i>` : ""}${running ? '<span class="spin"></span>Running' : esc(AUTO_STATUS[a.status] || a.status)}</span>` +
+    `<span class="dim">·</span><bdi>${esc(a.describe)}</bdi>` + (a.runs ? `<span class="dim">·</span><span>${a.runs} run${a.runs === 1 ? "" : "s"}</span>` : "") + `</p></div>` +
+    `<div class="aact">` + (a.status === "completed" ? "" : `<button class="btn" data-atoggle>${a.status === "active" ? "Pause" : "Resume"}</button>`) +
+    `<button class="btn" data-arun${running ? " disabled" : ""}>${running ? "Running…" : "Run now"}</button>` +
+    `<button class="ib" data-amore title="More" aria-label="More">${icon("outline-dots")}</button></div></header>` +
+    (a.last_error ? `<div class="aerr"><div><div class="aet">Last run failed${a.time.last_run ? `<span> · ${esc(relTime(a.time.last_run))}</span>` : ""}</div><pre>${esc(a.last_error)}</pre></div></div>` : "") +
+    `<section class="asec"><h3>When</h3><div class="asd">${esc(a.describe)}${a.status === "active" && a.time.next_run ? `<span class="dim"> · next run ${esc(clock(a.time.next_run))}</span>` : ""}</div></section>` +
+    `<section class="asec"><h3>Do</h3><div class="asd">Sends a prompt to ${a.same_session && sess ? link(sess.id, sess.title || "the same session") : a.same_session ? "the same session each run" : "a new session each run"}, with the ${esc(cap(ag))} agent</div>` +
+    `<div class="apr"><pre>${esc(a.prompt)}</pre><button class="ib sm acp" data-acopy title="Copy" aria-label="Copy">${icon("copy")}</button></div></section>` +
+    `<dl class="adl">` +
+    (a.status === "active" && a.time.next_run ? `<dt>Next run</dt><dd>${esc(clock(a.time.next_run))}<span class="dim"> · ${esc(inTime(a.time.next_run))}</span></dd>` : "") +
+    `<dt>Last run</dt><dd>${a.time.last_run ? esc(clock(a.time.last_run)) + (sess ? `<span class="dim"> · </span>${link(sess.id, sess.title || "Open the session")}` : "") : "Not yet"}</dd>` +
+    `<dt>Runs in</dt><dd class="mono">sdmc:${esc(a.cwd || "/")}</dd>` +
+    `<dt>Model</dt><dd>${mi ? esc(mi.name) : "The agent’s model"}</dd>` +
+    `</dl><p class="anote">Runs on the console while OpenCodeNX is open; a run missed while it was closed is skipped. Tools still ask for permission unless auto-approve is on.</p></article>`;
+}
+function autoForm(a) {
+  a = a || { name: "", prompt: "", agent: "", model: "", cwd: (cur() && cur().cwd) || "/", same_session: false, schedule: { kind: "daily", hour: 9, minute: 0, days: [1], every: 60 } };
+  const sc = Object.assign({ hour: 9, minute: 0, days: [1], every: 60 }, a.schedule);
+  const pad = n => String(n).padStart(2, "0");
+  const kinds = [["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "On some days"], ["hourly", "Every hour"], ["interval", "Every few minutes or hours"], ["once", "Once"]];
+  const once = sc.at ? new Date(sc.at) : new Date(Date.now() + 3600e3);
+  const local = new Date(once.getTime() - once.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  const models = [...new Set([a.model, currentModel(), ...(S.config.recent_models || [])].filter(r => r && modelInfo(r) && modelInfo(r).connected))];
+  const agents = S.agents.filter(x => x.mode !== "subagent");
+  const unitH = sc.every % 60 === 0;
+  openModal(a.id ? "Edit automation" : "New automation", `<div class="form aform">` +
+    `<label>Name<input type="text" id="afname" value="${esc(a.name)}" placeholder="Morning check" maxlength="80"></label>` +
+    `<label>Do<textarea id="afprompt" rows="4" placeholder="Check how much space is left on the SD card and tell me if it’s under 2 GB">${esc(a.prompt)}</textarea></label>` +
+    `<label>When<select class="sel" id="afkind">${kinds.map(([v, l]) => `<option value="${v}"${v === sc.kind ? " selected" : ""}>${l}</option>`).join("")}</select></label>` +
+    `<div class="arowf" data-for="daily weekdays weekly"><label>At<input type="time" id="aftime" value="${pad(sc.hour)}:${pad(sc.minute)}"></label></div>` +
+    `<div class="adays" data-for="weekly">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, i) => `<button type="button" class="aday${(sc.days || []).includes(i) ? " on" : ""}" data-day="${i}">${d}</button>`).join("")}</div>` +
+    `<div class="arowf" data-for="hourly"><label>At minute<input type="number" id="afmin" min="0" max="59" value="${sc.minute}"></label></div>` +
+    `<div class="arowf" data-for="interval"><label>Every<input type="number" id="afevery" min="1" value="${unitH ? sc.every / 60 : sc.every}"></label>` +
+    `<label>&nbsp;<select class="sel" id="afunit"><option value="1"${unitH ? "" : " selected"}>minutes</option><option value="60"${unitH ? " selected" : ""}>hours</option></select></label></div>` +
+    `<div class="arowf" data-for="once"><label>On<input type="datetime-local" id="afat" value="${local}"></label></div>` +
+    `<div class="arowf"><label>Agent<select class="sel" id="afagent"><option value="">Default</option>${agents.map(x => `<option value="${esc(x.name)}"${x.name === a.agent ? " selected" : ""}>${esc(cap(x.name))}</option>`).join("")}</select></label>` +
+    `<label>Model<select class="sel" id="afmodel"><option value="">The agent’s model</option>${models.map(r => `<option value="${esc(r)}"${r === a.model ? " selected" : ""}>${esc(modelInfo(r).name)}</option>`).join("")}</select></label></div>` +
+    `<label>Runs in<input type="text" id="afcwd" value="${esc(a.cwd || "/")}" placeholder="/"></label>` +
+    `<label class="acheck"><input type="checkbox" id="afsame"${a.same_session ? " checked" : ""}> Use one session for every run</label>` +
+    `<div class="btns" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" id="afcancel">Cancel</button><button class="btn pri" id="afsave">${a.id ? "Save" : "Create"}</button></div></div>`, null, "aformdlg");
+  const sync = () => {
+    const k = $("#afkind").value;
+    document.querySelectorAll("#modal [data-for]").forEach(el => { el.hidden = !el.dataset.for.split(" ").includes(k); });
+  };
+  $("#afkind").onchange = sync; sync();
+  document.querySelectorAll("#modal .aday").forEach(b => b.onclick = () => b.classList.toggle("on"));
+  $("#afcancel").onclick = closeModal;
+  $("#afprompt").focus();
+  $("#afsave").onclick = async () => {
+    const k = $("#afkind").value, [hh, mm] = ($("#aftime").value || "09:00").split(":").map(Number);
+    const schedule = { kind: k, hour: hh, minute: k === "hourly" ? Number($("#afmin").value) : mm };
+    if (k === "weekly") schedule.days = [...document.querySelectorAll("#modal .aday.on")].map(b => Number(b.dataset.day));
+    if (k === "interval") schedule.every = Math.round(Number($("#afevery").value) * Number($("#afunit").value));
+    if (k === "once") schedule.at = new Date($("#afat").value).getTime();
+    const body = { name: $("#afname").value, prompt: $("#afprompt").value, schedule, agent: $("#afagent").value, model: $("#afmodel").value,
+      cwd: $("#afcwd").value.replace(/^sdmc:/, "") || "/", same_session: $("#afsame").checked };
+    try {
+      const r = await api(a.id ? "PATCH" : "POST", a.id ? "/automation/" + a.id : "/automation", body);
+      closeModal();
+      const i = S.autos.findIndex(x => x.id === r.id);
+      if (i >= 0) S.autos[i] = r; else S.autos.push(r);
+      S.autoSel = r.id;
+      if (S.view !== "automations") setView("automations"); else renderAutos();
+      toast(a.id ? "Automation saved" : "Automation created", "success");
+    } catch (e) { toast(e.message, "error"); }
+  };
+}
+async function autoAction(e) {
+  const t = e.target;
+  if (t.closest("[data-anew]")) return autoForm();
+  const ss = t.closest("[data-asess]");
+  if (ss) return openSession(ss.dataset.asess);
+  const a = S.autos.find(x => x.id === S.autoSel);
+  if (!a) return;
+  try {
+    if (t.closest("[data-atoggle]")) { await api("PATCH", "/automation/" + a.id, { status: a.status === "active" ? "paused" : "active" }); return; }
+    if (t.closest("[data-arun]")) {
+      const r = await api("POST", `/automation/${a.id}/run`);
+      a.sessionID = r.sessionID; S.busy[r.sessionID] = true; a.time.last_run = Date.now();
+      renderAutos();
+      toast("Started", "success");
+      return;
+    }
+    if (t.closest("[data-acopy]")) return copyText(a.prompt);
+    const more = t.closest("[data-amore]");
+    if (more) openMenu(more, [
+      { label: "Edit", icon: "edit", act: () => autoForm(a) },
+      { label: "Duplicate", icon: "copy", act: () => autoForm(Object.assign({}, a, { id: "", name: a.name + " (copy)" })) },
+      "-",
+      { label: "Delete", icon: "trash", danger: true, act: async () => {
+        if (await confirmBox("Delete automation", `Delete “${a.name}”? It will not run again.`)) await api("DELETE", "/automation/" + a.id).catch(fail);
+      } },
+    ]);
+  } catch (err) { toast(err.message, "error"); }
+}
+
 // ─── Notifications: while this tab is in the background ─────────────────────
 const NOTE = Object.assign({ done: true, ask: true, sound: false, system: false }, JSON.parse(localStorage.getItem("oc.notify") || "{}"));
 const saveNote = () => localStorage.setItem("oc.notify", JSON.stringify(NOTE));
@@ -1992,6 +2245,9 @@ function openAgents() { agentMenu($("#agent")); }
 $("#sidetoggle").innerHTML = icon("sidebar", "only-d") + icon("menu", "only-m");
 $("#homebtn").innerHTML = icon("sessions-stack");
 $("#searchbtn").innerHTML = icon("magnifying-glass");
+$("#autobtn").innerHTML = icon("clock");
+$("#anew").innerHTML = icon("plus") + "New automation";
+$("#asicon").outerHTML = icon("magnifying-glass");
 $("#newtab").innerHTML = icon("plus");
 $("#rclose").innerHTML = icon("close");
 $("#morebtn").innerHTML = icon("outline-dots");
@@ -2003,6 +2259,7 @@ $("#hsicon").outerHTML = icon("magnifying-glass");
 $("#nnew").innerHTML = icon("new-session") + "New session";
 $("#nhome").innerHTML = icon("sessions-stack") + "Home";
 $("#nsearch").innerHTML = icon("magnifying-glass") + 'Search<span class="kb">Ctrl K</span>';
+$("#nauto").innerHTML = icon("clock") + "Automations";
 $("#nsettings").innerHTML = icon("settings-gear") + "Settings";
 $("#nhelp").innerHTML = icon("help") + "Help";
 $("#sidetoggle").onclick = toggleSide;
@@ -2011,6 +2268,15 @@ $("#homebtn").onclick = $("#nhome").onclick = showHome;
 $("#searchbtn").onclick = $("#nsearch").onclick = () => { closeSide(); openSearch(); };
 $("#newtab").onclick = $("#nnew").onclick = $("#hnew").onclick = () => { closeSide(); newSession(); };
 $("#nsettings").onclick = () => { closeSide(); openSettings(); };
+$("#autobtn").onclick = $("#nauto").onclick = () => { closeSide(); setView("automations"); };
+$("#anew").onclick = () => autoForm();
+$("#asearch").oninput = e => { S.autoQ = e.target.value; renderAutos(); };
+$("#alist").onclick = e => {
+  if (e.target.closest("[data-afold]")) { S.autoDone = !S.autoDone; return renderAutos(); }
+  const r = e.target.closest("[data-aid]");
+  if (r) { S.autoSel = r.dataset.aid; renderAutos(); }
+};
+$("#adetail").onclick = autoAction;
 $("#nhelp").onclick = () => { closeSide(); openSettings("shortcuts"); };
 $("#morebtn").onclick = e => sessionMenu(e.currentTarget);
 $("#reviewbtn").onclick = () => { if (S.view !== "session") setView("session"); setPanel(!panelShown()); };
@@ -2163,6 +2429,9 @@ function openSearch() {
       { icon: "models", label: "Switch model", d: (modelInfo(currentModel()) || {}).name || "", act: openModels },
       { icon: "task", label: "Switch agent", d: cap(((cur() || {}).agent) || S.agent), act: () => cycleAgent(1) },
       { icon: "providers", label: "Connect a provider", act: () => openConnect() },
+      { icon: "clock", label: "Automations", act: () => setView("automations") },
+      { icon: "plus", label: "New automation", act: () => autoForm() },
+      { icon: "layout-right", label: "Changes, files and to-dos", act: () => { if (S.view !== "session") setView("session"); setPanel(true); } },
       ...(S.sid ? [
         { icon: "edit", label: "Rename session", act: () => rename(S.sid) },
         { icon: "fork", label: "Fork session", act: fork },
@@ -2551,6 +2820,7 @@ renderTabs();
 renderStatus();
 autosize();
 if (S.view === "home") { $("#home").hidden = false; $("#sess").hidden = true; }
+if (S.view === "automations") { $("#autos").hidden = false; $("#sess").hidden = true; }
 $("#sess").classList.toggle("draft", !S.sid);
 renderPanel();
 // Links from the console: #pair=CODE signs in, #connect=<provider> or

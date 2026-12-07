@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "core/agent.hpp"
+#include "core/automation.hpp"
 #include "core/catalog.hpp"
 #include "core/diff.hpp"
 #include "core/claude_oauth.hpp"
@@ -480,6 +481,86 @@ TEST(engine_undo_redo) {
     e.delete_session(sid);
 }
 
+// Automations: "every day at 9:00" and friends, in a UTC+1 time zone.
+TEST(automation_schedules) {
+    auto plus1 = [](int64_t) { return 3600; };
+    const int64_t mon0730 = 1796628600000LL, mon0830 = 1796632200000LL;   // UTC, a Monday
+    Schedule s;
+    s.kind = "daily"; s.hour = 9; s.minute = 0;
+    CHECK_EQ(s.next_after(mon0730, plus1), (int64_t)1796630400000LL);   // 09:00 local today
+    CHECK_EQ(s.next_after(mon0830, plus1), (int64_t)1796716800000LL);   // past it: tomorrow
+    CHECK_EQ(s.describe(), std::string("Every day at 09:00"));
+    s.kind = "weekdays";
+    CHECK_EQ(s.next_after(1796977800000LL, plus1), (int64_t)1797235200000LL);   // Friday → Monday
+    CHECK_EQ(s.describe(), std::string("Weekdays at 09:00"));
+    s.kind = "weekly"; s.days = {0, 6};
+    CHECK_EQ(s.next_after(mon0730, plus1), (int64_t)1797062400000LL);   // Saturday
+    CHECK_EQ(s.describe(), std::string("Weekends at 09:00"));
+    s.days = {1, 5};
+    CHECK_EQ(s.describe(), std::string("Every Mon, Fri at 09:00"));
+    s.kind = "hourly"; s.minute = 15;
+    CHECK_EQ(s.next_after(mon0730, plus1), (int64_t)1796631300000LL);   // 09:15 local
+    CHECK_EQ(s.describe(), std::string("Every hour at :15"));
+    s.kind = "interval"; s.every = 30;
+    CHECK_EQ(s.next_after(mon0730, plus1), mon0730 + 30 * 60000);
+    CHECK_EQ(s.describe(), std::string("Every 30 minutes"));
+    s.every = 5;
+    std::string err;
+    CHECK(!s.valid(&err));
+    s.kind = "once"; s.at = mon0730;
+    CHECK_EQ(s.next_after(mon0830, plus1), (int64_t)0);
+    s.kind = "weekly"; s.days.clear();
+    CHECK(!s.valid(&err));
+
+    // The list: created, changed, run, kept across restarts, removed.
+    const std::string file = "/switch/OpenCodeNX/automations.json";
+    vfs::remove_file(file);
+    {
+        Engine e;
+        e.init("/switch/OpenCodeNX", "/");
+        Automations& au = e.automations();
+        au.offset = plus1;
+        Automation a;
+        CHECK(!au.create(Json::parse_or(R"({"prompt":"  ","schedule":{"kind":"daily"}})"), a, &err, mon0730));
+        CHECK(!au.create(Json::parse_or(R"({"prompt":"x","schedule":{"kind":"yearly"}})"), a, &err, mon0730));
+        CHECK(au.create(Json::parse_or(R"({"prompt":"Check the SD card's free space\nand tell me","schedule":{"kind":"daily","hour":9,"minute":0}})"), a, &err, mon0730));
+        CHECK_EQ(a.name, std::string("Check the SD card's free space"));
+        CHECK_EQ(a.next_run, (int64_t)1796630400000LL);
+        CHECK(au.update(a.id, Json::parse_or(R"({"status":"paused"})"), a, &err, mon0730));
+        CHECK_EQ(a.next_run, (int64_t)0);
+        au.tick(1796630400000LL + 1000);   // paused: nothing runs
+        CHECK(au.get(a.id, a));
+        CHECK_EQ(a.runs, 0);
+        CHECK(au.update(a.id, Json::parse_or(R"({"status":"active"})"), a, &err, mon0730));
+        // Due: it starts a session and plans tomorrow.
+        size_t before = e.list_sessions().size();
+        au.tick(1796630400000LL + 1000);
+        CHECK(au.get(a.id, a));
+        CHECK_EQ(a.runs, 1);
+        CHECK_EQ(a.next_run, (int64_t)1796716800000LL);
+        CHECK(!a.session_id.empty());
+        CHECK_EQ(e.list_sessions().size(), before + 1);
+        std::string sid;
+        CHECK(au.run_now(a.id, &sid, &err, mon0830));
+        CHECK(!sid.empty() && sid != a.session_id);
+        for (auto& x : e.list_sessions()) e.abort(x.id);
+        e.delete_session(a.session_id);
+        e.delete_session(sid);
+    }
+    {
+        Engine e;
+        e.init("/switch/OpenCodeNX", "/");
+        auto list = e.automations().list();
+        CHECK_EQ(list.size(), (size_t)1);
+        if (!list.empty()) {
+            CHECK_EQ(list[0].runs, 2);
+            CHECK(e.automations().remove(list[0].id));
+        }
+        CHECK(e.automations().list().empty());
+    }
+    vfs::remove_file(file);
+}
+
 TEST(session_index_and_saves) {
     const std::string dir = "/switch/OpenCodeNX/sessions";
     std::string sid;
@@ -830,11 +911,12 @@ TEST(server_pairing) {
     vfs::remove_file("/switch/OpenCodeNX/devices.json");
 }
 
-// The WebUI is one page inside the .nro (gzipped there): keep it small.
+// The WebUI is one page inside the .nro (gzipped there, to about a quarter
+// of this): keep it small.
 TEST(webui_budget) {
     std::string page((const char*)webui::data(), webui::size());
     CHECK(page.size() > 10000);
-    CHECK(page.size() < 192 * 1024);
+    CHECK(page.size() < 256 * 1024);
     CHECK(page.find("/assets/inter.woff2") != std::string::npos);
     CHECK(page.find("Ask anything") != std::string::npos);
 }

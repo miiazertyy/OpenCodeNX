@@ -16,6 +16,7 @@
 #include <mutex>
 #include <thread>
 
+#include "../core/automation.hpp"
 #include "../core/catalog.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
@@ -858,6 +859,52 @@ void Server::handle(int fd) {
         bool ok = parts[2] == "reject" ? e.reject_question(parts[1]) : e.reply_question(parts[1], body["answers"]);
         if (!ok) { error(fd, 404, "no such question"); return; }
         json(fd, Json(true));
+        return;
+    }
+
+    // ── Automations (OpenCode's Automations page) ──
+    if (!parts.empty() && parts[0] == "automation") {
+        Automations& au = e.automations();
+        if (parts.size() == 1 && m == "GET") {
+            Json arr = Json::array();
+            for (const auto& a : au.list()) {
+                Json j = a.to_json();
+                j["describe"] = a.schedule.describe();
+                arr.push_back(j);
+            }
+            json(fd, arr);
+            return;
+        }
+        std::string err;
+        Automation a;
+        auto reply = [&](const Automation& x) { Json j = x.to_json(); j["describe"] = x.schedule.describe(); json(fd, j); };
+        if (parts.size() == 1 && m == "POST") {
+            if (!au.create(body, a, &err, now_ms())) { error(fd, 400, err); return; }
+            reply(a);
+            return;
+        }
+        if (parts.size() == 2 && m == "GET") {
+            if (!au.get(parts[1], a)) { error(fd, 404, "no such automation"); return; }
+            reply(a);
+            return;
+        }
+        if (parts.size() == 2 && (m == "PATCH" || m == "PUT")) {
+            if (!au.update(parts[1], body, a, &err, now_ms())) { error(fd, au.get(parts[1], a) ? 400 : 404, err); return; }
+            reply(a);
+            return;
+        }
+        if (parts.size() == 2 && m == "DELETE") {
+            if (!au.remove(parts[1])) { error(fd, 404, "no such automation"); return; }
+            json(fd, Json(true));
+            return;
+        }
+        if (parts.size() == 3 && parts[2] == "run" && m == "POST") {
+            std::string sid;
+            if (!au.run_now(parts[1], &sid, &err, now_ms())) { error(fd, au.get(parts[1], a) ? 409 : 404, err); return; }
+            json(fd, Json::object().set("sessionID", sid));
+            return;
+        }
+        error(fd, 404, "no route for " + m + " " + req.path);
         return;
     }
 

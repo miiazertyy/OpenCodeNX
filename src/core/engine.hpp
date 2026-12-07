@@ -23,6 +23,8 @@
 
 namespace oc {
 
+class Automations;
+
 // Bus event, shaped like OpenCode's: {"type": "...", "properties": {...}}.
 //   session.created / session.updated / session.deleted
 //   session.status       {sessionID, status: idle|busy|retry, attempt, message, next}
@@ -35,6 +37,8 @@ namespace oc {
 //   permission.asked / permission.replied
 //   question.asked / question.replied
 //   todo.updated         {sessionID, todos}
+//   automation.updated   {automation}
+//   automation.deleted   {id}
 //   file.edited          {file}
 struct Event {
     std::string type;
@@ -96,6 +100,9 @@ public:
     ToolRegistry& tools() { return tools_; }
     const std::string& data_dir() const { return data_dir_; }
     const std::string& project_dir() const { return project_dir_; }
+
+    // Prompts on a schedule (automation.hpp). Set up by init().
+    Automations& automations() { return *automations_; }
 
     // ── Events ──
     int subscribe(std::function<void(const Event&)> fn);
@@ -262,8 +269,10 @@ private:
     std::mutex saver_mu_;
     std::condition_variable saver_done_cv_;
     bool saver_done_ = false;
-    bool shut_down_ = false;
+    std::atomic<bool> shut_down_{false};
     std::atomic<int> helpers_{0};   // title threads still running
+    std::unique_ptr<Automations> automations_;
+    int64_t automations_tick_ = 0;
     std::atomic<bool> catalog_busy_{false}, catalog_cancel_{false};
     std::mutex catalog_mu_;
     std::shared_ptr<const catalog::Data> catalog_pending_;

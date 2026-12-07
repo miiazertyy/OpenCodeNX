@@ -62,6 +62,14 @@ with your projects and sessions, search with **Ctrl K**, and the settings
 window. Nicer for long prompts and a real keyboard, with the same chat,
 permission prompts and model and agent pickers as the console.
 
+* **Side panel** (**Ctrl Shift R**): what the session changed, with the
+  diffs, its folder on the SD card, and the agent's to-do list.
+* **Automations**: prompts that run on a schedule, like "every weekday at
+  9:00, check the SD card's free space". They run on the console while
+  OpenCodeNX is open.
+* **Notifications**: the tab's title, a sound or a browser notification
+  when the agent finishes or needs you.
+
 </td>
 <td valign="top">
 

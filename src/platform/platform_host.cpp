@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <cstdio>
+#include <ctime>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -106,6 +107,13 @@ std::string local_ip() {
 }
 
 bool online() { return true; }
+
+int utc_offset(int64_t epoch_ms) {
+    time_t t = (time_t)(epoch_ms / 1000);
+    struct tm tmv;
+    if (!localtime_r(&t, &tmv)) return 0;
+    return (int)tmv.tm_gmtoff;
+}
 
 bool memory_info(uint64_t* used, uint64_t* total) {
     FILE* f = fopen("/proc/self/status", "r");

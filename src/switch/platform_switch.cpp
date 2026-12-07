@@ -248,6 +248,14 @@ std::string random_hex(size_t bytes) {
     return out;
 }
 
+int utc_offset(int64_t epoch_ms) {
+    // From the console's own time zone setting (libnx starts the time service).
+    TimeCalendarTime ct;
+    TimeCalendarAdditionalInfo info;
+    if (R_FAILED(timeToCalendarTimeWithMyRule((u64)(epoch_ms / 1000), &ct, &info))) return 0;
+    return info.offset;
+}
+
 bool memory_info(uint64_t* used, uint64_t* total) {
     u64 u = 0, t = 0;
     if (R_FAILED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ||

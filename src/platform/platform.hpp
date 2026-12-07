@@ -48,6 +48,10 @@ std::string random_hex(size_t bytes);
 // Memory this process uses, and what it may use (the performance overlay).
 bool memory_info(uint64_t* used, uint64_t* total);
 
+// Seconds east of UTC for the console's time zone at that moment (local
+// time = UTC + this). Automations use it for "every day at 9:00".
+int utc_offset(int64_t epoch_ms);
+
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
 
