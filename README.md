@@ -283,6 +283,24 @@ Close a game before changing its save. The folder picker shows whether
 you're on sysMMC or emuMMC. Going online after changing system files can
 get a console banned.
 
+### The shell
+
+The Switch can't start other programs, so OpenCodeNX has its own shell,
+nxsh, built to run bash scripts the way bash does. `bash`, `sh` and
+`#!/bin/bash` scripts all run in it, for the agent and after `!` in the
+chat.
+
+* **The language:** functions and `local`, arrays and `declare -A`,
+  `[[ ]]` with `=~`, `case`, `for`/`while`/`until`/`select`, `$(( ))`,
+  here-documents, `<(cmd)`, `${var//a/b}` and the other expansions,
+  brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
+  `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
+* **Checked against bash:** the scripts in `tests/shell/` run in nxsh and
+  in the real bash on every build, and must print the same thing.
+* **Commands:** `help` lists the ones built in (`ls`, `grep`, `sed`,
+  `find`, `curl`, `jq`, `unzip`, `tar`…). A script that nests too deeply
+  stops with an error instead of crashing the app.
+
 ---
 
 ## Install

@@ -1974,6 +1974,84 @@ static std::vector<std::string> lowercase_name_uses(const std::string& text) {
     return bad;
 }
 
+// A script that nests deeper than the stack allows stops with an error.
+TEST(nxsh_stack_guard) {
+    nxsh::Options o;
+    o.cwd = "/";
+    o.stack_size = 448 * 1024;   // run here, with 256 KB for the script
+    auto r = nxsh::run("f() { f $(( $1 + 1 )); }; f 0; echo never", o);
+    CHECK(r.output.find("maximum function nesting level") != std::string::npos ||
+          r.output.find("nests too deeply") != std::string::npos);
+    CHECK(r.output.find("never") == std::string::npos || r.output.find("maximum function") != std::string::npos);
+    // The default runs on a 1 MB thread of its own: 99 nested calls fit.
+    CHECK_EQ(sh("f() { if (( $1 < 99 )); then f $(( $1 + 1 )); else echo deep $1; fi; }; f 0"), std::string("deep 99\n"));
+    std::string nest;
+    for (int i = 0; i < 400; i++) nest += "{ ";
+    nest += "echo x; ";
+    for (int i = 0; i < 400; i++) nest += "} ";
+    CHECK(sh(nest).find("nested too deeply") != std::string::npos);
+}
+
+// Every script in tests/shell runs in nxsh and in the host's real bash, each
+// in a fresh folder, and must print the same thing.
+TEST(nxsh_bash_compat) {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";
+    if (!fs::is_directory(dir) || system("bash -c true >/dev/null 2>&1") != 0) return;
+    std::vector<fs::path> scripts;
+    for (const auto& e : fs::directory_iterator(dir))
+        if (e.path().extension() == ".sh") scripts.push_back(e.path());
+    std::sort(scripts.begin(), scripts.end());
+    const char* only = getenv("OC_SHELL_TEST");
+    int ran = 0;
+    for (const auto& p : scripts) {
+        const std::string name = p.filename().string();
+        if (only && *only && name.find(only) == std::string::npos) continue;
+        std::ifstream in(p, std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        const std::string cmd = "bash " + name + " 2>/dev/null; echo \"[exit $?]\"";
+        const std::string nx_dir = "/bashcompat/nx_" + p.stem().string();
+        const std::string real_dir = "/bashcompat/real_" + p.stem().string();
+        vfs::write_file(nx_dir + "/" + name, ss.str());
+        vfs::write_file(real_dir + "/" + name, ss.str());
+        nxsh::Options o;
+        o.cwd = nx_dir;
+        o.env["HOME"] = "/switch/OpenCodeNX";
+        const std::string got = nxsh::run(cmd, o).output;
+        std::string want;
+        const std::string full = "cd '" + vfs::real(real_dir) + "' && env -i PATH=/usr/bin:/bin LC_ALL=C HOME=/tmp bash -c '" +
+                                 "bash " + name + " 2>/dev/null; echo \"[exit $?]\"' 2>/dev/null";
+        if (FILE* f = popen(full.c_str(), "r")) {
+            char buf[4096];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) want.append(buf, n);
+            pclose(f);
+        }
+        ran++;
+        if (got == want) {
+            g_pass++;
+            continue;
+        }
+        g_fail++;
+        // Show the first lines that differ.
+        std::istringstream a(got), b(want);
+        std::string la, lb;
+        int line = 0, shown = 0;
+        printf("  FAIL tests/shell/%s differs from bash:\n", name.c_str());
+        while (shown < 6) {
+            bool ga = (bool)std::getline(a, la), gb = (bool)std::getline(b, lb);
+            if (!ga && !gb) break;
+            line++;
+            if (ga && gb && la == lb) continue;
+            printf("    line %d\n      nxsh: %s\n      bash: %s\n", line, ga ? la.c_str() : "<end>", gb ? lb.c_str() : "<end>");
+            shown++;
+        }
+    }
+    CHECK(ran > 0);
+    vfs::remove_tree("/bashcompat");
+}
+
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);

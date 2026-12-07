@@ -27,8 +27,13 @@ int Cmd::fail(const std::string& msg, int code) {
     return code;
 }
 
-void Cmd::before_write(const std::string& vpath) {
-    if (sh->opt.before_write) sh->opt.before_write(vpath);
+void Cmd::before_write(const std::string& vpath) { sh->check_write(vpath); }
+
+void Cmd::flush() {
+    if (tty && !out.empty()) {
+        sh->stdout_write(out);
+        out.clear();
+    }
 }
 
 void Cmd::write_file(const std::string& vpath, const std::string& data, bool append) {
@@ -49,6 +54,8 @@ bool Cmd::read_input(const std::string& file, std::string& data) {
 }
 
 const std::map<std::string, std::string>& help_table();
+void lang_builtins(std::map<std::string, Builtin>& m);
+void lang_help(std::map<std::string, std::string>& h);
 
 namespace {
 
@@ -198,50 +205,9 @@ int c_echo(Cmd& c) {
     return 0;
 }
 
-int c_printf(Cmd& c) {
-    if (c.args.size() < 2) return c.fail("usage: printf FORMAT [ARGS...]", 2);
-    std::string fmt = c.args[1];
-    size_t ai = 2;
-    do {
-        for (size_t i = 0; i < fmt.size(); i++) {
-            char ch = fmt[i];
-            if (ch == '\\' && i + 1 < fmt.size()) { c.out += unescape(fmt.substr(i, 2)); i++; continue; }
-            if (ch != '%' || i + 1 >= fmt.size()) { c.out += ch; continue; }
-            size_t j = i + 1;
-            std::string spec = "%";
-            while (j < fmt.size() && strchr("-+ 0#.0123456789", fmt[j])) spec += fmt[j++];
-            if (j >= fmt.size()) break;
-            char conv = fmt[j];
-            std::string arg = ai < c.args.size() ? c.args[ai] : "";
-            char buf[512];
-            switch (conv) {
-                case '%': c.out += '%'; break;
-                case 's': snprintf(buf, sizeof buf, (spec + "s").c_str(), arg.c_str()); c.out += buf; ai++; break;
-                case 'b': c.out += unescape(arg); ai++; break;
-                case 'c': if (!arg.empty()) c.out += arg[0]; ai++; break;
-                case 'd': case 'i': snprintf(buf, sizeof buf, (spec + "lld").c_str(), strtoll(arg.c_str(), nullptr, 0)); c.out += buf; ai++; break;
-                case 'u': snprintf(buf, sizeof buf, (spec + "llu").c_str(), strtoull(arg.c_str(), nullptr, 0)); c.out += buf; ai++; break;
-                case 'x': case 'X': case 'o':
-                    snprintf(buf, sizeof buf, (spec + "ll" + conv).c_str(), strtoll(arg.c_str(), nullptr, 0)); c.out += buf; ai++; break;
-                case 'f': case 'g': case 'e':
-                    snprintf(buf, sizeof buf, (spec + conv).c_str(), strtod(arg.c_str(), nullptr)); c.out += buf; ai++; break;
-                default: c.out += spec + conv;
-            }
-            i = j;
-        }
-    } while (ai < c.args.size() && ai > 2);
-    return 0;
-}
 
 int c_pwd(Cmd& c) { c.out += c.sh->cwd + "\n"; return 0; }
 
-int c_cd(Cmd& c) {
-    std::string target = c.args.size() > 1 ? c.args[1] : vfs::home();
-    std::string p = c.path(target);
-    if (!vfs::is_dir(p)) return c.fail(target + ": No such directory");
-    c.sh->cwd = p;
-    return 0;
-}
 
 int c_ls(Cmd& c) {
     Opts o = getopts(c.args, "");
@@ -1246,69 +1212,8 @@ int c_realpath(Cmd& c) {
     return 0;
 }
 
-int c_env(Cmd& c) {
-    for (auto& kv : c.sh->vars) c.out += kv.first + "=" + kv.second + "\n";
-    c.out += "PWD=" + c.sh->cwd + "\nHOME=" + vfs::home() + "\n";
-    return 0;
-}
-int c_export(Cmd& c) {
-    for (size_t i = 1; i < c.args.size(); i++) {
-        size_t eq = c.args[i].find('=');
-        if (eq != std::string::npos) c.sh->vars[c.args[i].substr(0, eq)] = c.args[i].substr(eq + 1);
-    }
-    return 0;
-}
-int c_unset(Cmd& c) {
-    for (size_t i = 1; i < c.args.size(); i++) c.sh->vars.erase(c.args[i]);
-    return 0;
-}
-int c_true(Cmd&) { return 0; }
-int c_false(Cmd&) { return 1; }
 
-bool test_expr(Cmd& c, std::vector<std::string> a) {
-    if (a.empty()) return false;
-    if (a[0] == "!") { a.erase(a.begin()); return !test_expr(c, a); }
-    for (size_t i = 0; i < a.size(); i++) {
-        if (a[i] == "-a") return test_expr(c, {a.begin(), a.begin() + (long)i}) && test_expr(c, {a.begin() + (long)i + 1, a.end()});
-        if (a[i] == "-o") return test_expr(c, {a.begin(), a.begin() + (long)i}) || test_expr(c, {a.begin() + (long)i + 1, a.end()});
-    }
-    if (a.size() == 1) return !a[0].empty();
-    if (a.size() == 2) {
-        const std::string& op = a[0];
-        std::string p = c.path(a[1]);
-        if (op == "-e") return vfs::exists(p);
-        if (op == "-f") return vfs::is_file(p);
-        if (op == "-d") return vfs::is_dir(p);
-        if (op == "-s") { auto st = vfs::stat(p); return st.exists && st.size > 0; }
-        if (op == "-r" || op == "-w" || op == "-x") return vfs::exists(p);
-        if (op == "-z") return a[1].empty();
-        if (op == "-n") return !a[1].empty();
-        return false;
-    }
-    if (a.size() == 3) {
-        const std::string& op = a[1];
-        if (op == "=" || op == "==") return a[0] == a[2];
-        if (op == "!=") return a[0] != a[2];
-        long long x = strtoll(a[0].c_str(), nullptr, 0), y = strtoll(a[2].c_str(), nullptr, 0);
-        if (op == "-eq") return x == y;
-        if (op == "-ne") return x != y;
-        if (op == "-lt") return x < y;
-        if (op == "-le") return x <= y;
-        if (op == "-gt") return x > y;
-        if (op == "-ge") return x >= y;
-        if (op == "-nt") return vfs::stat(c.path(a[0])).mtime > vfs::stat(c.path(a[2])).mtime;
-    }
-    return false;
-}
 
-int c_test(Cmd& c) {
-    std::vector<std::string> a(c.args.begin() + 1, c.args.end());
-    if (c.args[0] == "[") {
-        if (a.empty() || a.back() != "]") return c.fail("missing ']'", 2);
-        a.pop_back();
-    }
-    return test_expr(c, a) ? 0 : 1;
-}
 
 int c_seq(Cmd& c) {
     Opts o = getopts(c.args, "s");
@@ -1373,15 +1278,6 @@ int c_sysinfo(Cmd& c) {
     return 0;
 }
 
-int c_which(Cmd& c) {
-    int status = 0;
-    for (size_t i = 1; i < c.args.size(); i++) {
-        if (c.args[i] == "-v" || c.args[i] == "-a") continue;
-        if (is_builtin(c.args[i])) c.out += c.args[i] + ": nxsh built-in\n";
-        else { c.err += c.args[i] + " not found\n"; status = 1; }
-    }
-    return status;
-}
 
 int c_help(Cmd& c) {
     const auto& h = help_table();
@@ -1391,111 +1287,19 @@ int c_help(Cmd& c) {
         c.out += it->second + "\n";
         return 0;
     }
-    c.out += "nxsh: the OpenCodeNX shell. Pipes |, redirects < > >> 2> 2>&1 &>, && || ;, $VAR ${VAR:-x} $? $(cmd) $((1+2)),\n"
-             "globs * ? [..] {a,b}, ~, for/while/until/if, { } and ( ). The filesystem is the SD card (\"/\").\n\nCommands:\n";
+    c.out += "nxsh: the OpenCodeNX shell, written to run bash scripts as bash does. Pipes |, redirects < > >> 2>&1 &>\n"
+             "<<EOF <<< exec 3>file, <(cmd) >(cmd), && || ;, functions, local, arrays and declare -A, [[ ]] with =~,\n"
+             "case, for/while/until/select, $VAR ${VAR:-x} ${VAR//a/b} ${#VAR} $(cmd) $((1+2)), globs * ? [..] {a,b} {1..9}\n"
+             "and extglob @(a|b), set -euo pipefail, trap, getopts, read, printf, jobs with & and wait.\n"
+             "The filesystem is the SD card (\"/\").\n\nCommands:\n";
     for (auto& kv : h) c.out += "  " + kv.second + "\n";
     return 0;
 }
 
-int c_exit(Cmd& c) {
-    c.sh->exit_requested = true;
-    c.sh->exit_code = c.args.size() > 1 ? atoi(c.args[1].c_str()) : c.sh->last_status;
-    return c.sh->exit_code;
-}
-// Runs a script in this shell with its own $0, $1…, $#, $@. `scoped` (sh,
-// bash) keeps an `exit` inside the script from ending the caller.
-int run_script(Cmd& c, const std::string& script, const std::vector<std::string>& args, bool scoped) {
-    auto& v = c.sh->vars;
-    std::vector<std::string> keys = {"0", "#", "@", "*"};
-    for (int i = 1; i <= 9; i++) keys.push_back(std::to_string(i));
-    std::map<std::string, std::pair<bool, std::string>> saved;
-    for (const auto& k : keys) {
-        auto it = v.find(k);
-        saved[k] = it == v.end() ? std::make_pair(false, std::string()) : std::make_pair(true, it->second);
-        v.erase(k);
-    }
-    v["0"] = args.empty() ? "nxsh" : args[0];
-    std::string all;
-    for (size_t i = 1; i < args.size(); i++) {
-        if (i <= 9) v[std::to_string(i)] = args[i];
-        all += (i > 1 ? " " : "") + args[i];
-    }
-    v["#"] = std::to_string(args.empty() ? 0 : args.size() - 1);
-    v["@"] = all;
-    v["*"] = all;
-    int st = c.sh->run_capture(script, c.has_in ? c.in : nullptr, c.out);
-    if (scoped && c.sh->exit_requested) {
-        st = c.sh->exit_code;
-        c.sh->exit_requested = false;
-    }
-    for (const auto& k : keys) {
-        if (saved[k].first) v[k] = saved[k].second;
-        else v.erase(k);
-    }
-    return st;
-}
 
-// sh / bash: `sh -c 'script' [name args…]`, `sh file [args…]`, or a script on stdin.
-int c_sh(Cmd& c) {
-    size_t i = 1;
-    while (i < c.args.size() && c.args[i].size() > 1 && c.args[i][0] == '-' && c.args[i] != "-c") i++;   // -e, -x, -l…
-    if (i < c.args.size() && c.args[i] == "-c") {
-        if (i + 1 >= c.args.size()) return c.fail("-c: option requires an argument", 2);
-        std::vector<std::string> args(c.args.begin() + (long)i + 2, c.args.end());
-        if (args.empty()) args.push_back(c.args[0]);
-        return run_script(c, c.args[i + 1], args, true);
-    }
-    if (i >= c.args.size()) {
-        if (!c.has_in) return 0;
-        std::string script = *c.in;
-        Cmd sub = c;
-        sub.has_in = false;
-        int st = run_script(sub, script, {c.args[0]}, true);
-        c.out += sub.out;
-        c.err += sub.err;
-        return st;
-    }
-    std::string script;
-    if (!vfs::read_file(c.path(c.args[i]), script)) return c.fail(c.args[i] + ": No such file or directory", 127);
-    std::vector<std::string> args(c.args.begin() + (long)i, c.args.end());
-    return run_script(c, script, args, true);
-}
 
-// source / . : runs a file in the current shell (its variables and `cd` stay).
-int c_source(Cmd& c) {
-    if (c.args.size() < 2) return c.fail("filename argument required", 2);
-    std::string script;
-    if (!vfs::read_file(c.path(c.args[1]), script)) return c.fail(c.args[1] + ": No such file or directory");
-    std::vector<std::string> args(c.args.begin() + 1, c.args.end());
-    return run_script(c, script, args, false);
-}
 
-int c_break(Cmd& c) { c.sh->break_depth = c.args.size() > 1 ? std::max(1, atoi(c.args[1].c_str())) : 1; return 0; }
-int c_continue(Cmd& c) { c.sh->continue_flag = 1; return 0; }
 
-int c_read(Cmd& c) {
-    Opts o = getopts(c.args, "p");
-    if (!c.has_in) return 1;
-    size_t& pos = c.sh->read_pos[c.in];
-    if (pos >= c.in->size()) return 1;
-    size_t nl = c.in->find('\n', pos);
-    std::string line = c.in->substr(pos, nl == std::string::npos ? std::string::npos : nl - pos);
-    pos = nl == std::string::npos ? c.in->size() : nl + 1;
-    if (!line.empty() && line.back() == '\r') line.pop_back();
-    if (o.ops.empty()) { c.sh->vars["REPLY"] = line; return 0; }
-    // Split into the named variables; the last one takes the rest.
-    std::vector<std::string> words;
-    size_t i = 0;
-    for (size_t v = 0; v < o.ops.size(); v++) {
-        while (i < line.size() && isspace((unsigned char)line[i])) i++;
-        if (v + 1 == o.ops.size()) { c.sh->vars[o.ops[v]] = trim_right(line.substr(std::min(i, line.size()))); break; }
-        size_t j = i;
-        while (j < line.size() && !isspace((unsigned char)line[j])) j++;
-        c.sh->vars[o.ops[v]] = line.substr(std::min(i, line.size()), j - std::min(i, line.size()));
-        i = j;
-    }
-    return 0;
-}
 
 int c_hash(Cmd& c, int kind) {
     Opts o = getopts(c.args, "");
@@ -1909,7 +1713,8 @@ int c_ln(Cmd& c) { return c.fail("the SD card (FAT32/exFAT) does not support lin
 }  // namespace
 
 const std::map<std::string, std::string>& help_table() {
-    static const std::map<std::string, std::string> k = {
+    static const std::map<std::string, std::string> k = [] {
+        std::map<std::string, std::string> m = {
         {"base64", "base64 [-d] [FILE]                 encode/decode base64"},
         {"basename", "basename PATH [SUFFIX]             file name part of a path"},
         {"break", "break [N]                          leave a for/while loop"},
@@ -1975,29 +1780,33 @@ const std::map<std::string, std::string>& help_table() {
         {"wget", "wget [-q] [-O FILE|-] [-P DIR] URL download a file"},
         {"which", "which NAME...                      is it a built-in?"},
         {"xargs", "xargs [-n N] [-I R] CMD...         build commands from input"},
-    };
+        };
+        lang_help(m);
+        return m;
+    }();
     return k;
 }
 
 const std::map<std::string, Builtin>& builtins() {
-    static const std::map<std::string, Builtin> k = {
-        {"echo", c_echo}, {"printf", c_printf}, {"pwd", c_pwd}, {"cd", c_cd}, {"ls", c_ls}, {"dir", c_ls},
-        {"cat", c_cat}, {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, {"grep", c_grep}, {"egrep", c_grep},
-        {"find", c_find}, {"mkdir", c_mkdir}, {"rmdir", c_rmdir}, {"rm", c_rm}, {"cp", c_cp}, {"mv", c_mv},
-        {"touch", c_touch}, {"truncate", c_truncate}, {"stat", c_stat}, {"du", c_du}, {"df", c_df},
-        {"tree", c_tree}, {"sort", c_sort}, {"uniq", c_uniq}, {"cut", c_cut}, {"tr", c_tr}, {"sed", c_sed},
-        {"diff", c_diff}, {"basename", c_basename}, {"dirname", c_dirname}, {"realpath", c_realpath},
-        {"readlink", c_realpath}, {"env", c_env}, {"printenv", c_env}, {"export", c_export}, {"unset", c_unset},
-        {"set", c_noop}, {"true", c_true}, {":", c_true}, {"false", c_false}, {"test", c_test}, {"[", c_test},
-        {"seq", c_seq}, {"sleep", c_sleep}, {"date", c_date}, {"uname", c_uname}, {"whoami", c_whoami},
-        {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"which", c_which}, {"type", c_which},
-        {"command", c_which}, {"help", c_help}, {"exit", c_exit}, {"sh", c_sh}, {"bash", c_sh}, {"source", c_source}, {".", c_source}, {"break", c_break}, {"continue", c_continue},
-        {"read", c_read}, {"sha256sum", c_sha256sum}, {"md5sum", c_md5sum}, {"crc32", c_crc32},
-        {"hexdump", c_hexdump}, {"xxd", c_hexdump}, {"od", c_hexdump}, {"base64", c_base64}, {"unzip", c_unzip},
-        {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"xargs", c_xargs}, {"file", c_file},
-        {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
-        {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},
-    };
+    static const std::map<std::string, Builtin> k = [] {
+        std::map<std::string, Builtin> m = {
+            {"echo", c_echo}, {"pwd", c_pwd}, {"ls", c_ls}, {"dir", c_ls},
+            {"cat", c_cat}, {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, {"grep", c_grep}, {"egrep", c_grep},
+            {"find", c_find}, {"mkdir", c_mkdir}, {"rmdir", c_rmdir}, {"rm", c_rm}, {"cp", c_cp}, {"mv", c_mv},
+            {"touch", c_touch}, {"truncate", c_truncate}, {"stat", c_stat}, {"du", c_du}, {"df", c_df},
+            {"tree", c_tree}, {"sort", c_sort}, {"uniq", c_uniq}, {"cut", c_cut}, {"tr", c_tr}, {"sed", c_sed},
+            {"diff", c_diff}, {"basename", c_basename}, {"dirname", c_dirname}, {"realpath", c_realpath},
+            {"readlink", c_realpath}, {"seq", c_seq}, {"sleep", c_sleep}, {"date", c_date}, {"uname", c_uname},
+            {"whoami", c_whoami}, {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"help", c_help},
+            {"sha256sum", c_sha256sum}, {"md5sum", c_md5sum}, {"crc32", c_crc32},
+            {"hexdump", c_hexdump}, {"xxd", c_hexdump}, {"od", c_hexdump}, {"base64", c_base64}, {"unzip", c_unzip},
+            {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"xargs", c_xargs}, {"file", c_file},
+            {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
+            {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},
+        };
+        lang_builtins(m);
+        return m;
+    }();
     return k;
 }
 
