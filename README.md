@@ -46,7 +46,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser: the sessions on the left, a chat with tool calls and a diff, and the prompt box"></td>
+<td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser, in OpenCode's design: session tabs at the top, the sessions on the left, a chat with tool calls and diffs, and the prompt box"></td>
 <td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console: the OpenCodeNX logo, the agent and model, the buttons, and the WebUI address with a QR code beside it"></td>
 </tr>
 <tr>
@@ -57,8 +57,10 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 The console runs a small server. Scan the QR code on the home screen with
 your phone, or type the address and the code under it in a PC browser.
 
-Nicer for long prompts and a real keyboard. Same chat, same permission
-prompts, same model and agent pickers.
+It looks and works like OpenCode's web app: session tabs, a home page
+with your projects and sessions, search with **Ctrl K**, and the settings
+window. Nicer for long prompts and a real keyboard, with the same chat,
+permission prompts and model and agent pickers as the console.
 
 </td>
 <td valign="top">
@@ -223,9 +225,10 @@ touched.
 
 | | |
 |---|---|
-| [OpenCode](https://opencode.ai) | The design, tools, agents and look this port follows |
+| [OpenCode](https://opencode.ai) | The design, tools, agents and look this port follows. The WebUI uses its web app's colours, sizes, wording and icons (MIT License, see `romfs/web/opencode-license.txt`) |
 | [TomoToolNX](https://github.com/miiazertyy/TomoToolNX) | The app structure, the embedded server and WebUI approach, Phone & PC and the updater |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |
+| [Inter](https://github.com/rsms/inter) and OpenMono | The WebUI's fonts, as in OpenCode (SIL Open Font License 1.1, see `romfs/web/`) |
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
 

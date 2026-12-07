@@ -102,7 +102,8 @@ void respond(int fd, int code, const std::string& body, const std::string& type 
     h += "Content-Type: " + type + "\r\n";
     h += "Content-Length: " + std::to_string(body.size()) + "\r\n";
     h += "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS\r\n";
-    h += "Cache-Control: no-store\r\nConnection: close\r\n" + extra + "\r\n";
+    if (extra.find("Cache-Control:") == std::string::npos) h += "Cache-Control: no-store\r\n";
+    h += "Connection: close\r\n" + extra + "\r\n";
     send_str(fd, h);
     if (!body.empty()) send_str(fd, body);
 }
@@ -421,6 +422,17 @@ void Server::handle(int fd) {
     if (m == "GET" && (req.path == "/" || req.path == "/index.html")) {
         std::string data((const char*)webui::data(), webui::size());
         respond(fd, 200, data, "text/html; charset=utf-8", webui::gzipped() ? "Content-Encoding: gzip\r\n" : "");
+        return;
+    }
+    // The page's fonts and their licences, from the app's bundle (romfs:/web).
+    if (m == "GET" && parts.size() == 2 && parts[0] == "assets") {
+        const std::string& name = parts[1];
+        bool ok = !name.empty() && name.size() < 64 && name[0] != '.' &&
+                  std::all_of(name.begin(), name.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; });
+        std::string data;
+        if (!ok || !vfs::read_file("romfs:/web/" + name, data, 4u << 20)) { error(fd, 404, "not found"); return; }
+        std::string type = ends_with(name, ".woff2") ? "font/woff2" : ends_with(name, ".txt") ? "text/plain; charset=utf-8" : "application/octet-stream";
+        respond(fd, 200, data, type, "Cache-Control: public, max-age=604800\r\n");
         return;
     }
     if (m == "POST" && req.path == "/pair") {

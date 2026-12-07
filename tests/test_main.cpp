@@ -39,6 +39,11 @@
 
 using namespace oc;
 
+namespace oc::webui {
+const unsigned char* data();
+size_t size();
+}  // namespace oc::webui
+
 static int g_fail = 0, g_pass = 0;
 static std::vector<std::pair<const char*, std::function<void()>>>& tests() {
     static std::vector<std::pair<const char*, std::function<void()>>> t;
@@ -761,6 +766,14 @@ TEST(server_pairing) {
     CHECK_EQ(st, 401);
     http_call(port, "GET", "/", "", "", &st);
     CHECK_EQ(st, 200);
+    // The page's fonts are open to everyone too, and only from romfs:/web.
+    std::string font = http_call(port, "GET", "/assets/inter.woff2", "", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK(font.compare(0, 4, "wOF2") == 0);
+    http_call(port, "GET", "/assets/..%2Fmodels.tsv.gz", "", "", &st);
+    CHECK_EQ(st, 404);
+    http_call(port, "GET", "/assets/.hidden", "", "", &st);
+    CHECK_EQ(st, 404);
     http_call(port, "POST", "/pair", "{\"code\":\"AAAA-AAAA\"}", "", &st);
     CHECK_EQ(st, 403);
     std::string code = srv.pairing_code();
@@ -794,6 +807,15 @@ TEST(server_pairing) {
     CHECK(srv.pairing_code() != c2);
     srv.stop();
     vfs::remove_file("/switch/OpenCodeNX/devices.json");
+}
+
+// The WebUI is one page inside the .nro (gzipped there): keep it small.
+TEST(webui_budget) {
+    std::string page((const char*)webui::data(), webui::size());
+    CHECK(page.size() > 10000);
+    CHECK(page.size() < 192 * 1024);
+    CHECK(page.find("/assets/inter.woff2") != std::string::npos);
+    CHECK(page.find("Ask anything") != std::string::npos);
 }
 
 TEST(updater_versions_and_releases) {
