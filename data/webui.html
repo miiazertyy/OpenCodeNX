@@ -155,6 +155,79 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 #panel { flex: 1; min-width: 0; min-height: 0; background: var(--base); border-radius: 10px; box-shadow: var(--e-raised); display: flex; flex-direction: column; overflow: hidden; position: relative; }
 #scrim { display: none; }
 
+/* Side panel: changes, files, to-dos */
+#review { width: 420px; flex: none; min-height: 0; background: var(--base); border-radius: 10px; box-shadow: var(--e-raised); display: flex; flex-direction: column; overflow: hidden; }
+#review[hidden] { display: none; }
+.rhead { height: 48px; flex: none; display: flex; align-items: center; gap: 4px; padding: 0 8px; border-bottom: 1px solid var(--bm); }
+.rhead .sp { flex: 1; }
+.rtabs { display: flex; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.rtab { height: 28px; padding: 0 10px; border-radius: 6px; font-size: 13px; font-weight: var(--w-medium); color: var(--faint); display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.rtab:hover { background: var(--hover); color: var(--text); }
+.rtab.on { background: var(--pressed); color: var(--text); }
+.rtab .c { color: var(--faint); font-size: 12px; font-variant-numeric: tabular-nums; }
+.rtab .c:empty { display: none; }
+#rbody { flex: 1; min-height: 0; overflow-y: auto; padding: 8px; }
+.rsum { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 4px 6px; font-size: 13px; color: var(--muted); }
+.rsum .sp { flex: 1; }
+.add { color: var(--ok); font: 12px var(--mono); }
+.del { color: var(--bad); font: 12px var(--mono); }
+.btn.sm { height: 24px; padding: 0 8px; font-size: 12px; }
+.pnote { padding: 12px 8px; color: var(--faint); font-size: 13px; }
+.pempty { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 6px; padding: 64px 24px; color: var(--faint); font-size: 13px; }
+.pempty svg { width: 24px; height: 24px; color: var(--icon-faint); margin-bottom: 4px; }
+.pempty .pt { color: var(--text); font-weight: var(--w-medium); font-size: 14px; }
+.pempty .pd { max-width: 280px; }
+.cf { border-radius: 6px; margin-bottom: 2px; }
+.cf > summary { list-style: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 6px; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--muted); }
+.cf > summary::-webkit-details-marker { display: none; }
+.cf > summary:hover { background: var(--hover); color: var(--text); }
+.cf > summary .chev { width: 16px; height: 16px; color: var(--icon-faint); transition: transform .12s; flex: none; }
+.cf[open] > summary .chev { transform: rotate(90deg); }
+.cf > summary .ib { opacity: 0; }
+.cf > summary:hover .ib, .cf > summary .ib:focus-visible { opacity: 1; }
+.fs { width: 16px; height: 16px; border-radius: 4px; flex: none; display: grid; place-items: center; font: 600 10px/1 var(--mono); color: var(--warn); background: var(--warn-bg); box-shadow: 0 0 0 0.5px var(--warn-bd); }
+.fs.added { color: var(--ok); background: var(--ok-bg); box-shadow: 0 0 0 0.5px var(--ok-bd); }
+.fs.deleted { color: var(--bad); background: var(--bad-bg); box-shadow: 0 0 0 0.5px var(--bad-bd); }
+.fp { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); }
+.fp .fd { color: var(--faint); margin-left: 6px; }
+.cf > pre.diff { margin: 4px 0 8px; max-height: none; font-size: 12px; }
+.cf > .pnote { padding: 4px 8px 10px 34px; }
+.fproot { font: 12px var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ftree { font-size: 13px; }
+.frow { height: 28px; display: flex; align-items: center; gap: 6px; padding: 0 8px 0 calc(4px + var(--d, 0) * 16px); border-radius: 6px; color: var(--muted); cursor: pointer; }
+.frow:hover { background: var(--hover); color: var(--text); }
+.frow .chev { width: 16px; height: 16px; flex: none; display: grid; place-items: center; color: var(--icon-faint); }
+.frow .chev svg { width: 16px; height: 16px; }
+.frow > svg { width: 16px; height: 16px; flex: none; color: var(--icon-muted); }
+.frow .fnm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .fsz { color: var(--faint); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
+.frow.note { cursor: default; color: var(--faint); padding-left: calc(26px + var(--d, 0) * 16px); }
+.frow.note:hover { background: none; }
+.tdl { display: flex; flex-direction: column; gap: 2px; }
+.td { display: flex; align-items: flex-start; gap: 10px; padding: 6px 8px; border-radius: 6px; font-size: 13px; color: var(--text); line-height: 20px; }
+.tbox { width: 16px; height: 16px; margin-top: 2px; border-radius: 4px; flex: none; box-shadow: inset 0 0 0 1px var(--bs); display: grid; place-items: center; }
+.tbox svg { width: 14px; height: 14px; }
+.td.completed .tbox { background: var(--contrast); box-shadow: none; color: var(--contrast-text); }
+.td.completed .tc, .td.cancelled .tc { color: var(--faint); text-decoration: line-through; }
+.td.in_progress .tbox { box-shadow: inset 0 0 0 1px var(--accent); }
+.td.in_progress .tbox::after { content: ""; width: 6px; height: 6px; border-radius: 2px; background: var(--accent); }
+.td .tc { flex: 1; min-width: 0; word-break: break-word; }
+.td .tag { font-size: 11px; line-height: 16px; margin-top: 2px; padding: 0 5px; border-radius: 4px; color: var(--muted); background: var(--l2); flex: none; }
+.td.in_progress .tag { color: var(--accent); background: var(--accent-bg); }
+.td .tag.hi { color: var(--warn); background: var(--warn-bg); }
+.dlg.viewer { width: min(960px, 100%); height: min(760px, 84vh); max-height: none; }
+.dlg.viewer .db { flex: 1; display: flex; flex-direction: column; padding: 0; }
+.fview { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.fvh { display: flex; align-items: center; gap: 8px; padding: 0 12px 8px 16px; font-size: 12px; color: var(--faint); flex-wrap: wrap; }
+.fvh .sp { flex: 1; }
+.fvp { font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; max-width: 100%; }
+.fcode { flex: 1; min-height: 0; margin: 0; overflow: auto; font: 12.5px/1.6 var(--mono); padding: 8px 0 12px; border-top: 1px solid var(--bm); counter-reset: ln; tab-size: 4; }
+.fcode span { display: block; white-space: pre; padding: 0 16px 0 0; min-height: 1.6em; }
+.fcode span::before { counter-increment: ln; content: counter(ln); display: inline-block; width: 48px; padding-right: 16px; text-align: right; color: var(--faint); user-select: none; }
+@media (max-width: 1199px) {
+  #review { position: fixed; z-index: 16; top: 44px; right: 8px; bottom: 8px; width: min(440px, calc(100vw - 16px)); box-shadow: var(--e-overlay); }
+}
+
 /* Home */
 #home { flex: 1; min-height: 0; display: flex; }
 .hcol { width: 240px; flex: none; border-right: 1px solid var(--bm); padding: 16px 8px; overflow-y: auto; }
@@ -433,11 +506,15 @@ svg.i.only-m { display: none; }
   .spage { padding: 16px; }
   .sclose { top: 8px; right: 8px; }
   #toasts { bottom: 90px; }
+  #review { inset: 0; width: auto; border-radius: 0; }
+  .dlg.viewer { height: 100%; }
+  .fcode span::before { width: 36px; padding-right: 10px; }
 }
 @media (hover: none) {
   .tab .x { opacity: 1; }
   .tab .st { display: none; }
   .mfoot .ib { opacity: 1; }
+  .cf > summary .ib { opacity: 1; }
 }
 </style>
 </head>
@@ -449,6 +526,7 @@ svg.i.only-m { display: none; }
     <button class="ib" id="searchbtn" title="Search (Ctrl+K)" aria-label="Search"></button>
     <nav id="tabs" aria-label="Open sessions"></nav>
     <button class="ib" id="newtab" title="New session" aria-label="New session"></button>
+    <button class="ib" id="reviewbtn" title="Changes, files and to-dos (Ctrl+Shift+R)" aria-label="Side panel"></button>
   </header>
   <div id="frame">
     <aside id="side">
@@ -508,6 +586,18 @@ svg.i.only-m { display: none; }
         </div>
       </section>
     </main>
+    <aside id="review" hidden>
+      <header class="rhead">
+        <div class="rtabs" role="tablist">
+          <button class="rtab" data-rt="changes" role="tab">Changes<span class="c" id="rc-changes"></span></button>
+          <button class="rtab" data-rt="files" role="tab">Files</button>
+          <button class="rtab" data-rt="todos" role="tab">To-dos<span class="c" id="rc-todos"></span></button>
+        </div>
+        <span class="sp"></span>
+        <button class="ib" id="rclose" title="Close" aria-label="Close the side panel"></button>
+      </header>
+      <div id="rbody"></div>
+    </aside>
   </div>
 </div>
 <div id="modal"></div>
@@ -559,6 +649,19 @@ const ICONS = {
   "reset": ["0 0 16 16", "<path d=\"M2.5 6.5H12.5C13.0523 6.5 13.5 6.94772 13.5 7.5V10.5C13.5 11.0523 13.0523 11.5 12.5 11.5H8.5M5.5 9.5L2.5 6.5L5.5 3.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "enter": ["0 0 16 16", "<path d=\"M2.5 9.5H12.5C13.0523 9.5 13.5 9.05228 13.5 8.5V5.5C13.5 4.94772 13.0523 4.5 12.5 4.5H8.5M5.5 12.5L2.5 9.5L5.5 6.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "prompt": "<path d=\"M14.5841 12.0807H17.9193V2.91406H5.6276V6.2474M14.5859 6.2474H2.08594V15.4141H5.0026V17.4974L8.7526 15.4141H14.5859V6.2474Z\" stroke=\"currentColor\" stroke-linecap=\"square\"/>",
+  "layout-right": "<g transform=\"matrix(-1 0 0 1 20 0)\"><path d=\"M2.91675 2.91699L2.91675 2.41699L2.41675 2.41699L2.41675 2.91699L2.91675 2.91699ZM17.0834 2.91699L17.5834 2.91699L17.5834 2.41699L17.0834 2.41699L17.0834 2.91699ZM17.0834 17.0837L17.0834 17.5837L17.5834 17.5837L17.5834 17.0837L17.0834 17.0837ZM2.91675 17.0837L2.41675 17.0837L2.41675 17.5837L2.91675 17.5837L2.91675 17.0837ZM7.41674 17.0837L7.41674 17.5837L8.41674 17.5837L8.41674 17.0837L7.91674 17.0837L7.41674 17.0837ZM8.41674 2.91699L8.41674 2.41699L7.41674 2.41699L7.41674 2.91699L7.91674 2.91699L8.41674 2.91699ZM2.91675 2.91699L2.91675 3.41699L17.0834 3.41699L17.0834 2.91699L17.0834 2.41699L2.91675 2.41699L2.91675 2.91699ZM17.0834 2.91699L16.5834 2.91699L16.5834 17.0837L17.0834 17.0837L17.5834 17.0837L17.5834 2.91699L17.0834 2.91699ZM17.0834 17.0837L17.0834 16.5837L2.91675 16.5837L2.91675 17.0837L2.91675 17.5837L17.0834 17.5837L17.0834 17.0837ZM2.91675 17.0837L3.41675 17.0837L3.41675 2.91699L2.91675 2.91699L2.41675 2.91699L2.41675 17.0837L2.91675 17.0837ZM7.91674 17.0837L8.41674 17.0837L8.41674 2.91699L7.91674 2.91699L7.41674 2.91699L7.41674 17.0837L7.91674 17.0837Z\" fill=\"currentColor\"/></g>",
+  "layout-right-full": "<g transform=\"matrix(-1 0 0 1 20 0)\"><path d=\"M2.91732 2.91602L7.91732 2.91602L7.91732 17.0827H2.91732L2.91732 2.91602Z\" fill=\"currentColor\"/><path d=\"M2.91732 2.91602L17.084 2.91602M2.91732 2.91602L2.91732 17.0827M2.91732 2.91602L7.91732 2.91602M17.084 2.91602L17.084 17.0827M17.084 2.91602L7.91732 2.91602M17.084 17.0827L2.91732 17.0827M17.084 17.0827L7.91732 17.0827M2.91732 17.0827H7.91732M7.91732 17.0827L7.91732 2.91602\" stroke=\"currentColor\" stroke-linecap=\"square\"/></g>",
+  "review": ["0 0 16 16", "<path d=\"M4.5 6.5H8M8 6.5H11.5M8 6.5V3M8 6.5V10\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M4.5 12.5H11.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
+  "filetree": ["0 0 16 16", "<path d=\"M2.5 1.5V12.2484H6.75M2.5 4.74838H6.75\" stroke=\"currentColor\"/><rect x=\"8.5\" y=\"3.2168\" width=\"6\" height=\"3\" fill=\"none\" stroke=\"currentColor\"/><rect x=\"8.5\" y=\"10.75\" width=\"6\" height=\"3\" fill=\"none\" stroke=\"currentColor\"/>"],
+  "notifications": ["0 0 16 16", "<path d=\"M4.5 14.5H11.5\" stroke-linecap=\"round\" stroke=\"currentColor\"/><path d=\"M8 12V14\" stroke-linecap=\"square\" stroke=\"currentColor\"/><path d=\"M16 3.5C16 4.88071 14.8807 6 13.5 6C12.1193 6 11 4.88071 11 3.5C11 2.11929 12.1193 1 13.5 1C14.8807 1 16 2.11929 16 3.5Z\" fill=\"currentColor\"/><path d=\"M10.3369 2C10.1892 2.31084 10.0866 2.64695 10.0361 3H2V11H14V6.96387C14.3531 6.91336 14.6892 6.81075 15 6.66309V11.5C15 11.7761 14.7761 12 14.5 12H1.5C1.22386 12 1 11.7761 1 11.5V2.5C1 2.22386 1.22386 2 1.5 2H10.3369Z\" fill=\"currentColor\"/>"],
+  "server": ["0 0 16 16", "<path d=\"M1.5 10.5V14.5H14.5V10.5M1.5 10.5H14.5M14.5 10.5V6.5L11.5 1.5H4.5L1.5 6.5V10.5M1.5 6.5H14.5\" stroke-linecap=\"square\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M12.5 12.5H11.5M12.5 8.5H11.5\" stroke-linecap=\"round\" stroke=\"currentColor\"/>"],
+  "flask": ["0 0 16 16", "<path d=\"M10.5 2.5V6.5L11.3571 8.5M10.5 2.5H5.5M10.5 2.5H12.5M5.5 2.5V6.5L4.21429 9.5M5.5 2.5H3.5M4.21429 9.5L2.5 13.5H13.5L11.3571 8.5M4.21429 9.5L11.3571 8.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
+  "clock": ["0 0 16 16", "<path d=\"M14.5 8C14.5 11.5899 11.5899 14.5 8 14.5C4.41015 14.5 1.5 11.5899 1.5 8C1.5 4.41015 4.41015 1.5 8 1.5C11.5899 1.5 14.5 4.41015 14.5 8Z\" stroke=\"currentColor\"/><path d=\"M8 4.5V8L10.5 9.75\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+  "repeat": ["0 0 16 16", "<path d=\"M3.5 11.5H13.5C14.0523 11.5 14.5 11.0523 14.5 10.5V6.5M6 14L3.5 11.5L6 9M12.5 4.5L2.5 4.5C1.94771 4.5 1.5 4.94771 1.5 5.5V9.5M10 2L12.5 4.5L10 7\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+  "calendar": ["0 0 16 16", "<path d=\"M14.5 6.5V3.5H11.5M14.5 6.5V14.5H1.5V6.5M14.5 6.5H1.5M1.5 6.5V3.5H4.5M4.5 3.5V1.5M4.5 3.5H11.5M4.5 3.5V4.5M11.5 3.5V1.5M11.5 3.5V4.5\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+  "open-file": "<path d=\"M7.91602 2.91406H2.91602V17.0807H17.0827V12.0807M12.0827 2.91406H17.0827V7.91406M9.58268 10.4141L16.666 3.33073\" stroke=\"currentColor\" stroke-linecap=\"square\"/>",
+  "expand": ["0 0 16 16", "<path d=\"M10.5 4.5L8 2L5.5 4.5M10.5 11.5L8 14L5.5 11.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M2.5 8H13.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
+  "outline-rotate-clockwise": ["0 0 16 16", "<path d=\"M14.1992 8C14.1992 9.18669 13.8473 10.3467 13.188 11.3334C12.5288 12.3201 11.5917 13.0892 10.4953 13.5433C9.39897 13.9974 8.19257 14.1162 7.02868 13.8847C5.86479 13.6532 4.7957 13.0818 3.95658 12.2426C3.11747 11.4035 2.54602 10.3344 2.31451 9.17054C2.083 8.00666 2.20182 6.80026 2.65594 5.7039C3.11007 4.60754 3.87911 3.67047 4.8658 3.01118C5.85249 2.35189 7.01253 2 8.19922 2C9.87922 2 11.4859 2.66667 12.6926 3.82667L14.1992 5.33333M10.866 5.33333L14.1992 5.33333L14.1993 2\" stroke=\"currentColor\" stroke-linecap=\"square\" stroke-linejoin=\"round\"/>"],
 };
 function icon(name, cls) {
   const ic = ICONS[name] || ICONS["code"];
@@ -907,6 +1010,7 @@ function toolHTML(p) {
       if (todos.length) {
         const done = todos.filter(t => t.status === "completed").length;
         extra = `${done}/${todos.length}`;
+        arg = done === todos.length ? "All done" : `${todos.length - done} to go`;
         const mark = { completed: "☑", in_progress: "■", cancelled: "☒" };
         body = `<div class="todos">` + todos.map(t => `<div class="${esc(t.status)}"><span>${mark[t.status] || "☐"}</span><span>${esc(t.content)}</span></div>`).join("") + "</div>";
       }
@@ -1143,6 +1247,7 @@ function setView(v) {
   $("#sess").hidden = v !== "session";
   renderSessions();
   closeSide();
+  refreshPanel();
 }
 function showHome() { setView("home"); setTimeout(() => $("#hsearch").focus(), 0); }
 function renderHome() {
@@ -1192,7 +1297,7 @@ function renderStatus() {
   $("#wk").hidden = !busy || !S.sid;
   $("#wkt").textContent = timer;
   $("#busytext").textContent = busy && S.retry[S.sid] ? S.retry[S.sid] : "";
-  document.title = s ? (s.title || "Untitled") + " · OpenCodeNX" : "OpenCodeNX";
+  document.title = (unseen ? `(${unseen}) ` : "") + (s ? (s.title || "Untitled") + " · OpenCodeNX" : "OpenCodeNX");
 }
 setInterval(() => { if (S.busy[S.sid]) renderStatus(); }, 500);
 
@@ -1293,6 +1398,7 @@ async function openSession(id, background) {
   computeTurnStart();
   resetWin = true; stickBottom = true;
   if (!background) setView("session"); else renderSessions();
+  if (background) refreshPanel();
   renderEmpty();
   queueRender();
   renderDock();
@@ -1342,7 +1448,7 @@ function onEvent(e) {
       const i = S.sessions.findIndex(s => s.id === info.id);
       if (i >= 0) S.sessions[i] = Object.assign(S.sessions[i], info); else S.sessions.push(info);
       renderSessions();
-      if (info.id === S.sid) renderStatus();
+      if (info.id === S.sid) { renderStatus(); if (panelShown() && R.tab === "files" && (info.cwd || "/") !== R.root) refreshPanel(); }
       break;
     }
     case "session.deleted": {
@@ -1361,6 +1467,8 @@ function onEvent(e) {
       S.retry[p.sessionID] = p.status === "retry" ? `retry ${p.attempt}: ${(p.message || "").slice(0, 80)}` : "";
       // The last message's footer depends on whether the turn is over.
       if (p.sessionID === S.sid && was !== !idle && S.msgs.length) queueRender(S.msgs[S.msgs.length - 1].info.id);
+      if (p.sessionID === S.sid && idle && was) panelSoon();
+      if (idle && was) notify("done", "The agent finished", sessionTitle(p.sessionID));
       renderSessions(); renderStatus();
       break;
     }
@@ -1388,6 +1496,7 @@ function onEvent(e) {
       const i = m.parts.findIndex(x => x.id === part.id);
       if (i >= 0) m.parts[i] = part; else m.parts.push(part);
       queueRender(m.info.id);
+      if (part.type === "tool" && part.state && (part.state.status === "completed" || part.state.status === "error")) panelSoon();
       break;
     }
     case "message.part.delta": {
@@ -1399,11 +1508,13 @@ function onEvent(e) {
     }
     case "permission.asked": case "permission.replied": case "question.asked": case "question.replied":
       loadRequests();
-      if (e.type === "permission.asked" && document.hidden && navigator.vibrate) navigator.vibrate(200);
+      if (e.type === "permission.asked" || e.type === "question.asked")
+        notify("ask", e.type === "question.asked" ? "The agent has a question" : "The agent asks for permission", sessionTitle(p.sessionID || (p.request && p.request.sessionID)));
       break;
     case "todo.updated": {
       const s = S.sessions.find(s => s.id === p.sessionID);
       if (s) s.todos = p.todos;
+      if (p.sessionID === S.sid) { R.todos = p.todos || []; R.todosFor = S.sid; panelCounts(); if (panelShown() && R.tab === "todos") renderPanel(); }
       break;
     }
   }
@@ -1656,6 +1767,198 @@ async function pickModel(ref) {
   } catch (e) { fail(e); }
 }
 
+// ─── Side panel: the session's changes, its folder and its to-dos ───────────
+const R = { open: localStorage.getItem("oc.panel") === "1", tab: localStorage.getItem("oc.ptab") || "changes", diff: null, diffFor: "", nd: 0, ndFor: "", todos: null, todosFor: "",
+  root: "", dirs: {}, openDirs: new Set(), openFiles: new Set(), stale: true };
+const docked = () => window.matchMedia("(min-width: 1200px)").matches;
+if (!docked()) R.open = false;   // on a small screen it covers the chat: start closed
+const panelShown = () => R.open && S.view === "session";
+const pempty = (ic, title, text) => `<div class="pempty">${icon(ic)}<div class="pt">${esc(title)}</div><div class="pd">${esc(text)}</div></div>`;
+function fmtSize(n) { return n < 1024 ? n + " B" : n < 1048576 ? (n / 1024).toFixed(n < 10240 ? 1 : 0) + " KB" : (n / 1048576).toFixed(1) + " MB"; }
+function setPanel(open, tab) {
+  R.open = open;
+  if (tab) { R.tab = tab; localStorage.setItem("oc.ptab", tab); }
+  if (docked()) localStorage.setItem("oc.panel", open ? "1" : "0");
+  if (open) closeSide();
+  refreshPanel();
+}
+function panelCounts() {
+  const nd = R.diffFor === S.sid && R.diff ? R.diff.length : R.ndFor === S.sid ? R.nd : 0;
+  $("#rc-changes").textContent = nd || "";
+  const td = R.todosFor === S.sid && R.todos ? R.todos : [];
+  $("#rc-todos").textContent = td.length ? `${td.filter(t => t.status === "completed").length}/${td.length}` : "";
+}
+function renderPanel() {
+  const show = panelShown();
+  $("#review").hidden = !show;
+  $("#shell").classList.toggle("withpanel", show);
+  $("#reviewbtn").classList.toggle("on", show);
+  $("#reviewbtn").innerHTML = icon(show ? "layout-right-full" : "layout-right");
+  document.querySelectorAll(".rtab").forEach(b => { b.classList.toggle("on", b.dataset.rt === R.tab); b.setAttribute("aria-selected", b.dataset.rt === R.tab); });
+  panelCounts();
+  if (!show) return;
+  const box = $("#rbody");
+  const keep = box.scrollTop;
+  box.innerHTML = R.tab === "changes" ? changesHTML() : R.tab === "files" ? filesHTML() : todosHTML();
+  box.scrollTop = keep;
+}
+// Loads what the open tab shows, then draws it.
+let panelSeq = 0;
+async function refreshPanel() {
+  renderPanel();
+  if (!panelShown()) return;
+  const seq = ++panelSeq, sid = S.sid;
+  try {
+    if (R.tab === "changes") {
+      const d = sid ? await api("GET", `/session/${sid}/diff`) : [];
+      if (seq !== panelSeq) return;
+      R.diff = d; R.diffFor = sid; R.stale = false;
+    } else if (R.tab === "todos") {
+      const t = sid ? await api("GET", `/session/${sid}/todo`) : [];
+      if (seq !== panelSeq) return;
+      R.todos = t; R.todosFor = sid;
+    } else {
+      const root = (cur() && cur().cwd) || "/";
+      if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); }
+      await Promise.all([R.root, ...R.openDirs].filter(p => !R.dirs[p] || R.dirs[p].stale).map(loadDir));
+      if (seq !== panelSeq) return;
+    }
+    // The other tabs' counts.
+    if (sid && R.tab !== "changes" && (R.ndFor !== sid || R.stale)) {
+      const d = await api("GET", `/session/${sid}/diff?patch=false`);
+      if (seq !== panelSeq) return;
+      R.nd = d.length; R.ndFor = sid; R.stale = false;
+    }
+    if (sid && R.tab !== "todos" && R.todosFor !== sid) {
+      const t = await api("GET", `/session/${sid}/todo`);
+      if (seq !== panelSeq) return;
+      R.todos = t; R.todosFor = sid;
+    }
+  } catch (e) { if (seq === panelSeq) toast(e.message, "error"); }
+  renderPanel();
+}
+// After a tool call or a turn: the files may have changed.
+let panelTimer = 0;
+function panelSoon() {
+  R.stale = true;
+  for (const k in R.dirs) R.dirs[k].stale = true;
+  if (!panelShown()) return;
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(refreshPanel, 500);
+}
+function changesHTML() {
+  if (!S.sid || (R.diffFor === S.sid && R.diff && !R.diff.length))
+    return pempty("review", "No changes yet", "Files this session creates, edits or deletes show up here, with what changed.");
+  if (R.diffFor !== S.sid || !R.diff) return `<div class="pnote">Loading…</div>`;
+  const list = R.diff;
+  let add = 0, del = 0;
+  for (const f of list) { add += f.additions; del += f.deletions; }
+  const allOpen = list.every(f => R.openFiles.has(f.file));
+  return `<div class="rsum"><span>${list.length} file${list.length > 1 ? "s" : ""} changed</span>${add ? `<span class="add">+${add}</span>` : ""}${del ? `<span class="del">−${del}</span>` : ""}` +
+    `<span class="sp"></span><button class="btn ghost sm" data-ract="expand">${allOpen ? "Collapse all" : "Expand all"}</button></div>` +
+    list.map(f => {
+      const i = f.file.lastIndexOf("/"), dir = f.file.slice(0, i + 1), name = f.file.slice(i + 1);
+      const body = f.patch ? diffHTML(f.patch) : `<div class="pnote">${f.binary ? "A binary file or a folder: no diff to show." : f.truncated ? "Too big to show here." : "No diff to show."}</div>`;
+      return `<details class="cf" data-file="${esc(f.file)}"${R.openFiles.has(f.file) ? " open" : ""}><summary>${icon("chevron-right", "chev")}` +
+        `<span class="fs ${esc(f.status)}" title="${esc(cap(f.status))}">${({ added: "A", deleted: "D" })[f.status] || "M"}</span>` +
+        `<span class="fp" title="sdmc:${esc(f.file)}">${esc(name)}<span class="fd">${esc(dir)}</span></span>` +
+        `<span class="add">${f.additions ? "+" + f.additions : ""}</span><span class="del">${f.deletions ? "−" + f.deletions : ""}</span>` +
+        (f.status !== "deleted" ? `<button class="ib sm" data-view="${esc(f.file)}" title="Open the file" aria-label="Open the file">${icon("open-file")}</button>` : "") +
+        `</summary>${body}</details>`;
+    }).join("");
+}
+async function loadDir(path) {
+  try {
+    const list = await api("GET", "/file/list?path=" + encodeURIComponent(path));
+    list.sort((a, b) => (b.type === "directory") - (a.type === "directory") || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }));
+    R.dirs[path] = list;
+  } catch (e) { R.dirs[path] = { error: e.message }; }
+}
+function treeHTML(path, depth) {
+  const list = R.dirs[path];
+  const note = t => `<div class="frow note" style="--d:${depth}">${esc(t)}</div>`;
+  if (!list) return note("Loading…");
+  if (list.error) return note(list.error);
+  if (!list.length) return note("Empty folder");
+  const MAX = 400;
+  return list.slice(0, MAX).map(en => {
+    const dir = en.type === "directory", open = dir && R.openDirs.has(en.path);
+    return `<div class="frow${dir ? " dir" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="sdmc:${esc(en.path)}">` +
+      `<span class="chev">${dir ? icon(open ? "chevron-down" : "chevron-right") : ""}</span>${icon(dir ? "folder" : "file-document")}` +
+      `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}</div>` + (open ? treeHTML(en.path, depth + 1) : "");
+  }).join("") + (list.length > MAX ? note(`… ${list.length - MAX} more`) : "");
+}
+function filesHTML() {
+  const root = R.root || "/";
+  return `<div class="rsum"><span class="fproot" title="The session's folder">sdmc:${esc(root)}</span><span class="sp"></span>` +
+    `<button class="ib sm" data-ract="reload" title="Reload" aria-label="Reload">${icon("outline-rotate-clockwise")}</button></div><div class="ftree">${treeHTML(root, 0)}</div>`;
+}
+function todosHTML() {
+  const list = R.todosFor === S.sid && R.todos ? R.todos : null;
+  if (!S.sid || (list && !list.length)) return pempty("checklist", "No to-dos", "When the agent plans a longer job, its to-do list shows up here and updates as it works.");
+  if (!list) return `<div class="pnote">Loading…</div>`;
+  const done = list.filter(t => t.status === "completed").length;
+  return `<div class="rsum"><span>${done} of ${list.length} done</span></div><div class="tdl">` + list.map(t =>
+    `<div class="td ${esc(t.status)}"><span class="tbox">${t.status === "completed" ? icon("check") : ""}</span><span class="tc">${esc(t.content)}</span>` +
+    (t.status === "in_progress" ? `<span class="tag">Now</span>` : t.priority === "high" && t.status === "pending" ? `<span class="tag hi">High</span>` : "") + `</div>`).join("") + `</div>`;
+}
+// A file from the SD card, read-only, with a download button.
+async function viewFile(path) {
+  const name = path.slice(path.lastIndexOf("/") + 1) || path;
+  openModal(name, `<div class="fview"><div class="pnote">Loading…</div></div>`, null, "viewer");
+  let r;
+  try { r = await fetch("/file?path=" + encodeURIComponent(path), { headers: PW ? { Authorization: "Bearer " + PW } : {} }); }
+  catch (e) { return fail(e); }
+  if (r.status === 401) { closeModal(); await signIn(); connect(); return viewFile(path); }
+  const box = $("#modal .fview");
+  if (!box) return;
+  if (!r.ok) { box.innerHTML = `<div class="pnote">${esc((await r.text()) || r.statusText)}</div>`; return; }
+  const blob = await r.blob(), text = (r.headers.get("content-type") || "").startsWith("text/") ? await blob.text() : null;
+  const LIMIT = 300000;
+  const shown = text == null ? "" : text.length > LIMIT ? text.slice(0, LIMIT) : text;
+  const lines = shown.replace(/\n$/, "").split("\n");
+  box.innerHTML = `<div class="fvh"><span class="fvp">sdmc:${esc(path)}</span><span>${fmtSize(blob.size)}</span><span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fvcopy">${icon("copy")}Copy path</button><button class="btn ghost sm" id="fvdl">${icon("download")}Download</button></div>` +
+    (text == null ? `<div class="pnote">A binary file: download it to open it.</div>` :
+      `<pre class="fcode">${lines.map(l => `<span>${esc(l) || " "}</span>`).join("")}</pre>` +
+      (text.length > LIMIT ? `<div class="pnote">Showing the first ${fmtSize(LIMIT)}. Download the file to see the rest.</div>` : ""));
+  $("#fvcopy").onclick = () => copyText("sdmc:" + path);
+  $("#fvdl").onclick = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
+}
+
+// ─── Notifications: while this tab is in the background ─────────────────────
+const NOTE = Object.assign({ done: true, ask: true, sound: false, system: false }, JSON.parse(localStorage.getItem("oc.notify") || "{}"));
+const saveNote = () => localStorage.setItem("oc.notify", JSON.stringify(NOTE));
+// Browsers only offer system notifications on https and localhost pages.
+const canSystem = () => "Notification" in window && window.isSecureContext;
+let unseen = 0, actx = null;
+function beep() {
+  try {
+    actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+    const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+    o.type = "sine"; o.frequency.setValueAtTime(880, t); o.frequency.setValueAtTime(660, t + 0.12);
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.12, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + 0.32);
+  } catch (e) { /* no audio */ }
+}
+function notify(kind, title, body) {
+  if (!NOTE[kind] || !document.hidden) return;
+  unseen++;
+  renderStatus();
+  if (NOTE.sound) beep();
+  if (kind === "ask" && navigator.vibrate) navigator.vibrate(200);
+  if (NOTE.system && canSystem() && Notification.permission === "granted") {
+    try { const n = new Notification(title, { body, tag: "oc-" + kind }); n.onclick = () => { window.focus(); n.close(); }; } catch (e) { /* not allowed here */ }
+  }
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden && unseen) { unseen = 0; renderStatus(); } });
+const sessionTitle = id => { const s = S.sessions.find(x => x.id === id); return (s && s.title) || "Untitled"; };
+
 // ─── Wiring ─────────────────────────────────────────────────────────────────
 function openSide() { $("#side").classList.add("open"); $("#scrim").classList.add("on"); }
 function closeSide() { $("#side").classList.remove("open"); $("#scrim").classList.remove("on"); }
@@ -1690,6 +1993,7 @@ $("#sidetoggle").innerHTML = icon("sidebar", "only-d") + icon("menu", "only-m");
 $("#homebtn").innerHTML = icon("sessions-stack");
 $("#searchbtn").innerHTML = icon("magnifying-glass");
 $("#newtab").innerHTML = icon("plus");
+$("#rclose").innerHTML = icon("close");
 $("#morebtn").innerHTML = icon("outline-dots");
 $("#attach").innerHTML = icon("plus");
 $("#agent").insertAdjacentHTML("beforeend", icon("chevron-down"));
@@ -1709,6 +2013,33 @@ $("#newtab").onclick = $("#nnew").onclick = $("#hnew").onclick = () => { closeSi
 $("#nsettings").onclick = () => { closeSide(); openSettings(); };
 $("#nhelp").onclick = () => { closeSide(); openSettings("shortcuts"); };
 $("#morebtn").onclick = e => sessionMenu(e.currentTarget);
+$("#reviewbtn").onclick = () => { if (S.view !== "session") setView("session"); setPanel(!panelShown()); };
+$("#rclose").onclick = () => setPanel(false);
+document.querySelector(".rtabs").onclick = e => { const b = e.target.closest("[data-rt]"); if (b) setPanel(true, b.dataset.rt); };
+$("#rbody").addEventListener("toggle", e => {
+  const d = e.target;
+  if (d.matches && d.matches("details.cf")) { d.open ? R.openFiles.add(d.dataset.file) : R.openFiles.delete(d.dataset.file); }
+}, true);
+$("#rbody").onclick = async e => {
+  const v = e.target.closest("[data-view]");
+  if (v) { e.preventDefault(); return viewFile(v.dataset.view); }
+  const a = e.target.closest("[data-ract]");
+  if (a && a.dataset.ract === "expand") {
+    const all = (R.diff || []).every(f => R.openFiles.has(f.file));
+    R.openFiles = all ? new Set() : new Set((R.diff || []).map(f => f.file));
+    return renderPanel();
+  }
+  if (a && a.dataset.ract === "reload") { R.dirs = {}; return refreshPanel(); }
+  const row = e.target.closest(".frow[data-path]");
+  if (!row) return;
+  const path = row.dataset.path;
+  if (!row.hasAttribute("data-dir")) return viewFile(path);
+  if (R.openDirs.has(path)) { R.openDirs.delete(path); return renderPanel(); }
+  R.openDirs.add(path);
+  renderPanel();
+  if (!R.dirs[path] || R.dirs[path].stale) { await loadDir(path); renderPanel(); }
+};
+window.matchMedia("(min-width: 1200px)").addEventListener("change", () => renderPanel());
 $("#title").onclick = () => rename(S.sid);
 $("#agent").onclick = e => agentMenu(e.currentTarget);
 $("#model").onclick = () => openModels();
@@ -1751,10 +2082,13 @@ $("#msgs").addEventListener("click", e => {
 });
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); $("#modal").classList.contains("on") ? closeModal() : openSearch(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) { e.preventDefault(); $("#reviewbtn").click(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "b" || e.key === "B")) { e.preventDefault(); toggleSide(); return; }
   if (e.key === "Escape") {
     if ($("#menu").classList.contains("on")) return closeMenu();
     if ($("#modal").classList.contains("on")) return closeModal();
     if ($("#side").classList.contains("open")) return closeSide();
+    if (panelShown() && !docked()) return setPanel(false);
   }
 });
 
@@ -2083,7 +2417,7 @@ function openConnect(pid) {
 }
 
 // ─── Settings window (OpenCode's pages, kept to what means something on the console) ─
-const PAGES = [["general", "General", "settings-gear"], ["appearance", "Appearance", "appearance"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
+const PAGES = [["general", "General", "settings-gear"], ["appearance", "Appearance", "appearance"], ["notifications", "Notifications", "notifications"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
   ["devices", "Phone & PC", "monitor"], ["shortcuts", "Shortcuts", "keyboard"], ["about", "About", "info"]];
 function openSettings(page) {
   page = page || S.setPage || "general";
@@ -2124,6 +2458,28 @@ async function settingsPage(page) {
         srow("Theme", "Shared with the console.", `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`);
       $("#sscheme").onchange = e => { localStorage.setItem("oc.scheme", e.target.value); applyTheme(S.theme); };
       $("#stheme").onchange = e => setConfig({ theme: e.target.value });
+      el.insertAdjacentHTML("beforeend", srow("Side panel", "Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).", tog("spanel", R.open)));
+      $("#spanel").onchange = e => setPanel(e.target.checked);
+      break;
+    }
+    case "notifications": {
+      const sys = canSystem();
+      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">While this tab is in the background, the tab's title counts what happened.</p>` +
+        srow("When the agent finishes", "A turn ends, in any session.", tog("nfdone", NOTE.done)) +
+        srow("When the agent needs you", "It asks for permission or asks a question.", tog("nfask", NOTE.ask)) +
+        srow("Sound", "A short chime.", `<button class="btn ghost" id="nftest">Play</button>` + tog("nfsound", NOTE.sound)) +
+        srow("System notifications", sys ? "Also show a notification from your browser." :
+          "Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work.",
+          sys ? tog("nfsys", NOTE.system && Notification.permission === "granted") : "");
+      $("#nfdone").onchange = e => { NOTE.done = e.target.checked; saveNote(); };
+      $("#nfask").onchange = e => { NOTE.ask = e.target.checked; saveNote(); };
+      $("#nfsound").onchange = e => { NOTE.sound = e.target.checked; saveNote(); if (NOTE.sound) beep(); };
+      $("#nftest").onclick = beep;
+      if (sys) $("#nfsys").onchange = async e => {
+        if (e.target.checked && Notification.permission !== "granted") e.target.checked = (await Notification.requestPermission()) === "granted";
+        NOTE.system = e.target.checked; saveNote();
+        if (!e.target.checked && Notification.permission === "denied") toast("Notifications are blocked for this page in the browser's settings", "error");
+      };
       break;
     }
     case "models":
@@ -2152,7 +2508,7 @@ async function settingsPage(page) {
       break;
     }
     case "shortcuts": {
-      const keys = [["Send", "Enter"], ["New line", "Shift Enter"], ["Switch agent", "Tab"], ["Stop the agent", "Esc"], ["Search sessions, commands and settings", "Ctrl K"],
+      const keys = [["Send", "Enter"], ["New line", "Shift Enter"], ["Switch agent", "Tab"], ["Stop the agent", "Esc"], ["Search sessions, commands and settings", "Ctrl K"], ["Changes, files and to-dos", "Ctrl Shift R"], ["Sidebar", "Ctrl Shift B"],
         ["Last message again", "↑"], ["Attach a file from the SD card", "@"], ["Commands", "/"], ["Run a shell command on the console", "!"], ["Close a tab", "Middle click"]];
       el.innerHTML = `<h2>${title}</h2><div class="keys">` + keys.map(([l, k]) => srow(l, "", k.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join(" "))).join("") + `</div>`;
       break;
@@ -2196,6 +2552,7 @@ renderStatus();
 autosize();
 if (S.view === "home") { $("#home").hidden = false; $("#sess").hidden = true; }
 $("#sess").classList.toggle("draft", !S.sid);
+renderPanel();
 // Links from the console: #pair=CODE signs in, #connect=<provider> or
 // #signin=openrouter opens that page; ?code=&state= is OpenRouter coming back.
 async function handleLinks(first) {

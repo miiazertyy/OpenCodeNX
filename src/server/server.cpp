@@ -1015,6 +1015,27 @@ void Server::handle(int fd) {
         json(fd, arr);
         return;
     }
+    if (m == "GET" && action == "diff") {
+        // Like OpenCode's /session/:id/diff: one entry per changed file.
+        bool patches = req.param("patch") != "false";
+        size_t budget = 2u << 20;
+        Json arr = Json::array();
+        for (auto& d : e.session_diff(sid, patches)) {
+            Json j = Json::object();
+            j["file"] = d.path;
+            j["status"] = d.status;
+            j["additions"] = (double)d.added;
+            j["deletions"] = (double)d.removed;
+            if (d.binary) j["binary"] = true;
+            if (patches && !d.patch.empty()) {
+                if (d.patch.size() > 256u * 1024 || d.patch.size() > budget) j["truncated"] = true;
+                else { budget -= d.patch.size(); j["patch"] = d.patch; }
+            }
+            arr.push_back(j);
+        }
+        json(fd, arr);
+        return;
+    }
     if (m == "GET" && action == "children") {
         Json arr = Json::array();
         for (const auto& c : e.children(sid)) arr.push_back(session_json(e, c, false));

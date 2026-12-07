@@ -451,8 +451,22 @@ TEST(engine_undo_redo) {
     std::string data;
     vfs::read_file("/u.txt", data);
     CHECK_EQ(data, std::string("after\n"));
+    // The session's changes, as the WebUI's side panel shows them.
+    auto diff = e.session_diff(sid);
+    CHECK_EQ(diff.size(), (size_t)2);
+    if (diff.size() == 2) {
+        CHECK_EQ(diff[0].path, std::string("/u.txt"));
+        CHECK_EQ(diff[0].status, std::string("modified"));
+        CHECK_EQ(diff[0].added, 1);
+        CHECK_EQ(diff[0].removed, 1);
+        CHECK(diff[0].patch.find("-before\n+after\n") != std::string::npos);
+        CHECK_EQ(diff[1].path, std::string("/n.txt"));
+        CHECK_EQ(diff[1].status, std::string("added"));
+        CHECK_EQ(diff[1].added, 1);
+    }
     std::string prompt;
     CHECK(e.undo(sid, &err, &prompt));
+    CHECK(e.session_diff(sid).empty());
     vfs::read_file("/u.txt", data);
     CHECK_EQ(data, std::string("before\n"));
     CHECK(!vfs::exists("/n.txt"));
@@ -786,6 +800,13 @@ TEST(server_pairing) {
     CHECK_EQ(token.size(), (size_t)48);
     http_call(port, "GET", "/session", "", token, &st);
     CHECK_EQ(st, 200);
+    {
+        // The side panel's list of changes: none yet.
+        std::string sid2 = e.create_session();
+        CHECK_EQ(http_call(port, "GET", "/session/" + sid2 + "/diff", "", token, &st), std::string("[]"));
+        CHECK_EQ(st, 200);
+        e.delete_session(sid2);
+    }
     http_call(port, "POST", "/pair", "{\"code\":\"" + code + "\"}", "", &st);
     CHECK_EQ(st, 403);   // one use
     CHECK(srv.pairing_code() != code);

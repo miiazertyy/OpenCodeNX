@@ -165,6 +165,16 @@ public:
     bool redo(const std::string& session_id, std::string* err = nullptr);
     bool compact(const std::string& session_id, std::string* err = nullptr);
     std::string export_markdown(const std::string& session_id);
+    // What the session changed, one entry per file: from its state before the
+    // session first touched it to now. Files back as they were are left out.
+    struct FileDiff {
+        std::string path;
+        std::string status;           // "added", "modified" or "deleted"
+        int added = 0, removed = 0;
+        bool binary = false;          // or a folder, or too big to compare
+        std::string patch;            // unified diff (when with_patch)
+    };
+    std::vector<FileDiff> session_diff(const std::string& session_id, bool with_patch = true);
     bool export_to_file(const std::string& session_id, std::string& vpath, std::string* err = nullptr);
 
     // ── Used by tools ──

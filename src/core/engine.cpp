@@ -1,6 +1,7 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
 #include "catalog.hpp"
+#include "diff.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -2102,6 +2103,50 @@ void Engine::record_snapshot(const std::string& id, const std::string& message_i
     r->info.changes.push_back(fc);
     r->save_pending = true;
     save_cv_.notify_one();
+}
+
+std::vector<Engine::FileDiff> Engine::session_diff(const std::string& id, bool with_patch) {
+    // The first change to each path holds its state before the session.
+    struct Before { std::string path, backup; bool existed = false; };
+    std::vector<Before> firsts;
+    with_session(id, [&](const SessionInfo& s) {
+        std::set<std::string> seen;
+        for (const auto& c : s.changes)
+            if (seen.insert(c.path).second) firsts.push_back({c.path, c.backup, c.existed});
+    });
+    const size_t kMax = 1u << 20;   // compare text files up to 1 MB
+    std::vector<FileDiff> out;
+    for (const auto& b : firsts) {
+        vfs::Stat now = vfs::stat(b.path);
+        if (!b.existed && !now.exists) continue;
+        FileDiff d;
+        d.path = b.path;
+        d.status = !b.existed ? "added" : !now.exists ? "deleted" : "modified";
+        vfs::Stat was = b.backup.empty() ? vfs::Stat() : vfs::stat(b.backup);
+        if (now.is_dir || was.is_dir || (b.existed && b.backup.empty())) {
+            d.binary = true;
+            if (d.status == "modified" && now.is_dir && was.is_dir) continue;   // can't tell; leave it out
+            out.push_back(d);
+            continue;
+        }
+        std::string before, after;
+        bool ok = (!b.existed || (was.size <= kMax && vfs::read_file(b.backup, before, kMax))) &&
+                  (!now.exists || (now.size <= kMax && vfs::read_file(b.path, after, kMax)));
+        if (!ok || vfs::looks_binary(before) || vfs::looks_binary(after)) {
+            d.binary = true;
+            if (ok && before == after) continue;
+            out.push_back(d);
+            continue;
+        }
+        if (before == after) continue;
+        DiffStats st;
+        std::string patch = unified_diff(before, after, b.existed ? "a" + b.path : "/dev/null", now.exists ? "b" + b.path : "/dev/null", 3, &st);
+        d.added = st.added;
+        d.removed = st.removed;
+        if (with_patch) d.patch = std::move(patch);
+        out.push_back(std::move(d));
+    }
+    return out;
 }
 
 namespace {
