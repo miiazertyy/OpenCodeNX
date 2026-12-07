@@ -2154,6 +2154,22 @@ TEST(nxsh_dc) {
     CHECK_EQ(run("dc --version | head -1"), std::string("dc (nxsh) works like GNU dc 1.4.1\n"));
 }
 
+TEST(nxsh_nc) {
+    auto run = [](const std::string& cmd) { return sh(cmd + " 2>&1"); };
+    CHECK_EQ(run("nc; echo $?").substr(0, 6), std::string("usage:"));
+    CHECK_EQ(run("nc -z -l 1; echo $?"), std::string("nc: cannot use -z and -l\n1\n"));
+    CHECK_EQ(run("nc -k 1.2.3.4 1; echo $?"), std::string("nc: must use -l with -k\n1\n"));
+    CHECK_EQ(run("nc -l; echo $?"), std::string("nc: missing port number\n1\n"));
+    CHECK_EQ(run("nc -zv 127.0.0.1 foo; echo $?"), std::string("nc: port number invalid: foo\n1\n"));
+    CHECK_EQ(run("nc -U /x; echo $?"), std::string("nc: UNIX domain sockets are not available here\n1\n"));
+    // A loopback round trip: the listener prints what the client sends.
+    CHECK_EQ(run("{ sleep 0.3; echo hello | nc -N 127.0.0.1 39171; } & nc -l 127.0.0.1 39171; wait"),
+             std::string("hello\n"));
+    // Nothing listens on port 1: -z reports the refused connection.
+    CHECK_EQ(run("nc -zv 127.0.0.1 1; echo $?"),
+             std::string("nc: connect to 127.0.0.1 port 1 (tcp) failed: Connection refused\n1\n"));
+}
+
 TEST(nxsh_bash_compat) {
     namespace fs = std::filesystem;
     const fs::path dir = fs::path(OC_SOURCE_DIR) / "tests" / "shell";

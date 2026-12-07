@@ -297,7 +297,8 @@ chat.
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU tar, gzip, xz, GNU patch,
-  GNU bc and dc and Info-ZIP on every build, and must print the same thing.
+  GNU bc and dc, OpenBSD netcat and Info-ZIP on every build, and must
+  print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -316,6 +317,10 @@ chat.
   * `dc`: the reverse-Polish calculator, with bc's numbers, registers
     that are stacks with arrays, strings and macros (tail calls, `q`,
     `Q`), `?`, `!`, `-e`/`-f`, `~/.dcrc` and GNU's messages;
+  * `nc` (OpenBSD netcat): TCP and UDP clients and listeners (`-l`,
+    `-k`), port scans with `-z` over lists and ranges, `-v` reports,
+    `-w`/`-q` timers, `-N`, `-C`, `-d`, `-s`/`-p`, `-4`/`-6`, telnet
+    answers (`-t`) and SOCKS 4/5 and HTTP CONNECT proxies (`-x`, `-X`);
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;
@@ -442,6 +447,7 @@ touched.
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |
 | [GNU bc](https://www.gnu.org/software/bc/) | `bc` and `dc` are ports: bc's grammar, byte code, number routines and math library, and dc's evaluator (GNU GPL v3) |
+| [OpenBSD netcat](https://man.openbsd.org/nc.1) | `nc` is a port of its netcat.c and socks.c, as Debian's netcat-openbsd builds them (BSD licenses, see `src/third_party/netcat/LICENSE`) |
 | zlib, bzip2, XZ Utils' liblzma, zstd | The compressors behind `gzip`, `bzip2`, `xz`, `zstd`, `tar` and `zip` |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
 
