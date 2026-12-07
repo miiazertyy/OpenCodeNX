@@ -295,11 +295,24 @@ chat.
   here-documents, `<(cmd)`, `${var//a/b}` and the other expansions,
   brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
-* **Checked against bash:** the scripts in `tests/shell/` run in nxsh and
-  in the real bash on every build, and must print the same thing.
-* **Commands:** `help` lists the ones built in (`ls`, `grep`, `sed`,
-  `awk`, `find`, `curl`, `jq`, `unzip`…). A script that nests too deeply
-  stops with an error instead of crashing the app.
+* **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
+  and in the real bash with GNU coreutils on every build, and must print
+  the same thing.
+* **Commands:** `help` lists the ones built in. They take the options
+  GNU's do and print what GNU's print:
+  * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
+    `join`, `comm`, `tr`, `fold`, `column`, `expand`, `tac`, `nl`,
+    `expr`, `seq`, `shuf`, `split`;
+  * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
+    `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
+    `cmp`, `od`, `xxd`, `hexdump`;
+  * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
+    `cksum`;
+  * system: `date -d`, `timeout`, `uname`, `id`, `ps`, `free`, `uptime`,
+    `nproc`;
+  * network: `curl`, `wget`; and `jq`, `unzip`, `base64`.
+* **Safe:** a script that nests too deeply stops with an error instead of
+  crashing the app.
 
 ---
 

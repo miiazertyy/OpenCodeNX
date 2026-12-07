@@ -12,16 +12,28 @@
 namespace oc::nxsh {
 
 int c_awk(Cmd& c);   // nxsh_awk.cpp
+void text_builtins(std::map<std::string, Builtin>& m);   // nxsh_text.cpp
+void text_help(std::map<std::string, std::string>& h);
+void sys_builtins(std::map<std::string, Builtin>& m);    // nxsh_sys.cpp
+void sys_help(std::map<std::string, std::string>& h);
+void file_builtins(std::map<std::string, Builtin>& m);   // nxsh_files.cpp
+void file_help(std::map<std::string, std::string>& h);
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
     m["nawk"] = c_awk;
     m["gawk"] = c_awk;
     m["mawk"] = c_awk;
+    text_builtins(m);
+    sys_builtins(m);
+    file_builtins(m);
 }
 
 void util_help(std::map<std::string, std::string>& h) {
     h["awk"] = "awk [-F FS] [-v VAR=VAL] [-f FILE | 'PROG'] [FILE...]   the One True AWK";
+    text_help(h);
+    sys_help(h);
+    file_help(h);
 }
 
 }  // namespace oc::nxsh

@@ -11,6 +11,7 @@
 #include "http.hpp"
 #include "json.hpp"
 #include "nxsh.hpp"
+#include "nxsh_cmd.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 #include "zip.hpp"
@@ -36,6 +37,21 @@ void Cmd::flush() {
     }
 }
 
+std::string& live_out(Cmd& c) {
+    if (c.sink) {
+        c.sink->append(c.out);
+        c.out.clear();
+        return *c.sink;
+    }
+    c.flush();
+    return c.out;
+}
+
+void live_err(Cmd& c, const std::string& s) {
+    live_out(c);
+    c.sh->errout_msg(s);
+}
+
 void Cmd::write_file(const std::string& vpath, const std::string& data, bool append) {
     before_write(vpath);
     std::string e;
@@ -59,32 +75,7 @@ void lang_help(std::map<std::string, std::string>& h);
 void util_builtins(std::map<std::string, Builtin>& m);   // nxsh_utils.cpp
 void util_help(std::map<std::string, std::string>& h);
 
-namespace {
-
-// Minimal getopt: flags may be combined (-la); options listed in `with_value`
-// take a value (-n 5 / -n5). "--" ends options. Long options are kept as-is
-// in `longs` ("--max-time=5" → {"max-time", "5"}).
-struct Opts {
-    std::set<char> flags;
-    std::map<char, std::string> vals;
-    std::vector<std::pair<std::string, std::string>> longs;
-    std::vector<std::string> ops;
-    bool has(char c) const { return flags.count(c) > 0; }
-    std::string val(char c, const std::string& def = "") const {
-        auto it = vals.find(c);
-        return it == vals.end() ? def : it->second;
-    }
-    bool has_long(const std::string& n) const {
-        for (auto& l : longs) if (l.first == n) return true;
-        return false;
-    }
-    std::string long_val(const std::string& n, const std::string& def = "") const {
-        for (auto& l : longs) if (l.first == n) return l.second;
-        return def;
-    }
-};
-
-Opts getopts(const std::vector<std::string>& args, const char* with_value, const std::vector<std::string>& long_with_value = {}) {
+Opts getopts(const std::vector<std::string>& args, const char* with_value, const std::vector<std::string>& long_with_value) {
     Opts o;
     bool end = false;
     for (size_t i = 1; i < args.size(); i++) {
@@ -115,14 +106,6 @@ Opts getopts(const std::vector<std::string>& args, const char* with_value, const
     return o;
 }
 
-std::string fmt_time(int64_t sec) {
-    time_t t = (time_t)sec;
-    struct tm tmv;
-    localtime_r(&t, &tmv);
-    char buf[32];
-    strftime(buf, sizeof buf, "%Y-%m-%d %H:%M", &tmv);
-    return buf;
-}
 
 std::string size_str(uint64_t n, bool human) { return human ? human_bytes(n) : std::to_string(n); }
 
@@ -186,6 +169,21 @@ std::string unescape(const std::string& s) {
     return out;
 }
 
+uint64_t parse_size(const std::string& s) {
+    if (s.empty()) return 0;
+    char unit = s.back();
+    double v = atof(s.c_str());
+    switch (unit) {
+        case 'k': case 'K': return (uint64_t)(v * 1024);
+        case 'M': case 'm': return (uint64_t)(v * 1024 * 1024);
+        case 'G': case 'g': return (uint64_t)(v * 1024 * 1024 * 1024);
+        case 'c': return (uint64_t)v;
+        default: return (uint64_t)v;
+    }
+}
+
+namespace {
+
 // ─── Commands ────────────────────────────────────────────────────────────────
 
 int c_echo(Cmd& c) {
@@ -211,78 +209,7 @@ int c_echo(Cmd& c) {
 int c_pwd(Cmd& c) { c.out += c.sh->cwd + "\n"; return 0; }
 
 
-int c_ls(Cmd& c) {
-    Opts o = getopts(c.args, "");
-    bool lng = o.has('l'), all = o.has('a') || o.has('A'), human = o.has('h'), rec = o.has('R');
-    bool by_size = o.has('S'), by_time = o.has('t'), rev = o.has('r'), dir_only = o.has('d');
-    if (o.ops.empty()) o.ops.push_back(".");
-    int status = 0;
-    std::function<void(const std::string&, const std::string&, bool)> list = [&](const std::string& vp, const std::string& label, bool header) {
-        std::vector<vfs::Entry> es;
-        std::string e;
-        if (!vfs::list_dir(vp, es, &e)) { c.fail(label + ": " + e); status = 1; return; }
-        if (by_size) std::stable_sort(es.begin(), es.end(), [](auto& a, auto& b) { return a.size > b.size; });
-        if (by_time) std::stable_sort(es.begin(), es.end(), [](auto& a, auto& b) { return a.mtime > b.mtime; });
-        if (rev) std::reverse(es.begin(), es.end());
-        if (header) c.out += label + ":\n";
-        for (auto& en : es) {
-            if (!all && !en.name.empty() && en.name[0] == '.') continue;
-            if (lng) {
-                char buf[64];
-                snprintf(buf, sizeof buf, "%c %10s  %s  ", en.is_dir ? 'd' : '-', size_str(en.size, human).c_str(), fmt_time(en.mtime).c_str());
-                c.out += buf;
-            }
-            c.out += en.name + (en.is_dir ? "/" : "") + "\n";
-            if (!c.alive()) return;
-        }
-        if (rec) {
-            for (auto& en : es) {
-                if (!en.is_dir || (!all && en.name[0] == '.')) continue;
-                c.out += "\n";
-                list(vfs::join(vp, en.name), vfs::join(label, en.name), true);
-            }
-        }
-    };
-    bool many = o.ops.size() > 1 || rec;
-    for (size_t i = 0; i < o.ops.size(); i++) {
-        std::string p = c.path(o.ops[i]);
-        vfs::Stat st = vfs::stat(p);
-        if (!st.exists) { c.fail(o.ops[i] + ": No such file or directory"); status = 1; continue; }
-        if (!st.is_dir || dir_only) {
-            if (lng) {
-                char buf[64];
-                snprintf(buf, sizeof buf, "%c %10s  %s  ", st.is_dir ? 'd' : '-', size_str(st.size, human).c_str(), fmt_time(st.mtime).c_str());
-                c.out += buf;
-            }
-            c.out += o.ops[i] + "\n";
-            continue;
-        }
-        if (i > 0) c.out += "\n";
-        list(p, o.ops[i], many);
-    }
-    return status;
-}
 
-int c_cat(Cmd& c) {
-    Opts o = getopts(c.args, "");
-    if (o.ops.empty()) o.ops.push_back("-");
-    int status = 0;
-    int line_no = 1;
-    for (auto& f : o.ops) {
-        std::string d;
-        if (!c.read_input(f, d)) { status = 1; continue; }
-        if (o.has('n')) {
-            for (auto& l : split_lines(d)) {
-                char buf[16];
-                snprintf(buf, sizeof buf, "%6d\t", line_no++);
-                c.out += buf + l + "\n";
-            }
-        } else {
-            c.out += d;
-        }
-    }
-    return status;
-}
 
 // -N shorthand for head/tail.
 void numeric_shorthand(std::vector<std::string>& args) {
@@ -466,116 +393,7 @@ int c_grep(Cmd& c) {
     return any ? 0 : 1;
 }
 
-uint64_t parse_size(const std::string& s) {
-    if (s.empty()) return 0;
-    char unit = s.back();
-    double v = atof(s.c_str());
-    switch (unit) {
-        case 'k': case 'K': return (uint64_t)(v * 1024);
-        case 'M': case 'm': return (uint64_t)(v * 1024 * 1024);
-        case 'G': case 'g': return (uint64_t)(v * 1024 * 1024 * 1024);
-        case 'c': return (uint64_t)v;
-        default: return (uint64_t)v;
-    }
-}
 
-int c_find(Cmd& c) {
-    std::vector<std::string> roots;
-    size_t i = 1;
-    while (i < c.args.size() && (c.args[i].empty() || (c.args[i][0] != '-' && c.args[i] != "!" && c.args[i] != "("))) roots.push_back(c.args[i++]);
-    if (roots.empty()) roots.push_back(".");
-    struct Pred { std::string kind, arg; bool neg = false; };
-    std::vector<Pred> preds;
-    int maxdepth = -1, mindepth = 0;
-    bool del = false, print0 = false;
-    bool neg = false;
-    for (; i < c.args.size(); i++) {
-        const std::string& a = c.args[i];
-        auto need = [&]() -> std::string { return i + 1 < c.args.size() ? c.args[++i] : std::string(); };
-        if (a == "!" || a == "-not") { neg = true; continue; }
-        if (a == "-name" || a == "-iname" || a == "-path" || a == "-ipath" || a == "-type" || a == "-size" || a == "-mtime" || a == "-mmin" || a == "-newer") {
-            preds.push_back({a, need(), neg});
-            neg = false;
-        } else if (a == "-maxdepth") maxdepth = atoi(need().c_str());
-        else if (a == "-mindepth") mindepth = atoi(need().c_str());
-        else if (a == "-delete") del = true;
-        else if (a == "-print") {}
-        else if (a == "-print0") print0 = true;
-        else if (a == "-empty") { preds.push_back({"-empty", "", neg}); neg = false; }
-        else if (a == "-o" || a == "-a" || a == "(" || a == ")") {}
-        else return c.fail("unsupported expression '" + a + "' (supported: -name -iname -path -type -size -mtime -mmin -newer -empty -maxdepth -mindepth -delete -not)", 2);
-    }
-    int64_t now = now_ms() / 1000;
-    int status = 0;
-    std::vector<std::string> to_delete;
-    for (auto& r : roots) {
-        std::string rp = c.path(r);
-        vfs::Stat rst = vfs::stat(rp);
-        if (!rst.exists) { c.fail(r + ": No such file or directory"); status = 1; continue; }
-        auto test = [&](const std::string& label, const std::string& vp, const vfs::Entry& e, int depth) {
-            if (depth < mindepth) return;
-            for (auto& p : preds) {
-                bool ok = true;
-                if (p.kind == "-name") ok = glob_match(p.arg, e.name);
-                else if (p.kind == "-iname") ok = glob_match(to_lower(p.arg), to_lower(e.name));
-                else if (p.kind == "-path") ok = wildcard_match(p.arg, label);
-                else if (p.kind == "-ipath") ok = wildcard_match(to_lower(p.arg), to_lower(label));
-                else if (p.kind == "-type") ok = (p.arg == "d") == e.is_dir;
-                else if (p.kind == "-size") {
-                    std::string a = p.arg;
-                    char cmpc = (a[0] == '+' || a[0] == '-') ? a[0] : '=';
-                    if (cmpc != '=') a = a.substr(1);
-                    uint64_t n = parse_size(a);
-                    if (isdigit((unsigned char)a.back())) n *= 512;   // POSIX blocks
-                    ok = cmpc == '+' ? e.size > n : cmpc == '-' ? e.size < n : e.size == n;
-                } else if (p.kind == "-mtime" || p.kind == "-mmin") {
-                    std::string a = p.arg;
-                    char cmpc = (a[0] == '+' || a[0] == '-') ? a[0] : '=';
-                    if (cmpc != '=') a = a.substr(1);
-                    int64_t unit = p.kind == "-mtime" ? 86400 : 60;
-                    int64_t age = (now - e.mtime) / unit, n = atoll(a.c_str());
-                    ok = cmpc == '+' ? age > n : cmpc == '-' ? age < n : age == n;
-                } else if (p.kind == "-newer") {
-                    ok = e.mtime > vfs::stat(c.path(p.arg)).mtime;
-                } else if (p.kind == "-empty") {
-                    if (e.is_dir) { std::vector<vfs::Entry> es; vfs::list_dir(vp, es); ok = es.empty(); }
-                    else ok = e.size == 0;
-                }
-                if (ok == p.neg) return;
-            }
-            if (del) to_delete.push_back(vp);
-            else c.out += label + (print0 ? std::string(1, '\0') : "\n");
-        };
-        vfs::Entry re;
-        re.name = vfs::basename(rp);
-        re.is_dir = rst.is_dir;
-        re.size = rst.size;
-        re.mtime = rst.mtime;
-        test(r, rp, re, 0);
-        if (!rst.is_dir || maxdepth == 0) continue;
-        vfs::WalkOptions wo;
-        wo.max_depth = maxdepth;
-        // Track depth by counting separators relative to the root.
-        vfs::walk(rp, wo, [&](const std::string& vp, const vfs::Entry& e) {
-            if (!c.alive() || c.out.size() > (8u << 20)) return false;
-            std::string rel = vp.substr(rp == "/" ? 1 : rp.size() + 1);
-            int depth = 1 + (int)std::count(rel.begin(), rel.end(), '/');
-            std::string label = (r == "/" ? "/" : r + "/") + rel;
-            if (r == ".") label = "./" + rel;
-            test(label, vp, e, depth);
-            return true;
-        });
-    }
-    if (del) {
-        std::sort(to_delete.begin(), to_delete.end(), [](auto& a, auto& b) { return a.size() > b.size(); });
-        for (auto& p : to_delete) {
-            c.before_write(p);
-            std::string e;
-            if (!vfs::remove_tree(p, &e)) { c.fail(p + ": " + e); status = 1; }
-        }
-    }
-    return status;
-}
 
 int c_mkdir(Cmd& c) {
     Opts o = getopts(c.args, "m");
@@ -658,23 +476,6 @@ int c_cp_mv(Cmd& c, bool move) {
 int c_cp(Cmd& c) { return c_cp_mv(c, false); }
 int c_mv(Cmd& c) { return c_cp_mv(c, true); }
 
-int c_touch(Cmd& c) {
-    Opts o = getopts(c.args, "");
-    int status = 0;
-    for (auto& f : o.ops) {
-        std::string p = c.path(f);
-        if (vfs::exists(p)) {
-            // Rewrite the content to bump the modification time.
-            std::string d;
-            if (vfs::is_file(p) && vfs::read_file(p, d)) vfs::write_file(p, d, false);
-            continue;
-        }
-        c.before_write(p);
-        std::string e;
-        if (!vfs::write_file(p, "", false, &e)) { c.fail(f + ": " + e); status = 1; }
-    }
-    return status;
-}
 
 int c_truncate(Cmd& c) {
     Opts o = getopts(c.args, "s");
@@ -689,18 +490,6 @@ int c_truncate(Cmd& c) {
     return 0;
 }
 
-int c_stat(Cmd& c) {
-    Opts o = getopts(c.args, "c");
-    int status = 0;
-    for (auto& f : o.ops) {
-        std::string p = c.path(f);
-        vfs::Stat st = vfs::stat(p);
-        if (!st.exists) { c.fail(f + ": No such file or directory"); status = 1; continue; }
-        c.out += "  File: " + p + "\n  Type: " + (st.is_dir ? "directory" : "regular file") + "\n  Size: " +
-                 std::to_string(st.size) + " (" + human_bytes(st.size) + ")\nModify: " + fmt_time(st.mtime) + "\n";
-    }
-    return status;
-}
 
 uint64_t tree_size(Cmd& c, const std::string& p, uint64_t* files = nullptr) {
     vfs::Stat st = vfs::stat(p);
@@ -787,53 +576,6 @@ int c_tree(Cmd& c) {
     return 0;
 }
 
-int c_sort(Cmd& c) {
-    Opts o = getopts(c.args, "kto");
-    bool rev = o.has('r'), num = o.has('n') || o.has('h'), uniq = o.has('u'), fold = o.has('f');
-    int key = o.vals.count('k') ? atoi(o.val('k').c_str()) : 0;
-    std::string sep = o.val('t');
-    std::vector<std::string> lines;
-    if (o.ops.empty()) o.ops.push_back("-");
-    for (auto& f : o.ops) {
-        std::string d;
-        if (!c.read_input(f, d)) return 1;
-        auto ls = split_lines(d);
-        lines.insert(lines.end(), ls.begin(), ls.end());
-    }
-    auto field = [&](const std::string& l) -> std::string {
-        if (key <= 0) return l;
-        std::vector<std::string> f = sep.empty() ? split(l, ' ', false) : split(l, sep[0]);
-        return (size_t)key <= f.size() ? f[(size_t)key - 1] : std::string();
-    };
-    auto numval = [&](const std::string& s) {
-        double v = atof(s.c_str());
-        if (o.has('h') && !s.empty()) {
-            std::string t = trim(s);
-            char u = t.empty() ? 0 : t.back();
-            if (u == 'K' || u == 'k') v *= 1e3; else if (u == 'M') v *= 1e6; else if (u == 'G') v *= 1e9;
-        }
-        return v;
-    };
-    std::stable_sort(lines.begin(), lines.end(), [&](const std::string& a, const std::string& b) {
-        std::string fa = field(a), fb = field(b);
-        if (num) return numval(fa) < numval(fb);
-        if (fold) return to_lower(fa) < to_lower(fb);
-        return fa < fb;
-    });
-    if (rev) std::reverse(lines.begin(), lines.end());
-    std::string prev;
-    bool first = true;
-    std::string result;
-    for (auto& l : lines) {
-        if (uniq && !first && field(l) == field(prev)) continue;
-        result += l + "\n";
-        prev = l;
-        first = false;
-    }
-    if (o.vals.count('o')) c.write_file(c.path(o.val('o')), result, false);
-    else c.out += result;
-    return 0;
-}
 
 int c_uniq(Cmd& c) {
     Opts o = getopts(c.args, "");
@@ -1184,16 +926,6 @@ int c_sed(Cmd& c) {
     return status;
 }
 
-int c_diff(Cmd& c) {
-    Opts o = getopts(c.args, "U");
-    if (o.ops.size() != 2) return c.fail("usage: diff [-u] FILE1 FILE2", 2);
-    std::string a, b;
-    if (!c.read_input(o.ops[0], a) || !c.read_input(o.ops[1], b)) return 2;
-    if (o.has('q')) { if (a != b) { c.out += "Files " + o.ops[0] + " and " + o.ops[1] + " differ\n"; return 1; } return 0; }
-    std::string d = unified_diff(a, b, o.ops[0], o.ops[1], o.vals.count('U') ? atoi(o.val('U').c_str()) : 3);
-    c.out += d;
-    return d.empty() ? 0 : 1;
-}
 
 int c_basename(Cmd& c) {
     if (c.args.size() < 2) return c.fail("missing operand", 2);
@@ -1217,60 +949,9 @@ int c_realpath(Cmd& c) {
 
 
 
-int c_seq(Cmd& c) {
-    Opts o = getopts(c.args, "s");
-    if (o.ops.empty()) return c.fail("usage: seq [FIRST [INCR]] LAST", 2);
-    double first = 1, incr = 1, last;
-    if (o.ops.size() == 1) last = atof(o.ops[0].c_str());
-    else if (o.ops.size() == 2) { first = atof(o.ops[0].c_str()); last = atof(o.ops[1].c_str()); }
-    else { first = atof(o.ops[0].c_str()); incr = atof(o.ops[1].c_str()); last = atof(o.ops[2].c_str()); }
-    if (incr == 0) return c.fail("increment must not be 0", 2);
-    std::string sep = o.vals.count('s') ? unescape(o.val('s')) : "\n";
-    int n = 0;
-    for (double v = first; incr > 0 ? v <= last : v >= last; v += incr) {
-        if (++n > 1000000) break;
-        char buf[64];
-        snprintf(buf, sizeof buf, "%g", v);
-        if (n > 1) c.out += sep;
-        c.out += buf;
-    }
-    if (n) c.out += "\n";
-    return 0;
-}
 
-int c_sleep(Cmd& c) {
-    double s = c.args.size() > 1 ? atof(c.args[1].c_str()) : 1;
-    int64_t until = now_ms() + (int64_t)(s * 1000);
-    while (now_ms() < until && c.alive()) {
-        struct timespec ts = {0, 50 * 1000 * 1000};
-        nanosleep(&ts, nullptr);
-    }
-    return 0;
-}
 
-int c_date(Cmd& c) {
-    std::string fmt = "%a %b %e %H:%M:%S %Z %Y";
-    bool utc = false;
-    for (size_t i = 1; i < c.args.size(); i++) {
-        if (c.args[i] == "-u") utc = true;
-        else if (!c.args[i].empty() && c.args[i][0] == '+') fmt = c.args[i].substr(1);
-        else if (c.args[i] == "-I") fmt = "%Y-%m-%d";
-    }
-    time_t t = time(nullptr);
-    struct tm tmv;
-    if (utc) gmtime_r(&t, &tmv); else localtime_r(&t, &tmv);
-    char buf[256];
-    strftime(buf, sizeof buf, fmt.c_str(), &tmv);
-    c.out += std::string(buf) + "\n";
-    return 0;
-}
 
-int c_uname(Cmd& c) {
-    Opts o = getopts(c.args, "");
-    if (o.has('a')) c.out += std::string(platform::is_switch() ? "Horizon nx 1.0 aarch64 Nintendo Switch" : "nxsh host simulation") + "\n";
-    else c.out += std::string(platform::is_switch() ? "Horizon" : "nxsh-host") + "\n";
-    return 0;
-}
 int c_whoami(Cmd& c) { c.out += "switch\n"; return 0; }
 int c_hostname(Cmd& c) { c.out += std::string(platform::is_switch() ? "nintendo-switch" : "nxsh-host") + "\n"; return 0; }
 
@@ -1303,58 +984,7 @@ int c_help(Cmd& c) {
 
 
 
-int c_hash(Cmd& c, int kind) {
-    Opts o = getopts(c.args, "");
-    if (o.ops.empty()) o.ops.push_back("-");
-    int status = 0;
-    for (auto& f : o.ops) {
-        std::string d;
-        if (!c.read_input(f, d)) { status = 1; continue; }
-        std::string h;
-        if (kind == 0) h = sha256_hex(d);
-        else if (kind == 1) h = md5_hex(d);
-        else {
-            char buf[16];
-            snprintf(buf, sizeof buf, "%08x", crc32_update(0, d.data(), d.size()));
-            h = buf;
-        }
-        c.out += h + "  " + f + "\n";
-    }
-    return status;
-}
-int c_sha256sum(Cmd& c) { return c_hash(c, 0); }
-int c_md5sum(Cmd& c) { return c_hash(c, 1); }
-int c_crc32(Cmd& c) { return c_hash(c, 2); }
 
-int c_hexdump(Cmd& c) {
-    Opts o = getopts(c.args, "ns");
-    std::string d;
-    if (!c.read_input(o.ops.empty() ? "-" : o.ops[0], d)) return 1;
-    size_t skip = o.vals.count('s') ? (size_t)strtoull(o.val('s').c_str(), nullptr, 0) : 0;
-    size_t len = o.vals.count('n') ? (size_t)strtoull(o.val('n').c_str(), nullptr, 0) : 4096;
-    if (skip > d.size()) skip = d.size();
-    d = d.substr(skip, len);
-    for (size_t i = 0; i < d.size(); i += 16) {
-        char buf[100];
-        int n = snprintf(buf, sizeof buf, "%08zx  ", skip + i);
-        std::string line(buf, (size_t)n);
-        std::string ascii;
-        for (size_t k = 0; k < 16; k++) {
-            if (i + k < d.size()) {
-                unsigned char ch = (unsigned char)d[i + k];
-                snprintf(buf, sizeof buf, "%02x ", ch);
-                line += buf;
-                ascii += (ch >= 32 && ch < 127) ? (char)ch : '.';
-            } else {
-                line += "   ";
-            }
-            if (k == 7) line += " ";
-        }
-        c.out += line + " |" + ascii + "|\n";
-    }
-    if (!o.vals.count('n') && d.size() == 4096) c.out += "(showing the first 4096 bytes; use -n LEN -s OFFSET)\n";
-    return 0;
-}
 
 int c_base64(Cmd& c) {
     Opts o = getopts(c.args, "w");
@@ -1500,57 +1130,6 @@ int c_tee(Cmd& c) {
     return 0;
 }
 
-int c_xargs(Cmd& c) {
-    size_t i = 1;
-    int n = 0;
-    std::string repl;
-    while (i < c.args.size() && c.args[i].size() > 1 && c.args[i][0] == '-') {
-        if (c.args[i] == "-n" && i + 1 < c.args.size()) { n = atoi(c.args[++i].c_str()); }
-        else if (c.args[i] == "-I" && i + 1 < c.args.size()) { repl = c.args[++i]; }
-        else if (starts_with(c.args[i], "-n")) n = atoi(c.args[i].c_str() + 2);
-        i++;
-    }
-    std::vector<std::string> base(c.args.begin() + (long)i, c.args.end());
-    if (base.empty()) base.push_back("echo");
-    std::vector<std::string> items;
-    if (!repl.empty()) {
-        for (auto& l : split_lines(*c.in)) if (!trim(l).empty()) items.push_back(trim(l));
-    } else {
-        std::string cur;
-        char q = 0;
-        for (char ch : *c.in) {
-            if (q) { if (ch == q) q = 0; else cur += ch; continue; }
-            if (ch == '"' || ch == '\'') { q = ch; continue; }
-            if (isspace((unsigned char)ch)) { if (!cur.empty()) { items.push_back(cur); cur.clear(); } continue; }
-            cur += ch;
-        }
-        if (!cur.empty()) items.push_back(cur);
-    }
-    int status = 0;
-    auto run = [&](std::vector<std::string> argv) {
-        int st = c.sh->run_argv(argv, nullptr, false, c.out);
-        if (st) status = 123;
-    };
-    if (!repl.empty()) {
-        for (auto& it : items) {
-            if (!c.alive()) break;
-            std::vector<std::string> argv;
-            for (auto& b : base) argv.push_back(replace_all(b, repl, it));
-            run(argv);
-        }
-    } else if (n > 0) {
-        for (size_t k = 0; k < items.size(); k += (size_t)n) {
-            std::vector<std::string> argv = base;
-            for (size_t j = k; j < std::min(items.size(), k + (size_t)n); j++) argv.push_back(items[j]);
-            run(argv);
-        }
-    } else if (!items.empty()) {
-        std::vector<std::string> argv = base;
-        argv.insert(argv.end(), items.begin(), items.end());
-        run(argv);
-    }
-    return status;
-}
 
 std::string detect_type(const std::string& vp, const std::string& head) {
     auto at = [&](size_t off, const char* magic) { return head.size() >= off + strlen(magic) && head.compare(off, strlen(magic), magic) == 0; };
@@ -1720,16 +1299,12 @@ const std::map<std::string, std::string>& help_table() {
         {"base64", "base64 [-d] [FILE]                 encode/decode base64"},
         {"basename", "basename PATH [SUFFIX]             file name part of a path"},
         {"break", "break [N]                          leave a for/while loop"},
-        {"cat", "cat [-n] [FILE...]                 print files"},
         {"cd", "cd [DIR]                           change directory"},
         {"continue", "continue                           next loop iteration"},
         {"cp", "cp [-rnv] SRC... DEST              copy files and folders"},
-        {"crc32", "crc32 [FILE...]                    CRC-32 checksums"},
         {"curl", "curl [-sSLfIi] [-o F|-O] [-X M] [-H H] [-d D] URL   HTTP requests"},
         {"cut", "cut -d C -f LIST | -c LIST [FILE]  select columns"},
-        {"date", "date [-u] [+FORMAT]                current date/time"},
         {"df", "df [-h]                            SD card free space"},
-        {"diff", "diff [-u|-q] A B                   compare files (unified diff)"},
         {"dirname", "dirname PATH                       folder part of a path"},
         {"du", "du [-sha] [-d N] [PATH...]         disk usage"},
         {"echo", "echo [-ne] ARGS...                 print arguments"},
@@ -1740,14 +1315,10 @@ const std::map<std::string, std::string>& help_table() {
         {"export", "export NAME=VALUE                  set a variable"},
         {"false", "false                              exit with status 1"},
         {"file", "file FILE...                       detect file types (NRO, NSP, XCI, zip...)"},
-        {"find", "find [PATH...] [-name P] [-type f|d] [-size +N] [-mtime -N] [-maxdepth N] [-delete]"},
         {"grep", "grep [-rinvlcEFwoqh] [-A/-B/-C N] [--include G] PATTERN [FILE...]"},
         {"head", "head [-n N] [FILE...]              first lines"},
         {"help", "help [COMMAND]                     this list"},
-        {"hexdump", "hexdump [-n LEN] [-s OFF] FILE     hex view (also xxd)"},
         {"jq", "jq [-rc] FILTER [FILE]             query JSON (. .a.b .a[0] .[] keys length)"},
-        {"ls", "ls [-laRhStrd] [PATH...]           list folders"},
-        {"md5sum", "md5sum [FILE...]                   MD5 checksums"},
         {"mkdir", "mkdir [-p] DIR...                  create folders"},
         {"mv", "mv [-nv] SRC... DEST               move/rename"},
         {"nl", "nl [FILE]                          number lines"},
@@ -1759,29 +1330,21 @@ const std::map<std::string, std::string>& help_table() {
         {"rm", "rm [-rf] PATH...                   remove files and folders"},
         {"rmdir", "rmdir DIR...                       remove empty folders"},
         {"sed", "sed [-n] [-i] [-E] SCRIPT [FILE]   stream editor (s///g, d, p, q, =, a, i, c, y; addresses)"},
-        {"seq", "seq [FIRST [INCR]] LAST            number sequences"},
-        {"sha256sum", "sha256sum [FILE...]                SHA-256 checksums"},
-        {"sleep", "sleep SECONDS                      wait"},
-        {"sort", "sort [-rnufh] [-k N] [-t C] [FILE] sort lines"},
-        {"stat", "stat PATH...                       file details"},
         {"strings", "strings [-n N] FILE                printable strings in a binary"},
         {"sysinfo", "sysinfo                            console facts (firmware, CFW, battery, storage)"},
         {"tail", "tail [-n N|+N] [FILE...]           last lines"},
         {"tee", "tee [-a] FILE...                   copy input to files"},
         {"test", "test EXPR / [ EXPR ]               -e -f -d -s -z -n = != -eq -lt -gt ..."},
-        {"touch", "touch FILE...                      create empty files"},
         {"tr", "tr [-ds] SET1 [SET2]               translate characters"},
         {"tree", "tree [-a] [-d] [-L N] [DIR]        folder tree"},
         {"true", "true                               exit with status 0"},
         {"truncate", "truncate -s SIZE FILE              set a file's size"},
-        {"uname", "uname [-a]                         system name"},
         {"uniq", "uniq [-cdui] [FILE]                collapse repeated lines"},
         {"unset", "unset NAME...                      remove variables"},
         {"unzip", "unzip [-l] [-q] [-d DIR] FILE.zip [PATTERN...]   extract archives"},
         {"wc", "wc [-lwc] [FILE...]                count lines/words/bytes"},
         {"wget", "wget [-q] [-O FILE|-] [-P DIR] URL download a file"},
         {"which", "which NAME...                      is it a built-in?"},
-        {"xargs", "xargs [-n N] [-I R] CMD...         build commands from input"},
         };
         lang_help(m);
         util_help(m);
@@ -1793,17 +1356,16 @@ const std::map<std::string, std::string>& help_table() {
 const std::map<std::string, Builtin>& builtins() {
     static const std::map<std::string, Builtin> k = [] {
         std::map<std::string, Builtin> m = {
-            {"echo", c_echo}, {"pwd", c_pwd}, {"ls", c_ls}, {"dir", c_ls},
-            {"cat", c_cat}, {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, {"grep", c_grep}, {"egrep", c_grep},
-            {"find", c_find}, {"mkdir", c_mkdir}, {"rmdir", c_rmdir}, {"rm", c_rm}, {"cp", c_cp}, {"mv", c_mv},
-            {"touch", c_touch}, {"truncate", c_truncate}, {"stat", c_stat}, {"du", c_du}, {"df", c_df},
-            {"tree", c_tree}, {"sort", c_sort}, {"uniq", c_uniq}, {"cut", c_cut}, {"tr", c_tr}, {"sed", c_sed},
-            {"diff", c_diff}, {"basename", c_basename}, {"dirname", c_dirname}, {"realpath", c_realpath},
-            {"readlink", c_realpath}, {"seq", c_seq}, {"sleep", c_sleep}, {"date", c_date}, {"uname", c_uname},
+            {"echo", c_echo}, {"pwd", c_pwd},
+            {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, {"grep", c_grep}, {"egrep", c_grep},
+            {"mkdir", c_mkdir}, {"rmdir", c_rmdir}, {"rm", c_rm}, {"cp", c_cp}, {"mv", c_mv},
+            {"truncate", c_truncate}, {"du", c_du}, {"df", c_df},
+            {"tree", c_tree}, {"uniq", c_uniq}, {"cut", c_cut}, {"tr", c_tr}, {"sed", c_sed},
+            {"basename", c_basename}, {"dirname", c_dirname}, {"realpath", c_realpath},
+            {"readlink", c_realpath},
             {"whoami", c_whoami}, {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"help", c_help},
-            {"sha256sum", c_sha256sum}, {"md5sum", c_md5sum}, {"crc32", c_crc32},
-            {"hexdump", c_hexdump}, {"xxd", c_hexdump}, {"od", c_hexdump}, {"base64", c_base64}, {"unzip", c_unzip},
-            {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"xargs", c_xargs}, {"file", c_file},
+            {"base64", c_base64}, {"unzip", c_unzip},
+            {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"file", c_file},
             {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
             {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},
         };

@@ -127,6 +127,12 @@ TEST(util_utf8_and_hash) {
     CHECK(!utf8_valid("\xff\xfe"));
     CHECK_EQ(sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
     CHECK_EQ(md5_hex("abc"), std::string("900150983cd24fb0d6963f7d28e17f72"));
+    CHECK_EQ(sha1_hex("abc"), std::string("a9993e364706816aba3e25717850c26c9cd0d89d"));
+    CHECK_EQ(sha1_hex(std::string(1000, 'a')), std::string("291e9a6c66994949b57ba5e650361e98fc36b1ba"));
+    CHECK_EQ(sha512_hex("abc"), std::string("ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+                                            "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"));
+    CHECK_EQ(sha384_hex("abc"), std::string("cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+                                            "8086072ba1e7cc2358baeca134c825a7"));
     CHECK_EQ(base64_decode(base64_encode("hello world!")), std::string("hello world!"));
     CHECK_EQ(human_bytes(1536), std::string("1.5 KB"));
 }
@@ -1990,6 +1996,50 @@ TEST(nxsh_stack_guard) {
     nest += "echo x; ";
     for (int i = 0; i < 400; i++) nest += "} ";
     CHECK(sh(nest).find("nested too deeply") != std::string::npos);
+}
+
+// Commands the host doesn't have, so tests/shell can't compare them.
+TEST(nxsh_text_commands) {
+    CHECK_EQ(sh("printf 'a bb ccc\\ndddd e f\\n' | column -t"), std::string("a     bb  ccc\ndddd  e   f\n"));
+    CHECK_EQ(sh("printf 'a,b\\ncc,d\\n' | column -t -s, -o '|'"), std::string("a |b\ncc|d\n"));
+    CHECK_EQ(sh("seq 1 6 | column -c 24"), std::string("1\t3\t5\n2\t4\t6\n"));
+    CHECK_EQ(sh("seq 1 6 | column -c 24 -x"), std::string("1\t2\t3\n4\t5\t6\n"));
+    CHECK_EQ(sh("seq 1 6 | column -c 20"), std::string("1\t4\n2\t5\n3\t6\n"));
+    CHECK_EQ(sh("echo hi | hexdump -C"), std::string("00000000  68 69 0a                                          |hi.|\n00000003\n"));
+    CHECK_EQ(sh("echo hi | hexdump"), std::string("0000000 6968 000a\n0000003\n"));
+    CHECK_EQ(sh("echo hi | xxd"), std::string("00000000: 6869 0a                                  hi.\n"));
+    CHECK_EQ(sh("echo hi | xxd -p"), std::string("68690a\n"));
+    CHECK_EQ(sh("echo 68690a | xxd -r -p"), std::string("hi\n"));
+    CHECK_EQ(sh("echo hello | xxd | xxd -r"), std::string("hello\n"));
+    CHECK_EQ(sh("printf 'ab' | xxd -i"), std::string("  0x61, 0x62\n"));
+    CHECK_EQ(sh("echo hi | xxd -b"), std::string("00000000: 01101000 01101001 00001010                             hi.\n"));
+    CHECK_EQ(sh("printf 'a\\tb\\001\\n' | cat -A"), std::string("a^Ib^A$\n"));
+    CHECK_EQ(sh("printf 'a\\n\\n\\n\\nb\\n' | cat -s -n"), std::string("     1\ta\n     2\t\n     3\tb\n"));
+    CHECK_EQ(sh("yes | wc -l"), std::string("524288\n"));
+}
+
+TEST(nxsh_system_commands) {
+    sh("rm -rf /t; mkdir -p /t/d && printf abc > /t/f && touch -d '2024-01-02 03:04:05' /t/f");
+    std::string l = sh("cd /t && ls -l");
+    CHECK(l.find("total ") == 0);
+    CHECK(l.find("-rw-r--r-- 1 switch switch    3 ") != std::string::npos);
+    CHECK(l.find("drwxr-xr-x 2 switch switch 4096 ") != std::string::npos);
+    CHECK(l.find("Jan  2  2024 f\n") != std::string::npos);
+    CHECK_EQ(sh("cd /t && ls -F"), std::string("d/\nf\n"));
+    CHECK(sh("stat /t/f").find("Access: (0644/-rw-r--r--)  Uid: ( 1000/  switch)") != std::string::npos);
+    CHECK_EQ(sh("timeout 0.2 sleep 5; echo $?"), std::string("124\n"));
+    CHECK_EQ(sh("timeout 5 echo fast; echo $?"), std::string("fast\n0\n"));
+    CHECK_EQ(sh("timeout 0.1 sleep 1; echo next"), std::string("next\n"));
+    CHECK_EQ(sh("id"), std::string("uid=1000(switch) gid=1000(switch) groups=1000(switch)\n"));
+    CHECK_EQ(sh("id -un; whoami"), std::string("switch\nswitch\n"));
+    CHECK_EQ(sh("uname -s; uname -o"), std::string("Horizon\nHorizon\n"));
+    CHECK(atoi(sh("nproc").c_str()) >= 1);
+    CHECK(sh("ps").find("nxsh") != std::string::npos);
+    CHECK(sh("free -m").find("Mem:") != std::string::npos);
+    CHECK(sh("uptime").find(" up ") != std::string::npos);
+    CHECK_EQ(sh("date -u -d @0"), std::string("Thu Jan  1 00:00:00 UTC 1970\n"));
+    CHECK_EQ(sh("echo x | xargs -t echo 2>&1"), std::string("echo x\nx\n"));
+    sh("rm -rf /t");
 }
 
 // Every script in tests/shell runs in nxsh and in the host's real bash, each

@@ -257,6 +257,13 @@ std::string random_hex(size_t bytes) {
     return out;
 }
 
+int64_t uptime_ms() {
+    return (int64_t)(armGetSystemTick() / (armGetSystemTickFreq() / 1000));
+}
+
+// Applications get three of the four cores; the fourth is the system's.
+int cpu_count() { return 3; }
+
 int utc_offset(int64_t epoch_ms) {
     // From the console's own time zone setting (libnx starts the time service).
     TimeCalendarTime ct;

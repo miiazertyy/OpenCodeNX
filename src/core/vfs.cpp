@@ -5,6 +5,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -268,6 +269,19 @@ bool remove_file(const std::string& vpath, std::string* err) {
     Loc l;
     if (!locate_w(vpath, l, err)) return false;
     if (::unlink(l.real.c_str()) != 0) { if (err) *err = errno_string(); return false; }
+    return commit(l, err);
+}
+
+bool set_mtime(const std::string& vpath, int64_t mtime, std::string* err) {
+    Loc l;
+    if (!locate_w(vpath, l, err)) return false;
+    struct timeval tv[2];
+    tv[0].tv_sec = tv[1].tv_sec = (time_t)mtime;
+    tv[0].tv_usec = tv[1].tv_usec = 0;
+    if (::utimes(l.real.c_str(), tv) != 0) {
+        if (err) *err = errno == ENOSYS || errno == ENOTSUP ? "this file system can't set file times" : errno_string();
+        return false;
+    }
     return commit(l, err);
 }
 

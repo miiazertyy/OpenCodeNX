@@ -112,6 +112,20 @@ std::string local_ip() {
 
 bool online() { return true; }
 
+int64_t uptime_ms() {
+    struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+int cpu_count() {
+    unsigned n = std::thread::hardware_concurrency();
+    return n ? (int)n : 1;
+}
+
 int utc_offset(int64_t epoch_ms) {
     time_t t = (time_t)(epoch_ms / 1000);
     struct tm tmv;

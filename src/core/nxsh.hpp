@@ -33,6 +33,10 @@ struct Options {
     // /undo, runtime permission checks). Throw nxsh::Denied to stop the script.
     std::function<void(const std::string& vpath)> before_write;
     std::function<void(const std::string& chunk)> on_output;      // live output
+    // A person reads the output on a real terminal: ls prints columns and tty
+    // answers. Off for the agent and the ! command, which (as in OpenCode)
+    // read output as through a pipe.
+    bool terminal = false;
     // Commands run before (for `history`), oldest first.
     std::vector<std::string> history;
 };

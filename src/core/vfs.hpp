@@ -51,6 +51,8 @@ bool write_file(const std::string& vpath, std::string_view data, bool append = f
 bool write_file_atomic(const std::string& vpath, std::string_view data, std::string* err = nullptr);
 bool mkdirs(const std::string& vpath, std::string* err = nullptr);
 bool remove_file(const std::string& vpath, std::string* err = nullptr);
+// Sets a file's modification time (seconds since 1970).
+bool set_mtime(const std::string& vpath, int64_t mtime, std::string* err = nullptr);
 bool remove_tree(const std::string& vpath, std::string* err = nullptr);
 bool rename(const std::string& from, const std::string& to, std::string* err = nullptr);
 bool copy_file(const std::string& from, const std::string& to, std::string* err = nullptr);

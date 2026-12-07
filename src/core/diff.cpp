@@ -65,6 +65,25 @@ bool myers(const std::vector<std::string>& A, const std::vector<std::string>& B,
 
 }  // namespace
 
+std::vector<LineEdit> diff_lines(const std::vector<std::string>& A, const std::vector<std::string>& B, int max_d) {
+    std::vector<LineEdit> out;
+    size_t n = A.size(), m = B.size(), pre = 0, suf = 0;
+    while (pre < n && pre < m && A[pre] == B[pre]) pre++;
+    while (suf < n - pre && suf < m - pre && A[n - 1 - suf] == B[m - 1 - suf]) suf++;
+    for (size_t i = 0; i < pre; i++) out.push_back({'=', (int)i, (int)i});
+    std::vector<std::string> a2(A.begin() + (long)pre, A.end() - (long)suf), b2(B.begin() + (long)pre, B.end() - (long)suf);
+    std::vector<Edit> mid;
+    if (myers(a2, b2, mid, max_d)) {
+        for (auto& e : mid)
+            out.push_back({e.op == Op::Equal ? '=' : e.op == Op::Delete ? '-' : '+', e.a + (int)pre, e.b + (int)pre});
+    } else {
+        for (size_t i = 0; i < a2.size(); i++) out.push_back({'-', (int)(pre + i), (int)pre});
+        for (size_t j = 0; j < b2.size(); j++) out.push_back({'+', (int)(pre + a2.size()), (int)(pre + j)});
+    }
+    for (size_t i = 0; i < suf; i++) out.push_back({'=', (int)(n - suf + i), (int)(m - suf + i)});
+    return out;
+}
+
 std::string unified_diff(const std::string& a, const std::string& b, const std::string& name_a, const std::string& name_b,
                          int context, DiffStats* stats) {
     if (a == b) return "";
