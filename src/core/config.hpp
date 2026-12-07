@@ -127,6 +127,9 @@ public:
     bool kb_dual = false;                  // dual-stick typing: each stick picks a key on its half, L and R type them
     bool kb_rumble = false;                // a short HD Rumble click on each key
     int kb_float_x = -1, kb_float_y = -1;  // where the floating keyboard was left (-1: default)
+    // Folders: where new sessions start, and the ones opened lately (newest first).
+    std::string workspace;
+    std::vector<std::string> recent_folders;
 
     std::string data_dir;             // virtual path, e.g. /switch/OpenCodeNX
 

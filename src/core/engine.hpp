@@ -40,6 +40,7 @@ class Automations;
 //   automation.updated   {automation}
 //   automation.deleted   {id}
 //   file.edited          {file}
+//   session.diff         {sessionID}   (a file was put back as it was)
 struct Event {
     std::string type;
     Json properties;
@@ -136,6 +137,12 @@ public:
     bool set_session_agent(const std::string& id, const std::string& agent);
     bool set_session_model(const std::string& id, const std::string& model);
     bool set_session_cwd(const std::string& id, const std::string& cwd);
+    // Opens a folder: new sessions start in it, it goes first in the recent
+    // folders, and (with a session id) that session moves to it.
+    bool open_folder(const std::string& path, const std::string& session_id = "", std::string* err = nullptr);
+    std::string workspace() const;   // where new sessions start
+    // Puts one file back as it was before the session changed it.
+    bool revert_file(const std::string& session_id, const std::string& path, std::string* err = nullptr);
     std::string fork_session(const std::string& id, const std::string& up_to_message_id = "");
     std::vector<std::string> children(const std::string& id);
 
@@ -245,7 +252,7 @@ private:
     std::vector<CommandInfo> commands_;
     std::vector<SkillInfo> skills_;
 
-    std::recursive_mutex mu_;
+    mutable std::recursive_mutex mu_;
     std::condition_variable_any cv_;
     std::map<std::string, std::unique_ptr<SessionRt>> sessions_;
     std::vector<PermissionRequest> permissions_;

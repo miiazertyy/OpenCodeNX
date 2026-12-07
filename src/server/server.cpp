@@ -943,6 +943,28 @@ void Server::handle(int fd) {
             return;
         }
     }
+    // ── Folders: where new sessions start, recent and pinned ones ──
+    if (m == "GET" && req.path == "/folder") {
+        Json j = Json::object();
+        j["workspace"] = e.workspace();
+        Json rec = Json::array();
+        for (const auto& f : e.config().recent_folders) rec.push_back(f);
+        j["recent"] = rec;
+        Json pins = Json::array();
+        for (const char* p : {"/", "/atmosphere", "/switch", "/config", "/bootloader"})
+            if (vfs::is_dir(p)) pins.push_back(p);
+        pins.push_back(e.data_dir());
+        j["pinned"] = pins;
+        json(fd, j);
+        return;
+    }
+    if (m == "POST" && req.path == "/folder") {
+        Json body = Json::parse_or(req.body, Json::object());
+        std::string err;
+        if (!e.open_folder(body["path"].str(), body["sessionID"].str(), &err)) { error(fd, 400, err); return; }
+        json(fd, Json::object().set("workspace", e.workspace()));
+        return;
+    }
     if (m == "GET" && req.path == "/find/file") {
         std::string q = to_lower(req.param("query"));
         Json arr = Json::array();
@@ -1060,6 +1082,14 @@ void Server::handle(int fd) {
         Json arr = Json::array();
         for (const auto& t : e.todos(sid)) arr.push_back(t.to_json());
         json(fd, arr);
+        return;
+    }
+    if (m == "POST" && action == "restore") {
+        // One file back as it was before this session changed it.
+        Json body = Json::parse_or(req.body, Json::object());
+        std::string err;
+        if (!e.revert_file(sid, vfs::normalize("/", body["file"].str()), &err)) { error(fd, 400, err); return; }
+        json(fd, Json(true));
         return;
     }
     if (m == "GET" && action == "diff") {

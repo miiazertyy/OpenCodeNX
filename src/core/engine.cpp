@@ -458,7 +458,7 @@ std::string Engine::create_session(const std::string& parent_id, const std::stri
     if (!ai || ai->disabled || ai->hidden) a = "build";
     s.agent = a;
     s.model = config_.effective_model();
-    s.cwd = project_dir_;
+    s.cwd = !config_.workspace.empty() && vfs::is_dir(config_.workspace) ? config_.workspace : project_dir_;
     if (!parent_id.empty()) {
         if (SessionRt* p = rt(parent_id)) {
             s.model = p->info.model;
@@ -592,6 +592,34 @@ bool Engine::set_session_cwd(const std::string& id, const std::string& cwd) {
     touch(*r);
     emit_session(r->info);
     return true;
+}
+
+bool Engine::open_folder(const std::string& path, const std::string& session_id, std::string* err) {
+    std::string p = vfs::normalize("/", path);
+    if (!vfs::is_dir(p)) {
+        if (err) *err = "no such folder: " + p;
+        return false;
+    }
+    if (!session_id.empty() && !set_session_cwd(session_id, p)) {
+        if (err) *err = "no such session";
+        return false;
+    }
+    {
+        Lock lk(mu_);
+        config_.workspace = p;
+        auto& r = config_.recent_folders;
+        r.erase(std::remove(r.begin(), r.end(), p), r.end());
+        r.insert(r.begin(), p);
+        if (r.size() > 10) r.resize(10);
+    }
+    std::string e;
+    config_.save_state(&e);
+    return true;
+}
+
+std::string Engine::workspace() const {
+    Lock lk(mu_);
+    return !config_.workspace.empty() ? config_.workspace : project_dir_;
 }
 
 std::string Engine::fork_session(const std::string& id, const std::string& up_to) {
@@ -2172,6 +2200,36 @@ bool restore_state(const std::string& path, bool existed, const std::string& bac
 }
 
 }  // namespace
+
+bool Engine::revert_file(const std::string& id, const std::string& path, std::string* err) {
+    if (busy(id)) {
+        if (err) *err = "stop the agent first";
+        return false;
+    }
+    bool found = false, existed = false;
+    std::string backup;
+    with_session(id, [&](const SessionInfo& s) {
+        for (const auto& c : s.changes)
+            if (c.path == path) {
+                found = true;
+                existed = c.existed;
+                backup = c.backup;
+                break;   // the first change holds the state before the session
+            }
+    });
+    if (!found) {
+        if (err) *err = "this session didn't change " + path;
+        return false;
+    }
+    if (!restore_state(path, existed, backup)) {
+        if (err) *err = "couldn't put back " + path;
+        return false;
+    }
+    Json p = Json::object();
+    p["sessionID"] = id;
+    emit("session.diff", p);
+    return true;
+}
 
 bool Engine::undo(const std::string& id, std::string* err, std::string* prompt_text) {
     if (busy(id)) { if (err) *err = "the session is busy"; return false; }

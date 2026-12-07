@@ -477,9 +477,39 @@ TEST(engine_undo_redo) {
     vfs::read_file("/u.txt", data);
     CHECK_EQ(data, std::string("after\n"));
     CHECK(vfs::exists("/n.txt"));
+    // One file put back on its own; the other change stays.
+    CHECK(e.revert_file(sid, "/n.txt", &err));
+    CHECK(!vfs::exists("/n.txt"));
+    CHECK_EQ(e.session_diff(sid).size(), (size_t)1);
+    CHECK(e.revert_file(sid, "/u.txt", &err));
+    vfs::read_file("/u.txt", data);
+    CHECK_EQ(data, std::string("before\n"));
+    CHECK(e.session_diff(sid).empty());
+    CHECK(!e.revert_file(sid, "/never.txt", &err));
     vfs::remove_file("/u.txt");
-    vfs::remove_file("/n.txt");
     e.delete_session(sid);
+
+    // Folders: new sessions start in the one opened last.
+    vfs::mkdirs("/proj/a");
+    CHECK(!e.open_folder("/nope", "", &err));
+    CHECK(e.open_folder("/proj/a", "", &err));
+    CHECK(e.open_folder("/proj", "", &err));
+    CHECK(e.open_folder("/proj/a", "", &err));
+    CHECK_EQ(e.workspace(), std::string("/proj/a"));
+    CHECK_EQ(e.config().recent_folders.size(), (size_t)2);
+    CHECK_EQ(e.config().recent_folders[0], std::string("/proj/a"));
+    std::string s2 = e.create_session();
+    SessionInfo si;
+    e.session_copy(s2, si);
+    CHECK_EQ(si.cwd, std::string("/proj/a"));
+    CHECK(e.open_folder("/proj", s2, &err));
+    e.session_copy(s2, si);
+    CHECK_EQ(si.cwd, std::string("/proj"));
+    e.delete_session(s2);
+    CHECK(e.open_folder("/", "", &err));
+    e.config().recent_folders.clear();
+    e.config().save_state(&err);
+    vfs::remove_tree("/proj");
 }
 
 // Automations: "every day at 9:00" and friends, in a UTC+1 time zone.
@@ -1078,6 +1108,21 @@ TEST(server_pairing) {
         std::string sid2 = e.create_session();
         CHECK_EQ(http_call(port, "GET", "/session/" + sid2 + "/diff", "", token, &st), std::string("[]"));
         CHECK_EQ(st, 200);
+        http_call(port, "POST", "/session/" + sid2 + "/restore", "{\"file\":\"/x.txt\"}", token, &st);
+        CHECK_EQ(st, 400);   // nothing to put back
+        // Folders.
+        Json f = Json::parse_or(http_call(port, "GET", "/folder", "", token, &st));
+        CHECK_EQ(st, 200);
+        CHECK(f["pinned"].is_array() && f["recent"].is_array());
+        vfs::mkdirs("/wsp");
+        http_call(port, "POST", "/folder", "{\"path\":\"/wsp\",\"sessionID\":\"" + sid2 + "\"}", token, &st);
+        CHECK_EQ(st, 200);
+        CHECK_EQ(e.workspace(), std::string("/wsp"));
+        http_call(port, "POST", "/folder", "{\"path\":\"/no/such\"}", token, &st);
+        CHECK_EQ(st, 400);
+        e.open_folder("/");
+        e.config().recent_folders.clear();
+        vfs::remove_tree("/wsp");
         e.delete_session(sid2);
     }
     http_call(port, "POST", "/pair", "{\"code\":\"" + code + "\"}", "", &st);

@@ -480,6 +480,12 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         kb_rumble = st["kb_rumble"].boolean(kb_rumble);
         kb_float_x = (int)st["kb_float_x"].number(kb_float_x);
         kb_float_y = (int)st["kb_float_y"].number(kb_float_y);
+        workspace = st["workspace"].str(workspace);
+        if (st["recent_folders"].is_array()) {
+            recent_folders.clear();
+            for (auto& f : st["recent_folders"].elements())
+                if (f.is_string() && !f.str().empty() && recent_folders.size() < 10) recent_folders.push_back(f.str());
+        }
         recent_models.clear();
         for (auto& r : st["recent_models"].elements())
             if (r.is_string()) recent_models.push_back(r.str());
@@ -622,6 +628,10 @@ bool Config::save_state(std::string* err) const {
     st["kb_rumble"] = kb_rumble;
     st["kb_float_x"] = kb_float_x;
     st["kb_float_y"] = kb_float_y;
+    st["workspace"] = workspace;
+    Json rf = Json::array();
+    for (auto& f : recent_folders) rf.push_back(f);
+    st["recent_folders"] = rf;
     Json rm = Json::array();
     for (auto& r : recent_models) rm.push_back(r);
     st["recent_models"] = rm;
