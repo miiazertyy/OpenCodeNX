@@ -89,6 +89,18 @@ expr \( 1 + 2 \) \* 3
 expr 1 / 0 2>&1; echo "status $?"
 expr a + 1 2>&1; echo "status $?"
 expr 7 = 7 2>&1
+expr xyz : y; echo "anchored $?"
+expr aa : 'a**'
+expr 'a{' : '\{'
+expr abc : '\(x\)*'; echo "empty-group $?"
+expr ab : '\w\+'
+expr ab : 'a\|ab'
+expr abcabc : '\(abc\)\1'
+expr foo.c : '\(.*\)\.c'
+expr ab : '\(' 2>&1; echo "status $?"
+expr a : 'a\)' 2>&1; echo "status $?"
+LC_ALL=C expr 'éa' : '..'
+LC_ALL=C.UTF-8 expr 'éa' : '.*'
 
 echo "== seq"
 seq 3

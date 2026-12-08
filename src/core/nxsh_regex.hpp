@@ -23,6 +23,8 @@ public:
         kUtf8 = 8,       // characters are UTF-8 sequences (else bytes, as LC_ALL=C)
         kNoGnuOps = 16,  // POSIX only: \w \s \b \< \` … are plain characters, and so are BRE's \+ \? \|
         kParenOrd = 32,  // an unmatched ) or \) is a plain character
+        kGrep = 64,      // grep's syntax (RE_SYNTAX_GREP/EGREP): BRE allows a** and a leading \{;
+                         // ERE reads a bad interval as plain text and skips a leading * + ? {
     };
     Regex();
     ~Regex();
@@ -41,6 +43,9 @@ public:
     // group, -1 for a group that took no part. `eol` is the line end ^ and $
     // see in kNewline mode.
     bool search(const char* text, size_t len, size_t from, std::vector<long>* m = nullptr, char eol = '\n') const;
+    // The longest match that starts at `at` (glibc's re_match): its length, or -1.
+    // With not_eol, $ does not hold at the end of the text.
+    long match_at(const char* text, size_t len, size_t at, bool not_eol = false) const;
 
     struct Impl;   // the compiled program (nxsh_regex.cpp)
 
@@ -56,6 +61,9 @@ void utf8_append(std::string& out, uint32_t cp);
 // Simple one-to-one case mappings (ASCII, Latin, Greek, Cyrillic, Armenian).
 uint32_t uni_lower(uint32_t cp);
 uint32_t uni_upper(uint32_t cp);
+// glibc's C.UTF-8 classes of a code point from 0x80 up (0 below): 1 alpha,
+// 2 upper, 4 lower, 8 space, 16 print, 32 punct, 64 cntrl, 128 blank.
+unsigned uni_class_bits(uint32_t cp);
 // The locale's character type is UTF-8 (LC_ALL, else LC_CTYPE, else LANG).
 bool locale_is_utf8(const std::string& lc_all, const std::string& lc_ctype, const std::string& lang);
 

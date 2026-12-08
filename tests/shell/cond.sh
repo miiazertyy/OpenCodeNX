@@ -39,3 +39,13 @@ a=(1 2)
 [[ b == [abc] ]] && echo bracket
 [[ x == [!abc] ]] && echo neg-bracket
 [[ 5 == [[:digit:]] ]] && echo class
+# =~ is POSIX ERE as glibc's regcomp reads it: leftmost-longest, a bad pattern is status 2.
+[[ abc =~ x ]]; echo "no-match st=$? n=${#BASH_REMATCH[@]}"
+[[ abc =~ (x)?b ]]; echo "unset-group [${BASH_REMATCH[0]}] [${BASH_REMATCH[1]}]"
+[[ xyyy =~ (y|yy)+ ]]; echo "longest ${BASH_REMATCH[0]}"
+bad='('; [[ a =~ $bad ]]; echo "bad st=$?"
+star='*a'; [[ a =~ $star ]]; echo "star st=$?"
+rp='a)'; [[ 'a)' =~ $rp ]] && echo "lone-paren ${BASH_REMATCH[0]}"
+[[ ab =~ \w\b ]] || echo quoted-letters-literal
+w='\w+'; [[ "ab cd" =~ $w ]] && echo "gnu-ops ${BASH_REMATCH[0]}"
+shopt -s nocasematch; [[ ABC =~ b ]] && echo nocase; shopt -u nocasematch

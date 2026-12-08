@@ -31,6 +31,7 @@ int c_ping(Cmd& c);                                           // nxsh_ping.cpp
 int c_tcping(Cmd& c);                                         // nxsh_ping.cpp
 int c_watch(Cmd& c);                                          // nxsh_ping.cpp
 int c_sed(Cmd& c);                                            // nxsh_sed.cpp
+int c_grep(Cmd& c);                                           // nxsh_grep.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -54,6 +55,9 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["tcping"] = c_tcping;
     m["watch"] = c_watch;
     m["sed"] = c_sed;
+    m["grep"] = c_grep;
+    m["egrep"] = c_grep;
+    m["fgrep"] = c_grep;
 }
 
 void util_help(std::map<std::string, std::string>& h) {

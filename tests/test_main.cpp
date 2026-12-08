@@ -2471,6 +2471,34 @@ TEST(nxsh_sed) {
     CHECK(nxsh::analyze("sed -n -l 5 p /w/a", "/").write_paths.empty());
 }
 
+TEST(nxsh_grep) {
+    sh("rm -rf /gr; mkdir -p /gr/t/sub && cd /gr && printf 'one\\ntwo\\nthree\\nfour\\n' > f && printf 'abcd ab\\nfoobar\\nfoo bar\\n' > w"
+       " && echo hi > t/a.txt && echo hi > t/sub/b.log");
+    // Leftmost-longest, as GNU grep (std::regex would print ab).
+    CHECK_EQ(sh("cd /gr && grep -oE 'ab|abcd' w"), std::string("abcd\nab\n"));
+    CHECK_EQ(sh("cd /gr && grep -w foo w"), std::string("foo bar\n"));
+    CHECK_EQ(sh("cd /gr && grep -c -v o f"), std::string("1\n"));
+    // Context, the group separator, -m with trailing context.
+    CHECK_EQ(sh("cd /gr && grep -A0 -e one -e three f"), std::string("one\n--\nthree\n"));
+    CHECK_EQ(sh("cd /gr && grep -n -m1 -A2 . f"), std::string("1:one\n2-two\n3-three\n"));
+    // Binary files: quiet, then one message.
+    CHECK_EQ(sh("printf 'x\\0\\ny\\n' | grep y 2>&1; echo $?"), std::string("grep: (standard input): binary file matches\n0\n"));
+    // -r with --include; errors and statuses.
+    CHECK_EQ(sh("cd /gr && grep -r --include='*.log' hi t"), std::string("t/sub/b.log:hi\n"));
+    CHECK_EQ(sh("cd /gr/t && grep -rl hi"), std::string("a.txt\nsub/b.log\n"));
+    CHECK_EQ(sh("grep x /gr/none 2>&1; echo $?"), std::string("grep: /gr/none: No such file or directory\n2\n"));
+    CHECK_EQ(sh("grep '\\(' /gr/f 2>&1; echo $?"), std::string("grep: Unmatched ( or \\(\n2\n"));
+    CHECK_EQ(sh("grep -E '*o' /gr/f 2>&1 | head -1"), std::string("grep: warning: * at start of expression\n"));
+    CHECK_EQ(sh("grep --in x 2>&1; echo $?"),
+             std::string("grep: option '--in' is ambiguous; possibilities: '--include' '--initial-tab' '--invert-match'\n"
+                         "Usage: grep [OPTION]... PATTERNS [FILE]...\nTry 'grep --help' for more information.\n2\n"));
+    // -P: lookahead, \K, a leading lookbehind.
+    CHECK_EQ(sh("cd /gr && grep -oP 'foo\\Kbar' w"), std::string("bar\n"));
+    CHECK_EQ(sh("cd /gr && grep -oP '(?<=foo )\\w+' w"), std::string("bar\n"));
+    CHECK_EQ(sh("echo version=1.2.3 | grep -oP 'version=\\K[\\d.]+'"), std::string("1.2.3\n"));
+    sh("rm -rf /gr");
+}
+
 TEST(nxsh_patch) {
     sh("rm -rf /pt; mkdir -p /pt && cd /pt && seq 1 5 > k && printf -- '--- k\\n+++ k\\n@@ -1,3 +1,3 @@\\n 1\\n-2\\n+TWO\\n 3\\n' > k.diff");
     // A file named on the command line that isn't there: the hunks fail and

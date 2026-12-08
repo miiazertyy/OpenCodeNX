@@ -93,6 +93,8 @@ unsigned uni_classes(uint32_t c) {
 }
 }  // namespace
 
+unsigned uni_class_bits(uint32_t c) { return c < 0x80 ? 0 : uni_classes(c); }
+
 uint32_t uni_lower(uint32_t c) {
     if (c < 0x80) return (c >= 'A' && c <= 'Z') ? c + 32 : c;
     return case_map(kUniLower, c);
@@ -228,7 +230,8 @@ struct Regex::Impl {
     mutable std::vector<uint64_t> memo;
     mutable std::vector<size_t> dirty;
 
-    bool run(const unsigned char* s, size_t len, size_t from, std::vector<long>* m, unsigned char eol) const;
+    // mode 1: a match must start at `from`; mode 2: $ does not hold at the end (glibc's not_eol).
+    bool run(const unsigned char* s, size_t len, size_t from, std::vector<long>* m, unsigned char eol, int mode = 0) const;
     void analyze();
 };
 
@@ -268,7 +271,7 @@ public:
     Parser(const std::string& p, int flags, std::vector<Node>& nodes, std::vector<CharSet>& sets)
         : p_(p), ere_(flags & Regex::kExtended), icase_(flags & Regex::kIcase), nl_(flags & Regex::kNewline),
           utf8_(flags & Regex::kUtf8), no_gnu_(flags & Regex::kNoGnuOps), paren_ord_(flags & Regex::kParenOrd),
-          nodes_(nodes), sets_(sets) {}
+          grep_(flags & Regex::kGrep), nodes_(nodes), sets_(sets) {}
 
     int parse() {
         fetch(true);
@@ -282,7 +285,7 @@ public:
 private:
     const std::string& p_;
     size_t i_ = 0;
-    bool ere_, icase_, nl_, utf8_, no_gnu_, paren_ord_;
+    bool ere_, icase_, nl_, utf8_, no_gnu_, paren_ord_, grep_;
     std::vector<Node>& nodes_;
     std::vector<CharSet>& sets_;
     unsigned completed_ = 0;   // groups 1–9 already closed (back references may name them)
@@ -493,7 +496,7 @@ private:
                 tree = node(N_BREF, tok_.k);
                 break;
             case T_ODUP:
-                if (!ere_) {
+                if (!ere_ && !grep_) {
                     err = kBadRpt;
                     return -1;
                 }
@@ -502,8 +505,12 @@ private:
             case T_PLUS:
             case T_QUEST:
                 if (ere_) {
-                    err = kBadRpt;
-                    return -1;
+                    if (!grep_) {
+                        err = kBadRpt;
+                        return -1;
+                    }
+                    fetch();   // grep -E: a leading repetition is skipped
+                    return parse_expr(nest);
                 }
                 [[fallthrough]];
             case T_CLOSE:
@@ -531,8 +538,8 @@ private:
         while (tok_.t == T_STAR || tok_.t == T_PLUS || tok_.t == T_QUEST || tok_.t == T_ODUP) {
             tree = parse_dup(tree);
             if (!err.empty()) return -1;
-            // BRE has no repeated repetitions: a** and a*\{2\} are errors.
-            if (!ere_ && (tok_.t == T_STAR || tok_.t == T_ODUP)) {
+            // BRE has no repeated repetitions: a** and a*\{2\} are errors (grep allows them).
+            if (!ere_ && !grep_ && (tok_.t == T_STAR || tok_.t == T_ODUP)) {
                 err = kBadRpt;
                 return -1;
             }
@@ -573,6 +580,8 @@ private:
 
     int parse_dup(int elem) {
         long start, end = 0;
+        const size_t start_i = i_;
+        const Tok start_tok = tok_;
         if (tok_.t == T_ODUP) {
             start = fetch_number();
             if (start == -1) {
@@ -586,6 +595,13 @@ private:
             if (start != -2)
                 end = tok_.t == T_CDUP ? start : (tok_.t == T_CHAR && tok_.c == ',') ? fetch_number() : -2;
             if (start == -2 || end == -2) {
+                if (grep_ && ere_) {
+                    // RE_INVALID_INTERVAL_ORD: the { is a plain character after all.
+                    i_ = start_i;
+                    tok_ = start_tok;
+                    tok_.t = T_CHAR;
+                    return elem;
+                }
                 err = tok_.t == T_END ? kEBrace : kBadBr;
                 return -1;
             }
@@ -695,6 +711,10 @@ private:
         cs.utf8 = utf8_;
         cs.icase = icase_;
         BTok t = peek_b(i_);
+        if (t.t == B_END) {   // glibc: nothing after the [ at all
+            err = "Invalid regular expression";
+            return -1;
+        }
         if (t.t == B_HAT) {
             cs.neg = true;
             cs.no_nl = nl_;
@@ -1022,7 +1042,7 @@ void Regex::Impl::analyze() {
     }
 }
 
-bool Regex::Impl::run(const unsigned char* s, size_t len, size_t from, std::vector<long>* m, unsigned char eol) const {
+bool Regex::Impl::run(const unsigned char* s, size_t len, size_t from, std::vector<long>* m, unsigned char eol, int mode) const {
     // Slots: start and end of the match and of each group, the loop guards,
     // then where a $ wants the newline that follows it to be matched too.
     const size_t ncap = 2 * (size_t)(nsub + 1) + (size_t)nregs + 1;
@@ -1052,10 +1072,12 @@ bool Regex::Impl::run(const unsigned char* s, size_t len, size_t from, std::vect
     stack.reserve(64);
     bool done = false;
     for (size_t st = from; st <= len && !done; st++) {
-        if (anchored && st != 0) break;
+        if ((anchored && st != 0) || ((mode & 1) && st != from)) break;
         if (!can_empty) {
             if (st >= len) break;
-            if (single_first >= 0) {
+            if (mode & 1) {   // anchored at `from`: no skipping ahead
+                if (!first[s[st]]) break;
+            } else if (single_first >= 0) {
                 const void* q = memchr(s + st, single_first, len - st);
                 if (!q) break;
                 st = (size_t)((const unsigned char*)q - s);
@@ -1155,8 +1177,8 @@ bool Regex::Impl::run(const unsigned char* s, size_t len, size_t from, std::vect
                             // itself matched, and $ right before one it goes on to match.
                             case A_BOL: ok = pos == 0 || (nl && s[pos - 1] == eol) || (pos > st && s[pos - 1] == '\n'); break;
                             case A_EOL:
-                                ok = pos == len || (nl && s[pos] == eol);
-                                if (!ok && s[pos] == '\n') {
+                                ok = (pos == len && !(mode & 2)) || (pos < len && nl && s[pos] == eol);
+                                if (!ok && pos < len && s[pos] == '\n') {
                                     ok = true;
                                     stack.push_back(Frame{-1, (int)pend, caps[pend]});
                                     caps[pend] = (long)pos;
@@ -1266,6 +1288,12 @@ bool Regex::compile(const std::string& pattern, int flags, std::string& err) {
 }
 
 size_t Regex::groups() const { return p_ ? (size_t)p_->nsub : 0; }
+
+long Regex::match_at(const char* text, size_t len, size_t at, bool not_eol) const {
+    std::vector<long> m;
+    if (!p_ || at > len || !p_->run((const unsigned char*)text, len, at, &m, '\n', 1 | (not_eol ? 2 : 0))) return -1;
+    return m[1] - m[0];
+}
 
 bool Regex::search(const char* text, size_t len, size_t from, std::vector<long>* m, char eol) const {
     if (!p_ || from > len) return false;

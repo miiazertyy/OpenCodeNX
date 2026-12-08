@@ -16,6 +16,7 @@
 #include "diff.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_regex.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -1057,6 +1058,7 @@ struct ExprError {
 struct Expr {
     const std::vector<std::string>& a;
     size_t i = 1;
+    bool utf8 = false;   // the locale's characters are UTF-8: ':' counts characters
     explicit Expr(const std::vector<std::string>& args) : a(args) {}
 
     static bool is_int(const std::string& s) {
@@ -1152,18 +1154,25 @@ struct Expr {
         }
         return l;
     }
-    static std::string do_match(const std::string& s, const std::string& pat) {
-        std::regex re;
+    // coreutils: re_compile_pattern with RE_SYNTAX_POSIX_BASIC & ~RE_CONTEXT_INVALID_DUP
+    // (a** and a leading \{ are fine), then re_match anchored at the start.
+    std::string do_match(const std::string& s, const std::string& pat) const {
+        Regex re;
         std::string err;
-        if (!make_regex(pat, false, false, false, false, re, err)) throw ExprError{err, 2};
-        std::smatch m;
-        bool ok = std::regex_search(s, m, re, std::regex_constants::match_continuous);
-        if (re.mark_count() > 0) return ok && m[1].matched ? m[1].str() : "";
-        if (!ok) return "0";
-        size_t n = 0;
-        std::string t = m[0].str();
-        for (size_t k = 0; k < t.size();) { utf8_next(t, k); n++; }
-        return std::to_string(n);
+        if (!re.compile(pat, Regex::kGrep | (utf8 ? Regex::kUtf8 : 0), err)) throw ExprError{err, 2};
+        if (re.groups() > 0) {
+            std::vector<long> m;
+            // A match at 0 is the longest one there: search() is leftmost-longest.
+            if (!re.search(s.data(), s.size(), 0, &m) || m[0] != 0 || m[2] < 0) return "";
+            return s.substr(m[2], m[3] - m[2]);
+        }
+        long n = re.match_at(s.data(), s.size(), 0);
+        if (n < 0) return "0";
+        if (!utf8) return std::to_string(n);
+        size_t chars = 0;
+        std::string t = s.substr(0, n);
+        for (size_t k = 0; k < t.size();) { utf8_next(t, k); chars++; }
+        return std::to_string(chars);
     }
     std::string match() {
         std::string l = unary();
@@ -1213,6 +1222,7 @@ int c_expr(Cmd& c) {
     if (c.args.size() == 2 && (c.args[1] == "--help" || c.args[1] == "--version")) { c.out += "expr EXPRESSION\n"; return 0; }
     try {
         Expr e(c.args);
+        e.utf8 = locale_is_utf8(c.sh->get("LC_ALL"), c.sh->get("LC_CTYPE"), c.sh->get("LANG"));
         if (c.args[1] == "--") e.i = 2;
         std::string v = e.parse();
         c.out += v + "\n";

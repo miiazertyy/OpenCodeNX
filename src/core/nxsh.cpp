@@ -5,10 +5,10 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
-#include <regex>
 
 #include "../platform/platform.hpp"
 #include "nxsh_ast.hpp"
+#include "nxsh_regex.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -1916,24 +1916,23 @@ struct Exec {
             return (op == "!=" ? !m : m) ? 0 : 1;
         }
         if (op == "=~") {
+            // bash: regcomp(REG_EXTENDED [| REG_ICASE]) and regexec; a bad
+            // pattern is status 2 without a message, BASH_REMATCH untouched.
             std::string re = ex.word_pattern(e->b, true);
-            try {
-                auto flags = std::regex::extended;
-                if (sh.flags.nocasematch) flags |= std::regex::icase;
-                std::regex rx(re, flags);
-                std::smatch m;
-                if (!std::regex_search(a, m, rx)) {
-                    sh.arrays.erase("BASH_REMATCH");
-                    return 1;
-                }
-                Array br;
-                for (size_t i = 0; i < m.size(); i++) br.idx[(long long)i] = m[i].str();
-                sh.arrays["BASH_REMATCH"] = br;
-                return 0;
-            } catch (const std::regex_error&) {
-                errout(sh.where() + "[[ =~ ]]: invalid regular expression: " + re + "\n");
-                return 2;
-            }
+            int fl = Regex::kExtended | Regex::kParenOrd;
+            if (sh.flags.nocasematch) fl |= Regex::kIcase;
+            if (locale_is_utf8(sh.get("LC_ALL"), sh.get("LC_CTYPE"), sh.get("LANG"))) fl |= Regex::kUtf8;
+            Regex rx;
+            std::string err;
+            if (!rx.compile(re, fl, err)) return 2;
+            std::vector<long> m;
+            Array br;
+            bool ok = rx.search(a.data(), a.size(), 0, &m);
+            if (ok)
+                for (size_t i = 0; i + 1 < m.size(); i += 2)
+                    br.idx[(long long)(i / 2)] = m[i] < 0 ? std::string() : a.substr(m[i], m[i + 1] - m[i]);
+            sh.arrays["BASH_REMATCH"] = br;
+            return ok ? 0 : 1;
         }
         std::string b = ex.word_str(e->b);
         if (op == "<") return a < b ? 0 : 1;

@@ -44,6 +44,11 @@ bool fnmatch_case(const std::string& pat, const std::string& s, bool icase, int 
 }
 
 std::string& live_out(Cmd& c) {
+    // On the terminal, stderr goes out at once: so must what came before it.
+    if (c.tty) {
+        c.flush();
+        return c.out;
+    }
     if (c.sink) {
         c.sink->append(c.out);
         c.out.clear();
@@ -367,108 +372,6 @@ int c_wc(Cmd& c) {
     if (o.ops.size() > 1) emit(tl, tw, tb, "total");
     return status;
 }
-
-int c_grep(Cmd& c) {
-    Opts o = getopts(c.args, "eABCm", {"include", "exclude", "exclude-dir"});
-    std::vector<std::string> patterns;
-    if (o.vals.count('e')) patterns.push_back(o.val('e'));
-    if (patterns.empty()) {
-        if (o.ops.empty()) return c.fail("usage: grep [-rinvlcEFwoh] PATTERN [FILE...]", 2);
-        patterns.push_back(o.ops[0]);
-        o.ops.erase(o.ops.begin());
-    }
-    bool icase = o.has('i'), invert = o.has('v'), num = o.has('n'), count = o.has('c'), files_only = o.has('l');
-    bool recursive = o.has('r') || o.has('R'), ext = o.has('E'), fixed = o.has('F'), word = o.has('w'), only = o.has('o');
-    bool quiet = o.has('q');
-    long after = atol(o.val('A', o.val('C', "0")).c_str()), before = atol(o.val('B', o.val('C', "0")).c_str());
-    long max_count = o.vals.count('m') ? atol(o.val('m').c_str()) : -1;
-    std::string include = o.long_val("include"), exclude = o.long_val("exclude");
-    std::regex re;
-    std::string rerr;
-    std::string pat = patterns[0];
-    if (!make_regex(pat, ext, icase, word, fixed, re, rerr)) return c.fail(rerr, 2);
-    if (o.ops.empty()) o.ops.push_back(recursive ? "." : "-");
-
-    std::vector<std::pair<std::string, std::string>> files;   // label, vpath ("-" for stdin)
-    for (auto& f : o.ops) {
-        if (f == "-") { files.emplace_back("(standard input)", "-"); continue; }
-        std::string p = c.path(f);
-        vfs::Stat st = vfs::stat(p);
-        if (!st.exists) { c.fail(f + ": No such file or directory"); continue; }
-        if (st.is_dir) {
-            if (!recursive) { c.fail(f + ": Is a directory"); continue; }
-            vfs::WalkOptions wo;
-            wo.skip_dirs = {"Nintendo"};
-            vfs::walk(p, wo, [&](const std::string& vp, const vfs::Entry& e) {
-                if (!c.alive()) return false;
-                if (e.is_dir) return e.name[0] != '.';
-                if (!include.empty() && !glob_match(include, e.name)) return true;
-                if (!exclude.empty() && glob_match(exclude, e.name)) return true;
-                std::string label = f == "." ? vp.substr(p == "/" ? 1 : p.size() + 1) : vfs::join(f, vp.substr(p == "/" ? 1 : p.size() + 1));
-                files.emplace_back(label, vp);
-                return true;
-            });
-        } else {
-            files.emplace_back(f, p);
-        }
-    }
-    bool show_name = !o.has('h') && (files.size() > 1 || recursive || o.has('H'));
-    bool any = false;
-    for (auto& f : files) {
-        if (!c.alive()) break;
-        std::string data;
-        if (f.second == "-") data = *c.in;
-        else {
-            vfs::Stat st = vfs::stat(f.second);
-            if (st.size > 32u << 20) continue;
-            if (!vfs::read_file(f.second, data)) continue;
-            if (vfs::looks_binary(data)) {
-                if (!invert && std::regex_search(data.substr(0, 1 << 20), re)) {
-                    if (!quiet && !files_only && !count) c.out += "Binary file " + f.first + " matches\n";
-                    else if (files_only) c.out += f.first + "\n";
-                    any = true;
-                }
-                continue;
-            }
-        }
-        auto lines = text_lines(data);
-        long matches = 0;
-        long last_printed = -1;
-        long after_left = 0;
-        for (size_t i = 0; i < lines.size(); i++) {
-            bool m = std::regex_search(lines[i], re) != invert;
-            if (m) {
-                matches++;
-                any = true;
-                if (quiet || files_only || count) { if (max_count > 0 && matches >= max_count) break; continue; }
-                for (long b = std::max<long>((long)i - before, last_printed + 1); b < (long)i; b++) {
-                    c.out += (show_name ? f.first + "-" : "") + (num ? std::to_string(b + 1) + "-" : "") + lines[(size_t)b] + "\n";
-                }
-                std::string prefix = (show_name ? f.first + ":" : "") + (num ? std::to_string(i + 1) + ":" : "");
-                if (only && !invert) {
-                    for (auto it = std::sregex_iterator(lines[i].begin(), lines[i].end(), re); it != std::sregex_iterator(); ++it)
-                        c.out += prefix + it->str() + "\n";
-                } else {
-                    c.out += prefix + lines[i] + "\n";
-                }
-                last_printed = (long)i;
-                after_left = after;
-                if (max_count > 0 && matches >= max_count) break;
-            } else if (after_left > 0 && !quiet && !files_only && !count) {
-                c.out += (show_name ? f.first + "-" : "") + (num ? std::to_string(i + 1) + "-" : "") + lines[i] + "\n";
-                last_printed = (long)i;
-                after_left--;
-            }
-            if (c.out.size() > (8u << 20)) break;
-        }
-        if (count) c.out += (show_name ? f.first + ":" : "") + std::to_string(matches) + "\n";
-        if (files_only && matches) c.out += f.first + "\n";
-        if (quiet && any) return 0;
-    }
-    return any ? 0 : 1;
-}
-
-
 
 int c_mkdir(Cmd& c) {
     Opts o = getopts(c.args, "m");
@@ -1099,7 +1002,7 @@ const std::map<std::string, std::string>& help_table() {
         {"export", "export NAME=VALUE                  set a variable"},
         {"false", "false                              exit with status 1"},
         {"file", "file FILE...                       detect file types (NRO, NSP, XCI, zip...)"},
-        {"grep", "grep [-rinvlcEFwoqh] [-A/-B/-C N] [--include G] PATTERN [FILE...]"},
+        {"grep", "grep [-EFGP] [-ivwxcloqsnbHhZz] [-e PAT]... [-f FILE] [-m N] [-A/-B/-C N] [-r [--include G]...] PATTERNS [FILE...]   GNU grep 3.11: leftmost-longest matches, binary files, --color, -P (ECMAScript)"},
         {"head", "head [-n N] [FILE...]              first lines"},
         {"help", "help [COMMAND]                     this list"},
         {"jq", "jq [-rc] FILTER [FILE]             query JSON (. .a.b .a[0] .[] keys length)"},
@@ -1140,7 +1043,7 @@ const std::map<std::string, Builtin>& builtins() {
     static const std::map<std::string, Builtin> k = [] {
         std::map<std::string, Builtin> m = {
             {"echo", c_echo}, {"pwd", c_pwd},
-            {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, {"grep", c_grep}, {"egrep", c_grep},
+            {"head", c_head}, {"tail", c_tail}, {"wc", c_wc}, 
             {"mkdir", c_mkdir}, {"rmdir", c_rmdir}, {"rm", c_rm}, {"cp", c_cp}, {"mv", c_mv},
             {"truncate", c_truncate}, {"du", c_du}, {"df", c_df},
             {"tree", c_tree}, {"uniq", c_uniq}, {"cut", c_cut}, {"tr", c_tr},
@@ -1150,7 +1053,7 @@ const std::map<std::string, Builtin>& builtins() {
             {"base64", c_base64},
             {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"file", c_file},
             {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
-            {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln}, {"fgrep", c_grep},
+            {"chown", c_noop}, {"sync", c_noop}, {"clear", c_noop}, {"ln", c_ln},
         };
         lang_builtins(m);
         util_builtins(m);
