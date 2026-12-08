@@ -268,18 +268,20 @@ const globalConsole = Object.create({});
   Object.defineProperty(globalConsole, kCounts, { value: new Map(), writable: true });
   Object.defineProperty(globalConsole, kTimers, { value: new Map(), writable: true });
   Object.defineProperty(globalConsole, kGroupIndent, { value: '', writable: true });
-  for (const k of ['log', 'warn', 'dir', 'time', 'timeEnd', 'timeLog', 'trace', 'assert', 'clear', 'count', 'countReset', 'group', 'groupEnd', 'table',
-    'debug', 'info', 'dirxml', 'error', 'groupCollapsed']) {
+  // In V8's order.
+  for (const k of ['log', 'info', 'debug', 'warn', 'error', 'dir', 'time', 'timeEnd', 'timeLog', 'trace', 'assert', 'clear', 'count',
+    'countReset', 'group', 'groupEnd', 'table', 'dirxml', 'groupCollapsed']) {
     const fn = Console.prototype[k].bind(globalConsole);
     Object.defineProperty(fn, 'name', { value: k });
     globalConsole[k] = fn;
   }
   globalConsole.Console = Console;
-  globalConsole.profile = () => {};
-  globalConsole.profileEnd = () => {};
-  globalConsole.timeStamp = () => {};
-  globalConsole.context = () => globalConsole;
-  globalConsole.createTask = () => ({ run: (fn) => fn() });
+  // The inspector's: nothing to show them to here.
+  globalConsole.profile = function profile() {};
+  globalConsole.profileEnd = function profileEnd() {};
+  globalConsole.timeStamp = function timeStamp() {};
+  globalConsole.context = function context() { return globalConsole; };
+  globalConsole.createTask = function createTask() { return { run: (fn) => fn() }; };
   Object.defineProperty(globalConsole, Symbol.toStringTag, { value: 'console', configurable: true, writable: false, enumerable: false });
 }
 

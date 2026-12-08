@@ -61,8 +61,10 @@ function parseFrames(raw) {
       text = `    at ${name} (<anonymous>)`;
     }
     else text = `    at ${name} (${loc})`;
-    out.push({ text, internal });
+    out.push({ text, internal, native: loc === 'native' });
   }
+  // A native that node's own code called (nx's) is part of node's insides.
+  for (let i = 0; i + 1 < out.length; i++) if (out[i].native && out[i + 1].internal) out[i].internal = true;
   return out;
 }
 

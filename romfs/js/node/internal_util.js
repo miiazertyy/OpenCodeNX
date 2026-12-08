@@ -130,9 +130,20 @@ class WeakReference {
 // This node always has crypto (and TLS on curl).
 function assertCrypto() {}
 
+// Whether the code calling (the first frame outside node's own) is a package's.
+function isInsideNodeModules() {
+  const stack = new Error().stack || '';
+  for (const line of stack.split('\n').slice(1)) {
+    if (/\(node:|^ {4}at node:/.test(line)) continue;
+    return /[\\/]node_modules[\\/]/.test(line);
+  }
+  return false;
+}
+
 module.exports = {
   WeakReference,
   assertCrypto,
+  isInsideNodeModules,
   assignFunctionName,
   getConstructorOf,
   removeColors,
@@ -141,6 +152,7 @@ module.exports = {
   encodings: encodingNames,
   encodingsMap,
   kEmptyObject,
+  kVmBreakFirstLineSymbol: Symbol('kVmBreakFirstLineSymbol'),
   customInspectSymbol,
   kEnumerableProperty,
   kIsEncodingSymbol,

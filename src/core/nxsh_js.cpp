@@ -36,6 +36,7 @@ extern "C" {
 #include <exception>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -138,6 +139,9 @@ struct JsRun {
     std::set<std::string> written;
     std::vector<Rejection> rejections;     // promises rejected with no handler yet
     std::map<int, std::unique_ptr<ZBox>> zs;   // node:zlib streams
+    bool vm_deadline_on = false;           // a vm run with a timeout is under way
+    std::chrono::steady_clock::time_point vm_deadline;
+    bool vm_timed_out = false;
     int next_z = 1;
     std::map<int, std::unique_ptr<NetSock>> socks;   // node:net sockets
     int next_sock = 1;
@@ -1045,6 +1049,100 @@ NATIVE(n_exit) {
 NATIVE(n_eval_script) {
     std::string src = arg_str(ctx, argc, argv, 0), name = arg_str(ctx, argc, argv, 1);
     return JS_Eval(ctx, src.c_str(), src.size(), name.c_str(), JS_EVAL_TYPE_GLOBAL);
+}
+
+// ── vm: contexts of their own ──
+
+// A context is a realm of its own (its own Object, Array, globalThis), in
+// the same runtime: values pass between them as they are.
+JSClassID g_vm_class_id = 0;
+std::once_flag g_vm_class_once;
+
+void vm_finalizer(JSRuntime*, JSValue v) {
+    JSContext* c = (JSContext*)JS_GetOpaque(v, g_vm_class_id);
+    if (c) JS_FreeContext(c);
+}
+
+// The handle's reference to its context, shown to the cycle collector
+// (JSContext starts with its GC header), so a context no one can reach goes.
+void vm_mark(JSRuntime* rt, JSValueConst v, JS_MarkFunc* mark) {
+    JSContext* c = (JSContext*)JS_GetOpaque(v, g_vm_class_id);
+    if (c) mark(rt, (JSGCObjectHeader*)c);
+}
+
+bool vm_class_ready(JSContext* ctx) {
+    std::call_once(g_vm_class_once, [] { JS_NewClassID(&g_vm_class_id); });
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (JS_IsRegisteredClass(rt, g_vm_class_id)) return true;
+    JSClassDef def = {"VmContext", vm_finalizer, vm_mark, nullptr, nullptr};
+    return JS_NewClass(rt, g_vm_class_id, &def) == 0;
+}
+
+// vmContext(): [handle, the new context's global object].
+NATIVE(n_vm_context) {
+    if (!vm_class_ready(ctx)) return JS_ThrowOutOfMemory(ctx);
+    JSContext* c = JS_NewContext(JS_GetRuntime(ctx));
+    if (!c) return JS_ThrowOutOfMemory(ctx);
+    JSValue h = JS_NewObjectClass(ctx, (int)g_vm_class_id);
+    if (JS_IsException(h)) {
+        JS_FreeContext(c);
+        return h;
+    }
+    JS_SetOpaque(h, c);
+    JSValue out = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, out, 0, h);
+    JS_SetPropertyUint32(ctx, out, 1, JS_GetGlobalObject(c));
+    return out;
+}
+
+// vmEval(handle | null, code, filename, lineOffset, columnOffset, timeoutMs,
+// compileOnly): the script run as global code of that context (null: this
+// one), numbered from those offsets as V8 numbers a script origin's. A run
+// past its timeout throws {timedOut: true} for vm.js to name.
+NATIVE(n_vm_eval) {
+    JSContext* t = ctx;
+    if (argc > 0 && JS_IsObject(argv[0])) {
+        t = g_vm_class_id ? (JSContext*)JS_GetOpaque(argv[0], g_vm_class_id) : nullptr;
+        if (!t) return JS_ThrowTypeError(ctx, "not a vm context");
+    }
+    std::string code = arg_str(ctx, argc, argv, 1), filename = arg_str(ctx, argc, argv, 2);
+    int64_t line_off = arg_int(ctx, argc, argv, 3, 0), col_off = arg_int(ctx, argc, argv, 4, 0);
+    int64_t timeout = arg_int(ctx, argc, argv, 5, -1);
+    bool compile_only = arg_bool(ctx, argc, argv, 6);
+    JsRun* r = g_run;
+    bool saved_on = r->vm_deadline_on;
+    auto saved = r->vm_deadline;
+    if (timeout >= 0) {
+        auto d = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout);
+        if (!saved_on || d < saved) r->vm_deadline = d;
+        r->vm_deadline_on = true;
+    }
+    int flags = JS_EVAL_TYPE_GLOBAL | (compile_only ? JS_EVAL_FLAG_COMPILE_ONLY : 0);
+    JS_SetNextEvalPosition(t, (int)std::clamp<int64_t>(line_off, INT32_MIN / 2, INT32_MAX / 2),
+                           (int)std::clamp<int64_t>(col_off, INT32_MIN / 2, INT32_MAX / 2));
+    JSValue v = JS_Eval(t, code.c_str(), code.size(), filename.empty() ? "<anonymous>" : filename.c_str(), flags);
+    bool timed_out = r->vm_timed_out && timeout >= 0 && (!saved_on || r->vm_deadline != saved);
+    r->vm_deadline_on = saved_on;
+    r->vm_deadline = saved;
+    if (JS_IsException(v)) {
+        JSValue ex = JS_GetException(t);
+        if (timed_out) {
+            r->vm_timed_out = false;
+            JS_FreeValue(t, ex);
+            JSValue o = JS_NewObject(ctx);
+            JS_SetPropertyStr(ctx, o, "timedOut", JS_TRUE);
+            return JS_Throw(ctx, o);
+        }
+        JS_Throw(ctx, ex);
+        // An outer run's timeout, or the run's end: still not to be caught.
+        if (r->vm_timed_out || r->interrupted) JS_SetUncatchableException(ctx, true);
+        return JS_EXCEPTION;
+    }
+    if (compile_only) {
+        JS_FreeValue(t, v);
+        return JS_UNDEFINED;
+    }
+    return v;
 }
 
 // A file of Node's library: romfs/js/node/<name>.js, or the NRO's gzipped
@@ -2368,7 +2466,7 @@ const Native kNatives[] = {
     {"tcpListen", n_tcp_listen, 2}, {"sockRead", n_sock_read, 2},   {"sockWrite", n_sock_write, 2},
     {"sockShutdown", n_sock_shutdown, 1}, {"sockClose", n_sock_close, 2}, {"sockName", n_sock_name, 2},
     {"sockOpt", n_sock_opt, 4},     {"tlsStart", n_tls_start, 7},   {"tlsInfo", n_tls_info, 1},
-    {"caBundle", n_ca_bundle, 0},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
+    {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
 };
 
 // ── The runtime ──
@@ -2376,6 +2474,10 @@ const Native kNatives[] = {
 int interrupt_handler(JSRuntime*, void* op) {
     JsRun* r = (JsRun*)op;
     if (r->exiting) return 0;
+    if (r->vm_deadline_on && std::chrono::steady_clock::now() >= r->vm_deadline) {
+        r->vm_timed_out = true;   // vm's timeout: the run stops, uncatchable, as V8 terminates it
+        return 1;
+    }
     if (r->pending || !r->c->alive()) {
         r->interrupted = true;
         return 1;

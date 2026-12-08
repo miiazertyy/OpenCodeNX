@@ -522,6 +522,9 @@ struct JSContext {
     JSGCObjectHeader header; /* must come first */
     JSRuntime *rt;
     struct list_head link;
+    /* OpenCodeNX: where the next JS_Eval's source starts (line and column
+       offsets of its first character), then reset; see JS_SetNextEvalPosition */
+    int next_eval_line, next_eval_col;
 
     uint16_t binary_object_count;
     int binary_object_size;
@@ -7925,6 +7928,14 @@ int JS_SetLazyErrorStack(JSContext *ctx, JS_BOOL enable)
         rt->lazy_stack_atom = js_symbol_to_atom(ctx, sym);
     }
     return 0;
+}
+
+/* OpenCodeNX: the next JS_Eval in ctx numbers its source from this line
+   and column offset, as V8 does with a script origin's offsets (node's vm). */
+void JS_SetNextEvalPosition(JSContext *ctx, int line_offset, int col_offset)
+{
+    ctx->next_eval_line = line_offset;
+    ctx->next_eval_col = col_offset;
 }
 
 /* OpenCodeNX: the target (which = 0) or the handler (which = 1) of a proxy,
@@ -23550,6 +23561,7 @@ typedef struct JSToken {
 typedef struct JSParseState {
     JSContext *ctx;
     const char *filename;
+    int line_base, col_base; /* OpenCodeNX: the source's offsets (JS_SetNextEvalPosition) */
     JSToken token;
     BOOL got_lf; /* true if got line feed before the current token */
     const uint8_t *last_ptr;
@@ -23816,6 +23828,9 @@ static int js_parse_error_v(JSParseState *s, const uint8_t *ptr, const char *fmt
     JSContext *ctx = s->ctx;
     int line_num, col_num;
     line_num = get_line_col(&col_num, s->buf_start, ptr - s->buf_start);
+    if (line_num == 0)
+        col_num += s->col_base;
+    line_num += s->line_base;
     if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL && ptr == s->token.ptr &&
         (!strcmp(fmt, "expecting '%c'") ||
          !strcmp(fmt, "unexpected token in expression: '%.*s'") ||
@@ -28407,6 +28422,9 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 /* add the line number info */
                 int line_num, col_num;
                 line_num = get_line_col(&col_num, s->buf_start, s->token.ptr - s->buf_start);
+                if (line_num == 0)
+                    col_num += s->col_base;
+                line_num += s->line_base;
                 build_backtrace(s->ctx, s->ctx->rt->current_exception,
                                 s->filename, line_num + 1, col_num + 1, 0);
                 return -1;
@@ -38744,6 +38762,11 @@ static JSValue __JS_EvalInternal(JSContext *ctx, JSValueConst this_obj,
     JSModuleDef *m;
 
     js_parse_init(ctx, s, input, input_len, filename);
+    s->get_line_col_cache.line_num = ctx->next_eval_line;
+    s->get_line_col_cache.col_num = ctx->next_eval_col;
+    s->line_base = ctx->next_eval_line;
+    s->col_base = ctx->next_eval_col;
+    ctx->next_eval_line = ctx->next_eval_col = 0;
     skip_shebang(&s->buf_ptr, s->buf_end);
 
     eval_type = flags & JS_EVAL_TYPE_MASK;

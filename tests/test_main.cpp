@@ -2510,6 +2510,13 @@ TEST(nxsh_expr_regex) {
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));
+    // vm: contexts of their own, and a timeout no try/catch stops.
+    CHECK_EQ(sh(R"~(node -e '
+        const vm = require("vm"); const c = vm.createContext({ a: 1 });
+        vm.runInContext("var b = a + 1; function f() { return b * 2 }", c);
+        let t; try { vm.runInNewContext("for (;;) try { for (;;); } catch {}", {}, { timeout: 20 }) } catch (e) { t = e.code }
+        console.log(c.b, c.f(), vm.runInNewContext("[]") instanceof Array, t)')~"),
+             std::string("2 4 false ERR_SCRIPT_EXECUTION_TIMEOUT\n"));
     CHECK_EQ(sh(R"~(node -e 'const z = require("zlib"); console.log(z.gunzipSync(z.gzipSync("hi")).toString())')~"),
              std::string("hi\n"));
     // A server and a client on the console's sockets, in one script.
