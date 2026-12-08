@@ -31,7 +31,14 @@ set_source_files_properties(${AWK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unus
 # Lua 5.4, run inside the app (src/third_party/lua/nxlua.h).
 file(GLOB LUA_SOURCES CONFIGURE_DEPENDS src/third_party/lua/*.c)
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} src/platform/platform_host.cpp)
+# QuickJS, for node and qjs (src/core/nxsh_js.cpp). NDEBUG: a value left
+# referenced must not abort() the app when the runtime is freed.
+file(GLOB QJS_SOURCES CONFIGURE_DEPENDS src/third_party/quickjs/*.c)
+set_source_files_properties(${QJS_SOURCES} PROPERTIES
+  COMPILE_OPTIONS "-w"
+  COMPILE_DEFINITIONS "NDEBUG;_GNU_SOURCE;CONFIG_VERSION=\"2026-06-04\"")
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core)
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")

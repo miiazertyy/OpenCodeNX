@@ -13,6 +13,7 @@ namespace oc::nxsh {
 
 int c_awk(Cmd& c);   // nxsh_awk.cpp
 int c_lua(Cmd& c);   // nxsh_lua.cpp
+int c_js(Cmd& c);    // nxsh_js.cpp
 void text_builtins(std::map<std::string, Builtin>& m);   // nxsh_text.cpp
 void text_help(std::map<std::string, std::string>& h);
 void sys_builtins(std::map<std::string, Builtin>& m);    // nxsh_sys.cpp
@@ -41,6 +42,8 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["mawk"] = c_awk;
     m["lua"] = c_lua;
     m["lua5.4"] = c_lua;
+    m["node"] = c_js;
+    m["qjs"] = c_js;
     text_builtins(m);
     sys_builtins(m);
     file_builtins(m);
@@ -66,6 +69,8 @@ void util_builtins(std::map<std::string, Builtin>& m) {
 void util_help(std::map<std::string, std::string>& h) {
     h["awk"] = "awk [-F FS] [-v VAR=VAL] [-f FILE | 'PROG'] [FILE...]   the One True AWK";
     h["lua"] = "lua [-e STAT] [-l MOD] [-i] [-v] [-E] [-W] [SCRIPT [ARGS...]]   Lua 5.4";
+    h["node"] = "node [-e CODE] [-p CODE] [-r MOD] [--input-type=module] [-c] [-v] [SCRIPT [ARGS...]]   JavaScript (QuickJS, with Node's modules)";
+    h["qjs"] = "qjs ...   the same as node";
     text_help(h);
     sys_help(h);
     file_help(h);

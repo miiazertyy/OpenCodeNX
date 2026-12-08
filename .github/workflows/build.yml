@@ -72,10 +72,12 @@ jobs:
       # Raised from 12 MB for the editor and explorer (Phase 5), from 12.5 MB
       # for Phase 6's commands (awk, tar), from 13.5 MB for bzip2, xz and
       # zstd (zstd's compressor alone is half a megabyte), and from 14 MB for
-      # the rest of 6.1b (patch, bc, dc, nc, a web server).
+      # the rest of 6.1b (patch, bc, dc, nc, a web server), and from 15 MB
+      # for `node`: the QuickJS engine (about 1 MB) and Node's library
+      # in romfs/js (about 1.5 MB of JavaScript once complete).
       - name: Check the size
         env:
-          MAX_BYTES: 15000000
+          MAX_BYTES: 17500000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"

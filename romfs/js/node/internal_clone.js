@@ -1,0 +1,125 @@
+// structuredClone: the HTML structured clone algorithm, with V8's messages.
+'use strict';
+
+const { DOMException } = internal.load('internal_event_target');
+const { codes: { ERR_MISSING_ARGS } } = require('internal/errors');
+
+const errorNames = new Set(['Error', 'EvalError', 'RangeError', 'ReferenceError', 'SyntaxError', 'TypeError', 'URIError']);
+
+function describe(v) {
+  if (typeof v === 'function') return Function.prototype.toString.call(v);
+  if (typeof v === 'symbol') return v.toString();
+  const ctor = v && v.constructor && v.constructor.name;
+  return `#<${ctor || 'Object'}>`;
+}
+function fail(v) {
+  return new DOMException(`${describe(v)} could not be cloned.`, 'DataCloneError');
+}
+
+function structuredClone(value, options = undefined) {
+  if (arguments.length === 0) throw new ERR_MISSING_ARGS('The value argument must be specified');
+  if (options != null && typeof options !== 'object') {
+    throw internal.argTypeError('options', 'Object', options);
+  }
+  const transfer = options?.transfer;
+  const memory = new Map();
+  const classOf = internal.classOf;
+
+  function clone(v) {
+    if (v === null || (typeof v !== 'object' && typeof v !== 'function')) {
+      if (typeof v === 'symbol') throw fail(v);
+      return v;
+    }
+    if (typeof v === 'function') throw fail(v);
+    if (memory.has(v)) return memory.get(v);
+    const cls = classOf(v);
+    let out;
+    switch (cls) {
+      case 'Boolean': out = Object(Boolean.prototype.valueOf.call(v)); break;
+      case 'Number': out = Object(Number.prototype.valueOf.call(v)); break;
+      case 'String': out = Object(String.prototype.valueOf.call(v)); break;
+      case 'BigInt': out = Object(BigInt.prototype.valueOf.call(v)); break;
+      case 'Date': out = new Date(Date.prototype.getTime.call(v)); break;
+      case 'RegExp': out = new RegExp(v.source, v.flags); break;
+      case 'ArrayBuffer': case 'SharedArrayBuffer': out = v.slice(0); break;
+      case 'DataView': {
+        memory.set(v, null);
+        out = new DataView(clone(v.buffer), v.byteOffset, v.byteLength);
+        break;
+      }
+      case 'Map': {
+        out = new Map();
+        memory.set(v, out);
+        for (const [k, x] of Map.prototype.entries.call(v)) out.set(clone(k), clone(x));
+        return out;
+      }
+      case 'Set': {
+        out = new Set();
+        memory.set(v, out);
+        for (const x of Set.prototype.values.call(v)) out.add(clone(x));
+        return out;
+      }
+      case 'Error': {
+        let name = v.name;
+        if (!errorNames.has(name)) name = 'Error';
+        const Ctor = globalThis[name];
+        out = Object.create(Ctor.prototype);
+        memory.set(v, out);
+        const desc = Object.getOwnPropertyDescriptor(v, 'message');
+        if (desc && 'value' in desc) Object.defineProperty(out, 'message', { value: `${desc.value}`, writable: true, configurable: true, enumerable: false });
+        const stack = v.stack;
+        if (typeof stack === 'string') Object.defineProperty(out, 'stack', { value: stack, writable: true, configurable: true, enumerable: false });
+        if (Object.prototype.hasOwnProperty.call(v, 'cause')) {
+          Object.defineProperty(out, 'cause', { value: clone(v.cause), writable: true, configurable: true, enumerable: false });
+        }
+        return out;
+      }
+      case 'Array': {
+        out = new Array(v.length);
+        memory.set(v, out);
+        for (const k of Object.keys(v)) out[k] = clone(v[k]);
+        return out;
+      }
+      case 'Object': break;
+      default:
+        if (ArrayBuffer.isView(v)) {
+          const C = Object.getPrototypeOf(Object.getPrototypeOf(v)) === Uint8Array.prototype && classOf(v) === 'Uint8Array'
+            ? Uint8Array : globalThis[cls] || v.constructor;
+          memory.set(v, null);
+          out = new C(clone(v.buffer), v.byteOffset, v.length);
+          break;
+        }
+        if (v && typeof v === 'object' && v.constructor && (v.constructor.name === 'Blob' || v.constructor.name === 'File')) {
+          const { Blob, File } = require('internal/blob');
+          if (v instanceof File) out = new File([v], v.name, { type: v.type, lastModified: v.lastModified });
+          else if (v instanceof Blob) out = v.slice(0, v.size, v.type);
+          if (out) break;
+        }
+        throw fail(v);
+    }
+    if (out === undefined) {
+      // A plain object (or a class instance: its own enumerable data, as V8 does).
+      if (cls === 'Object' && (internal.proxyDetails(v) || isPlatformObject(v))) throw fail(v);
+      out = {};
+      memory.set(v, out);
+      for (const k of Object.keys(v)) out[k] = clone(v[k]);
+      return out;
+    }
+    memory.set(v, out);
+    return out;
+  }
+
+  function isPlatformObject(v) {
+    const tag = Object.prototype.toString.call(v);
+    return tag === '[object Promise]' || tag === '[object WeakMap]' || tag === '[object WeakSet]' || tag === '[object WeakRef]';
+  }
+
+  if (transfer !== undefined) {
+    if (transfer === null || typeof transfer[Symbol.iterator] !== 'function') {
+      throw internal.argTypeError('options.transfer', 'an iterable', transfer);
+    }
+  }
+  return clone(value);
+}
+
+module.exports = { structuredClone };

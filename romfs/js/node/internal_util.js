@@ -1,0 +1,140 @@
+// The parts of Node's lib/internal/util.js that the other modules use.
+'use strict';
+
+const kEmptyObject = Object.freeze({ __proto__: null });
+const customInspectSymbol = Symbol.for('nodejs.util.inspect.custom');
+const kEnumerableProperty = Object.freeze({ __proto__: null, enumerable: true });
+const kIsEncodingSymbol = Symbol('kIsEncodingSymbol');
+
+function once(callback, { preserveReturnValue = false } = kEmptyObject) {
+  let called = false;
+  let returnValue;
+  return function(...args) {
+    if (called) return returnValue;
+    called = true;
+    const result = Reflect.apply(callback, this, args);
+    returnValue = preserveReturnValue ? result : undefined;
+    return result;
+  };
+}
+
+const encodings = {
+  'utf8': 'utf8', 'utf-8': 'utf8', 'ucs2': 'utf16le', 'ucs-2': 'utf16le', 'utf16le': 'utf16le', 'utf-16le': 'utf16le',
+  'latin1': 'latin1', 'binary': 'latin1', 'base64': 'base64', 'base64url': 'base64url', 'hex': 'hex', 'ascii': 'ascii',
+};
+function normalizeEncoding(enc) {
+  if (enc == null || enc === 'utf8' || enc === 'utf-8') return 'utf8';
+  if (enc === '') return 'utf8';
+  return encodings[`${enc}`.toLowerCase()];
+}
+
+function getLazy(initializer) {
+  let value, done = false;
+  return () => {
+    if (!done) {
+      value = initializer();
+      done = true;
+    }
+    return value;
+  };
+}
+
+function defineLazyProperties(target, id, keys, enumerable = true) {
+  for (const key of keys) {
+    let value, set = false;
+    Object.defineProperty(target, key, {
+      enumerable, configurable: true,
+      get() {
+        if (!set) {
+          value = require(id)[key];
+          set = true;
+        }
+        return value;
+      },
+      set(v) { value = v; set = true; },
+    });
+  }
+}
+
+function setOwnProperty(obj, key, value) {
+  return Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: true });
+}
+
+function emitExperimentalWarning(feature) {
+  internal.process.emitWarning(`${feature} is an experimental feature and might change at any time`, 'ExperimentalWarning');
+}
+
+function lazyDOMException(message, name) {
+  const { DOMException } = internal.load('internal_event_target');
+  return new DOMException(message, name);
+}
+
+function spliceOne(list, index) {
+  for (; index + 1 < list.length; index++) list[index] = list[index + 1];
+  list.pop();
+}
+
+function deprecate(fn, msg, code) { return require('util').deprecate(fn, msg, code); }
+function promisify(fn) { return require('util').promisify(fn); }
+promisify.custom = Symbol.for('nodejs.util.promisify.custom');
+
+// The encodings in Node's C++ order (internalBinding('string_decoder').encodings).
+const encodingNames = ['ascii', 'utf8', 'base64', 'utf16le', 'latin1', 'hex', 'buffer', 'base64url'];
+const encodingsMap = { __proto__: null };
+for (let i = 0; i < encodingNames.length; ++i) encodingsMap[encodingNames[i]] = i;
+
+function getConstructorOf(obj) {
+  while (obj) {
+    const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
+    if (descriptor !== undefined && typeof descriptor.value === 'function' && descriptor.value.name !== '') {
+      return descriptor.value;
+    }
+    obj = Object.getPrototypeOf(obj);
+  }
+  return null;
+}
+const colorRegExp = /\u001b\[\d\d?m/g;
+function removeColors(str) {
+  return String.prototype.replace.call(str, colorRegExp, '');
+}
+
+module.exports = {
+  getConstructorOf,
+  removeColors,
+  SideEffectFreeRegExpPrototypeSymbolReplace: (re, str, rep) => String.prototype.replace.call(str, re, rep),
+  SideEffectFreeRegExpPrototypeSymbolSplit: (re, str, limit) => String.prototype.split.call(str, re, limit),
+  encodings: encodingNames,
+  encodingsMap,
+  kEmptyObject,
+  customInspectSymbol,
+  kEnumerableProperty,
+  kIsEncodingSymbol,
+  once,
+  normalizeEncoding,
+  getLazy,
+  defineLazyProperties,
+  setOwnProperty,
+  emitExperimentalWarning,
+  lazyDOMException,
+  spliceOne,
+  deprecate,
+  promisify,
+  isError: (e) => require('util/types').isNativeError(e) || e instanceof Error,
+  join: (a, s) => a.join(s),
+  toUSVString: (s) => String(s).toWellFormed(),
+  isWindows: false,
+  isMacOS: false,
+  SymbolDispose: Symbol.dispose,
+  SymbolAsyncDispose: Symbol.asyncDispose,
+  getCWDURL: () => require('url').pathToFileURL(internal.nx.cwd() + '/'),
+  cachedResult: (fn) => getLazy(fn),
+  filterDuplicateStrings(items, low) {
+    const map = new Map();
+    for (const item of items) {
+      const key = item.toLowerCase();
+      if (low) map.set(key, key);
+      else map.set(key, item);
+    }
+    return [...map.values()].sort();
+  },
+};

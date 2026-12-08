@@ -64,8 +64,8 @@ static std::string not_found_hint(const std::string& cmd) {
     if (cmd == "git")
         return "To get a repository's files: curl -L -o repo.zip https://github.com/OWNER/REPO/archive/refs/heads/BRANCH.zip "
                "&& unzip repo.zip (or the github_install tool for releases).";
-    if (cmd == "python" || cmd == "python3" || cmd == "node" || cmd == "perl" || cmd == "ruby" || cmd == "lua")
-        return "Write the logic as a shell script (functions, arrays, [[ ]], $((math)), sed, jq) and run it with bash FILE.";
+    if (cmd == "python" || cmd == "python3" || cmd == "perl" || cmd == "ruby")
+        return "Use node (JavaScript) or lua for scripts, or write the logic as a shell script and run it with bash FILE.";
     if (cmd == "apt" || cmd == "apt-get" || cmd == "pip" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
         return "Install Switch homebrew with the appstore or github_install tools, or download files with curl/wget.";
     if (cmd == "7z" || cmd == "rar" || cmd == "unrar")
@@ -2421,6 +2421,14 @@ struct Exec {
                 std::string m = sh.where() + name + ": Is a directory\n";
                 if (ebuf) *ebuf += m; else errout(m);
                 return 126;
+            } else {
+                // /bin/echo, /usr/bin/env, /usr/bin/node: the built-in, as the
+                // folders where Linux keeps them are not on the SD card.
+                std::string dir = vfs::dirname(p);
+                if (dir == "/bin" || dir == "/usr/bin" || dir == "/usr/local/bin" || dir == "/sbin" || dir == "/usr/sbin") {
+                    auto b = bi.find(vfs::basename(p));
+                    if (b != bi.end()) it = b;
+                }
             }
         }
         if (it == bi.end()) {
