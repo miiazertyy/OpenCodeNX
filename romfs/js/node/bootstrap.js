@@ -315,6 +315,7 @@ const builtinFiles = {
   _stream_writable: 'internal_streams_writable',
 };
 const builtinCache = new Map();
+const moduleLoadList = [];   // process.moduleLoadList: the builtins loaded, in order
 let exposeInternals = false;   // node --expose-internals: require('internal/...')
 internal.builtinNames = builtinNames;
 
@@ -329,9 +330,14 @@ internal.isBuiltin = isBuiltin;
 function builtinFile(name) {
   return builtinFiles[name] || name.replace(/[/-]/g, '_');
 }
+let sysWarned = false;
 function loadBuiltin(name) {
   if (name.startsWith('node:')) name = name.slice(5);
   if (name === 'process') return process;
+  if (name === 'sys' && !sysWarned) {
+    sysWarned = true;   // as Node's lib/sys.js, once loaded
+    emitWarning('sys is deprecated. Use util instead.', 'DeprecationWarning', 'DEP0025');
+  }
   const file = builtinFile(name);
   if (builtinCache.has(file)) return builtinCache.get(file).exports;
   const src = nx.loadBuiltin(file);
@@ -344,6 +350,7 @@ function loadBuiltin(name) {
   }
   const mod = { exports: {}, id: name };
   builtinCache.set(file, mod);
+  moduleLoadList.push(`NativeModule ${name}`);
   const fn = nx.evalScript(`(function (exports, require, module, internal) {${src}\n})`, `node:${name}`);
   try {
     fn.call(mod.exports, mod.exports, requireBuiltin, mod, internal);
@@ -587,8 +594,9 @@ function hasRefedWork() {
 
 // Milliseconds until something can run; -1 when nothing keeps the loop alive.
 function next() {
-  if (ready.length || ops.length || immediates.length) return 0;
-  if (!hasRefedWork()) return -1;
+  if (ready.length || ops.length) return 0;
+  if (!hasRefedWork()) return -1;   // an unref'd immediate does not keep it
+  if (immediates.length) return 0;
   let due = Infinity;
   for (const t of timers.values()) if (t._due < due) due = t._due;
   if (due === Infinity) return pendingRefs > 0 ? 20 : -1;
@@ -868,6 +876,177 @@ for (const [name, fd] of [['stdout', 1], ['stderr', 2], ['stdin', 0]]) {
   });
 }
 
+// The rest of Node's process: debugging and profiling hooks with nothing to
+// hook here, the ids of the one user, reports, finalization.
+{
+  const permissionDenied = (syscall) => {
+    const err = new Error(`${syscall} EPERM`);
+    Object.assign(err, { errno: -1, code: 'EPERM', syscall });
+    return err;
+  };
+  const idSetter = (name, current) => function (id) {
+    if (typeof id !== 'number' && typeof id !== 'string') throw internal.argTypeError('id', ['number', 'string'], id);
+    if (id !== current() && id !== 'switch') throw permissionDenied(name);
+  };
+  const finalizers = { exit: [], beforeExit: [] };
+  const runFinalizers = (event) => {
+    for (const { ref, fn } of finalizers[event].splice(0)) {
+      const obj = ref.deref();
+      if (obj !== undefined) fn(obj, event);
+    }
+  };
+  let debugPort = 9229;
+  Object.assign(process, {
+    _rawDebug(...args) { nx.write(2, `${internal.format(...args)}\n`); },
+    moduleLoadList,
+    _linkedBinding(name) { throw codeError(Error, 'ERR_INVALID_MODULE', `No such binding was linked: ${name}`); },
+    dlopen(module, filename) {
+      throw codeError(Error, 'ERR_DLOPEN_FAILED', `${filename}: native addons (.node) cannot run on this console`);
+    },
+    _getActiveRequests() { return []; },
+    _getActiveHandles() { return [...timers.values()].filter((t) => t._ref); },
+    getActiveResourcesInfo() {
+      const out = [];
+      for (const t of timers.values()) if (t._ref) out.push('Timeout');
+      for (const im of immediates) if (im._ref) out.push('Immediate');
+      return out;
+    },
+    _kill(pid, sig) {
+      try { process.kill(pid, sig); return 0; } catch (e) { return e.errno ?? -1; }
+    },
+    threadCpuUsage(prev) { return process.cpuUsage(prev); },
+    execve(file) {
+      internal.validateString(file, 'execPath');
+      throw codeError(Error, 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM',
+        'The feature process.execve is unavailable on the current platform, which is being used to run Node.js');
+    },
+    ref(maybeRefable) {
+      const fn = maybeRefable?.[Symbol.for('nodejs.ref')] || maybeRefable?.ref;
+      if (typeof fn === 'function') fn.call(maybeRefable);
+    },
+    unref(maybeRefable) {
+      const fn = maybeRefable?.[Symbol.for('nodejs.unref')] || maybeRefable?.unref;
+      if (typeof fn === 'function') fn.call(maybeRefable);
+    },
+    finalization: {
+      register(obj, callback) { finalizers.exit.push({ ref: new WeakRef(obj), fn: callback }); },
+      registerBeforeExit(obj, callback) { finalizers.beforeExit.push({ ref: new WeakRef(obj), fn: callback }); },
+      unregister(obj) {
+        for (const list of Object.values(finalizers)) {
+          for (let i = list.length - 1; i >= 0; i--) if (list[i].ref.deref() === obj) list.splice(i, 1);
+        }
+      },
+    },
+    openStdin() {
+      process.stdin.resume();
+      return process.stdin;
+    },
+    assert: loadBuiltin('util').deprecate((value, message) => {
+      if (!value) loadBuiltin('assert').ok(value, message);
+    }, 'process.assert() is deprecated. Please use the `assert` module instead.', 'DEP0100'),
+    _fatalException(er) { return fatal(er, 'uncaughtException'); },
+    _tickCallback() { drainTicks(); },
+    _debugProcess() {},
+    _debugEnd() {},
+    _startProfilerIdleNotifier() {},
+    _stopProfilerIdleNotifier() {},
+    initgroups(user, extraGroup) {
+      if (typeof user !== 'number' && typeof user !== 'string') throw internal.argTypeError('user', ['number', 'string'], user);
+      void extraGroup;
+      throw permissionDenied('initgroups');
+    },
+    setgroups(groups) {
+      if (!Array.isArray(groups)) throw internal.argTypeError('groups', 'Array', groups);
+      if (groups.length !== 1 || groups[0] !== process.getgid()) throw permissionDenied('setgroups');
+    },
+    setegid: idSetter('setegid', () => process.getegid()),
+    seteuid: idSetter('seteuid', () => process.geteuid()),
+    setgid: idSetter('setgid', () => process.getgid()),
+    setuid: idSetter('setuid', () => process.getuid()),
+    _preload_modules: [],
+  });
+  Object.defineProperty(process, 'sourceMapsEnabled', {
+    configurable: true, enumerable: true,
+    get() { return Module.getSourceMapsSupport().enabled; },
+  });
+  Object.defineProperty(process, 'debugPort', {
+    configurable: true, enumerable: true,
+    get() { return debugPort; },
+    set(v) { debugPort = v; },
+  });
+  let report;
+  Object.defineProperty(process, 'report', {
+    configurable: true, enumerable: true,
+    get() { return report ||= makeReport(); },
+  });
+  process.on('exit', () => runFinalizers('exit'));
+  process.on('beforeExit', () => runFinalizers('beforeExit'));
+  process.setSourceMapsEnabled = function setSourceMapsEnabled(val) {
+    Module.setSourceMapsSupport(Boolean(val));
+  };
+}
+
+// process.report: Node's diagnostic report, with what this console can say.
+function makeReport() {
+  const settings = {
+    directory: '', filename: '', compact: false, excludeNetwork: false, signal: 'SIGUSR2',
+    reportOnFatalError: false, reportOnSignal: false, reportOnUncaughtException: false, excludeEnv: false,
+  };
+  let seq = 0;
+  const getReport = (err, trigger = 'GetReport') => {
+    const os = loadBuiltin('os');
+    const now = new Date();
+    const stack = (err instanceof Error ? err.stack : new Error().stack) || '';
+    const lines = stack.split('\n');
+    return {
+      header: {
+        reportVersion: 5, event: 'JavaScript API', trigger, filename: null,
+        dumpEventTime: now.toISOString().replace(/\.\d+Z$/, 'Z'), dumpEventTimeStamp: String(now.getTime()),
+        processId: process.pid, threadId: 0, cwd: process.cwd(), commandLine: process.argv.slice(),
+        nodejsVersion: process.version, wordSize: 64, arch: process.arch, platform: process.platform,
+        componentVersions: { ...process.versions }, release: { ...process.release },
+        osName: os.type(), osRelease: os.release(), osVersion: os.version(), osMachine: os.machine(),
+        cpus: os.cpus(), networkInterfaces: settings.excludeNetwork ? [] : [], host: os.hostname(),
+      },
+      javascriptStack: {
+        message: lines[0] || 'No stack.',
+        stack: lines.slice(1).map((l) => l.trim()).filter(Boolean),
+        errorProperties: err && typeof err === 'object' ? Object.fromEntries(Object.entries(err)) : {},
+      },
+      javascriptHeap: { totalMemory: process.memoryUsage().heapTotal, usedMemory: process.memoryUsage().heapUsed, heapSpaces: {} },
+      nativeStack: [],
+      resourceUsage: process.resourceUsage(),
+      uvthreadResourceUsage: process.resourceUsage(),
+      libuv: [],
+      workers: [],
+      environmentVariables: settings.excludeEnv ? {} : { ...process.env },
+      userLimits: {},
+      sharedObjects: [],
+    };
+  };
+  return Object.assign(Object.create(null), {
+    writeReport(file, err) {
+      if (typeof file === 'object' && file !== null) {
+        err = file;
+        file = undefined;
+      }
+      if (!file) {
+        const d = new Date();
+        const p2 = (n) => String(n).padStart(2, '0');
+        file = settings.filename || `report.${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}.`
+          + `${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.${process.pid}.0.${String(++seq).padStart(3, '0')}.json`;
+      }
+      const target = path.resolve(settings.directory || process.cwd(), file);
+      const rep = getReport(err, 'API');
+      rep.header.filename = file;
+      loadBuiltin('fs').writeFileSync(target, JSON.stringify(rep, null, settings.compact ? 0 : 2) + '\n');
+      nx.write(2, `\nWriting Node.js report to file: ${file}\nNode.js report completed\n`);
+      return file;
+    },
+    getReport(err) { return getReport(err); },
+  }, settings);
+}
+
 function loadEnvFile(path, strict) {
   let text;
   try {
@@ -947,7 +1126,10 @@ for (const n of ['ReadableStream', 'WritableStream', 'TransformStream', 'TextEnc
   'ReadableStreamDefaultReader', 'WritableStreamDefaultWriter', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy']) {
   lazyGlobal(n, () => loadBuiltin('stream_web')[n]);
 }
-for (const n of ['MessageChannel', 'MessagePort', 'BroadcastChannel', 'WebSocket']) {
+for (const n of ['MessageChannel', 'MessagePort', 'BroadcastChannel', 'MessageEvent']) {
+  lazyGlobal(n, () => loadBuiltin('internal_worker_messaging')[n]);
+}
+for (const n of ['WebSocket']) {
   lazyGlobal(n, () => { const C = class { constructor() { throw codeError(Error, 'ERR_NOT_SUPPORTED', `${n} is not available in OpenCodeNX's node`); } }; Object.defineProperty(C, 'name', { value: n }); return C; });
 }
 
@@ -1090,7 +1272,7 @@ function nodeModulePaths(from) {
   if (from === '/') return ['/node_modules'];
   const parts = from.split('/');
   const out = [];
-  for (let i = parts.length; i > 0; i--) {
+  for (let i = parts.length; i > 1; i--) {   // the root's comes last, once
     if (parts[i - 1] === 'node_modules') continue;
     out.push(parts.slice(0, i).join('/') + '/node_modules');
   }
@@ -1116,6 +1298,8 @@ function resolvePackageImports(spec, from, conditions) {
   throw err;
 }
 
+const kModuleParent = Symbol('kModuleParent');
+let preloading = false;   // module.isPreloading: while node -r modules load
 class Module {
   constructor(id = '', parent) {
     this.id = id;
@@ -1125,7 +1309,7 @@ class Module {
     this.loaded = false;
     this.children = [];
     this.paths = [];
-    Object.defineProperty(this, 'parent', { value: parent, writable: true, configurable: true, enumerable: false });
+    this[kModuleParent] = parent;
     if (parent && parent.children) parent.children.push(this);
   }
 
@@ -1138,6 +1322,12 @@ class Module {
   _compile(content, filename) {
     sources.set(filename, content);
     if (content.startsWith('#!')) content = '//' + content.slice(2);
+    if (wrapperPatched) {
+      // A program that changed Module.wrap or Module.wrapper gets its wrapper.
+      const fn = nx.evalScript(Module.wrap(content).replace(/;\s*$/, ''), filename);
+      const req = makeRequire(this);
+      return fn.call(this.exports, this.exports, req, this, filename, path.dirname(filename));
+    }
     const prefix = `(function ${WRAPPER_NAME}(exports, require, module, __filename, __dirname) {`;
     wrapperOffsets.set(filename, prefix.length);
     const fn = nx.evalScript(prefix + content + '\n})', filename);
@@ -1241,7 +1431,6 @@ class Module {
   }
 
   static isBuiltin(name) { return isBuiltin(name); }
-  static wrap(script) { return Module.wrapper[0] + script + Module.wrapper[1]; }
   static syncBuiltinESMExports() {}
   static register() {}
   static findSourceMap() { return undefined; }
@@ -1249,11 +1438,23 @@ class Module {
 }
 Module._cache = Object.create(null);
 Module._pathCache = Object.create(null);
-Module.wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
+let wrapperPatched = false;
+let moduleWrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
+let moduleWrap = function wrap(script) { return moduleWrapper[0] + script + moduleWrapper[1]; };
+Object.defineProperty(Module, 'wrap', {
+  configurable: true,
+  get() { return moduleWrap; },
+  set(value) { wrapperPatched = true; moduleWrap = value; },
+});
+Object.defineProperty(Module, 'wrapper', {
+  configurable: true,
+  get() { return moduleWrapper; },
+  set(value) { wrapperPatched = true; moduleWrapper = value; },
+});
 Module.builtinModules = builtinNames.slice();
 Module.Module = Module;
 builtinCache.set('module', { exports: Module, id: 'module' });
-const globalPaths = [];
+const globalPaths = [];   // Node's modulePaths: $NODE_PATH, ~/.node_modules...
 Module.globalPaths = globalPaths;
 Module._extensions = Object.create(null);
 Module._extensions['.js'] = (mod, filename) => {
@@ -1284,6 +1485,158 @@ Module._extensions['.node'] = (mod, filename) => {
 Module._extensions['.cjs'] = (mod, filename) => mod._compile(readText(filename), filename);
 Module._extensions['.mjs'] = (mod, filename) => { mod.exports = requireEsm(filename); };
 internal.Module = Module;
+
+// The rest of Node's Module statics, and all of them made enumerable and put
+// in its order (class statics are not enumerable).
+{
+  const compileCacheStatus = { __proto__: null, FAILED: 0, ENABLED: 1, ALREADY_ENABLED: 2, DISABLED: 3 };
+  let sourceMapsSupport = { enabled: false, nodeModules: false, generatedCode: false };
+  let SourceMapClass;
+  const url = () => loadBuiltin('url');
+  const statics = {
+    _cache: Module._cache,
+    _pathCache: Module._pathCache,
+    _extensions: Module._extensions,
+    globalPaths: Module.globalPaths,
+    _debug: function _debug() {},
+    isBuiltin: Module.isBuiltin,
+    _findPath(request, paths, isMain) {
+      const exts = Object.keys(Module._extensions);
+      if (path.isAbsolute(request)) paths = [''];
+      else if (!paths || paths.length === 0) return false;
+      for (const p of paths) {
+        const found = loadAsFileOrDir(path.resolve(p, request), exts);
+        if (found) return found;
+      }
+      return false;
+    },
+    _nodeModulePaths: Module._nodeModulePaths,
+    _resolveLookupPaths(request, parent) {
+      if (isBuiltin(request) && (request.startsWith('node:') || builtinSet.has(request))) return null;
+      if (request[0] !== '.' || (request.length > 1 && request[1] !== '.' && request[1] !== '/')) {
+        const paths = parent && parent.paths && parent.paths.length ? [...parent.paths, ...globalPaths] : globalPaths;
+        return paths.length > 0 ? paths : null;
+      }
+      if (!parent || !parent.id || !parent.filename) return ['.'];
+      return [path.dirname(parent.filename)];
+    },
+    _load: Module._load,
+    _resolveFilename: Module._resolveFilename,
+    createRequire: Module.createRequire,
+    _initPaths() {
+      const homeDir = process.env.HOME;
+      const nodePath = process.env.NODE_PATH;
+      const paths = [path.resolve(process.execPath, '..', '..', 'lib', 'node')];
+      if (homeDir) paths.unshift(path.resolve(homeDir, '.node_modules'), path.resolve(homeDir, '.node_libraries'));
+      if (nodePath) paths.unshift(...nodePath.split(path.delimiter).filter(Boolean));
+      globalPaths.splice(0, globalPaths.length, ...paths);
+      Module.globalPaths = globalPaths.slice();
+    },
+    _preloadModules(requests) {
+      if (!Array.isArray(requests)) return;
+      const parent = new Module('internal/preload', null);
+      parent.paths = nodeModulePaths(nx.cwd());
+      for (const r of requests) parent.require(r);
+    },
+    syncBuiltinESMExports: Module.syncBuiltinESMExports,
+    Module,
+    registerHooks() {
+      throw codeError(Error, 'ERR_NOT_SUPPORTED', "module.registerHooks() is not available in OpenCodeNX's node yet");
+    },
+    builtinModules: Module.builtinModules,
+    runMain: Module.runMain,
+    register: Module.register,
+    constants: { __proto__: null, compileCacheStatus },
+    enableCompileCache() {
+      return { status: compileCacheStatus.DISABLED, message: "OpenCodeNX's node has no compile cache" };
+    },
+    findPackageJSON(specifier, base = 'data:') {
+      if (arguments.length === 0) throw codeError(TypeError, 'ERR_MISSING_ARGS', 'The "specifier" argument must be specified');
+      specifier = `${specifier}`;
+      let parent = base;
+      if (!(base instanceof URL)) {
+        internal.validateString(base, 'base');
+        parent = path.isAbsolute(base) ? url().pathToFileURL(base) : new URL(base);
+      }
+      if (specifier && specifier[0] !== '.' && specifier[0] !== '/' && !URL.canParse(specifier)) {
+        const from = parent.protocol === 'file:' ? path.dirname(url().fileURLToPath(parent)) : nx.cwd();
+        const { name } = splitPackage(specifier);
+        for (const nm of nodeModulePaths(from)) {
+          const pj = path.join(nm, name, 'package.json');
+          if (statKind(pj) === 1) return pj;
+        }
+        throw codeError(Error, 'ERR_MODULE_NOT_FOUND', `Cannot find package '${name}' imported from ${from}/`);
+      }
+      const target = new URL(specifier, parent);
+      if (target.protocol !== 'file:') return undefined;
+      for (let dir = path.dirname(url().fileURLToPath(target)); ; dir = path.dirname(dir)) {
+        const pj = path.join(dir, 'package.json');
+        if (statKind(pj) === 1) return pj;
+        if (dir === '/') return undefined;
+      }
+    },
+    flushCompileCache() {},
+    stripTypeScriptTypes(code, options) {
+      return loadBuiltin('internal_modules_typescript').stripTypeScriptTypes(code, options);
+    },
+    getCompileCacheDir() { return undefined; },
+    findSourceMap: Module.findSourceMap,
+    SourceMap: undefined,
+    getSourceMapsSupport() {
+      return { __proto__: null, ...sourceMapsSupport };
+    },
+    setSourceMapsSupport(enabled, options = {}) {
+      if (typeof enabled !== 'boolean') throw internal.argTypeError('enabled', 'boolean', enabled);
+      internal.validateObject(options, 'options');
+      const { nodeModules = false, generatedCode = false } = options;
+      sourceMapsSupport = { enabled, nodeModules: Boolean(nodeModules), generatedCode: Boolean(generatedCode) };
+    },
+  };
+  for (const k of Object.keys(statics)) delete Module[k];
+  for (const [k, v] of Object.entries(statics)) {
+    if (k === 'SourceMap') {
+      Object.defineProperty(Module, k, {
+        configurable: true, enumerable: true,
+        get() { return SourceMapClass ||= loadBuiltin('internal_source_map_source_map').SourceMap; },
+        set(value) { SourceMapClass = value; },
+      });
+    } else {
+      Module[k] = v;
+    }
+  }
+  Object.defineProperty(Module, '_stat', {
+    configurable: true, writable: true, enumerable: false,
+    value: function _stat(filename) {
+      const k = statKind(path.resolve(`${filename}`));
+      return k === 1 ? 0 : k === 2 ? 1 : -2;
+    },
+  });
+  Object.defineProperty(Module, '_readPackage', {
+    configurable: true, writable: true, enumerable: false,
+    value: function _readPackage(requestPath) { return readPackage(requestPath); },
+  });
+  Module._initPaths();
+  // Node's own non-enumerable statics come in this order.
+  for (const k of ['wrap', 'wrapper']) {
+    const d = Object.getOwnPropertyDescriptor(Module, k);
+    delete Module[k];
+    Object.defineProperty(Module, k, d);
+  }
+  const d = Object.getOwnPropertyDescriptor(Module, '_readPackage');
+  delete Module._readPackage;
+  Object.defineProperty(Module, '_readPackage', d);
+  // The prototype: isPreloading and parent as accessors, Node's order.
+  const proto = Module.prototype;
+  const methods = { load: proto.load, require: proto.require, _compile: proto._compile };
+  for (const k of Object.keys(methods)) delete proto[k];
+  Object.defineProperty(proto, 'isPreloading', { configurable: true, enumerable: false, get() { return preloading; } });
+  Object.defineProperty(proto, 'parent', {
+    configurable: true, enumerable: false,
+    get() { return this[kModuleParent]; },
+    set(value) { this[kModuleParent] = value; },
+  });
+  for (const [k, fn] of Object.entries(methods)) Object.defineProperty(proto, k, { value: fn, writable: true, configurable: true, enumerable: false });
+}
 
 let mainModule;
 function makeRequire(mod) {
@@ -1692,6 +2045,33 @@ function runString(code, name, inputType) {
   return nx.evalScript(code, `[${name}]`);
 }
 
+// node -i: Node's REPL on stdin and stdout, the process ending with it.
+function startRepl() {
+  process.stdout.write(`Welcome to Node.js ${VERSION}.\nType ".help" for more information.\n`);
+  const repl = loadBuiltin('repl').start({ useGlobal: true, ignoreUndefined: false, breakEvalOnSigint: true });
+  repl.on('exit', () => process.exit());
+}
+
+// process's keys in Node's order, which console.log(process) shows.
+function orderProcessKeys() {
+  const order = ['version', 'versions', 'arch', 'platform', 'release', '_rawDebug', 'moduleLoadList', 'binding',
+    '_linkedBinding', '_events', '_eventsCount', '_maxListeners', 'domain', '_exiting', 'exitCode', 'config', 'dlopen',
+    'uptime', '_getActiveRequests', '_getActiveHandles', 'getActiveResourcesInfo', 'reallyExit', '_kill', 'loadEnvFile',
+    'cpuUsage', 'threadCpuUsage', 'resourceUsage', 'memoryUsage', 'constrainedMemory', 'availableMemory', 'kill', 'exit',
+    'execve', 'ref', 'unref', 'finalization', 'hrtime', 'openStdin', 'getuid', 'geteuid', 'getgid', 'getegid',
+    'getgroups', 'allowedNodeEnvironmentFlags', 'assert', 'features', '_fatalException',
+    'setUncaughtExceptionCaptureCallback', 'hasUncaughtExceptionCaptureCallback', 'emitWarning', 'nextTick',
+    '_tickCallback', 'sourceMapsEnabled', 'setSourceMapsEnabled', 'getBuiltinModule', '_debugProcess', '_debugEnd',
+    '_startProfilerIdleNotifier', '_stopProfilerIdleNotifier', 'stdout', 'stdin', 'stderr', 'abort', 'umask', 'chdir',
+    'cwd', 'initgroups', 'setgroups', 'setegid', 'seteuid', 'setgid', 'setuid', 'env', 'title', 'argv', 'execArgv',
+    'pid', 'ppid', 'execPath', 'debugPort', 'argv0', '_preload_modules', 'report'];
+  const descs = Object.getOwnPropertyDescriptors(process);
+  const keys = [...order.filter((k) => descs[k] && descs[k].enumerable && descs[k].configurable),
+    ...Object.keys(descs).filter((k) => !order.includes(k) && descs[k].enumerable && descs[k].configurable)];
+  for (const k of keys) delete process[k];
+  for (const k of keys) Object.defineProperty(process, k, descs[k]);
+}
+
 function main() {
   const o = parseArgs(argv);
   for (const [f, strict] of o.envFiles) {
@@ -1700,11 +2080,18 @@ function main() {
   process.execArgv = o.execArgv;
   const scriptPath = o.script && o.script !== '-' ? path.resolve(o.script) : null;
   process.argv = [EXEC_PATH, ...(scriptPath ? [scriptPath] : o.evalCode === null && o.script === '-' ? ['-'] : []), ...o.rest];
+  orderProcessKeys();
   if (!process.env.NODE_OPTIONS) { /* nothing to read */ }
 
-  for (const r of o.requires) {
-    const req = Module.createRequire(path.join(nx.cwd(), '[preload]'));
-    req(r);
+  preloading = true;
+  process._preload_modules = o.requires.slice();
+  try {
+    for (const r of o.requires) {
+      const req = Module.createRequire(path.join(nx.cwd(), '[preload]'));
+      req(r);
+    }
+  } finally {
+    preloading = false;
   }
   for (const m of o.imports) {
     importMain(m.startsWith('.') || m.startsWith('/') ? path.resolve(m) : m);
@@ -1738,9 +2125,14 @@ function main() {
     drainTicks();
     return;
   }
-  // No script: stdin, as a program.
-  if (o.interactive || nx.isatty(0)) {
-    nx.write(2, 'node: the REPL is not available here; run a script (node FILE) or code (node -e CODE)\n');
+  // No script: the REPL (node -i), or stdin as a program.
+  if (o.interactive) {
+    startRepl();
+    return;
+  }
+  if (nx.isatty(0)) {
+    nx.write(2, 'node: the REPL needs live keyboard input, which this shell does not have yet; '
+      + 'pipe code to `node -i`, or run a script (node FILE) or code (node -e CODE)\n');
     nx.exit(9);
   }
   const input = nx.stdin();

@@ -22683,7 +22683,9 @@ static int js_async_function_resolve_create(JSContext *ctx,
     return 0;
 }
 
-static void js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s)
+/* OpenCodeNX: returns -1 when an uncatchable exception (process.exit, a
+   timeout) leaves the function: it ends the program, not the promise. */
+static int js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s)
 {
     JSValue func_ret, ret2;
 
@@ -22691,6 +22693,8 @@ static void js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s)
     if (s->is_completed) {
         if (JS_IsException(func_ret)) {
             JSValue error;
+            if (ctx->rt->current_exception_is_uncatchable)
+                return -1;
         fail:
             error = JS_GetException(ctx);
             ret2 = JS_Call(ctx, s->resolving_funcs[1], JS_UNDEFINED,
@@ -22736,6 +22740,7 @@ static void js_async_function_resume(JSContext *ctx, JSAsyncFunctionState *s)
         if (res)
             goto fail;
     }
+    return 0;
 }
 
 static JSValue js_async_function_resolve_call(JSContext *ctx,
@@ -22760,7 +22765,8 @@ static JSValue js_async_function_resolve_call(JSContext *ctx,
         /* return value of await */
         s->frame.cur_sp[-1] = JS_DupValue(ctx, arg);
     }
-    js_async_function_resume(ctx, s);
+    if (js_async_function_resume(ctx, s) < 0)
+        return JS_EXCEPTION;
     return JS_UNDEFINED;
 }
 
@@ -22781,7 +22787,11 @@ static JSValue js_async_function_call(JSContext *ctx, JSValueConst func_obj,
         return JS_EXCEPTION;
     }
 
-    js_async_function_resume(ctx, s);
+    if (js_async_function_resume(ctx, s) < 0) {
+        async_func_free(ctx->rt, s);
+        JS_FreeValue(ctx, promise);
+        return JS_EXCEPTION;
+    }
 
     async_func_free(ctx->rt, s);
 
@@ -55432,6 +55442,13 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
         res = JS_Call(ctx, handler, JS_UNDEFINED, 1, &arg);
     }
     is_reject = JS_IsException(res);
+    if (is_reject && rt->current_exception_is_uncatchable) {
+        /* OpenCodeNX: process.exit or a timeout ends the program, not the
+           promise: the job fails with the exception still pending. */
+        JS_FreeValue(ctx, rt->async_context);
+        rt->async_context = saved_context;
+        return JS_EXCEPTION;
+    }
     if (is_reject)
         res = JS_GetException(ctx);
     func = argv[is_reject];

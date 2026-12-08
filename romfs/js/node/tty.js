@@ -163,4 +163,5 @@ function _stdio(fd) {
   return s;
 }
 
-module.exports = { isatty, ReadStream, WriteStream, _stdio };
+module.exports = { isatty, ReadStream, WriteStream };
+Object.defineProperty(module.exports, '_stdio', { value: _stdio });   // process.stdin, stdout, stderr

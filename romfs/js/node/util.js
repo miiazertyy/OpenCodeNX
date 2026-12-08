@@ -357,54 +357,116 @@ function getCallSites(frames = 10) {
   return out;
 }
 
+function isBoolean(v) { return typeof v === 'boolean'; }
+function isBuffer(v) { return require('buffer').Buffer.isBuffer(v); }
+function isNull(v) { return v === null; }
+function isNullOrUndefined(v) { return v == null; }
+function isNumber(v) { return typeof v === 'number'; }
+function isString(v) { return typeof v === 'string'; }
+function isSymbol(v) { return typeof v === 'symbol'; }
+function isUndefined(v) { return v === undefined; }
+function isObject(v) { return v !== null && typeof v === 'object'; }
+function isError(e) { return types.isNativeError(e) || e instanceof Error; }
+function isFunction(v) { return typeof v === 'function'; }
+function isPrimitive(v) { return v === null || (typeof v !== 'object' && typeof v !== 'function'); }
+function log(...args) {
+  const d = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  internal.process.stdout.write(`${d.getDate()} ${months[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} - ${format(...args)}\n`);
+}
+
+// Errors as libuv's would be made, their stack starting at the caller.
+function _errnoException(...args) {
+  const { ErrnoException } = require('internal/errors');
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  const e = new ErrnoException(...args);
+  Error.stackTraceLimit = limit;
+  Error.captureStackTrace(e, _errnoException);
+  return e;
+}
+
+function _exceptionWithHostPort(...args) {
+  const { ExceptionWithHostPort } = require('internal/errors');
+  const limit = Error.stackTraceLimit;
+  Error.stackTraceLimit = 0;
+  const e = new ExceptionWithHostPort(...args);
+  Error.stackTraceLimit = limit;
+  Error.captureStackTrace(e, _exceptionWithHostPort);
+  return e;
+}
+
 module.exports = {
-  _extend,
+  _errnoException,
+  _exceptionWithHostPort,
+  _extend: deprecate(_extend, 'The `util._extend` API is deprecated. Please use Object.assign() instead.', 'DEP0060'),
   callbackify,
   debug: debuglog,
   debuglog,
   deprecate,
   format,
+  styleText,
   formatWithOptions,
+  getCallSite: deprecate(getCallSites, 'The `util.getCallSite` API has been renamed to `util.getCallSites()`.', 'ExperimentalWarning'),
   getCallSites,
   getSystemErrorMap,
-  getSystemErrorMessage,
   getSystemErrorName,
+  getSystemErrorMessage,
   inherits,
   inspect,
-  isArray: Array.isArray,
-  isBoolean: (v) => typeof v === 'boolean',
-  isBuffer: (v) => require('buffer').Buffer.isBuffer(v),
-  isDate: types.isDate,
+  isArray: deprecate(Array.isArray, 'The `util.isArray` API is deprecated. Please use `Array.isArray()` instead.', 'DEP0044'),
+  isBoolean: deprecate(isBoolean, 'The `util.isBoolean` API is deprecated.  Please use `typeof arg === "boolean"` instead.', 'DEP0045'),
+  isBuffer: deprecate(isBuffer, 'The `util.isBuffer` API is deprecated. Please use `Buffer.isBuffer()` instead.', 'DEP0046'),
   isDeepStrictEqual,
-  isError: (e) => types.isNativeError(e) || e instanceof Error,
-  isFunction: (v) => typeof v === 'function',
-  isNull: (v) => v === null,
-  isNullOrUndefined: (v) => v == null,
-  isNumber: (v) => typeof v === 'number',
-  isObject: (v) => v !== null && typeof v === 'object',
-  isPrimitive: (v) => v === null || (typeof v !== 'object' && typeof v !== 'function'),
-  isRegExp: types.isRegExp,
-  isString: (v) => typeof v === 'string',
-  isSymbol: (v) => typeof v === 'symbol',
-  isUndefined: (v) => v === undefined,
-  log: (...args) => {
-    const d = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-    internal.process.stdout.write(`${d.getDate()} ${months[d.getMonth()]} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} - ${format(...args)}\n`);
-  },
-  parseArgs: (config) => internal.load('internal_parse_args').parseArgs(config),
-  parseEnv,
+  isNull: deprecate(isNull, 'The `util.isNull` API is deprecated. Please use `arg === null` instead.', 'DEP0050'),
+  isNullOrUndefined: deprecate(isNullOrUndefined, 'The `util.isNullOrUndefined` API is deprecated. '
+    + 'Please use `arg === null || arg === undefined` instead.', 'DEP0051'),
+  isNumber: deprecate(isNumber, 'The `util.isNumber` API is deprecated. Please use `typeof arg === "number"` instead.', 'DEP0052'),
+  isString: deprecate(isString, 'The `util.isString` API is deprecated.  Please use `typeof arg === "string"` instead.', 'DEP0056'),
+  isSymbol: deprecate(isSymbol, 'The `util.isSymbol` API is deprecated.  Please use `arg === "symbol"` instead.', 'DEP0057'),
+  isUndefined: deprecate(isUndefined, 'The `util.isUndefined` API is deprecated. Please use `arg === undefined` instead.', 'DEP0058'),
+  isRegExp: deprecate(types.isRegExp, 'The `util.isRegExp` API is deprecated. Please use `arg instanceof RegExp` instead.', 'DEP0055'),
+  isObject: deprecate(isObject, 'The `util.isObject` API is deprecated. '
+    + 'Please use `arg !== null && typeof arg === "object"` instead.', 'DEP0053'),
+  isDate: deprecate(types.isDate, 'The `util.isDate` API is deprecated.  Please use `arg instanceof Date` instead.', 'DEP0047'),
+  isError: deprecate(isError, 'The `util.isError` API is deprecated. '
+    + 'Please use `ObjectPrototypeToString(e) === "[object Error]" || e instanceof Error` instead.', 'DEP0048'),
+  isFunction: deprecate(isFunction, 'The `util.isFunction` API is deprecated.  Please use `typeof arg === "function"` instead.', 'DEP0049'),
+  isPrimitive: deprecate(isPrimitive, 'The `util.isPrimitive` API is deprecated. '
+    + 'Please use `arg === null || (typeof arg !== "object" && typeof arg !== "function")` instead.', 'DEP0054'),
+  log: deprecate(log, 'The `util.log API is deprecated. '
+    + 'Please use console.log() with a custom formatter or a third-party logger instead.', 'DEP0059'),
   promisify,
   stripVTControlCharacters,
-  styleText,
   toUSVString,
-  aborted,
   transferableAbortSignal: (s) => s,
   transferableAbortController: () => new AbortController(),
+  aborted,
   types,
+  parseEnv,
+  parseArgs: (config) => internal.load('internal_parse_args').parseArgs(config),
   TextDecoder,
   TextEncoder,
 };
 Object.defineProperty(module.exports, 'MIMEType', { enumerable: true, get: () => internal.load('internal_mime').MIMEType });
 Object.defineProperty(module.exports, 'MIMEParams', { enumerable: true, get: () => internal.load('internal_mime').MIMEParams });
+Object.defineProperty(module.exports, 'diff', {
+  enumerable: true, configurable: true, writable: true,
+  // A Myers diff of two strings or arrays of strings: [op, value] pairs, op
+  // 0 for both, 1 for actual only, -1 for expected only.
+  value: function diff(actual, expected) {
+    if (actual === expected) return [];
+    const { validateString, validateStringArray } = require('internal/validators');
+    for (const [v, name] of [[actual, 'actual'], [expected, 'expected']]) {
+      if (Array.isArray(v)) validateStringArray(v, name);
+      else validateString(v, name);
+    }
+    return internal.load('internal_assert_myers_diff').myersDiff(actual, expected).reverse();
+  },
+});
+Object.defineProperty(module.exports, 'setTraceSigInt', {
+  enumerable: true, configurable: true, writable: true,
+  // The trace printed on Ctrl+C: there is no Ctrl+C for a command here.
+  value: function setTraceSigInt(enable) {},
+});

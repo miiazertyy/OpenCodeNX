@@ -2533,6 +2533,27 @@ TEST(nxsh_node) {
         const d = require("domain").create(); d.on("error", (e) => console.log("caught", e.message));
         d.run(() => setTimeout(() => { throw new Error("late") }, 1))')~"),
              std::string("caught late\n"));
+    // Ports in one thread: messages from the loop, a moved buffer, a moved port.
+    CHECK_EQ(sh(R"~(node -e '
+        const { MessageChannel, receiveMessageOnPort } = require("worker_threads");
+        const a = new MessageChannel(), b = new MessageChannel(), buf = new ArrayBuffer(4);
+        a.port2.on("message", (m) => { m.port.once("message", (x) => { console.log(m.n, buf.byteLength, x); a.port2.close(); m.port.close(); }); });
+        a.port1.postMessage({ n: 1, buf, port: b.port1 }, [buf, b.port1]);
+        b.port2.postMessage("moved");
+        const c = new MessageChannel(); c.port1.postMessage([2]); console.log(receiveMessageOnPort(c.port2).message[0], receiveMessageOnPort(c.port2))')~"),
+             std::string("2 undefined\n1 0 moved\n"));
+    // node -i: Node's REPL on what stdin gives, multi-line input and errors included.
+    CHECK_EQ(sh("printf 'let a = {x: 1}\\nfunction f() {\\nreturn a.x + 1\\n}\\nf()\\nthrow new Error(\"no\")\\n_\\n' | node -i | cat"),
+             std::string("Welcome to Node.js v22.23.5.\nType \".help\" for more information.\n"
+                         "> undefined\n> ... ... undefined\n> 2\n> Uncaught Error: no\n> 2\n> "));
+    // process.exit() in a promise job ends the program, not the promise.
+    CHECK_EQ(sh(R"~(node -e 'Promise.resolve().then(() => { console.log("bye"); process.exit(3) }).catch(() => console.log("caught"))'; echo $?)~"),
+             std::string("bye\n3\n"));
+    CHECK_EQ(sh(R"~(node -e '
+        const h2 = require("http2"), util = require("util"), m = require("module");
+        console.log(h2.getPackedSettings({ enablePush: false, maxConcurrentStreams: 5 }).toString("hex"), JSON.stringify(util.diff("abc", "abd")),
+          typeof m._resolveLookupPaths, m._nodeModulePaths("/a/b").length, require("cluster").isPrimary, require("wasi").WASI.name)' 2>/dev/null)~"),
+             std::string("000200000000000300000005 [[0,\"a\"],[0,\"b\"],[1,\"c\"],[-1,\"d\"]] function 3 true WASI\n"));
     CHECK_EQ(sh(R"~(node -e 'const z = require("zlib"); console.log(z.gunzipSync(z.gzipSync("hi")).toString())')~"),
              std::string("hi\n"));
     // A server and a client on the console's sockets, in one script.

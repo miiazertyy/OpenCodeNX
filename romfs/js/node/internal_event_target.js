@@ -113,6 +113,41 @@ Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, { value: 'Custo
 // ── EventTarget ──
 
 const kListeners = Symbol('kEvents');
+const kNodeStyle = Symbol('kNodeStyle');
+const kHybridDispatch = Symbol.for('nodejs.internal.kHybridDispatch');
+const kCreateEvent = Symbol('kCreateEvent');
+const kMaxListeners = Symbol('kMaxEventTargetListeners');
+
+function dispatch(target, event, hybrid, nodeValue, type = event.type) {
+  const list = target[kListeners] && target[kListeners].get(type);
+  if (event) event[kSetTarget](target, 2);
+  if (list) {
+    for (const l of list.slice()) {
+      if (l.removed) continue;
+      if (l.once) target.removeEventListener(type, l.listener, { capture: l.capture });
+      let arg;
+      if (hybrid && l.nodeStyle) arg = nodeValue;
+      else {
+        if (!event) {
+          event = target[kCreateEvent](nodeValue, type);
+          event[kSetTarget](target, 2);
+        }
+        arg = event;
+      }
+      try {
+        const fn = typeof l.listener === 'function' ? l.listener : l.listener.handleEvent;
+        const ret = typeof fn === 'function' ? fn.call(typeof l.listener === 'function' ? target : l.listener, arg) : undefined;
+        if (ret && typeof ret.then === 'function') ret.then(undefined, (e) => internal.process.nextTick(() => { throw e; }));
+      } catch (err) {
+        internal.process.nextTick(() => { throw err; });
+      }
+      if (event && event[kStopImmediate]) break;
+    }
+  }
+  if (event) event[kSetTarget](target, 0);
+  return !event || !event.defaultPrevented;
+}
+
 class EventTarget {
   constructor() {
     Object.defineProperty(this, kListeners, { value: new Map(), writable: false, enumerable: false });
@@ -134,7 +169,7 @@ class EventTarget {
       this[kListeners].set(type, list);
     }
     if (list.some((l) => l.listener === listener && l.capture === Boolean(capture))) return;
-    const entry = { listener, once: Boolean(once), capture: Boolean(capture), passive: Boolean(passive), removed: false, resist: Boolean(options && options[kResistStopPropagation]) };
+    const entry = { listener, once: Boolean(once), capture: Boolean(capture), passive: Boolean(passive), removed: false, resist: Boolean(options && options[kResistStopPropagation]), nodeStyle: Boolean(options && options[kNodeStyle]) };
     list.push(entry);
     if (signal) signal.addEventListener('abort', () => this.removeEventListener(type, listener, options), { once: true });
   }
@@ -151,24 +186,15 @@ class EventTarget {
   }
   dispatchEvent(event) {
     if (!(event instanceof Event)) throw internal.argTypeError('event', 'Event', event);
-    const list = this[kListeners] && this[kListeners].get(event.type);
-    event[kSetTarget](this, 2);
-    if (list) {
-      for (const l of list.slice()) {
-        if (l.removed) continue;
-        if (l.once) this.removeEventListener(event.type, l.listener, { capture: l.capture });
-        try {
-          const fn = typeof l.listener === 'function' ? l.listener : l.listener.handleEvent;
-          const ret = typeof fn === 'function' ? fn.call(typeof l.listener === 'function' ? this : l.listener, event) : undefined;
-          if (ret && typeof ret.then === 'function') ret.then(undefined, (e) => internal.process.nextTick(() => { throw e; }));
-        } catch (err) {
-          internal.process.nextTick(() => { throw err; });
-        }
-        if (event[kStopImmediate]) break;
-      }
-    }
-    event[kSetTarget](this, 0);
-    return !event.defaultPrevented;
+    return dispatch(this, event, false);
+  }
+  // NodeEventTarget's: listeners added with on() get nodeValue, the others
+  // the event, made only when one of them needs it.
+  [kHybridDispatch](nodeValue, type, event) {
+    return dispatch(this, event, true, nodeValue, type);
+  }
+  [kCreateEvent](nodeValue, type) {
+    return new CustomEvent(type, { detail: nodeValue });
   }
   [inspectSym](depth, options, inspect) {
     const name = this.constructor.name;
@@ -258,9 +284,60 @@ class AbortError extends Error {
   }
 }
 
+// The EventTarget with EventEmitter's methods that Node's MessagePort is.
+class NodeEventTarget extends EventTarget {
+  setMaxListeners(n) {
+    internal.validateNumber(n, 'n');
+    this[kMaxListeners] = n;
+  }
+  getMaxListeners() {
+    return this[kMaxListeners] === undefined ? require('events').defaultMaxListeners : this[kMaxListeners];
+  }
+  eventNames() {
+    const names = [];
+    for (const [type, list] of this[kListeners]) if (list.length) names.push(type);
+    return names;
+  }
+  listenerCount(type) {
+    const list = this[kListeners].get(`${type}`);
+    return list ? list.length : 0;
+  }
+  off(type, listener, options) {
+    this.removeEventListener(type, listener, options);
+    return this;
+  }
+  removeListener(type, listener, options) {
+    this.removeEventListener(type, listener, options);
+    return this;
+  }
+  on(type, listener) {
+    this.addEventListener(type, listener, { [kNodeStyle]: true });
+    return this;
+  }
+  addListener(type, listener) {
+    this.addEventListener(type, listener, { [kNodeStyle]: true });
+    return this;
+  }
+  emit(type, arg) {
+    internal.validateString(type, 'type');
+    const had = this.listenerCount(type) > 0;
+    this[kHybridDispatch](arg, type);
+    return had;
+  }
+  once(type, listener) {
+    this.addEventListener(type, listener, { once: true, [kNodeStyle]: true });
+    return this;
+  }
+  removeAllListeners(type) {
+    if (type === undefined) this[kListeners].clear();
+    else this[kListeners].delete(`${type}`);
+    return this;
+  }
+}
+
 module.exports = {
   AbortController, AbortSignal, AbortError, CustomEvent, DOMException, Event, EventTarget,
-  NodeEventTarget: EventTarget, kWeakHandler, kResistStopPropagation, kTrustEvent: kTrusted,
+  NodeEventTarget, kHybridDispatch, kCreateEvent, kNodeStyle, kWeakHandler, kResistStopPropagation, kTrustEvent: kTrusted,
   aborted: (signal) => require('util').aborted(signal),
   transferableAbortSignal: (s) => s,
   transferableAbortController: () => new AbortController(),
