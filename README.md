@@ -306,8 +306,8 @@ chat.
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU sed, GNU grep, GNU tar, gzip, xz,
-  GNU patch, GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server and
-  Info-ZIP on every build, and must print the same thing.
+  GNU patch, GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server,
+  Info-ZIP and Lua on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -330,6 +330,11 @@ chat.
     sees them, `-r`/`-R` with `--include`, `--exclude` and
     `--exclude-dir`, and GNU's warnings, messages and exit statuses.
     `[[ =~ ]]` and `expr :` use the same regular expressions as glibc;
+  * `lua`: Lua 5.4 with its whole standard library and the real
+    interpreter's options (`-e`, `-l`, `-i`, `-E`, `-W`, `-`, `arg`).
+    Files, `io.popen`, `os.execute`, `os.getenv` and `os.exit` go through
+    the shell, a run that loops for ever stops at the time limit, and one
+    can't take more than 256 MB;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -486,6 +491,7 @@ touched.
 | [Inter](https://github.com/rsms/inter) and OpenMono | The WebUI's fonts, as in OpenCode (SIL Open Font License 1.1, see `romfs/web/`) |
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
+| [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |
 | [GNU grep](https://www.gnu.org/software/grep/) | `grep` is a port of its grep.c, the matching rules of dfasearch.c and kwsearch.c, dfa.c's pattern warnings and gnulib's exclude.c (GNU GPL v3) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |

@@ -21,7 +21,7 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET      := OpenCodeNX
 BUILD       := build_switch
-SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk
+SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua
 DATA        := build_switch_data
 INCLUDES    := src src/core
 ROMFS       := romfs

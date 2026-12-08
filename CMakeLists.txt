@@ -28,7 +28,10 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
 file(GLOB AWK_SOURCES CONFIGURE_DEPENDS src/third_party/awk/*.c)
 set_source_files_properties(${AWK_SOURCES} PROPERTIES COMPILE_OPTIONS "-Wno-unused-parameter;-Wno-sign-compare")
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} src/platform/platform_host.cpp)
+# Lua 5.4, run inside the app (src/third_party/lua/nxlua.h).
+file(GLOB LUA_SOURCES CONFIGURE_DEPENDS src/third_party/lua/*.c)
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core)
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")

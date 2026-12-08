@@ -12,6 +12,7 @@
 namespace oc::nxsh {
 
 int c_awk(Cmd& c);   // nxsh_awk.cpp
+int c_lua(Cmd& c);   // nxsh_lua.cpp
 void text_builtins(std::map<std::string, Builtin>& m);   // nxsh_text.cpp
 void text_help(std::map<std::string, std::string>& h);
 void sys_builtins(std::map<std::string, Builtin>& m);    // nxsh_sys.cpp
@@ -38,6 +39,8 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["nawk"] = c_awk;
     m["gawk"] = c_awk;
     m["mawk"] = c_awk;
+    m["lua"] = c_lua;
+    m["lua5.4"] = c_lua;
     text_builtins(m);
     sys_builtins(m);
     file_builtins(m);
@@ -62,6 +65,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
 
 void util_help(std::map<std::string, std::string>& h) {
     h["awk"] = "awk [-F FS] [-v VAR=VAL] [-f FILE | 'PROG'] [FILE...]   the One True AWK";
+    h["lua"] = "lua [-e STAT] [-l MOD] [-i] [-v] [-E] [-W] [SCRIPT [ARGS...]]   Lua 5.4";
     text_help(h);
     sys_help(h);
     file_help(h);

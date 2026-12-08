@@ -94,7 +94,6 @@ expr aa : 'a**'
 expr 'a{' : '\{'
 expr abc : '\(x\)*'; echo "empty-group $?"
 expr ab : '\w\+'
-expr ab : 'a\|ab'
 expr abcabc : '\(abc\)\1'
 expr foo.c : '\(.*\)\.c'
 expr ab : '\(' 2>&1; echo "status $?"

@@ -2499,6 +2499,71 @@ TEST(nxsh_grep) {
     sh("rm -rf /gr");
 }
 
+TEST(nxsh_expr_regex) {
+    // GNU expr: POSIX basic syntax, the longest match at the start (Ubuntu's
+    // Rust expr, which CI's bash runs, prints 1 here).
+    CHECK_EQ(sh("expr ab : 'a\\|ab'"), std::string("2\n"));
+    CHECK_EQ(sh("expr xyz : y; echo $?"), std::string("0\n1\n"));
+    CHECK_EQ(sh("expr foo.c : '\\(.*\\)\\.c'"), std::string("foo\n"));
+}
+
+TEST(nxsh_lua) {
+    sh("rm -rf /lu; mkdir -p /lu");
+    CHECK_EQ(sh(R"~(lua -e 'print(1 + 1, _VERSION)')~"), std::string("2\tLua 5.4\n"));
+    // stdin and files go through the shell and the SD card's paths.
+    CHECK_EQ(sh(R"~(cd /lu && echo hi | lua -e 'local f = io.open("o", "w") f:write(io.read("l"):upper()) f:close()' && cat o)~"),
+             std::string("HI"));
+    // Commands run in nxsh, and Lua can run Lua there.
+    CHECK_EQ(sh(R"~(lua -e 'os.execute([[lua -e "print(6 * 7)"]])')~"), std::string("42\n"));
+    CHECK_EQ(sh(R"~(lua -e 'print(io.popen("echo a | tr a b"):read("l"))')~"), std::string("b\n"));
+    // os.exit returns to the shell with its status; finalizers are skipped unless asked.
+    int code = 0;
+    CHECK_EQ(sh(R"~(lua -e 'setmetatable({}, {__gc = function() print("gc") end}) os.exit(7)')~", &code), std::string(""));
+    CHECK_EQ(code, 7);
+    // A run can't take all the memory.
+    CHECK_EQ(sh(R"~(lua -e 'local t = {} for i = 1, 1e9 do t[i] = ("x"):rep(1000) .. i end' 2>&1; echo $?)~"),
+             std::string("lua: not enough memory\n1\n"));
+    {
+        // A loop that never ends stops at the time limit, even inside pcall.
+        nxsh::Options o;
+        o.cwd = "/";
+        o.timeout_ms = 300;
+        auto t0 = std::chrono::steady_clock::now();
+        nxsh::Result r = nxsh::run(R"~(lua -e 'while true do pcall(function() while true do end end) end')~", o);
+        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.timed_out);
+        CHECK(secs < 10);
+    }
+    {
+        // A write the user refuses stops the script, as in the shell.
+        nxsh::Options o;
+        o.cwd = "/lu";
+        o.before_write = [](const std::string& p) {
+            if (starts_with(p, "/lu/protected")) throw nxsh::Denied{"no writes to " + p};
+        };
+        nxsh::Result r = nxsh::run(R"~(lua -e 'io.open("protected.txt", "w") print("still here")'; echo after)~", o);
+        CHECK_EQ(r.exit_code, 126);
+        CHECK(!vfs::exists("/lu/protected.txt"));
+        CHECK(r.output.find("still here") == std::string::npos);
+        CHECK(r.output.find("after") == std::string::npos);
+    }
+    {
+        // Two sessions at once: each run's state is its own.
+        std::string a, b;
+        auto job = [](std::string* out, int n) {
+            nxsh::Options o;
+            o.cwd = "/";
+            *out = nxsh::run("lua -e 'local s = 0 for i = 1, " + std::to_string(n) + " do s = s + i end io.write(s)'", o).output;
+        };
+        std::thread t1(job, &a, 3000000), t2(job, &b, 2000000);
+        t1.join();
+        t2.join();
+        CHECK_EQ(a, std::string("4500001500000"));
+        CHECK_EQ(b, std::string("2000001000000"));
+    }
+    sh("rm -rf /lu");
+}
+
 TEST(nxsh_patch) {
     sh("rm -rf /pt; mkdir -p /pt && cd /pt && seq 1 5 > k && printf -- '--- k\\n+++ k\\n@@ -1,3 +1,3 @@\\n 1\\n-2\\n+TWO\\n 3\\n' > k.diff");
     // A file named on the command line that isn't there: the hunks fail and
