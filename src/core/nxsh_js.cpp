@@ -794,10 +794,77 @@ NATIVE(n_hash) {
     std::string hex;
     if (alg == "md5") hex = md5_hex(data);
     else if (alg == "sha1") hex = sha1_hex(data);
+    else if (alg == "sha224") hex = sha224_hex(data);
     else if (alg == "sha256") hex = sha256_hex(data);
+    else if (alg == "sha384") hex = sha384_hex(data);
     else if (alg == "sha512") hex = sha512_hex(data);
     else return JS_ThrowTypeError(ctx, "Digest method not supported");
     return new_ab(ctx, hex_to_bytes(hex));
+}
+
+// scryptMix(B, N, r): scrypt's ROMix (RFC 7914) on each 128*r-byte block of
+// B, the part that takes the time; the PBKDF2 around it stays in crypto.js.
+static void salsa20_8(uint32_t b[16]) {
+    uint32_t x[16];
+    memcpy(x, b, sizeof x);
+#define R(a, n) (((a) << (n)) | ((a) >> (32 - (n))))
+    for (int i = 0; i < 8; i += 2) {
+        x[4] ^= R(x[0] + x[12], 7);   x[8] ^= R(x[4] + x[0], 9);    x[12] ^= R(x[8] + x[4], 13);  x[0] ^= R(x[12] + x[8], 18);
+        x[9] ^= R(x[5] + x[1], 7);    x[13] ^= R(x[9] + x[5], 9);   x[1] ^= R(x[13] + x[9], 13);  x[5] ^= R(x[1] + x[13], 18);
+        x[14] ^= R(x[10] + x[6], 7);  x[2] ^= R(x[14] + x[10], 9);  x[6] ^= R(x[2] + x[14], 13);  x[10] ^= R(x[6] + x[2], 18);
+        x[3] ^= R(x[15] + x[11], 7);  x[7] ^= R(x[3] + x[15], 9);   x[11] ^= R(x[7] + x[3], 13);  x[15] ^= R(x[11] + x[7], 18);
+        x[1] ^= R(x[0] + x[3], 7);    x[2] ^= R(x[1] + x[0], 9);    x[3] ^= R(x[2] + x[1], 13);   x[0] ^= R(x[3] + x[2], 18);
+        x[6] ^= R(x[5] + x[4], 7);    x[7] ^= R(x[6] + x[5], 9);    x[4] ^= R(x[7] + x[6], 13);   x[5] ^= R(x[4] + x[7], 18);
+        x[11] ^= R(x[10] + x[9], 7);  x[8] ^= R(x[11] + x[10], 9);  x[9] ^= R(x[8] + x[11], 13);  x[10] ^= R(x[9] + x[8], 18);
+        x[12] ^= R(x[15] + x[14], 7); x[13] ^= R(x[12] + x[15], 9); x[14] ^= R(x[13] + x[12], 13); x[15] ^= R(x[14] + x[13], 18);
+    }
+#undef R
+    for (int i = 0; i < 16; i++) b[i] += x[i];
+}
+
+static void scrypt_block_mix(uint32_t* B, uint32_t* Y, size_t r) {
+    uint32_t t[16];
+    memcpy(t, B + (2 * r - 1) * 16, sizeof t);
+    for (size_t i = 0; i < 2 * r; i++) {
+        for (int j = 0; j < 16; j++) t[j] ^= B[i * 16 + j];
+        salsa20_8(t);
+        memcpy(Y + ((i & 1) ? (r + i / 2) : (i / 2)) * 16, t, sizeof t);
+    }
+    memcpy(B, Y, 128 * r);
+}
+
+NATIVE(n_scrypt_mix) {
+    std::string b;
+    if (argc < 3 || !to_bytes(ctx, argv[0], b)) return JS_ThrowTypeError(ctx, "scryptMix: bad data");
+    int64_t N = arg_int(ctx, argc, argv, 1, 0), r = arg_int(ctx, argc, argv, 2, 0);
+    if (N < 2 || r < 1 || b.size() % (128 * (size_t)r) != 0) return JS_ThrowRangeError(ctx, "scryptMix: bad parameters");
+    size_t words = 32 * (size_t)r;
+    std::vector<uint32_t> V;
+    try {
+        V.resize(words * (size_t)N);
+    } catch (...) {
+        return JS_ThrowRangeError(ctx, "Invalid scrypt params: memory limit exceeded");
+    }
+    std::vector<uint32_t> X(words), Y(words);
+    auto le = [](const unsigned char* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; };
+    for (size_t off = 0; off < b.size(); off += words * 4) {
+        unsigned char* p = (unsigned char*)&b[off];
+        for (size_t i = 0; i < words; i++) X[i] = le(p + i * 4);
+        for (int64_t i = 0; i < N; i++) {
+            memcpy(&V[(size_t)i * words], X.data(), words * 4);
+            scrypt_block_mix(X.data(), Y.data(), (size_t)r);
+        }
+        for (int64_t i = 0; i < N; i++) {
+            size_t j = X[words - 16] % (uint64_t)N;
+            for (size_t w = 0; w < words; w++) X[w] ^= V[j * words + w];
+            scrypt_block_mix(X.data(), Y.data(), (size_t)r);
+        }
+        for (size_t i = 0; i < words; i++) {
+            p[i * 4] = (unsigned char)X[i]; p[i * 4 + 1] = (unsigned char)(X[i] >> 8);
+            p[i * 4 + 2] = (unsigned char)(X[i] >> 16); p[i * 4 + 3] = (unsigned char)(X[i] >> 24);
+        }
+    }
+    return new_ab(ctx, b);
 }
 
 NATIVE(n_random_bytes) {
@@ -977,7 +1044,7 @@ const Native kNatives[] = {
     {"realpath", n_realpath, 1},    {"utimes", n_utimes, 3},        {"open", n_open, 2},
     {"read", n_read, 5},            {"writefd", n_writefd, 3},      {"close", n_close, 1},
     {"fsize", n_fsize, 1},          {"exec", n_exec, 2},            {"fetch", n_fetch, 5},
-    {"hash", n_hash, 2},            {"randomBytes", n_random_bytes, 1},
+    {"hash", n_hash, 2},            {"randomBytes", n_random_bytes, 1}, {"scryptMix", n_scrypt_mix, 3},
     {"utf8Encode", n_utf8_encode, 1}, {"utf8Decode", n_utf8_decode, 1},
     {"now", n_now, 0},              {"monoNs", n_mono_ns, 0},       {"exit", n_exit, 1},
     {"evalScript", n_eval_script, 2}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0},

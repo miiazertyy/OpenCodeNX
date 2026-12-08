@@ -62,6 +62,7 @@ std::string base64_decode(std::string_view b64);
 std::string sha256_hex(std::string_view data);
 std::string md5_hex(std::string_view data);
 std::string sha1_hex(std::string_view data);
+std::string sha224_hex(std::string_view data);
 std::string sha384_hex(std::string_view data);
 std::string sha512_hex(std::string_view data);
 

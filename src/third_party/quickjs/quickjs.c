@@ -421,6 +421,9 @@ typedef struct JSStackFrame {
     /* only used in generators. Current stack pointer value. NULL if
        the function is running. */
     JSValue *cur_sp;
+    /* OpenCodeNX: the receiver and call flags, for V8's frame names */
+    JSValueConst this_obj;
+    int call_flags;
 } JSStackFrame;
 
 typedef enum {
@@ -692,6 +695,7 @@ typedef struct JSFunctionBytecode {
     uint8_t has_prototype : 1; /* true if a prototype field is necessary */
     uint8_t has_simple_parameter_list : 1;
     uint8_t is_derived_class_constructor : 1;
+    uint8_t is_class_constructor : 1; /* OpenCodeNX: for V8's frame names */
     /* true if home_object needs to be initialized */
     uint8_t need_home_object : 1;
     uint8_t func_kind : 2;
@@ -7541,6 +7545,277 @@ static const char *get_prop_string(JSContext *ctx, JSValueConst obj, JSAtom prop
 
 /* if filename != NULL, an additional level is added with the filename
    and line number information (used for parse error). */
+/* OpenCodeNX: V8's names for stack frames ("Type.fn [as method]",
+   "new F"), read without running any JavaScript. Used with
+   JS_SetLazyErrorStack(), where the runtime builds `stack` as V8 does. */
+static JSValueConst JS_GetPrototypePrimitive(JSContext *ctx, JSValueConst val);
+static int JS_AutoInitProperty(JSContext *ctx, JSObject *p, JSAtom prop,
+                               JSProperty *pr, JSShapeProperty *prs);
+
+/* a data property's value; the lazy ones of built-in objects (JSON's
+   Symbol.toStringTag) are made, which runs no JavaScript */
+static JSValueConst v8_own_data_ctx(JSContext *ctx, JSObject *p, JSAtom atom)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, p, atom);
+    if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT && ctx) {
+        if (JS_AutoInitProperty(ctx, p, atom, pr, prs) < 0) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return JS_UNDEFINED;
+        }
+        prs = find_own_property(&pr, p, atom);
+    }
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+        return JS_UNDEFINED;
+    return pr->u.value;
+}
+#define v8_own_data(p, atom) v8_own_data_ctx(ctx, p, atom)
+
+/* a function's own "name", if it is a non-empty string */
+static const char *v8_fn_name(JSContext *ctx, JSValueConst fn)
+{
+    JSValueConst v;
+    const char *str;
+    if (!JS_IsObject(fn) || !JS_IsFunction(ctx, fn))
+        return NULL;
+    v = v8_own_data(JS_VALUE_GET_OBJ(fn), JS_ATOM_name);
+    if (!JS_IsString(v))
+        return NULL;
+    str = JS_ToCString(ctx, v);
+    if (str && !str[0]) {
+        JS_FreeCString(ctx, str);
+        return NULL;
+    }
+    return str;
+}
+
+/* the object the receiver's properties are looked up on */
+static JSObject *v8_receiver_obj(JSContext *ctx, JSValueConst recv)
+{
+    JSValueConst proto;
+    if (JS_IsObject(recv))
+        return JS_VALUE_GET_OBJ(recv);
+    proto = JS_GetPrototypePrimitive(ctx, recv);
+    return JS_IsObject(proto) ? JS_VALUE_GET_OBJ(proto) : NULL;
+}
+
+/* V8's JSReceiver::GetConstructorName */
+static void v8_type_name(JSContext *ctx, DynBuf *d, JSValueConst recv)
+{
+    JSObject *p, *q;
+    JSValueConst v;
+    const char *str;
+    int depth;
+
+    switch (JS_VALUE_GET_TAG(recv)) {
+    case JS_TAG_STRING:
+    case JS_TAG_STRING_ROPE:
+        dbuf_putstr(d, "String");
+        return;
+    case JS_TAG_INT:
+    case JS_TAG_FLOAT64:
+        dbuf_putstr(d, "Number");
+        return;
+    case JS_TAG_BOOL:
+        dbuf_putstr(d, "Boolean");
+        return;
+    case JS_TAG_SYMBOL:
+        dbuf_putstr(d, "Symbol");
+        return;
+    case JS_TAG_BIG_INT:
+    case JS_TAG_SHORT_BIG_INT:
+        dbuf_putstr(d, "BigInt");
+        return;
+    case JS_TAG_OBJECT:
+        break;
+    default:
+        return;
+    }
+    p = JS_VALUE_GET_OBJ(recv);
+    if (p->class_id == JS_CLASS_PROXY) {
+        dbuf_putstr(d, "Proxy");
+        return;
+    }
+    /* what V8 keeps in the object's map: the constructor it was made by */
+    q = p->shape->proto;
+    if (q && q->class_id != JS_CLASS_PROXY) {
+        str = v8_fn_name(ctx, v8_own_data(q, JS_ATOM_constructor));
+        if (str) {
+            if (strcmp(str, "Object") != 0) {
+                dbuf_putstr(d, str);
+                JS_FreeCString(ctx, str);
+                return;
+            }
+            JS_FreeCString(ctx, str);
+        }
+    }
+    for (q = p, depth = 0; q && q->class_id != JS_CLASS_PROXY && depth < 64; q = q->shape->proto, depth++) {
+        v = v8_own_data(q, JS_ATOM_Symbol_toStringTag);
+        if (JS_IsString(v)) {
+            str = JS_ToCString(ctx, v);
+            if (str) {
+                dbuf_putstr(d, str);
+                JS_FreeCString(ctx, str);
+                return;
+            }
+        }
+        if (q != p) {
+            str = v8_fn_name(ctx, v8_own_data(q, JS_ATOM_constructor));
+            if (str) {
+                if (strcmp(str, "Object") != 0) {
+                    dbuf_putstr(d, str);
+                    JS_FreeCString(ctx, str);
+                    return;
+                }
+                JS_FreeCString(ctx, str);
+            }
+        }
+    }
+    if (JS_IsFunction(ctx, recv)) {
+        dbuf_putstr(d, "Function");
+    } else {
+        char buf[ATOM_GET_STR_BUF_SIZE];
+        dbuf_putstr(d, JS_AtomGetStr(ctx, buf, sizeof(buf), ctx->rt->class_array[p->class_id].class_name));
+    }
+}
+
+static BOOL v8_prop_is_fn(JSObject *p, JSShapeProperty *prs, JSProperty *pr, JSValueConst fn)
+{
+    JSObject *f = JS_VALUE_GET_OBJ(fn);
+    switch (prs->flags & JS_PROP_TMASK) {
+    case JS_PROP_NORMAL:
+        return JS_IsObject(pr->u.value) && JS_VALUE_GET_OBJ(pr->u.value) == f;
+    case JS_PROP_GETSET:
+        return pr->u.getset.getter == f || pr->u.getset.setter == f;
+    default:
+        return FALSE;
+    }
+}
+
+/* V8's CallSiteInfo::GetMethodName: the property the function was called
+   through, or JS_ATOM_NULL */
+static JSAtom v8_method_name(JSContext *ctx, JSValueConst recv, JSValueConst fn, const char *fname)
+{
+    JSObject *start, *q;
+    JSShapeProperty *prs;
+    JSProperty *pr;
+    JSAtom found = JS_ATOM_NULL;
+    int depth;
+    uint32_t i;
+
+    start = v8_receiver_obj(ctx, recv);
+    if (!start || !JS_IsObject(fn))
+        return JS_ATOM_NULL;
+    if (fname) {
+        JSAtom atom;
+        if (!strncmp(fname, "get ", 4) || !strncmp(fname, "set ", 4))
+            fname += 4;
+        atom = JS_NewAtom(ctx, fname);
+        if (atom != JS_ATOM_NULL) {
+            for (q = start, depth = 0; q && q->class_id != JS_CLASS_PROXY && depth < 64; q = q->shape->proto, depth++) {
+                prs = find_own_property(&pr, q, atom);
+                if (prs) {
+                    if (v8_prop_is_fn(q, prs, pr, fn))
+                        return atom;
+                    break;
+                }
+            }
+            JS_FreeAtom(ctx, atom);
+        }
+    }
+    for (q = start, depth = 0; q && q->class_id != JS_CLASS_PROXY && depth < 64; q = q->shape->proto, depth++) {
+        JSShape *sh = q->shape;
+        for (i = 0, prs = get_shape_prop(sh); i < sh->prop_count; i++, prs++) {
+            if (prs->atom == JS_ATOM_NULL || !(prs->flags & JS_PROP_ENUMERABLE) ||
+                !JS_AtomIsString(ctx, prs->atom))
+                continue;
+            if (!v8_prop_is_fn(q, prs, &q->prop[i], fn))
+                continue;
+            if (found != JS_ATOM_NULL) {
+                JS_FreeAtom(ctx, found);
+                return JS_ATOM_NULL;
+            }
+            found = JS_DupAtom(ctx, prs->atom);
+        }
+    }
+    return found;
+}
+
+static BOOL v8_is_identifier(const char *s)
+{
+    const unsigned char *p = (const unsigned char *)s;
+    if (!*p || !(*p == '$' || *p == '_' || *p >= 0x80 || (*p | 32) >= 'a' && (*p | 32) <= 'z'))
+        return FALSE;
+    for (p++; *p; p++) {
+        if (!(*p == '$' || *p == '_' || *p >= 0x80 || (*p | 32) >= 'a' && (*p | 32) <= 'z' || (*p >= '0' && *p <= '9')))
+            return FALSE;
+    }
+    return TRUE;
+}
+
+static void v8_frame_name(JSContext *ctx, DynBuf *d, JSStackFrame *sf, const char *fname)
+{
+    JSValueConst recv = sf->this_obj;
+    int tag = JS_VALUE_GET_TAG(recv);
+    DynBuf type;
+    JSAtom method;
+
+    if (sf->call_flags & JS_CALL_FLAG_CONSTRUCTOR) {
+        dbuf_printf(d, "new %s", fname ? fname : "<anonymous>");
+        return;
+    }
+    if (tag == JS_TAG_UNDEFINED || tag == JS_TAG_NULL || tag == JS_TAG_UNINITIALIZED ||
+        (tag == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(recv) == JS_VALUE_GET_OBJ(ctx->global_obj)) ||
+        tag == JS_TAG_EXCEPTION || tag == JS_TAG_CATCH_OFFSET) {
+        dbuf_putstr(d, fname ? fname : "<anonymous>");
+        return;
+    }
+    js_dbuf_init(ctx, &type);
+    /* a class's static method: the class's name */
+    if (tag == JS_TAG_OBJECT && js_class_has_bytecode(JS_VALUE_GET_OBJ(recv)->class_id) &&
+        JS_VALUE_GET_OBJ(recv)->u.func.function_bytecode->is_class_constructor) {
+        const char *cname = v8_fn_name(ctx, recv);
+        if (cname) {
+            dbuf_putstr(&type, cname);
+            JS_FreeCString(ctx, cname);
+        }
+    }
+    if (type.size == 0)
+        v8_type_name(ctx, &type, recv);
+    dbuf_putc(&type, '\0');
+    method = v8_method_name(ctx, recv, sf->cur_func, fname);
+    if (fname) {
+        size_t tl = strlen((char *)type.buf);
+        /* V8 puts the type only before a name that is an identifier */
+        BOOL ident = v8_is_identifier(fname);
+        if (ident && tl && !(strncmp(fname, (char *)type.buf, tl) == 0 && fname[tl] == '.'))
+            dbuf_printf(d, "%s.", (char *)type.buf);
+        dbuf_putstr(d, fname);
+        if (method != JS_ATOM_NULL) {
+            char buf[ATOM_GET_STR_BUF_SIZE];
+            const char *m = JS_AtomGetStr(ctx, buf, sizeof(buf), method);
+            size_t fl = strlen(fname), ml = strlen(m);
+            BOOL ends = !strcmp(fname, m) ||
+                (fl > ml && !strcmp(fname + fl - ml, m) &&
+                 (fname[fl - ml - 1] == '.' || fname[fl - ml - 1] == ' '));
+            if (!ends)
+                dbuf_printf(d, " [as %s]", m);
+        }
+    } else {
+        if (type.buf[0])
+            dbuf_printf(d, "%s.", (char *)type.buf);
+        if (method != JS_ATOM_NULL) {
+            char buf[ATOM_GET_STR_BUF_SIZE];
+            dbuf_putstr(d, JS_AtomGetStr(ctx, buf, sizeof(buf), method));
+        } else {
+            dbuf_putstr(d, "<anonymous>");
+        }
+    }
+    if (method != JS_ATOM_NULL)
+        JS_FreeAtom(ctx, method);
+    dbuf_free(&type);
+}
+
 static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
                             const char *filename, int line_num, int col_num,
                             int backtrace_flags)
@@ -7586,7 +7861,12 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
             str1 = "<anonymous>";
         else
             str1 = func_name_str;
-        dbuf_printf(&dbuf, "    at %s", str1);
+        if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+            dbuf_putstr(&dbuf, "    at ");
+            v8_frame_name(ctx, &dbuf, sf, str1 == func_name_str ? func_name_str : NULL);
+        } else {
+            dbuf_printf(&dbuf, "    at %s", str1);
+        }
         JS_FreeCString(ctx, func_name_str);
 
         p = JS_VALUE_GET_OBJ(sf->cur_func);
@@ -17676,6 +17956,8 @@ static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
     sf->js_mode = 0;
     sf->cur_func = (JSValue)func_obj;
     sf->arg_count = argc;
+    sf->this_obj = this_obj;
+    sf->call_flags = flags;
     arg_buf = argv;
 
     if (unlikely(argc < arg_count)) {
@@ -17955,6 +18237,8 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
         sf->var_refs[i] = NULL;
     sp = stack_buf;
     pc = b->byte_code_buf;
+    sf->this_obj = this_obj;
+    sf->call_flags = flags;
     sf->prev_frame = rt->current_stack_frame;
     rt->current_stack_frame = sf;
     ctx = b->realm; /* set the current realm */
@@ -20862,6 +21146,8 @@ static JSAsyncFunctionState *async_func_init(JSContext *ctx,
     sf->arg_buf = (JSValue *)(s + 1);
     sf->cur_func = JS_DupValue(ctx, func_obj);
     s->this_val = JS_DupValue(ctx, this_obj);
+    sf->this_obj = s->this_val;
+    sf->call_flags = 0;
     s->argc = argc;
     sf->arg_count = arg_buf_len;
     sf->var_buf = sf->arg_buf + arg_buf_len;
@@ -26781,6 +27067,9 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
     int optional_chaining_label;
     BOOL accept_lparen = (parse_flags & PF_POSTFIX_CALL) != 0;
     const uint8_t *op_token_ptr;
+    /* OpenCodeNX: where V8 places a call in stack traces: the callee's
+       name (`f(`, `a.f(`, `a?.f(`), the `new` of `new F(`, else the `(`. */
+    const uint8_t *callee_ptr = NULL;
     
     call_type = FUNC_CALL_NORMAL;
     switch(s->token.val) {
@@ -26902,6 +27191,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error_reserved_identifier(s);
             }
             source_ptr = s->token.ptr;
+            callee_ptr = source_ptr;
             if (token_is_pseudo_keyword(s, JS_ATOM_async) &&
                 peek_token(s, TRUE) != '\n') {
                 if (next_token(s))
@@ -26945,9 +27235,11 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
         }
         break;
     case TOK_NEW:
+        callee_ptr = s->token.ptr;
         if (next_token(s))
             return -1;
         if (s->token.val == '.') {
+            callee_ptr = NULL;
             if (next_token(s))
                 return -1;
             if (!token_is_pseudo_keyword(s, JS_ATOM_target))
@@ -26965,7 +27257,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             accept_lparen = TRUE;
             if (s->token.val != '(') {
                 /* new operator on an object */
-                emit_source_pos(s, s->token.ptr);
+                emit_source_pos(s, callee_ptr);
                 emit_op(s, OP_dup);
                 emit_op(s, OP_call_constructor);
                 emit_u16(s, 0);
@@ -27057,6 +27349,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return -1;
             has_optional_chain = TRUE;
             if (s->token.val == '(' && accept_lparen) {
+                callee_ptr = NULL;
                 goto parse_func_call;
             } else if (s->token.val == '[') {
                 goto parse_array_access;
@@ -27069,14 +27362,16 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 return js_parse_error(s, "template literal cannot appear in an optional chain");
             }
             call_type = FUNC_CALL_TEMPLATE;
-            op_token_ptr = s->token.ptr; /* XXX: check if right position */
+            op_token_ptr = callee_ptr ? callee_ptr : s->token.ptr; /* XXX: check if right position */
+            callee_ptr = NULL;
             goto parse_func_call2;
         } else if (s->token.val == '(' && accept_lparen) {
             int opcode, arg_count, drop_count;
 
             /* function call */
         parse_func_call:
-            op_token_ptr = s->token.ptr;
+            op_token_ptr = callee_ptr ? callee_ptr : s->token.ptr;
+            callee_ptr = NULL;
             if (next_token(s))
                 return -1;
 
@@ -27364,7 +27659,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (next_token(s))
                 return -1;
         parse_property:
-            emit_source_pos(s, op_token_ptr);
+            /* OpenCodeNX: at the name, as V8 has it (was op_token_ptr) */
+            emit_source_pos(s, s->token.ptr);
             if (s->token.val == TOK_PRIVATE_NAME) {
                 /* private class field */
                 if (get_prev_opcode(fd) == OP_get_super) {
@@ -27380,6 +27676,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
                 if (!token_is_ident(s->token.val)) {
                     return js_parse_error(s, "expecting field name");
                 }
+                callee_ptr = s->token.ptr;
                 if (get_prev_opcode(fd) == OP_get_super) {
                     JSValue val;
                     int ret;
@@ -27403,6 +27700,7 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             int prev_op;
             op_token_ptr = s->token.ptr;
         parse_array_access:
+            callee_ptr = NULL;
             prev_op = get_prev_opcode(fd);
             if (has_optional_chain) {
                 optional_chain_test(s, &optional_chaining_label, 1);
@@ -34891,8 +35189,10 @@ static __exception int resolve_labels(JSContext *ctx, JSFunctionDef *s)
                 int argc;
                 argc = get_u16(bc_buf + pos + 1);
                 if (code_match(&cc, pos_next, OP_return, -1)) {
-                    if (cc.line_num >= 0) line_num = cc.line_num;
+                    /* OpenCodeNX: the tail call keeps the call's position,
+                       not the `return`'s, as V8's stack traces do */
                     add_pc2line_info(s, bc_out.size, line_num);
+                    if (cc.line_num >= 0) line_num = cc.line_num;
                     put_short_code(&bc_out, op + 1, argc);
                     pos_next = skip_dead_code(s, bc_buf, bc_len, cc.pos, &line_num);
                     break;
@@ -36195,6 +36495,8 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
     b->has_simple_parameter_list = fd->has_simple_parameter_list;
     b->js_mode = fd->js_mode;
     b->is_derived_class_constructor = fd->is_derived_class_constructor;
+    b->is_class_constructor = fd->func_type == JS_PARSE_FUNC_CLASS_CONSTRUCTOR ||
+        fd->func_type == JS_PARSE_FUNC_DERIVED_CLASS_CONSTRUCTOR;
     b->func_kind = fd->func_kind;
     b->need_home_object = (fd->home_object_var_idx >= 0 ||
                            fd->need_home_object);

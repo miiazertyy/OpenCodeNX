@@ -558,6 +558,15 @@ std::string sha256_hex(std::string_view data) {
     return s.hex();
 }
 
+// SHA-224: SHA-256 from other initial values, cut to seven words.
+std::string sha224_hex(std::string_view data) {
+    static const uint32_t init[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
+    Sha256 s;
+    memcpy(s.h, init, sizeof s.h);
+    s.update(data.data(), data.size());
+    return s.hex().substr(0, 56);
+}
+
 // ─── SHA-1 and SHA-512 (sha1sum, sha512sum, sha384sum) ──────────────────────
 
 static std::string to_hex(const uint8_t* p, size_t n) {

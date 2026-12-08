@@ -27,6 +27,7 @@ let stackTraceLimit = 10;
 // NODE_NX_INTERNALS=1 shows the frames of these modules too (to debug them).
 const showInternals = Boolean(nx.env().NODE_NX_INTERNALS);
 
+const hiddenNatives = /^(?:Function\.(?:call|apply)|call|apply|Reflect\.(?:apply|construct)|String\.concat|RegExp\.\[Symbol\.(?:replace|split|match|matchAll|search)\]|\[Symbol\.(?:replace|split|match|matchAll|search)\])(?: \[as \w+\])?$/;
 function frameLines(raw) {
   const out = [];
   for (const line of raw.split('\n')) {
@@ -43,11 +44,12 @@ function frameLines(raw) {
     if (lm && lm[2] === '1' && wrapperOffsets.has(lm[1])) {
       loc = `${lm[1]}:1:${Math.max(1, +lm[3] - wrapperOffsets.get(lm[1]))}`;
     }
-    if (name === WRAPPER_NAME) out.push(`    at Object.<anonymous> (${loc})`);
+    if (name === WRAPPER_NAME || name.endsWith(`.${WRAPPER_NAME}`)) out.push(`    at Object.<anonymous> (${loc})`);
     else if (name === '' || name === '<anonymous>' || name === '<eval>') out.push(`    at ${loc}`);
     else if (loc === 'native') {
-      // V8 shows no frame for Function.prototype.call and apply.
-      if (name !== 'call' && name !== 'apply') out.push(`    at ${name} (<anonymous>)`);
+      // V8 shows no frame for these: call and apply, Reflect's, the concat
+      // QuickJS makes of a template, and RegExp's methods behind String's.
+      if (!hiddenNatives.test(name)) out.push(`    at ${name} (<anonymous>)`);
     }
     else out.push(`    at ${name} (${loc})`);
   }
@@ -786,6 +788,7 @@ for (const n of ['fetch', 'Headers', 'Request', 'Response', 'FormData']) {
 }
 lazyGlobal('performance', () => loadBuiltin('perf_hooks').performance, true);
 lazyGlobal('crypto', () => loadBuiltin('crypto').webcrypto, true);
+for (const n of ['Crypto', 'CryptoKey', 'SubtleCrypto']) lazyGlobal(n, () => loadBuiltin('crypto')._webClasses[n]);
 lazyGlobal('navigator', () => ({
   hardwareConcurrency: nx.sysinfo().cpus, language: 'en-US', languages: ['en-US'], platform: 'linux',
   userAgent: `Node.js/${VERSION.slice(1, VERSION.indexOf('.'))}`,

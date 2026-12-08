@@ -16,6 +16,13 @@ each marked `OpenCodeNX` in the source:
   `JS_GetErrorBacktrace()` reads that property.
 * `JS_GetProxyDetails()`: the target or handler of a proxy without running
   its traps, for `util.inspect()` and `util.types.isProxy()`.
+* Stack positions as V8 has them: a call at the callee's name (`f(`,
+  `a.f(`; the `new` of `new F(`), a property read at its name, and a
+  `return f()` at the call rather than the `return`.
+* V8's frame names when the lazy stack is on: `Type.fn [as method]`,
+  `new F`, a class's name before its static methods. The receiver and the
+  call flags are kept in each `JSStackFrame` for this, and class
+  constructors are marked in their bytecode (`is_class_constructor`).
 * `js_malloc_usable_size` returns 0 on the Switch (newlib has no
   `malloc_usable_size()`), as it does under Emscripten.
 * `getTimezoneOffset()` takes the Windows path on the Switch: newlib's
