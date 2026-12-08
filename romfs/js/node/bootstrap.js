@@ -1129,9 +1129,7 @@ for (const n of ['ReadableStream', 'WritableStream', 'TransformStream', 'TextEnc
 for (const n of ['MessageChannel', 'MessagePort', 'BroadcastChannel', 'MessageEvent']) {
   lazyGlobal(n, () => loadBuiltin('internal_worker_messaging')[n]);
 }
-for (const n of ['WebSocket']) {
-  lazyGlobal(n, () => { const C = class { constructor() { throw codeError(Error, 'ERR_NOT_SUPPORTED', `${n} is not available in OpenCodeNX's node`); } }; Object.defineProperty(C, 'name', { value: n }); return C; });
-}
+lazyGlobal('WebSocket', () => loadBuiltin('internal_websocket').WebSocket);
 
 // ── CommonJS ────────────────────────────────────────────────────────────────
 

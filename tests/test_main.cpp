@@ -2554,6 +2554,30 @@ TEST(nxsh_node) {
         console.log(h2.getPackedSettings({ enablePush: false, maxConcurrentStreams: 5 }).toString("hex"), JSON.stringify(util.diff("abc", "abd")),
           typeof m._resolveLookupPaths, m._nodeModulePaths("/a/b").length, require("cluster").isPrimary, require("wasi").WASI.name)' 2>/dev/null)~"),
              std::string("000200000000000300000005 [[0,\"a\"],[0,\"b\"],[1,\"c\"],[-1,\"d\"]] function 3 true WASI\n"));
+    // WebSocket: undici's client over http's upgrade, against a server written here.
+    CHECK_EQ(sh("node -e '\n" R"~(const http = require("http"), crypto = require("crypto");
+const srv = http.createServer().on("upgrade", (req, s) => {
+  const k = crypto.createHash("sha1").update(req.headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+  s.write("HTTP/1.1 101 OK\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + k + "\r\n\r\n");
+  s.on("data", (d) => {
+    const m = Buffer.from(d.subarray(6).map((b, i) => b ^ d[2 + (i & 3)]));
+    if ((d[0] & 15) === 8) s.end(Buffer.concat([Buffer.from([0x88, m.length]), m]));
+    else s.write(Buffer.concat([Buffer.from([0x81, m.length]), Buffer.from(m.toString().toUpperCase())]));
+  });
+}).listen(0, () => {
+  const ws = new WebSocket("ws://127.0.0.1:" + srv.address().port);
+  ws.onopen = () => ws.send("hi");
+  ws.onmessage = (e) => { console.log(e.data, ws.readyState); ws.close(4000, "done"); };
+  ws.onclose = (e) => { console.log(e.code, e.reason, e.wasClean, ws.readyState); srv.close(); };
+  const bad = new WebSocket("ws://127.0.0.1:1");
+  bad.onerror = (e) => console.log(e.message);
+  try { new WebSocket("ftp://x") } catch (e) { console.log(e.name, e.message) }
+});)~" "'"),
+             std::string("SyntaxError Expected a ws: or wss: protocol, got ftp:\n"
+                         "Received network error or non-101 status code.\nHI 1\n4000 done true 3\n"));
+    // A class called without new is named as V8 names it: from its source.
+    CHECK_EQ(sh(R"~(node -e 'class A {}; Object.defineProperty(A, "name", { value: "Z" }); try { A() } catch (e) { console.log(e.message) }')~"),
+             std::string("Class constructor A cannot be invoked without 'new'\n"));
     CHECK_EQ(sh(R"~(node -e 'const z = require("zlib"); console.log(z.gunzipSync(z.gzipSync("hi")).toString())')~"),
              std::string("hi\n"));
     // A server and a client on the console's sockets, in one script.

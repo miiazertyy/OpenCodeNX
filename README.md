@@ -342,7 +342,8 @@ chat.
     their own and timeouts, `v8`'s serializer byte for byte,
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
     `MessageChannel` and `BroadcastChannel` with transfer lists, source
-    maps), CommonJS and ES modules, on the QuickJS engine, with Node's
+    maps, the `WebSocket` client over `ws:` and `wss:`), CommonJS and ES
+    modules, on the QuickJS engine, with Node's
     error messages and stack traces. `node -i` (or `node` with nothing to
     run) is Node's REPL, with its commands, `.editor`, `.save`, `.load`
     and top-level `await`.
@@ -511,6 +512,7 @@ touched.
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
+| [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |
 | [GNU grep](https://www.gnu.org/software/grep/) | `grep` is a port of its grep.c, the matching rules of dfasearch.c and kwsearch.c, dfa.c's pattern warnings and gnulib's exclude.c (GNU GPL v3) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |

@@ -19856,7 +19856,10 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
             if (JS_IsUndefined(new_target)) {
             non_ctor_call:
                 if (V8_MESSAGES(ctx)) {
-                    const char *cname = get_prop_string(ctx, sf->cur_func, JS_ATOM_name);
+                    /* V8 names the class from its source, not its 'name' property */
+                    JSAtom fname = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.function_bytecode->func_name;
+                    const char *cname = fname != JS_ATOM_NULL && fname != JS_ATOM_empty_string ?
+                        JS_AtomToCString(ctx, fname) : get_prop_string(ctx, sf->cur_func, JS_ATOM_name);
                     JS_ThrowTypeError(ctx, "Class constructor %s cannot be invoked without 'new'", cname ? cname : "");
                     JS_FreeCString(ctx, cname);
                 } else
@@ -27206,6 +27209,9 @@ static __exception int js_parse_class(JSParseState *s, BOOL is_class_expr,
         if (js_parse_class_default_ctor(s, class_flags & JS_DEFINE_CLASS_HAS_HERITAGE, &ctor_fd))
             goto fail;
     }
+    /* the constructor's own name is the class's, as V8 reports it */
+    if (class_name != JS_ATOM_NULL && ctor_fd->func_name == JS_ATOM_NULL)
+        ctor_fd->func_name = JS_DupAtom(ctx, class_name);
     /* patch the constant pool index for the constructor */
     put_u32(fd->byte_code.buf + ctor_cpool_offset, ctor_fd->parent_cpool_idx);
 
