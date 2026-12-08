@@ -388,6 +388,62 @@ function nowMs() { return nx.monoNs() / 1e6; }
 const startMono = nowMs();
 internal.startMono = startMono;
 
+// ── Async context ───────────────────────────────────────────────────────────
+// node's async context frame (AsyncLocalStorage's stores, the active domain):
+// a callback keeps the frame it was scheduled in and runs in it. QuickJS
+// keeps it itself from each then() or await to its job (JS_SetAsyncContext).
+const getFrame = nx.asyncContext;
+const setFrame = nx.setAsyncContext;
+internal.getFrame = getFrame;
+internal.setFrame = setFrame;
+
+// async_hooks: the resource each callback belongs to (a Timeout, an
+// Immediate, a tick, an AsyncResource), the one that made it, and the hooks
+// createHook enabled, called for those resources.
+const kAsyncId = Symbol('asyncId');
+const kTriggerId = Symbol('triggerId');
+const topResource = {};
+const asyncNow = { id: 1, trigger: 0, resource: topResource };   // 1: the main script
+const asyncHooks = [];
+let asyncIdSeq = 1;
+function callHooks(name, ...args) {
+  for (const h of asyncHooks.slice()) if (typeof h[name] === 'function') h[name](...args);
+}
+function asyncInit(resource, type) {
+  const id = ++asyncIdSeq;
+  resource[kAsyncId] = id;
+  resource[kTriggerId] = asyncNow.id;
+  if (asyncHooks.length) callHooks('init', id, type, asyncNow.id, resource);
+  return id;
+}
+function asyncEnter(resource) {
+  const prior = [asyncNow.id, asyncNow.trigger, asyncNow.resource];
+  asyncNow.id = resource[kAsyncId];
+  asyncNow.trigger = resource[kTriggerId];
+  asyncNow.resource = resource;
+  if (asyncHooks.length) callHooks('before', asyncNow.id);
+  return prior;
+}
+function asyncExit(prior) {
+  if (asyncHooks.length) callHooks('after', asyncNow.id);
+  [asyncNow.id, asyncNow.trigger, asyncNow.resource] = prior;
+}
+// Destroy hooks run later, together, as Node runs them (from a native immediate).
+let pendingDestroys = [];
+function asyncDestroy(resource) {
+  if (asyncHooks.length) pendingDestroys.push(resource[kAsyncId]);
+}
+function flushDestroys() {
+  if (!pendingDestroys.length) return;
+  const ids = pendingDestroys;
+  pendingDestroys = [];
+  for (const id of ids) callHooks('destroy', id);
+}
+internal.async = {
+  kAsyncId, kTriggerId, now: asyncNow, hooks: asyncHooks, init: asyncInit, enter: asyncEnter, exit: asyncExit,
+  destroy: asyncDestroy, newId: () => ++asyncIdSeq, topResource,
+};
+
 class Timeout {
   constructor(callback, after, args, repeat) {
     after = Number(after);
@@ -404,6 +460,8 @@ class Timeout {
     this._id = timerSeq++;
     this._due = nowMs() + after;
     this._seq = this._id;
+    this._frame = getFrame();
+    asyncInit(this, 'Timeout');
     timers.set(this._id, this);
   }
   ref() { this._ref = true; return this; }
@@ -427,6 +485,8 @@ class Immediate {
     this._argv = args;
     this._destroyed = false;
     this._ref = true;
+    this._frame = getFrame();
+    asyncInit(this, 'Immediate');
     immediates.push(this);
   }
   ref() { this._ref = true; return this; }
@@ -449,6 +509,7 @@ function clearTimeout(t) {
   if (t == null) return;
   if (typeof t === 'number' || typeof t === 'string') t = timers.get(+t);
   if (t instanceof Timeout) {
+    if (!t._destroyed) asyncDestroy(t);
     t._destroyed = true;
     timers.delete(t._id);
   }
@@ -459,6 +520,7 @@ function setImmediate(callback, ...args) {
 }
 function clearImmediate(im) {
   if (im instanceof Immediate) {
+    if (!im._destroyed) asyncDestroy(im);
     im._destroyed = true;
     const i = immediates.indexOf(im);
     if (i >= 0) immediates.splice(i, 1);
@@ -468,7 +530,7 @@ function clearImmediate(im) {
 internal.timers = { setTimeout, setInterval, clearTimeout, setImmediate, clearImmediate };
 
 // I/O that finished: its callback runs from the loop, as Node's would.
-internal.enqueue = (fn) => { ops.push(fn); };
+internal.enqueue = (fn) => { ops.push([fn, getFrame()]); };
 // Something in flight that keeps the process alive until unref'd.
 internal.ref = () => { pendingRefs++; };
 internal.unref = () => { if (pendingRefs > 0) pendingRefs--; };
@@ -476,20 +538,40 @@ internal.unref = () => { if (pendingRefs > 0) pendingRefs--; };
 function nextTick(callback, ...args) {
   internal.validateFunction(callback, 'callback');
   if (process._exiting) return;
-  ticks.push([callback, args]);
+  const tick = { callback, args, frame: getFrame() };
+  asyncInit(tick, 'TickObject');
+  ticks.push(tick);
   if (!tickScheduled) {
     tickScheduled = true;
-    Promise.resolve().then(drainTicks);
+    Promise.resolve().then(drainTicksJob);
   }
 }
 function drainTicks() {
   tickScheduled = false;
   while (ticks.length) {
-    const [cb, args] = ticks.shift();
-    cb(...args);
+    const tick = ticks.shift();
+    const prior = getFrame();
+    setFrame(tick.frame);
+    const priorAsync = asyncEnter(tick);
+    tick.callback(...tick.args);   // a throw keeps the tick's frame for the uncaught handler
+    asyncExit(priorAsync);
+    asyncDestroy(tick);
+    setFrame(prior);
   }
 }
 internal.drainTicks = drainTicks;
+// From a promise job: a tick that throws is an uncaught exception, handled
+// in its own frame (a domain's), and the queue goes on if it was handled.
+function drainTicksJob() {
+  for (;;) {
+    try {
+      drainTicks();
+      return;
+    } catch (err) {
+      fatal(err, 'uncaughtException');
+    }
+  }
+}
 
 function queueMicrotask(callback) {
   internal.validateFunction(callback, 'callback');
@@ -516,6 +598,7 @@ function next() {
 // A turn of the loop: expired timers, then I/O callbacks, then immediates;
 // one callback per call, so that promise jobs run between them.
 function fillReady() {
+  flushDestroys();
   if (internal.onPoll) internal.onPoll();   // sockets (internal/net_binding)
   const now = nowMs();
   const due = [...timers.values()].filter((t) => t._due <= now).sort((a, b) => a._due - b._due || a._seq - b._seq);
@@ -525,6 +608,9 @@ function fillReady() {
 }
 
 function run() {
+  asyncNow.id = 0;   // the loop's own turn: no resource
+  asyncNow.trigger = 0;
+  asyncNow.resource = topResource;
   if (!ready.length) fillReady();
   if (!ready.length) return;
   const [kind, item] = ready.shift();
@@ -537,22 +623,46 @@ function run() {
       item._destroyed = true;
       timers.delete(item._id);
     }
+    // A callback that throws leaves its frame for the uncaught handler
+    // (a domain's), which goes back to none after (fatal).
+    let done = false;
+    setFrame(item._frame);
+    const priorAsync = asyncEnter(item);
     try {
       item._onTimeout(...item._timerArgs);
+      done = true;
     } finally {
+      if (done) {
+        asyncExit(priorAsync);
+        if (item._destroyed) asyncDestroy(item);
+        setFrame(undefined);
+      }
       drainTicks();
     }
   } else if (kind === 'op') {
+    let done = false;
+    setFrame(item[1]);
     try {
-      item();
+      item[0]();
+      done = true;
     } finally {
+      if (done) setFrame(undefined);
       drainTicks();
     }
   } else if (!item._destroyed) {
     item._destroyed = true;
+    let done = false;
+    setFrame(item._frame);
+    const priorAsync = asyncEnter(item);
     try {
       item._onImmediate(...item._argv);
+      done = true;
     } finally {
+      if (done) {
+        asyncExit(priorAsync);
+        asyncDestroy(item);
+        setFrame(undefined);
+      }
       drainTicks();
     }
   }
@@ -576,6 +686,7 @@ const proc = {
   pid: nx.sysinfo().pid,
   ppid: 1,
   env,
+  domain: null,
   exitCode: undefined,
   config: { variables: {} },
   features: { inspector: false, debug: false, uv: true, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: true, tls: true, cached_builtins: true, require_module: true, typescript: false },
@@ -1370,13 +1481,21 @@ function printFatal(err) {
 
 let fatalShown = false;
 function fatal(err, origin) {
-  if (process._captureFn) {
-    process._captureFn(err);
-    return true;
-  }
-  if (process.listenerCount('uncaughtException') > 0) {
-    process.emit('uncaughtException', err, origin);
-    return true;
+  try {
+    if (internal.domainFatal && internal.domainFatal(err)) return true;
+    if (process._captureFn) {
+      process._captureFn(err);
+      return true;
+    }
+    if (process.listenerCount('uncaughtException') > 0) {
+      process.emit('uncaughtException', err, origin);
+      return true;
+    }
+  } finally {
+    setFrame(undefined);   // the loop's own frame and resource again
+    asyncNow.id = 0;
+    asyncNow.trigger = 0;
+    asyncNow.resource = topResource;
   }
   // One error ends the process once (an ES module's failure comes both as
   // the import's rejection and as its evaluation's).

@@ -1,11 +1,12 @@
 // node:internal/async_hooks — the symbols and ids Node's library marks its
-// handles with. No hooks run here (async_hooks.createHook is a stub), so the
-// emit functions do nothing.
+// handles with, on bootstrap.js's state (internal.async). The emit functions
+// of Node's own handles do nothing: hooks see timers, ticks and
+// AsyncResources only.
 'use strict';
 
 const symbols = {
-  async_id_symbol: Symbol('asyncId'),
-  trigger_async_id_symbol: Symbol('triggerAsyncId'),
+  async_id_symbol: internal.async.kAsyncId,
+  trigger_async_id_symbol: internal.async.kTriggerId,
   owner_symbol: Symbol('owner_symbol'),
   init_symbol: Symbol('init'),
   before_symbol: Symbol('before'),
@@ -14,10 +15,9 @@ const symbols = {
   promise_resolve_symbol: Symbol('promiseResolve'),
 };
 
-let asyncIdCounter = 1;
 let defaultTriggerAsyncId = -1;
 
-function newAsyncId() { return ++asyncIdCounter; }
+function newAsyncId() { return internal.async.newId(); }
 function getOrSetAsyncId(object) {
   if (Object.hasOwn(object, symbols.async_id_symbol)) return object[symbols.async_id_symbol];
   return object[symbols.async_id_symbol] = newAsyncId();
@@ -44,9 +44,9 @@ module.exports = {
   getDefaultTriggerAsyncId,
   defaultTriggerAsyncIdScope,
   clearDefaultTriggerAsyncId,
-  executionAsyncId() { return 1; },
-  triggerAsyncId() { return 0; },
-  executionAsyncResource() { return {}; },
+  executionAsyncId() { return internal.async.now.id; },
+  triggerAsyncId() { return internal.async.now.trigger; },
+  executionAsyncResource() { return internal.async.now.resource; },
   emitInit: noop,
   emitBefore: noop,
   emitAfter: noop,

@@ -3,7 +3,7 @@
 
 module.exports = {
   namespace: {
-    isBuildingSnapshot() { return false; },
+    isBuildingSnapshot() { return 0; },   // Node reads it off a Uint8Array
     addSerializeCallback() {},
     addDeserializeCallback() {},
     setDeserializeMainFunction() {},

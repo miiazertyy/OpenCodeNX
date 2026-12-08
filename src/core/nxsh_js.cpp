@@ -1145,6 +1145,17 @@ NATIVE(n_vm_eval) {
     return v;
 }
 
+// asyncContext() / setAsyncContext(v): node's async context frame, which
+// QuickJS keeps for each promise reaction from its then() to its job.
+NATIVE(n_async_context) {
+    return JS_GetAsyncContext(ctx);
+}
+
+NATIVE(n_set_async_context) {
+    JS_SetAsyncContext(ctx, JS_DupValue(ctx, argc ? argv[0] : JS_UNDEFINED));
+    return JS_UNDEFINED;
+}
+
 // A file of Node's library: romfs/js/node/<name>.js, or the NRO's gzipped
 // copy of it (<name>.js.gz, see the Makefile).
 bool read_node_lib(const std::string& name, std::string& out) {
@@ -2466,7 +2477,7 @@ const Native kNatives[] = {
     {"tcpListen", n_tcp_listen, 2}, {"sockRead", n_sock_read, 2},   {"sockWrite", n_sock_write, 2},
     {"sockShutdown", n_sock_shutdown, 1}, {"sockClose", n_sock_close, 2}, {"sockName", n_sock_name, 2},
     {"sockOpt", n_sock_opt, 4},     {"tlsStart", n_tls_start, 7},   {"tlsInfo", n_tls_info, 1},
-    {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
+    {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7}, {"asyncContext", n_async_context, 0}, {"setAsyncContext", n_set_async_context, 1},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
 };
 
 // ── The runtime ──

@@ -673,6 +673,8 @@ JS_BOOL JS_IsError(JSContext *ctx, JSValueConst val);
 int JS_SetLazyErrorStack(JSContext *ctx, JS_BOOL enable);
 JSValue JS_GetErrorBacktrace(JSContext *ctx, JSValueConst obj);
 void JS_SetNextEvalPosition(JSContext *ctx, int line_offset, int col_offset);
+JSValue JS_GetAsyncContext(JSContext *ctx);
+void JS_SetAsyncContext(JSContext *ctx, JSValue v);
 JSValue JS_GetProxyDetails(JSContext *ctx, JSValueConst obj, int which);
 JSValue JS_NewError(JSContext *ctx);
 JSValue __js_printf_like(2, 3) JS_ThrowSyntaxError(JSContext *ctx, const char *fmt, ...);

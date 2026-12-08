@@ -319,6 +319,10 @@ typedef struct {
 struct JSRuntime {
     JSMallocContext malloc_ctx;
     const char *rt_info;
+    /* OpenCodeNX: the embedder's async context, which each promise reaction
+       keeps from its then() (or await) to its job, as V8's continuation-
+       preserved embedder data (see JS_SetAsyncContext) */
+    JSValue async_context;
     /* OpenCodeNX: when set, backtraces go to this private property instead
        of "stack" (see JS_SetLazyErrorStack) */
     JSValue lazy_stack_sym;
@@ -2129,6 +2133,7 @@ JSRuntime *JS_NewRuntime2(const JSMallocFunctions *mf, void *opaque)
     JS_UpdateStackTop(rt);
 
     rt->current_exception = JS_UNINITIALIZED;
+    rt->async_context = JS_UNDEFINED;
 
     return rt;
  fail:
@@ -2421,6 +2426,8 @@ void JS_FreeRuntime(JSRuntime *rt)
     int i;
 
     JS_FreeValueRT(rt, rt->current_exception);
+    JS_FreeValueRT(rt, rt->async_context);
+    rt->async_context = JS_UNDEFINED;
     if (rt->lazy_stack_atom != JS_ATOM_NULL)
         JS_FreeValueRT(rt, rt->lazy_stack_sym);
 
@@ -7928,6 +7935,20 @@ int JS_SetLazyErrorStack(JSContext *ctx, JS_BOOL enable)
         rt->lazy_stack_atom = js_symbol_to_atom(ctx, sym);
     }
     return 0;
+}
+
+/* OpenCodeNX: the async context (any value; undefined at first) that
+   promise reactions keep from then() to their job. Set takes v over. */
+JSValue JS_GetAsyncContext(JSContext *ctx)
+{
+    return JS_DupValue(ctx, ctx->rt->async_context);
+}
+
+void JS_SetAsyncContext(JSContext *ctx, JSValue v)
+{
+    JSValue old = ctx->rt->async_context;
+    ctx->rt->async_context = v;
+    JS_FreeValue(ctx, old);
 }
 
 /* OpenCodeNX: the next JS_Eval in ctx numbers its source from this line
@@ -55350,6 +55371,7 @@ typedef struct JSPromiseReactionData {
     struct list_head link; /* not used in promise_reaction_job */
     JSValue resolving_funcs[2];
     JSValue handler;
+    JSValue context; /* OpenCodeNX: rt->async_context at then() */
 } JSPromiseReactionData;
 
 JSPromiseStateEnum JS_PromiseState(JSContext *ctx, JSValue promise)
@@ -55377,6 +55399,7 @@ static void promise_reaction_data_free(JSRuntime *rt,
     JS_FreeValueRT(rt, rd->resolving_funcs[0]);
     JS_FreeValueRT(rt, rd->resolving_funcs[1]);
     JS_FreeValueRT(rt, rd->handler);
+    JS_FreeValueRT(rt, rd->context);
     js_free_rt(rt, rd);
 }
 
@@ -55384,10 +55407,14 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
                                     JSValueConst *argv)
 {
     JSValueConst handler, arg, func;
-    JSValue res, res2;
+    JSValue res, res2, saved_context;
     BOOL is_reject;
+    JSRuntime *rt = ctx->rt;
 
-    assert(argc == 5);
+    assert(argc == 6);
+    /* OpenCodeNX: the job runs in the async context of its then() */
+    saved_context = rt->async_context;
+    rt->async_context = JS_DupValue(ctx, argv[5]);
     handler = argv[2];
     is_reject = JS_ToBool(ctx, argv[3]);
     arg = argv[4];
@@ -55418,6 +55445,8 @@ static JSValue promise_reaction_job(JSContext *ctx, int argc,
         res2 = JS_UNDEFINED;
     }
     JS_FreeValue(ctx, res);
+    JS_FreeValue(ctx, rt->async_context);
+    rt->async_context = saved_context;
 
     return res2;
 }
@@ -55436,7 +55465,7 @@ static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
     JSPromiseData *s = JS_GetOpaque(promise, JS_CLASS_PROMISE);
     struct list_head *el, *el1;
     JSPromiseReactionData *rd;
-    JSValueConst args[5];
+    JSValueConst args[6];
 
     if (!s || s->promise_state != JS_PROMISE_PENDING)
         return; /* should never happen */
@@ -55460,7 +55489,8 @@ static void fulfill_or_reject_promise(JSContext *ctx, JSValueConst promise,
         args[2] = rd->handler;
         args[3] = JS_NewBool(ctx, is_reject);
         args[4] = value;
-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
+        args[5] = rd->context;
+        JS_EnqueueJob(ctx, promise_reaction_job, 6, args);
         list_del(&rd->link);
         promise_reaction_data_free(ctx->rt, rd);
     }
@@ -55482,23 +55512,29 @@ static JSValue js_promise_resolve_thenable_job(JSContext *ctx,
                                                int argc, JSValueConst *argv)
 {
     JSValueConst promise, thenable, then;
-    JSValue args[2], res;
+    JSValue args[2], res, saved_context;
+    JSRuntime *rt = ctx->rt;
 
 #ifdef DUMP_PROMISE
     printf("js_promise_resolve_thenable_job\n");
 #endif
-    assert(argc == 3);
+    assert(argc == 4);
     promise = argv[0];
     thenable = argv[1];
     then = argv[2];
     if (js_create_resolving_functions(ctx, args, promise) < 0)
         return JS_EXCEPTION;
+    /* OpenCodeNX: in the async context of the resolve */
+    saved_context = rt->async_context;
+    rt->async_context = JS_DupValue(ctx, argv[3]);
     res = JS_Call(ctx, then, thenable, 2, (JSValueConst *)args);
     if (JS_IsException(res)) {
         JSValue error = JS_GetException(ctx);
         res = JS_Call(ctx, args[1], JS_UNDEFINED, 1, (JSValueConst *)&error);
         JS_FreeValue(ctx, error);
     }
+    JS_FreeValue(ctx, rt->async_context);
+    rt->async_context = saved_context;
     JS_FreeValue(ctx, args[0]);
     JS_FreeValue(ctx, args[1]);
     return res;
@@ -55581,7 +55617,7 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
 {
     JSObject *p = JS_VALUE_GET_OBJ(func_obj);
     JSPromiseFunctionData *s;
-    JSValueConst resolution, args[3];
+    JSValueConst resolution, args[4];
     JSValue then;
     BOOL is_reject;
 
@@ -55620,7 +55656,8 @@ static JSValue js_promise_resolve_function_call(JSContext *ctx,
         args[0] = s->promise;
         args[1] = resolution;
         args[2] = then;
-        JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 3, args);
+        args[3] = ctx->rt->async_context;
+        JS_EnqueueJob(ctx, js_promise_resolve_thenable_job, 4, args);
         JS_FreeValue(ctx, then);
     }
     return JS_UNDEFINED;
@@ -55661,6 +55698,7 @@ static void js_promise_mark(JSRuntime *rt, JSValueConst val,
             JS_MarkValue(rt, rd->resolving_funcs[0], mark_func);
             JS_MarkValue(rt, rd->resolving_funcs[1], mark_func);
             JS_MarkValue(rt, rd->handler, mark_func);
+            JS_MarkValue(rt, rd->context, mark_func);
         }
     }
     JS_MarkValue(rt, s->promise_result, mark_func);
@@ -56212,6 +56250,7 @@ static __exception int perform_promise_then(JSContext *ctx,
         if (!JS_IsFunction(ctx, handler))
             handler = JS_UNDEFINED;
         rd->handler = JS_DupValue(ctx, handler);
+        rd->context = JS_DupValue(ctx, ctx->rt->async_context);
         rd_array[i] = rd;
     }
 
@@ -56219,7 +56258,7 @@ static __exception int perform_promise_then(JSContext *ctx,
         for(i = 0; i < 2; i++)
             list_add_tail(&rd_array[i]->link, &s->promise_reactions[i]);
     } else {
-        JSValueConst args[5];
+        JSValueConst args[6];
         if (s->promise_state == JS_PROMISE_REJECTED && !s->is_handled) {
             JSRuntime *rt = ctx->rt;
             if (rt->host_promise_rejection_tracker) {
@@ -56234,7 +56273,8 @@ static __exception int perform_promise_then(JSContext *ctx,
         args[2] = rd->handler;
         args[3] = JS_NewBool(ctx, i);
         args[4] = s->promise_result;
-        JS_EnqueueJob(ctx, promise_reaction_job, 5, args);
+        args[5] = rd->context;
+        JS_EnqueueJob(ctx, promise_reaction_job, 6, args);
         for(i = 0; i < 2; i++)
             promise_reaction_data_free(ctx->rt, rd_array[i]);
     }

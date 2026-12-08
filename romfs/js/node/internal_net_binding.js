@@ -49,6 +49,8 @@ const EV_SECURE = 6;
 function dispatch(ev) {
   const h = handles.get(ev[0]);
   if (!h) return;
+  // A socket's callbacks run in the async context it was made in.
+  internal.setFrame(h._frame);
   switch (ev[1]) {
     case EV_CONN: h._onConnection(ev[2], ev[3]); break;
     case EV_CONNECT: h._onConnect(ev[2]); break;
@@ -83,6 +85,7 @@ class TCP {
   constructor(type, id) {
     this._id = id === undefined ? nx.tcpNew() : id;
     this._type = type;
+    this._frame = internal.getFrame();
     handles.set(this._id, this);
     this.reading = false;
     this.onread = null;

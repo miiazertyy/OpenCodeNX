@@ -2517,6 +2517,22 @@ TEST(nxsh_node) {
         let t; try { vm.runInNewContext("for (;;) try { for (;;); } catch {}", {}, { timeout: 20 }) } catch (e) { t = e.code }
         console.log(c.b, c.f(), vm.runInNewContext("[]") instanceof Array, t)')~"),
              std::string("2 4 false ERR_SCRIPT_EXECUTION_TIMEOUT\n"));
+    // v8's wire format, byte for byte; AsyncLocalStorage across timers,
+    // awaits and ticks; a domain catching a timer's throw.
+    CHECK_EQ(sh(R"~(node -e '
+        const v8 = require("v8");
+        console.log(v8.serialize({ a: [1, 2], s: "\u20ac" }).toString("hex"), v8.deserialize(v8.serialize(new Map([[1, 2n]]))).get(1))')~"),
+             std::string("ff0f6f2201614102490249042400022201736302ac207b02 2n\n"));
+    CHECK_EQ(sh(R"~(node -e '
+        const { AsyncLocalStorage } = require("async_hooks"); const als = new AsyncLocalStorage(); const out = [];
+        als.run(7, () => { setTimeout(async () => { out.push(als.getStore()); await null; out.push(als.getStore());
+          process.nextTick(() => { out.push(als.getStore()); console.log(out.join(), als.getStore()) }) }, 1) });
+        out.push(String(als.getStore()))')~"),
+             std::string("undefined,7,7,7 7\n"));
+    CHECK_EQ(sh(R"~(node -e '
+        const d = require("domain").create(); d.on("error", (e) => console.log("caught", e.message));
+        d.run(() => setTimeout(() => { throw new Error("late") }, 1))')~"),
+             std::string("caught late\n"));
     CHECK_EQ(sh(R"~(node -e 'const z = require("zlib"); console.log(z.gunzipSync(z.gzipSync("hi")).toString())')~"),
              std::string("hi\n"));
     // A server and a client on the console's sockets, in one script.

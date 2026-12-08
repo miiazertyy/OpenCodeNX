@@ -339,8 +339,10 @@ chat.
     `buffer`, `util`, `assert`, `readline`, `url`, `crypto`'s hashes, HMAC,
     random numbers and key derivation, `zlib` with gzip, deflate and zstd,
     `child_process` through the shell, `fetch`, `vm` with contexts of
-    their own and timeouts), CommonJS and ES modules, on the QuickJS
-    engine, with Node's error messages and stack traces.
+    their own and timeouts, `v8`'s serializer byte for byte,
+    `AsyncLocalStorage` across timers, awaits and I/O, `domain`),
+    CommonJS and ES modules, on the QuickJS engine, with Node's error
+    messages and stack traces.
     `net`, `dns`, `http` and `https`, and `tls` as a client, run on the
     console's sockets and its TLS. There is no TLS server (the console's
     TLS is a client only), no Brotli and no worker threads;
