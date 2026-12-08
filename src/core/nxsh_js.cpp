@@ -1589,9 +1589,9 @@ int uv_errno(int e) {
 #endif
 }
 
-enum { SK_STREAM, SK_SERVER };
+enum { SK_STREAM, SK_SERVER, SK_UDP };
 enum { TLS_NONE, TLS_HANDSHAKE, TLS_ON, TLS_FAILED };
-enum { EV_CONN = 1, EV_CONNECT, EV_DRAIN, EV_SHUTDOWN, EV_READ, EV_SECURE };
+enum { EV_CONN = 1, EV_CONNECT, EV_DRAIN, EV_SHUTDOWN, EV_READ, EV_SECURE, EV_MESSAGE };
 constexpr int kNotYet = 1;   // connect_status while the connect is under way
 
 struct NetSock {
@@ -1886,6 +1886,262 @@ NATIVE(n_sock_opt) {
 #endif
     }
     return JS_NewInt32(ctx, rc == 0 ? 0 : uv_errno(errno));
+}
+
+// ── UDP (node:dgram, libuv's uv_udp_*) ──
+
+// The datagram socket for a family, made when bind, connect or send first
+// needs it (libuv's deferred bind).
+int udp_ensure(NetSock* s, int family) {
+    if (s->fd >= 0) return 0;
+    int fd = ::socket(family == 6 ? AF_INET6 : AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return uv_errno(errno);
+    sock_nonblock(fd);
+    s->fd = fd;
+    s->family = family;
+    return 0;
+}
+
+// udpNew(): a handle, its socket made later.
+NATIVE(n_udp_new) {
+    JsRun* r = g_run;
+    int id = r->next_sock++;
+    auto s = std::make_unique<NetSock>();
+    s->kind = SK_UDP;
+    r->socks[id] = std::move(s);
+    return JS_NewInt32(ctx, id);
+}
+
+// udpBind(id, ip, port, family, flags): 0 or a libuv error. flags are
+// libuv's: UV_UDP_IPV6ONLY 1, UV_UDP_REUSEADDR 4, UV_UDP_REUSEPORT 64.
+NATIVE(n_udp_bind) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    std::string ip = arg_str(ctx, argc, argv, 1);
+    int port = (int)arg_int(ctx, argc, argv, 2, 0);
+    int family = (int)arg_int(ctx, argc, argv, 3, 4);
+    int flags = (int)arg_int(ctx, argc, argv, 4, 0);
+    sockaddr_storage ss;
+    socklen_t len;
+    if (!make_addr(ip, port, family, ss, len)) return JS_NewInt32(ctx, -22);
+    if (s->fd >= 0 && s->family != family) return JS_NewInt32(ctx, -22);
+    int st = udp_ensure(s, family);
+    if (st) return JS_NewInt32(ctx, st);
+    int one = 1;
+    if (flags & 4) {
+        setsockopt(s->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#if defined(SO_REUSEPORT) && !defined(__linux__)
+        setsockopt(s->fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one);
+#endif
+    }
+#ifdef SO_REUSEPORT
+    if (flags & 64) {
+        if (setsockopt(s->fd, SOL_SOCKET, SO_REUSEPORT, &one, sizeof one) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    }
+#else
+    if (flags & 64) return JS_NewInt32(ctx, -95);   // ENOTSUP
+#endif
+#ifdef IPV6_V6ONLY
+    if (family == 6 && (flags & 1)) setsockopt(s->fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one);
+#endif
+    if (::bind(s->fd, (sockaddr*)&ss, len) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    s->listening = true;   // bound
+    return JS_NewInt32(ctx, 0);
+}
+
+// Binds to any address and port when nothing did yet (libuv does so before
+// a send or a connect).
+int udp_autobind(NetSock* s, int family) {
+    int st = udp_ensure(s, family);
+    if (st) return st;
+    if (s->listening) return 0;
+    sockaddr_storage ss;
+    socklen_t len;
+    make_addr(family == 6 ? "::" : "0.0.0.0", 0, family, ss, len);
+    if (::bind(s->fd, (sockaddr*)&ss, len) != 0) return uv_errno(errno);
+    s->listening = true;
+    return 0;
+}
+
+// udpConnect(id, ip, port, family): 0 or a libuv error (a datagram socket
+// connects at once). udpConnect(id) disconnects it.
+NATIVE(n_udp_connect) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    if (argc < 2) {
+        if (s->fd < 0) return JS_NewInt32(ctx, -107);
+        sockaddr_storage ss;
+        memset(&ss, 0, sizeof ss);
+        ss.ss_family = AF_UNSPEC;
+        if (::connect(s->fd, (sockaddr*)&ss, sizeof ss) != 0 && errno != EAFNOSUPPORT) return JS_NewInt32(ctx, uv_errno(errno));
+        return JS_NewInt32(ctx, 0);
+    }
+    std::string ip = arg_str(ctx, argc, argv, 1);
+    int port = (int)arg_int(ctx, argc, argv, 2, 0);
+    int family = (int)arg_int(ctx, argc, argv, 3, 4);
+    sockaddr_storage ss;
+    socklen_t len;
+    if (!make_addr(ip, port, family, ss, len)) return JS_NewInt32(ctx, -22);
+    if (s->fd >= 0 && s->family != family) return JS_NewInt32(ctx, -22);
+    int st = udp_autobind(s, family);
+    if (st) return JS_NewInt32(ctx, st);
+    if (::connect(s->fd, (sockaddr*)&ss, len) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    return JS_NewInt32(ctx, 0);
+}
+
+// udpSend(id, data, ip, port, family): the bytes sent + 1, or a libuv error.
+// No ip: to the address the socket is connected to.
+NATIVE(n_udp_send) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    std::string data;
+    if (argc < 2 || !to_bytes(ctx, argv[1], data)) return JS_ThrowTypeError(ctx, "udpSend: bad data");
+    std::string ip = arg_str(ctx, argc, argv, 2);
+    int port = (int)arg_int(ctx, argc, argv, 3, 0);
+    int family = (int)arg_int(ctx, argc, argv, 4, 4);
+    sockaddr_storage ss;
+    socklen_t len = 0;
+    if (!ip.empty() && !make_addr(ip, port, family, ss, len)) return JS_NewInt32(ctx, -22);
+    int st = udp_autobind(s, s->fd >= 0 ? s->family : family);
+    if (st) return JS_NewInt32(ctx, st);
+    for (int tries = 0;; tries++) {
+        ssize_t w = ip.empty() ? ::send(s->fd, data.data(), data.size(), MSG_NOSIGNAL)
+                               : ::sendto(s->fd, data.data(), data.size(), MSG_NOSIGNAL, (sockaddr*)&ss, len);
+        if (w >= 0) return JS_NewInt64(ctx, (int64_t)w + 1);
+        if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && tries < 100) {
+            // the send buffer is full: wait for room, as libuv's queue would
+            pollfd p = {s->fd, POLLOUT, 0};
+            ::poll(&p, 1, 10);
+            continue;
+        }
+        return JS_NewInt32(ctx, uv_errno(errno));
+    }
+}
+
+// The interface an address names, for a multicast option ("" is any).
+bool udp_iface4(const std::string& iface, in_addr& a) {
+    if (iface.empty()) {
+        a.s_addr = htonl(INADDR_ANY);
+        return true;
+    }
+    return inet_pton(AF_INET, iface.c_str(), &a) == 1;
+}
+
+int udp_setopt(int fd, int level, int name, int v, bool as_char) {
+    int rc;
+    if (as_char) {
+        unsigned char c = (unsigned char)v;
+        rc = setsockopt(fd, level, name, &c, sizeof c);
+    } else {
+        rc = setsockopt(fd, level, name, &v, sizeof v);
+    }
+    return rc == 0 ? 0 : uv_errno(errno);
+}
+
+// udpOpt(id, which, value, a, b, c): 0 (or the size asked for) or a libuv
+// error. which: 1 broadcast, 2 TTL, 3 multicast TTL, 4 multicast loopback,
+// 5 multicast interface (a), 6/7 join/leave group a on interface b, 8/9
+// join/leave group b from source a on interface c, 10/11 the receive/send
+// buffer size (value 0 reads it).
+NATIVE(n_udp_opt) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    int which = (int)arg_int(ctx, argc, argv, 1, 0);
+    int v = (int)arg_int(ctx, argc, argv, 2, 0);
+    std::string a = arg_str(ctx, argc, argv, 3), b = arg_str(ctx, argc, argv, 4), c = arg_str(ctx, argc, argv, 5);
+    if (s->fd < 0) {
+        if (which >= 10) return JS_NewInt32(ctx, -9);
+        int st = udp_autobind(s, a.find(':') != std::string::npos ? 6 : 4);
+        if (st) return JS_NewInt32(ctx, st);
+    }
+    bool v6 = s->family == 6;
+#ifdef __SWITCH__
+    const bool small = true;    // the console's BSD stack takes a byte for these
+#else
+    const bool small = false;
+#endif
+    switch (which) {
+        case 1: return JS_NewInt32(ctx, udp_setopt(s->fd, SOL_SOCKET, SO_BROADCAST, v ? 1 : 0, false));
+        case 2:
+            if (v < 1 || v > 255) return JS_NewInt32(ctx, -22);
+            return JS_NewInt32(ctx, v6 ? udp_setopt(s->fd, IPPROTO_IPV6, IPV6_UNICAST_HOPS, v, false)
+                                       : udp_setopt(s->fd, IPPROTO_IP, IP_TTL, v, false));
+        case 3:
+            if (v < 0 || v > 255) return JS_NewInt32(ctx, -22);
+            return JS_NewInt32(ctx, v6 ? udp_setopt(s->fd, IPPROTO_IPV6, IPV6_MULTICAST_HOPS, v, false)
+                                       : udp_setopt(s->fd, IPPROTO_IP, IP_MULTICAST_TTL, v, small));
+        case 4:
+            return JS_NewInt32(ctx, v6 ? udp_setopt(s->fd, IPPROTO_IPV6, IPV6_MULTICAST_LOOP, v ? 1 : 0, false)
+                                       : udp_setopt(s->fd, IPPROTO_IP, IP_MULTICAST_LOOP, v ? 1 : 0, small));
+        case 5: {
+            if (v6) {
+                unsigned scope = 0;
+                size_t pct = a.find('%');
+                if (pct != std::string::npos) scope = (unsigned)atoi(a.c_str() + pct + 1);
+                else {
+                    in6_addr x;
+                    if (inet_pton(AF_INET6, a.c_str(), &x) != 1) return JS_NewInt32(ctx, -22);
+                }
+                return JS_NewInt32(ctx, setsockopt(s->fd, IPPROTO_IPV6, IPV6_MULTICAST_IF, &scope, sizeof scope) == 0 ? 0 : uv_errno(errno));
+            }
+            in_addr x;
+            if (!udp_iface4(a, x)) return JS_NewInt32(ctx, -22);
+            return JS_NewInt32(ctx, setsockopt(s->fd, IPPROTO_IP, IP_MULTICAST_IF, &x, sizeof x) == 0 ? 0 : uv_errno(errno));
+        }
+        case 6:
+        case 7: {
+            bool join = which == 6;
+            if (a.find(':') != std::string::npos) {
+#if (defined(IPV6_JOIN_GROUP) || defined(IPV6_ADD_MEMBERSHIP)) && !defined(__SWITCH__)   // the console has no ipv6_mreq
+                ipv6_mreq m;
+                memset(&m, 0, sizeof m);
+                if (inet_pton(AF_INET6, a.c_str(), &m.ipv6mr_multiaddr) != 1) return JS_NewInt32(ctx, -22);
+                size_t pct = b.find('%');
+                if (pct != std::string::npos) m.ipv6mr_interface = (unsigned)atoi(b.c_str() + pct + 1);
+#ifdef IPV6_JOIN_GROUP
+                int opt = join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP;
+#else
+                int opt = join ? IPV6_ADD_MEMBERSHIP : IPV6_DROP_MEMBERSHIP;
+#endif
+                return JS_NewInt32(ctx, setsockopt(s->fd, IPPROTO_IPV6, opt, &m, sizeof m) == 0 ? 0 : uv_errno(errno));
+#else
+                return JS_NewInt32(ctx, -95);
+#endif
+            }
+            ip_mreq m;
+            memset(&m, 0, sizeof m);
+            if (inet_pton(AF_INET, a.c_str(), &m.imr_multiaddr) != 1 || !udp_iface4(b, m.imr_interface)) return JS_NewInt32(ctx, -22);
+            return JS_NewInt32(ctx, setsockopt(s->fd, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, &m, sizeof m) == 0 ? 0 : uv_errno(errno));
+        }
+        case 8:
+        case 9: {
+#ifdef IP_ADD_SOURCE_MEMBERSHIP
+            if (b.find(':') != std::string::npos) return JS_NewInt32(ctx, -95);
+            ip_mreq_source m;
+            memset(&m, 0, sizeof m);
+            if (inet_pton(AF_INET, a.c_str(), &m.imr_sourceaddr) != 1 || inet_pton(AF_INET, b.c_str(), &m.imr_multiaddr) != 1 ||
+                !udp_iface4(c, m.imr_interface))
+                return JS_NewInt32(ctx, -22);
+            int opt = which == 8 ? IP_ADD_SOURCE_MEMBERSHIP : IP_DROP_SOURCE_MEMBERSHIP;
+            return JS_NewInt32(ctx, setsockopt(s->fd, IPPROTO_IP, opt, &m, sizeof m) == 0 ? 0 : uv_errno(errno));
+#else
+            return JS_NewInt32(ctx, -95);
+#endif
+        }
+        case 10:
+        case 11: {
+            int name = which == 10 ? SO_RCVBUF : SO_SNDBUF;
+            if (v == 0) {
+                int got = 0;
+                socklen_t l = sizeof got;
+                if (getsockopt(s->fd, SOL_SOCKET, name, &got, &l) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+                return JS_NewInt32(ctx, got);
+            }
+            if (setsockopt(s->fd, SOL_SOCKET, name, &v, sizeof v) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+            return JS_NewInt32(ctx, v);
+        }
+    }
+    return JS_NewInt32(ctx, -22);
 }
 
 // ── TLS ──
@@ -2220,7 +2476,9 @@ void sock_pollfds(JsRun* r, std::vector<pollfd>& pf, std::vector<int>& ids, bool
         }
 #endif
         short ev = 0;
-        if (s->kind == SK_SERVER) {
+        if (s->kind == SK_UDP) {
+            if (s->reading) ev = POLLIN;
+        } else if (s->kind == SK_SERVER) {
             if (s->listening) ev = POLLIN;
         } else if (s->connecting) {
             if (s->connect_status != kNotYet) now = true;
@@ -2267,6 +2525,25 @@ NATIVE(n_net_poll) {
         NetSock* s = find_sock(id);
         if (!s || s->fd < 0) continue;
         short rv = ready.count(id) ? ready[id] : 0;
+        if (s->kind == SK_UDP) {
+            // Datagrams: [id, EV_MESSAGE, size, bytes, [address, port, family]],
+            // or [id, EV_MESSAGE, error].
+            if (!s->reading || !(rv & (POLLIN | POLLERR | POLLHUP))) continue;
+            static char buf[65536];
+            for (int k = 0; k < 64 && s->reading; k++) {
+                sockaddr_storage from;
+                socklen_t fl = sizeof from;
+                memset(&from, 0, sizeof from);
+                ssize_t got = ::recvfrom(s->fd, buf, sizeof buf, 0, (sockaddr*)&from, &fl);
+                if (got < 0) {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+                        push(id, EV_MESSAGE, {JS_NewInt32(ctx, uv_errno(errno))});
+                    break;
+                }
+                push(id, EV_MESSAGE, {JS_NewInt64(ctx, (int64_t)got), new_ab(ctx, std::string(buf, (size_t)got)), addr_value(ctx, from)});
+            }
+            continue;
+        }
         if (s->kind == SK_SERVER) {
             if (!s->listening || !(rv & (POLLIN | POLLERR | POLLHUP))) continue;
             for (int k = 0; k < 64; k++) {
@@ -2404,6 +2681,29 @@ int eai_uv(int rc) {
     }
 }
 
+// dnsServers(): [[address...], per-try timeout in ms or 0, hosts file], what
+// c-ares would start with. The console has no hosts file.
+NATIVE(n_dns_servers) {
+    int timeout = 0;
+    std::vector<std::string> list = platform::dns_servers(&timeout);
+    JSValue arr = JS_NewArray(ctx);
+    for (size_t i = 0; i < list.size(); i++) JS_SetPropertyUint32(ctx, arr, (uint32_t)i, JS_NewString(ctx, list[i].c_str()));
+    std::string hosts;
+#ifndef __SWITCH__
+    if (FILE* f = fopen("/etc/hosts", "r")) {
+        char buf[4096];
+        size_t got;
+        while ((got = fread(buf, 1, sizeof buf, f)) > 0 && hosts.size() < (1 << 20)) hosts.append(buf, got);
+        fclose(f);
+    }
+#endif
+    JSValue out = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, out, 0, arr);
+    JS_SetPropertyUint32(ctx, out, 1, JS_NewInt32(ctx, timeout));
+    JS_SetPropertyUint32(ctx, out, 2, JS_NewStringLen(ctx, hosts.data(), hosts.size()));
+    return out;
+}
+
 // dnsLookup(host, family, hints): [[address, family]...] or a libuv error.
 // hints are Node's: ADDRCONFIG 1024, V4MAPPED 2048, ALL 256.
 NATIVE(n_dns_lookup) {
@@ -2487,11 +2787,13 @@ const Native kNatives[] = {
     {"proxyDetails", n_proxy_details, 1}, {"promiseState", n_promise_state, 1},
     {"zNew", n_z_new, 6},           {"zWrite", n_z_write, 8},       {"zParams", n_z_params, 3},
     {"zReset", n_z_reset, 1},       {"zClose", n_z_close, 1},       {"crc32", n_crc32, 2},
+    {"udpNew", n_udp_new, 0},       {"udpBind", n_udp_bind, 5},     {"udpConnect", n_udp_connect, 4},
+    {"udpSend", n_udp_send, 5},     {"udpOpt", n_udp_opt, 6},
     {"tcpNew", n_tcp_new, 0},       {"tcpBind", n_tcp_bind, 5},     {"tcpConnect", n_tcp_connect, 4},
     {"tcpListen", n_tcp_listen, 2}, {"sockRead", n_sock_read, 2},   {"sockWrite", n_sock_write, 2},
     {"sockShutdown", n_sock_shutdown, 1}, {"sockClose", n_sock_close, 2}, {"sockName", n_sock_name, 2},
     {"sockOpt", n_sock_opt, 4},     {"tlsStart", n_tls_start, 7},   {"tlsInfo", n_tls_info, 1},
-    {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7}, {"asyncContext", n_async_context, 0}, {"setAsyncContext", n_set_async_context, 1},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
+    {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7}, {"asyncContext", n_async_context, 0}, {"setAsyncContext", n_set_async_context, 1},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsServers", n_dns_servers, 0}, {"dnsLookupService", n_dns_lookup_service, 2},
 };
 
 // ── The runtime ──

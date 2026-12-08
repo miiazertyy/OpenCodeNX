@@ -42,6 +42,9 @@ int battery_percent(bool* charging = nullptr);
 // The console's IPv4 address on the local network ("" when offline).
 std::string local_ip();
 bool online();
+// The DNS servers the network gives ("8.8.8.8", "2001:db8::1"), in order, and
+// the per-try timeout it asks for in ms (0 when it names none).
+std::vector<std::string> dns_servers(int* timeout_ms = nullptr);
 
 // Cryptographically strong random bytes (pairing codes, tokens, PKCE).
 void random_bytes(void* out, size_t n);

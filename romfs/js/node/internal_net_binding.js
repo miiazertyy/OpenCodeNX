@@ -45,6 +45,7 @@ const EV_DRAIN = 3;
 const EV_SHUTDOWN = 4;
 const EV_READ = 5;
 const EV_SECURE = 6;
+const EV_MESSAGE = 7;
 
 function dispatch(ev) {
   const h = handles.get(ev[0]);
@@ -58,6 +59,7 @@ function dispatch(ev) {
     case EV_SHUTDOWN: h._onShutdown(ev[2]); break;
     case EV_READ: h._onRead(ev[2], ev[3]); break;
     case EV_SECURE: h._onSecure(ev[2], ev[3], ev[4], ev[5]); break;
+    case EV_MESSAGE: h._onMessage(ev[2], ev[3], ev[4]); break;
   }
 }
 
@@ -447,49 +449,24 @@ function getnameinfo(req, host, port) {
   return 0;
 }
 
-// A resolver: A and AAAA answers come from the system's lookup; the other
-// record types need a DNS client this build does not have yet.
+// A resolver: one c-ares channel (internal/dns_client asks the servers).
+let dnsClient;
+const lazyDnsClient = () => (dnsClient ??= require('internal/dns_client'));
 class ChannelWrap {
-  constructor(timeout, tries) {
-    this._timeout = timeout;
-    this._tries = tries;
-    this._servers = [];
+  constructor(timeout, tries, maxTimeout) {
+    this._channel = new (lazyDnsClient().Channel)(timeout, tries, maxTimeout);
   }
-  getServers() { return this._servers.map((s) => [s[0], s[1]]); }
-  setServers(servers) {
-    this._servers = servers.map((s) => [s[1], s[2]]);
-    return 0;
-  }
-  setLocalAddress() {}
-  cancel() {}
-  _lookup(req, name, family) {
-    internal.enqueue(() => {
-      const r = nx.dnsLookup(name, family, 0);
-      if (typeof r === 'number') {
-        req.oncomplete(r === uv.UV_EAI_NONAME || r === uv.UV_EAI_NODATA ? 'ENOTFOUND' : 'ESERVFAIL');
-        return;
-      }
-      const list = [...new Set(r.filter((e) => e[1] === family).map((e) => e[0]))];
-      if (!list.length) req.oncomplete('ENODATA');
-      else req.oncomplete(0, list, req.ttl ? list.map(() => 0) : undefined);
-    });
-    return 0;
-  }
-  queryA(req, name) { return this._lookup(req, name, 4); }
-  queryAaaa(req, name) { return this._lookup(req, name, 6); }
-  getHostByAddr(req, address) {
-    internal.enqueue(() => {
-      const r = nx.dnsLookupService(address, 0);
-      if (typeof r === 'number') req.oncomplete('ENOTFOUND');
-      else req.oncomplete(0, [r[0]]);
-    });
-    return 0;
-  }
+  getServers() { return this._channel.getServers(); }
+  setServers(servers) { return this._channel.setServers(servers); }
+  setLocalAddress(ipv4, ipv6) { this._channel.setLocalAddress(ipv4, ipv6); }
+  cancel() { this._channel.cancel(); }
+  getHostByAddr(req, address) { return lazyDnsClient().reverse(this._channel, req, address); }
 }
-for (const type of ['Any', 'Caa', 'Cname', 'Mx', 'Ns', 'Tlsa', 'Txt', 'Srv', 'Ptr', 'Naptr', 'Soa']) {
-  ChannelWrap.prototype[`query${type}`] = function(req) {
-    internal.enqueue(() => req.oncomplete('ENOTIMP'));
-    return 0;
+for (const method of ['queryAny', 'queryA', 'queryAaaa', 'queryCaa', 'queryCname', 'queryMx', 'queryNs', 'queryTlsa',
+  'queryTxt', 'querySrv', 'queryPtr', 'queryNaptr', 'querySoa']) {
+  ChannelWrap.prototype[method] = function(req, name) {
+    const client = lazyDnsClient();
+    return client.runQuery(this._channel, req, name, client.queryTypes[method]);
   };
 }
 
@@ -513,7 +490,15 @@ const cares_wrap = {
   ChannelWrap,
   getaddrinfo,
   getnameinfo,
-  strerror(code) { return caresMessages[code] || 'unknown error'; },
+  // A c-ares status (or its name) as ares_strerror() words it.
+  strerror(code) {
+    if (code === -1000) return 'There are pending queries.';
+    if (typeof code === 'number') {
+      if (code === 0) return 'Successful completion';
+      code = Object.keys(caresMessages)[code - 1];
+    }
+    return caresMessages[code] || 'unknown';
+  },
   convertIpv6StringToBuffer(s) {
     const b = parseIPv6(s);
     return b ? lazyBuffer().from(b) : null;
@@ -598,6 +583,146 @@ class BlockListHandle {
   }
 }
 
+// ── udp_wrap: datagram sockets, as libuv's uv_udp_t ──
+
+class SendWrap { getAsyncId() { return -1; } }
+
+// A UDP handle keeps the loop open while it receives and is ref'd.
+class UDP {
+  constructor() {
+    this._id = nx.udpNew();
+    this._frame = internal.getFrame();
+    handles.set(this._id, this);
+    this._family = 4;
+    this._ref = true;
+    this._alive = false;
+    this._closed = false;
+    this._reading = false;
+    this._asyncId = asyncIds++;
+    this.onmessage = null;
+    this.onerror = null;
+  }
+
+  _update() {
+    const alive = !this._closed && this._ref && this._reading;
+    if (alive !== this._alive) {
+      this._alive = alive;
+      if (alive) internal.ref();
+      else internal.unref();
+    }
+  }
+
+  getAsyncId() { return this._asyncId; }
+  getProviderType() { return 'UDPWRAP'; }
+  get fd() { return -1; }
+  open() { return uv.UV_EINVAL; }
+
+  bind(address, port, flags) { return this._closed ? uv.UV_EBADF : nx.udpBind(this._id, address, port, 4, flags | 0); }
+  bind6(address, port, flags) { return this._closed ? uv.UV_EBADF : nx.udpBind(this._id, address, port, 6, flags | 0); }
+  connect(address, port) { return this._closed ? uv.UV_EBADF : nx.udpConnect(this._id, address, port, 4); }
+  connect6(address, port) { return this._closed ? uv.UV_EBADF : nx.udpConnect(this._id, address, port, 6); }
+  disconnect() { return this._closed ? uv.UV_EBADF : nx.udpConnect(this._id); }
+
+  // send(req, list, count, port, address, hasCallback) to an address, or
+  // send(req, list, count, hasCallback) on a connected socket: the bytes
+  // sent + 1 (done now), or an error.
+  send(req, list, count, port, address) { return this._send(4, list, count, port, address); }
+  send6(req, list, count, port, address) { return this._send(6, list, count, port, address); }
+  _send(family, list, count, port, address) {
+    if (this._closed) return uv.UV_EBADF;
+    const B = lazyBuffer();
+    const parts = [];
+    for (let i = 0; i < count; i++) parts.push(typeof list[i] === 'string' ? B.from(list[i]) : list[i]);
+    const data = parts.length === 1 ? parts[0] : B.concat(parts);
+    if (typeof port !== 'number') return nx.udpSend(this._id, data, '', 0, family);
+    return nx.udpSend(this._id, data, address, port, family);
+  }
+
+  recvStart() {
+    if (this._closed) return uv.UV_EBADF;
+    nx.sockRead(this._id, true);
+    this._reading = true;
+    this._update();
+    return 0;
+  }
+  recvStop() {
+    if (this._closed) return uv.UV_EBADF;
+    nx.sockRead(this._id, false);
+    this._reading = false;
+    this._update();
+    return 0;
+  }
+  _onMessage(nread, arrayBuffer, addr) {
+    if (this._closed || typeof this.onmessage !== 'function') return;
+    if (nread < 0) {
+      this.onmessage(nread, this);
+      return;
+    }
+    const buf = lazyBuffer().from(arrayBuffer, 0, nread);
+    this.onmessage(nread, this, buf, { address: addr[0], family: addr[2], port: addr[1] });
+  }
+
+  getsockname(out) { return this._name(out, false); }
+  getpeername(out) { return this._name(out, true); }
+  _name(out, peer) {
+    if (this._closed) return uv.UV_EBADF;
+    const r = nx.sockName(this._id, peer);
+    if (typeof r === 'number') return r;
+    out.address = r[0];
+    out.family = r[2];
+    out.port = r[1];
+    return 0;
+  }
+
+  setBroadcast(on) { return nx.udpOpt(this._id, 1, on ? 1 : 0); }
+  setTTL(ttl) { return nx.udpOpt(this._id, 2, ttl); }
+  setMulticastTTL(ttl) { return nx.udpOpt(this._id, 3, ttl); }
+  setMulticastLoopback(on) { return nx.udpOpt(this._id, 4, on ? 1 : 0); }
+  setMulticastInterface(iface) { return nx.udpOpt(this._id, 5, 0, `${iface}`); }
+  addMembership(group, iface) { return nx.udpOpt(this._id, 6, 0, `${group}`, iface === undefined ? '' : `${iface}`); }
+  dropMembership(group, iface) { return nx.udpOpt(this._id, 7, 0, `${group}`, iface === undefined ? '' : `${iface}`); }
+  addSourceSpecificMembership(source, group, iface) {
+    return nx.udpOpt(this._id, 8, 0, `${source}`, `${group}`, iface === undefined ? '' : `${iface}`);
+  }
+  dropSourceSpecificMembership(source, group, iface) {
+    return nx.udpOpt(this._id, 9, 0, `${source}`, `${group}`, iface === undefined ? '' : `${iface}`);
+  }
+  // The receive or send buffer's size (size 0 reads it); undefined with ctx
+  // told why, as Node's.
+  bufferSize(size, recv, ctx) {
+    const r = this._closed ? uv.UV_EBADF : nx.udpOpt(this._id, recv ? 10 : 11, size);
+    if (r < 0) {
+      ctx.errno = r;
+      ctx.code = uv.errname(r);
+      ctx.message = uv.getErrorMessage(r);
+      ctx.syscall = recv ? 'uv_recv_buffer_size' : 'uv_send_buffer_size';
+      return undefined;
+    }
+    return r;
+  }
+  getSendQueueSize() { return 0; }
+  getSendQueueCount() { return 0; }
+
+  ref() { this._ref = true; this._update(); }
+  unref() { this._ref = false; this._update(); }
+  hasRef() { return this._ref && !this._closed; }
+
+  close(callback) {
+    if (this._closed) return;
+    this._closed = true;
+    nx.sockClose(this._id, false);
+    handles.delete(this._id);
+    this._update();
+    if (typeof callback === 'function') setImmediate(() => callback.call(this));
+  }
+}
+
+const udp_wrap = {
+  UDP,
+  SendWrap,
+  constants: { UV_UDP_IPV6ONLY: 1, UV_UDP_REUSEADDR: 4, UV_UDP_REUSEPORT: 64 },
+};
+
 const block_list = {
   BlockList: BlockListHandle,
   SocketAddress: SocketAddressHandle,
@@ -619,6 +744,7 @@ module.exports = {
   },
   tcp_wrap,
   pipe_wrap,
+  udp_wrap,
   cares_wrap,
   block_list,
   UV_EOF,

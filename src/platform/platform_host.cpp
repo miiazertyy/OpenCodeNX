@@ -112,6 +112,43 @@ std::string local_ip() {
 
 bool online() { return true; }
 
+// resolv.conf's nameserver lines and its "options timeout:N", as c-ares reads
+// them.
+std::vector<std::string> dns_servers(int* timeout_ms) {
+    std::vector<std::string> out;
+    if (timeout_ms) *timeout_ms = 0;
+    FILE* f = fopen("/etc/resolv.conf", "r");
+    if (!f) return out;
+    char line[512];
+    while (fgets(line, sizeof line, f)) {
+        char* p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p == '#' || *p == ';') continue;
+        auto word = [&](const char* w) {
+            size_t n = strlen(w);
+            if (strncmp(p, w, n) != 0 || (p[n] != ' ' && p[n] != '\t')) return false;
+            p += n;
+            while (*p == ' ' || *p == '\t') p++;
+            return true;
+        };
+        if (word("nameserver")) {
+            std::string ip;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\n' && *p != '\r' && *p != '#' && *p != ';') ip += *p++;
+            unsigned char buf[16];
+            std::string bare = ip.substr(0, ip.find('%'));
+            if (inet_pton(AF_INET, bare.c_str(), buf) == 1 || inet_pton(AF_INET6, bare.c_str(), buf) == 1) out.push_back(bare);
+        } else if (word("options")) {
+            const char* t = strstr(p, "timeout:");
+            if (t && timeout_ms) {
+                int v = atoi(t + 8);
+                if (v > 0) *timeout_ms = v * 1000;
+            }
+        }
+    }
+    fclose(f);
+    return out;
+}
+
 int64_t uptime_ms() {
     struct timespec ts;
 #ifdef CLOCK_BOOTTIME

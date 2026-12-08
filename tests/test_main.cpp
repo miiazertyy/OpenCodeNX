@@ -2702,6 +2702,134 @@ srv.listen(0, "127.0.0.1", () => {
             "    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)\n\nNode.js v22.23.5\n"));
         sh("rm -r " + d);
     }
+    {
+        // dgram on native UDP sockets, and dns.resolve*() asking a DNS server
+        // made with dgram and net (every record type, TCP after a truncated
+        // reply, the errors), both as Node prints them.
+        const std::string d = "/tmp/oc-dns";
+        sh("mkdir -p " + d);
+        sh("cat > " + d + "/dg.js <<'OC_EOF'\n" R"OCJS(const dgram = require('dgram');
+const a = dgram.createSocket('udp4'), b = dgram.createSocket({ type: 'udp4' });
+a.on('message', (m, ri) => {
+  console.log('a got', m.toString(), ri.family, ri.address, ri.size, ri.port === b.address().port);
+  if (m.toString() === 'two') {
+    console.log(b.remoteAddress().port === a.address().port, b.setTTL(9), a.getRecvBufferSize() > 0);
+    const c = dgram.createSocket('udp4');
+    c.on('error', (e) => { console.log('c', e.code, e.syscall); c.close(); a.close(); b.close(); });
+    c.bind(a.address().port, '127.0.0.1');
+  }
+});
+a.on('listening', () => console.log('listening', a.address().address, typeof a.address().port));
+a.on('close', () => console.log('a closed'));
+a.bind(0, '127.0.0.1', () => {
+  b.send('one', a.address().port, '127.0.0.1', (err, n) => {
+    console.log('sent', err, n);
+    b.connect(a.address().port, '127.0.0.1', () => b.send(Buffer.from('two')));
+  });
+  try { b.send('x', 'no', '127.0.0.1'); } catch (e) { console.log(e.code); }
+});
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/dns.js <<'OC_EOF'\n" R"OCJS(const dgram = require('dgram'), net = require('net'), dns = require('dns');
+const name = (n) => Buffer.from([...n.split('.').filter(Boolean).flatMap((l) => [l.length, ...Buffer.from(l)]), 0]);
+const u16 = (v) => Buffer.from([v >> 8, v & 255]);
+const u32 = (v) => { const b = Buffer.alloc(4); b.writeUInt32BE(v >>> 0); return b; };
+const str = (s) => Buffer.concat([Buffer.from([Buffer.byteLength(s, 'latin1')]), Buffer.from(s, 'latin1')]);
+const rr = (n, t, ttl, d) => Buffer.concat([name(n), u16(t), u16(1), u32(ttl), u16(d.length), d]);
+const ip4 = (s) => Buffer.from(s.split('.').map(Number));
+const v6 = Buffer.from('20010db8000000000000000000000001', 'hex');
+function answer(m, tcp) {
+  let o = 12; const ls = [];
+  while (m[o]) { ls.push(m.toString('latin1', o + 1, o + 1 + m[o])); o += m[o] + 1; }
+  const q = m.subarray(12, o + 5), qn = ls.join('.');
+  let rc = 0, flags = 0x8180, an = [];
+  const soa = Buffer.concat([name('ns1.t'), name('h.t'), u32(7), u32(3600), u32(0x80000001), u32(9), u32(60)]);
+  switch (ls[0]) {
+    case 'a': an = [rr(qn, 1, 300, ip4('1.2.3.4')), rr(qn, 1, 200, ip4('5.6.7.8'))]; break;
+    case 'chain': an = [rr(qn, 5, 50, name('mid.t')), rr('mid.t', 5, 40, name('end.t')), rr('end.t', 1, 600, ip4('9.9.9.9')), rr('end.t', 28, 30, v6)]; break;
+    case 'mx': an = [rr(qn, 15, 1, Buffer.concat([u16(10), name('m1.t')])), rr(qn, 5, 1, name('x.t'))]; break;
+    case 'txt': an = [rr(qn, 16, 1, Buffer.concat([str('v=spf1'), str('two')])), rr(qn, 16, 1, str('caf\xe9\x00n'))]; break;
+    case 'srv': an = [rr(qn, 33, 1, Buffer.concat([u16(1), u16(2), u16(5269), name('x.t')]))]; break;
+    case 'naptr': an = [rr(qn, 35, 1, Buffer.concat([u16(100), u16(10), str('S'), str('SIP+D2U'), str(''), name('_sip.t')]))]; break;
+    case 'soa': an = [rr(qn, 6, 1, soa)]; break;
+    case 'caa': an = [rr(qn, 257, 1, Buffer.concat([Buffer.from([128, 5]), Buffer.from('issueca.t')]))]; break;
+    case 'tlsa': an = [rr(qn, 5, 1, name('t.t')), rr(qn, 52, 1, Buffer.from([3, 1, 1, 0xde, 0xad]))]; break;
+    case 'ns': an = [rr(qn, 2, 1, name('ns1.t')), rr(qn, 2, 1, name('ns2.t'))]; break;
+    case 'any': an = [rr(qn, 1, 5, ip4('1.1.1.1')), rr(qn, 28, 6, v6), rr(qn, 15, 7, Buffer.concat([u16(5), name('mx.t')])), rr(qn, 2, 8, name('ns.t')),
+      rr(qn, 16, 9, str('hi')), rr(qn, 12, 1, name('p.t')), rr(qn, 6, 1, soa), rr(qn, 52, 1, Buffer.from([1, 2, 3, 4]))]; break;
+    case 'esc': an = [rr(qn, 5, 1, Buffer.from([3, 0x61, 0x2e, 0x62, 2, 0x20, 0x07, 0]))]; break;
+    case 'big': if (!tcp) flags |= 0x200; else an = Array.from({ length: 40 }, (_, i) => rr(qn, 1, 1, ip4(`10.0.0.${i}`))); break;
+    case 'bad': return Buffer.concat([m.subarray(0, 2), u16(flags), u16(1), u16(1), u16(0), u16(0), q, Buffer.from([1, 2, 3])]);
+    case 'slow': return null;
+    case 'servfail': rc = 2; break;
+    case 'empty': break;
+    default: rc = 3;
+  }
+  return Buffer.concat([m.subarray(0, 2), u16(flags | rc), u16(1), u16(an.length), u16(0), u16(0), q, ...an]);
+}
+const udp = dgram.createSocket('udp4');
+udp.on('message', (m, ri) => { const a = answer(m, false); if (a) udp.send(a, ri.port, ri.address); });
+const tcp = net.createServer((s) => s.on('data', (d) => { const a = answer(d.subarray(2), true); s.end(Buffer.concat([u16(a.length), a])); }));
+udp.bind(0, '127.0.0.1', () => tcp.listen(udp.address().port, '127.0.0.1', async () => {
+  const r = new dns.promises.Resolver({ timeout: 100, tries: 1 });
+  r.setServers([`127.0.0.1:${udp.address().port}`]);
+  const j = (v) => JSON.stringify(v, (k, x) => (x instanceof ArrayBuffer ? [...new Uint8Array(x)] : x));
+  const show = (l, p) => p.then((v) => console.log(l, j(v)), (e) => console.log(l, e.message));
+  await show('a', r.resolve4('a.t', { ttl: true }));
+  await show('chain', Promise.all([r.resolve4('chain.t', { ttl: true }), r.resolve6('chain.t'), r.resolveCname('chain.t')]));
+  await show('mx', r.resolveMx('mx.t'));
+  await show('txt', r.resolveTxt('txt.t'));
+  await show('srv', r.resolveSrv('srv.t'));
+  await show('naptr', r.resolveNaptr('naptr.t'));
+  await show('soa', r.resolveSoa('soa.t'));
+  await show('caa', r.resolveCaa('caa.t'));
+  await show('tlsa', r.resolveTlsa('tlsa.t'));
+  await show('ns', r.resolve('ns.t', 'NS'));
+  await show('any', r.resolveAny('any.t'));
+  await show('esc', r.resolveCname('esc.t'));
+  await show('big', r.resolve4('big.t').then((v) => [v.length, v[39]]));
+  for (const h of ['nx', 'servfail', 'empty', 'bad', 'slow', 'a..b']) await show(h, r.resolve4(h + '.t'));
+  const c = new dns.Resolver(); c.setServers([`127.0.0.1:${udp.address().port}`]);
+  c.resolveNs('slow.t', (e) => console.log('cancel', e.code));
+  try { c.setServers(['1.1.1.1']); } catch (e) { console.log(e.message); }
+  c.cancel();
+  udp.close(); tcp.close();
+}));
+)OCJS" "OC_EOF\n");
+        CHECK_EQ(sh("cd " + d + " && node dg.js 2>&1"), std::string(R"OCJS(listening 127.0.0.1 number
+ERR_SOCKET_BAD_PORT
+sent null 3
+a got one IPv4 127.0.0.1 3 true
+a got two IPv4 127.0.0.1 3 true
+true 9 true
+c EADDRINUSE bind
+a closed
+)OCJS"));
+        CHECK_EQ(sh("cd " + d + " && node dns.js 2>&1"), std::string(R"OCJS(a [{"address":"1.2.3.4","ttl":300},{"address":"5.6.7.8","ttl":200}]
+chain [[{"address":"9.9.9.9","ttl":40}],["2001:db8::1"],["mid.t"]]
+mx [{"exchange":"m1.t","priority":10}]
+txt [["v=spf1","two"],["café\u0000n"]]
+srv [{"name":"x.t","port":5269,"priority":1,"weight":2}]
+naptr [{"flags":"S","service":"SIP+D2U","regexp":"","replacement":"_sip.t","order":100,"preference":10}]
+soa {"nsname":"ns1.t","hostmaster":"h.t","serial":7,"refresh":3600,"retry":-2147483647,"expire":9,"minttl":60}
+caa [{"critical":128,"issue":"ca.t"}]
+tlsa [null,{"certUsage":3,"selector":1,"match":1,"data":[222,173]}]
+ns ["ns1.t","ns2.t"]
+any [{"address":"1.1.1.1","ttl":5,"type":"A"},{"address":"2001:db8::1","ttl":6,"type":"AAAA"},{"exchange":"mx.t","priority":5,"type":"MX"},{"value":"ns.t","type":"NS"},{"entries":["hi"],"type":"TXT"},{"value":"p.t","type":"PTR"},{"nsname":"ns1.t","hostmaster":"h.t","serial":7,"refresh":3600,"retry":-2147483647,"expire":9,"minttl":60,"type":"SOA"},null,null,null,null,null,null,null,{"certUsage":1,"selector":2,"match":3,"data":[4]}]
+esc ["a\\.b. \\007"]
+big [40,"10.0.0.39"]
+nx queryA ENOTFOUND nx.t
+servfail queryA ESERVFAIL servfail.t
+empty queryA ENODATA empty.t
+bad queryA EBADRESP bad.t
+slow queryA ETIMEOUT slow.t
+a..b queryA EBADNAME a..b.t
+c-ares failed to set servers: "There are pending queries." [[ '1.1.1.1' ]]
+cancel ECANCELLED
+)OCJS"));
+        CHECK_EQ(sh(R"~(node -e 'const r = new (require("dns").Resolver)(); r.setServers(["127.0.0.1", "[::1]:5353"]); console.log(r.getServers().join())')~"),
+                 std::string("127.0.0.1,[::1]:5353\n"));
+        sh("rm -r " + d);
+    }
 }
 
 TEST(nxsh_lua) {

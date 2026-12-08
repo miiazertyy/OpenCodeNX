@@ -239,6 +239,26 @@ int battery_percent(bool* charging) {
     return (int)pct;
 }
 
+// The DNS servers of the connection the console is on (its settings, or what
+// DHCP gave).
+std::vector<std::string> dns_servers(int* timeout_ms) {
+    std::vector<std::string> out;
+    if (timeout_ms) *timeout_ms = 0;
+    if (!g_nifm) return out;
+    u32 addr = 0, mask = 0, gw = 0, dns1 = 0, dns2 = 0;
+    if (R_FAILED(nifmGetCurrentIpConfigInfo(&addr, &mask, &gw, &dns1, &dns2))) return out;
+    for (u32 d : {dns1, dns2}) {
+        if (!d) continue;
+        struct in_addr a;
+        a.s_addr = d;
+        std::string ip = inet_ntoa(a);
+        bool seen = false;
+        for (auto& o : out) seen = seen || o == ip;
+        if (!seen) out.push_back(ip);
+    }
+    return out;
+}
+
 std::string local_ip() {
     if (!g_nifm) return "";
     u32 ip = 0;

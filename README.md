@@ -349,8 +349,11 @@ chat.
     and stack traces. `node -i` (or `node` with nothing to
     run) is Node's REPL, with its commands, `.editor`, `.save`, `.load`
     and top-level `await`.
-    `net`, `dns`, `http` and `https`, and `tls` as a client, run on the
-    console's sockets and its TLS. `http2` packs and reads settings but
+    `net`, `dgram` (UDP, with broadcast and multicast), `dns` (lookups,
+    and `resolve*()` asking the network's DNS servers itself for every
+    record type, over TCP when a reply is too big), `http` and `https`,
+    and `tls` as a client, run on the console's sockets and its TLS.
+    `http2` packs and reads settings but
     can't open sessions yet. There is no TLS server (the console's TLS is
     a client only), no Brotli and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in

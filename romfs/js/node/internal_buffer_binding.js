@@ -301,7 +301,7 @@ function fill(buf, value, start, end, encoding) {
     strLength = src.length;
     bytes.set(src.subarray(0, Math.min(strLength, fillLength)), start);
   } else if (typeof value !== 'string') {
-    bytes.fill(Number(value) & 255, start, end);
+    Uint8Array.prototype.fill.call(bytes, Number(value) & 255, start, end);
     return undefined;
   } else {
     const enc = encodeString(value, encoding);
@@ -400,7 +400,8 @@ function indexOfNumber(buf, val, offset, isForward) {
   const b = bytesOf(buf);
   const opt = indexOfOffset(b.length, Math.trunc(offset), 1, isForward);
   if (opt <= -1 || b.length === 0) return -1;
-  return isForward ? b.indexOf(val & 0xff, opt) : b.lastIndexOf(val & 0xff, opt);
+  // Uint8Array's own: a Buffer's indexOf would come back here.
+  return isForward ? Uint8Array.prototype.indexOf.call(b, val & 0xff, opt) : Uint8Array.prototype.lastIndexOf.call(b, val & 0xff, opt);
 }
 
 function swap(buf, size) {
