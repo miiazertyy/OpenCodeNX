@@ -347,10 +347,24 @@ EventEmitter.on = function on(emitter, event, options = {}) {
   let error = null;
   let finished = false;
   const closeEvents = (options && options.close) || [];
+  // readline asks for the first argument alone (kFirstEventParam), and the
+  // emitter is paused while more than highWaterMark events wait.
+  const { kFirstEventParam } = require('internal/events/symbols');
+  const firstOnly = Boolean(options && options[kFirstEventParam]);
+  const highWatermark = (options && (options.highWaterMark ?? options.highWatermark)) ?? Number.MAX_SAFE_INTEGER;
+  const lowWatermark = (options && (options.lowWaterMark ?? options.lowWatermark)) ?? 1;
+  let paused = false;
   const eventHandler = (...args) => {
+    const value = firstOnly ? args[0] : args;
     const p = pending.shift();
-    if (p) p.resolve({ value: args, done: false });
-    else unconsumed.push(args);
+    if (p) p.resolve({ value, done: false });
+    else {
+      unconsumed.push(value);
+      if (!paused && unconsumed.length > highWatermark && typeof emitter.pause === 'function') {
+        paused = true;
+        emitter.pause();
+      }
+    }
   };
   const errorHandler = (err) => {
     finished = true;
@@ -377,8 +391,14 @@ EventEmitter.on = function on(emitter, event, options = {}) {
   if (signal) signal.addEventListener('abort', abortListener, { once: true });
   const iterator = {
     next() {
-      const v = unconsumed.shift();
-      if (v) return Promise.resolve({ value: v, done: false });
+      if (unconsumed.length) {
+        const v = unconsumed.shift();
+        if (paused && unconsumed.length < lowWatermark && typeof emitter.resume === 'function') {
+          paused = false;
+          emitter.resume();
+        }
+        return Promise.resolve({ value: v, done: false });
+      }
       if (error) {
         const p = Promise.reject(error);
         error = null;

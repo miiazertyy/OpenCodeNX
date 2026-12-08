@@ -28,7 +28,9 @@ let stackTraceLimit = 10;
 const showInternals = Boolean(nx.env().NODE_NX_INTERNALS);
 
 const hiddenNatives = /^(?:Function\.(?:call|apply)|call|apply|Reflect\.(?:apply|construct)|String\.concat|RegExp\.\[Symbol\.(?:replace|split|match|matchAll|search)\]|\[Symbol\.(?:replace|split|match|matchAll|search)\])(?: \[as \w+\])?$/;
-function frameLines(raw) {
+// Each frame of a QuickJS backtrace as V8 prints it, with whether it is
+// one of node's own (hidden unless NODE_NX_INTERNALS is set).
+function parseFrames(raw) {
   const out = [];
   for (const line of raw.split('\n')) {
     if (!line) continue;
@@ -39,22 +41,38 @@ function frameLines(raw) {
       if (!m) continue;
       name = ''; loc = m[1];
     }
-    if (loc.startsWith('node:internal') && !showInternals) continue;
+    const internal = loc.startsWith('node:internal');
     const lm = /^(.*):(\d+):(\d+)$/.exec(loc);
     if (lm && lm[2] === '1' && wrapperOffsets.has(lm[1])) {
       loc = `${lm[1]}:1:${Math.max(1, +lm[3] - wrapperOffsets.get(lm[1]))}`;
     }
-    if (name === WRAPPER_NAME || name.endsWith(`.${WRAPPER_NAME}`)) out.push(`    at Object.<anonymous> (${loc})`);
-    else if (name === '' || name === '<anonymous>' || name === '<eval>') out.push(`    at ${loc}`);
+    let text;
+    if (name === WRAPPER_NAME || name.endsWith(`.${WRAPPER_NAME}`)) text = `    at Object.<anonymous> (${loc})`;
+    else if (name === '' || name === '<anonymous>' || name === '<eval>') text = `    at ${loc}`;
     else if (loc === 'native') {
       // V8 shows no frame for these: call and apply, Reflect's, the concat
       // QuickJS makes of a template, and RegExp's methods behind String's.
-      if (!hiddenNatives.test(name)) out.push(`    at ${name} (<anonymous>)`);
+      if (hiddenNatives.test(name)) continue;
+      text = `    at ${name} (<anonymous>)`;
     }
-    else out.push(`    at ${name} (${loc})`);
+    else text = `    at ${name} (${loc})`;
+    out.push({ text, internal });
   }
-  const limit = typeof Error.stackTraceLimit === 'number' ? Math.max(0, Error.stackTraceLimit) : stackTraceLimit;
-  return out.slice(0, limit);
+  return out;
+}
+
+function frameLimit() {
+  return typeof Error.stackTraceLimit === 'number' ? Math.max(0, Error.stackTraceLimit) : stackTraceLimit;
+}
+
+function shownFrames(frames) {
+  const out = [];
+  for (const f of frames) if (showInternals || !f.internal) out.push(f.text);
+  return out.slice(0, frameLimit());
+}
+
+function frameLines(raw) {
+  return shownFrames(parseFrames(raw));
 }
 
 const kIsNodeError = Symbol.for('nx.isNodeError');
@@ -99,11 +117,18 @@ Error.captureStackTrace = function captureStackTrace(obj, fn) {
     throw codeError(TypeError, 'ERR_INVALID_ARG_TYPE', invalidArgType('object', 'object', obj));
   }
   const raw = nx.errorFrames(new Error()) || '';
-  let frames = frameLines(raw).slice(1);   // this function
+  let all = parseFrames(raw).slice(1);   // this function
   if (typeof fn === 'function' && fn.name) {
-    const i = frames.findIndex((l) => l.startsWith(`    at ${fn.name} (`) || l.startsWith(`    at ${fn.name} `));
-    if (i >= 0) frames = frames.slice(i + 1);
+    // Frames are named as V8 does: "f", "Type.f", "new f", "X.g [as f]".
+    const name = fn.name;
+    const i = all.findIndex(({ text }) => {
+      const m = /^ {4}at (?:new )?(.*?)(?: \[as ([^\]]*)\])?(?: \(.*\))?$/.exec(text);
+      if (!m) return false;
+      return m[1] === name || m[1].endsWith(`.${name}`) || m[2] === name;
+    });
+    if (i >= 0) all = all.slice(i + 1);
   }
+  const frames = shownFrames(all);
   let header;
   const own = Object.getOwnPropertyDescriptor(obj, 'stack');
   try { header = errorHeader(obj); } catch { header = 'Error'; }
@@ -278,6 +303,7 @@ const builtinFiles = {
   'internal/process/task_queues': 'timers',
 };
 const builtinCache = new Map();
+let exposeInternals = false;   // node --expose-internals: require('internal/...')
 internal.builtinNames = builtinNames;
 
 function isBuiltin(name) {
@@ -1007,6 +1033,7 @@ class Module {
 
   static _resolveFilename(request, parent, isMain, options) {
     if (isBuiltin(request) && (request.startsWith('node:') || builtinSet.has(request))) return request;
+    if (exposeInternals && typeof request === 'string' && request.startsWith('internal/')) return request;
     const exts = Object.keys(Module._extensions);
     let found = null;
     const fromDir = parent && parent.filename ? path.dirname(parent.filename) : nx.cwd();
@@ -1048,6 +1075,7 @@ class Module {
   static _load(request, parent, isMain) {
     const filename = Module._resolveFilename(request, parent, isMain);
     if (isBuiltin(filename) && !filename.startsWith('/')) return loadBuiltin(filename);
+    if (exposeInternals && filename.startsWith('internal/')) return loadBuiltin(filename);
     const cached = Module._cache[filename];
     if (cached) {
       if (parent && parent.children && !parent.children.includes(cached)) parent.children.push(cached);
@@ -1456,6 +1484,7 @@ function parseArgs(args) {
       }
       continue;
     }
+    if (a === '--expose-internals' || a === '--expose_internals') exposeInternals = true;
     if (!flagOpts.has(a)) {
       if (a.startsWith('--experimental-') || a.startsWith('--no-experimental-') || a.startsWith('--trace-') ||
           a.startsWith('--max-') || a.startsWith('--stack-') || a.startsWith('--expose') || a.startsWith('--harmony')) continue;

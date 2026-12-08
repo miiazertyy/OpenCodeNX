@@ -23,6 +23,21 @@ each marked `OpenCodeNX` in the source:
   `new F`, a class's name before its static methods. The receiver and the
   call flags are kept in each `JSStackFrame` for this, and class
   constructors are marked in their bytecode (`is_class_constructor`).
+* V8's error messages when the lazy stack is on (`V8_MESSAGES`), so
+  `node` scripts and their tests see the text Node prints:
+  * calls and `new` name the callee as written (`o.f is not a function`),
+    reading a property of `null` says which one, and `for…of`, spread and
+    destructuring name what was not iterable or could not be
+    destructured. The compiler records where `for…of`, `...x` and the
+    patterns read their value for this.
+  * `JSON.parse` failures are scanned again as V8's parser reads them, for
+    its position, line and column, and `JSON.stringify` describes the
+    circle it found.
+  * syntax errors name the token found ("Unexpected identifier 'b'"), and
+    regular expressions, private fields, `in`, `instanceof`, BigInt
+    mixing, read-only and non-extensible objects and the built-ins'
+    receiver checks use V8's words. `v8_translate()` rewrites the fixed
+    messages in one table.
 * `js_malloc_usable_size` returns 0 on the Switch (newlib has no
   `malloc_usable_size()`), as it does under Emscripten.
 * `getTimezoneOffset()` takes the Windows path on the Switch: newlib's

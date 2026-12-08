@@ -83,6 +83,16 @@ const encodingNames = ['ascii', 'utf8', 'base64', 'utf16le', 'latin1', 'hex', 'b
 const encodingsMap = { __proto__: null };
 for (let i = 0; i < encodingNames.length; ++i) encodingsMap[encodingNames[i]] = i;
 
+// A function's name, from a symbol as "[description]" (Node's).
+function assignFunctionName(name, fn) {
+  if (typeof name === 'symbol') {
+    const description = name.description;
+    name = description === undefined ? '' : `[${description}]`;
+  }
+  Object.defineProperty(fn, 'name', { __proto__: null, value: name, writable: false, enumerable: false, configurable: true });
+  return fn;
+}
+
 function getConstructorOf(obj) {
   while (obj) {
     const descriptor = Object.getOwnPropertyDescriptor(obj, 'constructor');
@@ -99,6 +109,7 @@ function removeColors(str) {
 }
 
 module.exports = {
+  assignFunctionName,
   getConstructorOf,
   removeColors,
   SideEffectFreeRegExpPrototypeSymbolReplace: (re, str, rep) => String.prototype.replace.call(str, re, rep),
