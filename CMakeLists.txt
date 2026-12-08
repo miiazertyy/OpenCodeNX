@@ -45,6 +45,14 @@ target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romf
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
 
+# OpenSSL, when curl uses it: node:tls checks certificates as Node does (the
+# handshake goes on and the script decides), reading OpenSSL's verdict.
+find_package(OpenSSL)
+if(OPENSSL_FOUND)
+  target_link_libraries(occore PUBLIC OpenSSL::SSL OpenSSL::Crypto)
+  target_compile_definitions(occore PUBLIC OC_HAVE_OPENSSL=1)
+endif()
+
 # bzip2, xz and zstd for the shell's compressors and tar, when installed
 # (libbz2-dev liblzma-dev libzstd-dev); the Switch build always has them.
 foreach(lib bz2 lzma zstd)

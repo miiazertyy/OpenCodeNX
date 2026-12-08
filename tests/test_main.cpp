@@ -2507,6 +2507,41 @@ TEST(nxsh_expr_regex) {
     CHECK_EQ(sh("expr foo.c : '\\(.*\\)\\.c'"), std::string("foo\n"));
 }
 
+TEST(nxsh_node) {
+    CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
+             std::string("2 function function\n"));
+    CHECK_EQ(sh(R"~(node -e 'const z = require("zlib"); console.log(z.gunzipSync(z.gzipSync("hi")).toString())')~"),
+             std::string("hi\n"));
+    // A server and a client on the console's sockets, in one script.
+    CHECK_EQ(sh(R"~(node -e '
+const http = require("http");
+const srv = http.createServer((q, r) => r.end(q.method + " " + q.url));
+srv.listen(0, "127.0.0.1", () => {
+  http.get({ port: srv.address().port, host: "127.0.0.1", path: "/x?y=1" }, (res) => {
+    let b = ""; res.on("data", (c) => b += c);
+    res.on("end", () => { console.log(res.statusCode, b); srv.close(); });
+  });
+});')~"),
+             std::string("200 GET /x?y=1\n"));
+    {
+        // The NRO carries Node's library gzipped (the Makefile's romfs rule),
+        // a module inflated when it is required.
+        namespace fs = std::filesystem;
+        std::string orig = vfs::romfs();
+        fs::path tmp = fs::temp_directory_path() / ("oc-romfs-" + std::to_string(getpid()));
+        fs::create_directories(tmp);
+        fs::copy(orig + "/js", tmp / "js", fs::copy_options::recursive | fs::copy_options::overwrite_existing);
+        std::string cmd = "gzip -9 -n -f '" + (tmp / "js/node").string() + "'/*.js";
+        CHECK_EQ(std::system(cmd.c_str()), 0);
+        CHECK(!fs::exists(tmp / "js/node/bootstrap.js"));
+        vfs::set_romfs(tmp.string());
+        std::string out = sh(R"~(node -e 'console.log(require("http").STATUS_CODES[404])')~");
+        vfs::set_romfs(orig);
+        fs::remove_all(tmp);
+        CHECK_EQ(out, std::string("Not Found\n"));
+    }
+}
+
 TEST(nxsh_lua) {
     sh("rm -rf /lu; mkdir -p /lu");
     CHECK_EQ(sh(R"~(lua -e 'print(1 + 1, _VERSION)')~"), std::string("2\tLua 5.4\n"));

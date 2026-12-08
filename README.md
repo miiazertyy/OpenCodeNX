@@ -335,6 +335,14 @@ chat.
     Files, `io.popen`, `os.execute`, `os.getenv` and `os.exit` go through
     the shell, a run that loops for ever stops at the time limit, and one
     can't take more than 256 MB;
+  * `node`: Node.js 22's own library (`fs`, `path`, `events`, streams,
+    `buffer`, `util`, `assert`, `readline`, `url`, `crypto`'s hashes, HMAC,
+    random numbers and key derivation, `zlib` with gzip, deflate and zstd,
+    `child_process` through the shell, `fetch`), CommonJS and ES modules,
+    on the QuickJS engine, with Node's error messages and stack traces.
+    `net`, `dns`, `http` and `https`, and `tls` as a client, run on the
+    console's sockets and its TLS. There is no TLS server (the console's
+    TLS is a client only), no Brotli and no worker threads;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -492,6 +500,8 @@ touched.
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
+| [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
+| [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |
 | [GNU grep](https://www.gnu.org/software/grep/) | `grep` is a port of its grep.c, the matching rules of dfasearch.c and kwsearch.c, dfa.c's pattern warnings and gnulib's exclude.c (GNU GPL v3) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |

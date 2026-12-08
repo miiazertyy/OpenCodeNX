@@ -127,8 +127,12 @@ class WeakReference {
   get() { return this.#weak.deref(); }
 }
 
+// This node always has crypto (and TLS on curl).
+function assertCrypto() {}
+
 module.exports = {
   WeakReference,
+  assertCrypto,
   assignFunctionName,
   getConstructorOf,
   removeColors,

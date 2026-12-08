@@ -19,6 +19,7 @@ namespace oc::vfs {
 void set_root(const std::string& real_root);       // "sdmc:" on Switch, a folder on host
 const std::string& root();
 void set_romfs(const std::string& real_romfs);     // "romfs:" on Switch, a folder on host
+const std::string& romfs();
 
 // Joins cwd + path and collapses ".", ".." and repeated slashes. Accepts
 // "sdmc:/x" (→ "/x"), "~" (→ the app's data folder) and "romfs:/x".

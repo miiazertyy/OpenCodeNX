@@ -84,9 +84,9 @@ export LIBPATHS := $(foreach dir,$(LIBDIRS),-L$(dir)/lib)
 
 export APP_ICON := $(TOPDIR)/$(ICON)
 export NROFLAGS += --icon=$(APP_ICON) --nacp=$(CURDIR)/$(TARGET).nacp
-export NROFLAGS += --romfsdir=$(CURDIR)/$(ROMFS)
+export NROFLAGS += --romfsdir=$(CURDIR)/$(DATA)/romfs
 
-.PHONY: $(BUILD) clean all webui
+.PHONY: $(BUILD) clean all webui romfs
 
 all: $(BUILD)
 
@@ -97,7 +97,15 @@ $(DATA)/webui.bin: data/webui.html
 	@mkdir -p $(DATA)
 	@gzip -9 -n -c $< > $@
 
-$(BUILD): $(DATA)/webui.bin
+# The romfs as the NRO carries it: Node's library (romfs/js/node, about 2 MB
+# of JavaScript) gzipped, a module inflated when it is first required.
+romfs:
+	@mkdir -p $(DATA)/romfs
+	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz
+	@cp -r $(ROMFS)/. $(DATA)/romfs/
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js
+
+$(BUILD): $(DATA)/webui.bin romfs
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile
 

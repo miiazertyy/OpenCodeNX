@@ -22,7 +22,14 @@ const defaults = {
   '--tls-min-v1.3': false,
   '--tls-max-v1.2': false,
   '--tls-max-v1.3': false,
-  '--tls-cipher-list': '',
+  '--tls-cipher-list': 'TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_128_GCM_SHA256:' +
+    'ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES256-GCM-SHA384:' +
+    'ECDHE-ECDSA-AES256-GCM-SHA384:DHE-RSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-SHA256:DHE-RSA-AES128-SHA256:' +
+    'ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:' +
+    'HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA',
+  '--trace-tls': false,
+  '--use-env-proxy': false,
+  '--use-system-ca': false,
   '--tls-keylog': '',
   '--experimental-network-inspection': false,
 };
@@ -40,8 +47,23 @@ function getOptionValue(name) {
   return value;
 }
 
+// NODE_TLS_REJECT_UNAUTHORIZED=0, with Node's warning the first time.
+let warnOnAllowUnauthorized = true;
+function getAllowUnauthorized() {
+  const allowUnauthorized = process.env.NODE_TLS_REJECT_UNAUTHORIZED === '0';
+  if (allowUnauthorized && warnOnAllowUnauthorized) {
+    warnOnAllowUnauthorized = false;
+    process.emitWarning('Setting the NODE_TLS_REJECT_UNAUTHORIZED ' +
+      'environment variable to \'0\' makes TLS connections ' +
+      'and HTTPS requests insecure by disabling ' +
+      'certificate verification.');
+  }
+  return allowUnauthorized;
+}
+
 module.exports = {
   getOptionValue,
+  getAllowUnauthorized,
   getEmbedderOptions() { return { shouldNotRegisterESMLoader: true, noGlobalSearchPaths: false, hasEmbedderPreload: false }; },
   refreshOptions() {},
 };

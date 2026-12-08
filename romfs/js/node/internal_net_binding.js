@@ -55,7 +55,7 @@ function dispatch(ev) {
     case EV_DRAIN: h._onDrain(ev[2]); break;
     case EV_SHUTDOWN: h._onShutdown(ev[2]); break;
     case EV_READ: h._onRead(ev[2], ev[3]); break;
-    case EV_SECURE: h._onSecure(ev[2], ev[3], ev[4]); break;
+    case EV_SECURE: h._onSecure(ev[2], ev[3], ev[4], ev[5]); break;
   }
 }
 
@@ -112,6 +112,7 @@ class TCP {
     }
   }
 
+  get isStreamBase() { return true; }
   getAsyncId() { return this._asyncId; }
   getProviderType() { return this._type === 1 ? 'TCPSERVERWRAP' : 'TCPWRAP'; }
   get fd() { return -1; }
@@ -276,11 +277,11 @@ class TCP {
     this._update();
     return 0;
   }
-  _onSecure(status, code, message) {
+  _onSecure(status, code, message, hostChecked) {
     const cb = this._secure;
     this._secure = null;
     this._update();
-    if (cb) cb(status, code, message);
+    if (cb) cb(status, code, message, hostChecked);
   }
   _tlsInfo() { return nx.tlsInfo(this._id); }
 

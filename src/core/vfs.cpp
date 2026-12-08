@@ -34,6 +34,7 @@ void set_romfs(const std::string& r) {
     g_romfs = r;
     while (!g_romfs.empty() && g_romfs.back() == '/') g_romfs.pop_back();
 }
+const std::string& romfs() { return g_romfs; }
 void set_home(const std::string& h) { g_home = h; }
 const std::string& home() { return g_home; }
 
