@@ -1045,9 +1045,23 @@ NATIVE(n_exit) {
     return JS_EXCEPTION;
 }
 
-// evalScript(source, filename): runs it as a classic script; its value.
+// evalScript(source, filename[, mode]): runs it as a classic script; its
+// value. Mode 1 only compiles it as a script and 2 as a module, throwing
+// its SyntaxError or giving undefined (node -e tries the code as JavaScript
+// before it strips TypeScript's types from it). Mode 3 runs it as a module
+// and gives its evaluation's promise, settled already unless the graph has
+// a top-level await: require() of an ES module.
 NATIVE(n_eval_script) {
     std::string src = arg_str(ctx, argc, argv, 0), name = arg_str(ctx, argc, argv, 1);
+    int64_t check = arg_int(ctx, argc, argv, 2, 0);
+    if (check == 3) return JS_Eval(ctx, src.c_str(), src.size(), name.c_str(), JS_EVAL_TYPE_MODULE);
+    if (check) {
+        int type = check == 2 ? JS_EVAL_TYPE_MODULE : JS_EVAL_TYPE_GLOBAL;
+        JSValue fn = JS_Eval(ctx, src.c_str(), src.size(), name.c_str(), type | JS_EVAL_FLAG_COMPILE_ONLY);
+        if (JS_IsException(fn)) return fn;
+        JS_FreeValue(ctx, fn);
+        return JS_UNDEFINED;
+    }
     return JS_Eval(ctx, src.c_str(), src.size(), name.c_str(), JS_EVAL_TYPE_GLOBAL);
 }
 
@@ -2468,7 +2482,7 @@ const Native kNatives[] = {
     {"hash", n_hash, 2},            {"randomBytes", n_random_bytes, 1}, {"scryptMix", n_scrypt_mix, 3},
     {"utf8Encode", n_utf8_encode, 1}, {"utf8Decode", n_utf8_decode, 1},
     {"now", n_now, 0},              {"monoNs", n_mono_ns, 0},       {"exit", n_exit, 1},
-    {"evalScript", n_eval_script, 2}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0},
+    {"evalScript", n_eval_script, 3}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0},
     {"classId", n_class_id, 1},     {"errorFrames", n_error_frames, 1},
     {"proxyDetails", n_proxy_details, 1}, {"promiseState", n_promise_state, 1},
     {"zNew", n_z_new, 6},           {"zWrite", n_z_write, 8},       {"zParams", n_z_params, 3},

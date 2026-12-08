@@ -343,8 +343,10 @@ chat.
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
     `MessageChannel` and `BroadcastChannel` with transfer lists, source
     maps, the `WebSocket` client over `ws:` and `wss:`), CommonJS and ES
-    modules, on the QuickJS engine, with Node's
-    error messages and stack traces. `node -i` (or `node` with nothing to
+    modules (`require()` of an ES module too), TypeScript files (`.ts`,
+    `.mts`, `.cts`, and `-e` code) with their types stripped as Node 22
+    does, on the QuickJS engine, with Node's error messages, syntax errors
+    and stack traces. `node -i` (or `node` with nothing to
     run) is Node's REPL, with its commands, `.editor`, `.save`, `.load`
     and top-level `await`.
     `net`, `dns`, `http` and `https`, and `tls` as a client, run on the
@@ -513,6 +515,7 @@ touched.
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
+| [amaro](https://github.com/nodejs/amaro) and [swc](https://swc.rs) | `node`'s TypeScript type stripping follows amaro's strip-only mode and swc's fast strip: what is blanked and the errors (MIT License and Apache License 2.0, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |
 | [GNU grep](https://www.gnu.org/software/grep/) | `grep` is a port of its grep.c, the matching rules of dfasearch.c and kwsearch.c, dfa.c's pattern warnings and gnulib's exclude.c (GNU GPL v3) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |

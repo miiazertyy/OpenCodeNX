@@ -2608,6 +2608,100 @@ srv.listen(0, "127.0.0.1", () => {
         fs::remove_all(tmp);
         CHECK_EQ(out, std::string("Not Found\n"));
     }
+    {
+        // TypeScript as Node 22 runs it (types stripped as amaro does), and
+        // syntax errors printed as V8 prints them.
+        const std::string d = "/tmp/oc-ts";
+        sh("mkdir -p " + d);
+        auto put = [&](const char* name, const char* text) {
+            sh("cat > " + d + "/" + name + " <<'OC_EOF'\n" + text + "OC_EOF\n");
+        };
+        put("a.ts", "const n: number = 2;\ninterface I { x: string }\nconsole.log(n * 3 as number);\n");
+        put("m.ts", "export const v: number = 5;\n");
+        put("m2.mjs", "export const w = 7;\n");
+        put("b.mts", "import { v } from \"./m.ts\";\nconst t: string = \"ok\";\nconsole.log(v, t);\n");
+        put("c.cts", "module.exports = { c: 3 as number };\n");
+        put("bad.ts", "let a: string = \"s\";\nenum E { A }\n");
+        put("s1.js", "let a = 1;\nlet b = \"x\" \"y\";\n");
+        put("s6.js", "if (x) {\n");
+        put("s26.js", "const {k} = {k: 1};\nconst {j};\n");
+        put("s22.js", "break;\n");
+        put("req.js", "require(\"./s1.js\");\n");
+        put("m1.mjs", "let x = ;\n");
+        auto run = [&](const std::string& cmd) { return sh("cd '" + d + "' && " + cmd + " 2>&1"); };
+        auto at = [&](std::string s) {
+            for (size_t i; (i = s.find("@D")) != std::string::npos;) s.replace(i, 2, d);
+            return s;
+        };
+        const std::string cjsMain =
+            "    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n"
+            "    at Module._compile (node:internal/modules/cjs/loader:1755:20)\n"
+            "    at Object..js (node:internal/modules/cjs/loader:1913:10)\n"
+            "    at Module.load (node:internal/modules/cjs/loader:1505:32)\n"
+            "    at Function._load (node:internal/modules/cjs/loader:1309:12)\n"
+            "    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n";
+        const std::string mainTail =
+            "    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n"
+            "    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.5\n";
+        CHECK_EQ(run("node a.ts"), std::string("6\n"));
+        CHECK_EQ(run("node b.mts"), std::string("5 ok\n"));
+        // require() of TypeScript and of ES modules (require(esm), as Node 22.12+)
+        CHECK_EQ(run(R"~(node -e 'console.log(require("./c.cts").c, require("./m.ts").v, require("./m2.mjs").w)')~"),
+                 std::string("3 5 7\n"));
+        CHECK_EQ(run("node bad.ts"), at("@D/bad.ts:2\nlet a: string = \"s\";\nenum E { A }\n^^^^^^^^^^^^\n\n"
+            "SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript enum is not supported in strip-only mode\n"
+            "    at parseTypeScript (node:internal/modules/typescript:63:40)\n"
+            "    at processTypeScriptCode (node:internal/modules/typescript:133:42)\n"
+            "    at stripTypeScriptModuleTypes (node:internal/modules/typescript:163:10)\n"
+            "    at Module._compile (node:internal/modules/cjs/loader:1733:15)\n"
+            "    at Object..js (node:internal/modules/cjs/loader:1913:10)\n"
+            "    at Module.load (node:internal/modules/cjs/loader:1505:32)\n"
+            "    at Function._load (node:internal/modules/cjs/loader:1309:12)\n"
+            "    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n"
+            "    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n"
+            "    at node:internal/main/run_main_module:36:49 {\n  code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX'\n}\n\nNode.js v22.23.5\n"));
+        // -e: code that does not compile is tried as TypeScript; swc's message
+        // goes under the arrow when it is no TypeScript either.
+        CHECK_EQ(run("node -e 'let x: number = ;'"), std::string("[eval]:1\nlet x: number = ;\n     ^\nExpression expected\n\n"
+            "SyntaxError: Unexpected token ':'\n"
+            "    at makeContextifyScript (node:internal/vm:185:14)\n"
+            "    at compileScript (node:internal/process/execution:383:10)\n"
+            "    at evalTypeScript (node:internal/process/execution:256:22)\n"
+            "    at node:internal/main/eval_string:74:3\n\nNode.js v22.23.5\n"));
+        CHECK_EQ(run("node -e 'let n: number = 4; console.log(n)'"), std::string("4\n"));
+        CHECK_EQ(run("node --input-type=module-typescript -e 'const n: number = 1; console.log(n, typeof require)'"),
+                 std::string("1 undefined\n"));
+        CHECK_EQ(sh(R"~(node -e 'console.log(require("module").stripTypeScriptTypes("let a: T = 1"))' 2>/dev/null)~"),
+                 std::string("let a    = 1\n"));
+        CHECK_EQ(run("node -p 'process.features.typescript + Object.keys(require.extensions)'"),
+                 std::string("strip.js,.json,.node\n"));
+        CHECK_EQ(run(R"~(node -p 'process.nextTick(() => console.log("tick")); 5')~"), std::string("tick\n5\n"));
+        // --check reads TypeScript as JavaScript, as Node 22 does
+        CHECK_EQ(run("node --check bad.ts"), at("@D/bad.ts:1\nlet a: string = \"s\";\n     ^\n\nSyntaxError: Unexpected token ':'\n"
+            "    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n"
+            "    at checkSyntax (node:internal/main/check_syntax:78:3)\n\nNode.js v22.23.5\n"));
+        CHECK_EQ(run("node --check m.ts; echo $?"), std::string("0\n"));
+        // Syntax errors: the token underlined, V8's places and words, Node's frames.
+        CHECK_EQ(run("node s1.js"), at("@D/s1.js:2\nlet b = \"x\" \"y\";\n            ^^^\n\nSyntaxError: Unexpected string\n") + cjsMain + mainTail);
+        CHECK_EQ(run("node s6.js"), at("@D/s6.js:2\n\n\n\nSyntaxError: Unexpected end of input\n") + cjsMain + mainTail);
+        CHECK_EQ(run("node s26.js"), at("@D/s26.js:2\nconst {j};\n      ^^^\n\nSyntaxError: Missing initializer in destructuring declaration\n") + cjsMain + mainTail);
+        CHECK_EQ(run("node s22.js"), at("@D/s22.js:1\nbreak;\n^^^^^\n\nSyntaxError: Illegal break statement\n") + cjsMain + mainTail);
+        CHECK_EQ(run("node req.js"), at("@D/s1.js:2\nlet b = \"x\" \"y\";\n            ^^^\n\nSyntaxError: Unexpected string\n") + cjsMain +
+            at("    at Module.require (node:internal/modules/cjs/loader:1527:12)\n"
+               "    at require (node:internal/modules/helpers:147:16)\n"
+               "    at Object.<anonymous> (@D/req.js:1:1)\n\nNode.js v22.23.5\n"));
+        CHECK_EQ(run("node m1.mjs"), at("file://@D/m1.mjs:1\nlet x = ;\n        ^\n\nSyntaxError: Unexpected token ';'\n"
+            "    at compileSourceTextModule (node:internal/modules/esm/utils:346:16)\n"
+            "    at ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)\n"
+            "    at #translate (node:internal/modules/esm/loader:559:20)\n"
+            "    at afterLoad (node:internal/modules/esm/loader:612:29)\n"
+            "    at ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)\n"
+            "    at #createModuleJob (node:internal/modules/esm/loader:640:36)\n"
+            "    at #getJobFromResolveResult (node:internal/modules/esm/loader:353:34)\n"
+            "    at ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)\n"
+            "    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)\n\nNode.js v22.23.5\n"));
+        sh("rm -r " + d);
+    }
 }
 
 TEST(nxsh_lua) {

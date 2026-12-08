@@ -7828,9 +7828,21 @@ static void v8_frame_name(JSContext *ctx, DynBuf *d, JSStackFrame *sf, const cha
     dbuf_free(&type);
 }
 
+static void build_backtrace_span(JSContext *ctx, JSValueConst error_obj,
+                                 const char *filename, int line_num, int col_num,
+                                 int span, int backtrace_flags);
 static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
                             const char *filename, int line_num, int col_num,
                             int backtrace_flags)
+{
+    build_backtrace_span(ctx, error_obj, filename, line_num, col_num, -1, backtrace_flags);
+}
+
+/* OpenCodeNX: span >= 0 adds "    span N" after the place: the columns a
+   syntax error underlines */
+static void build_backtrace_span(JSContext *ctx, JSValueConst error_obj,
+                                 const char *filename, int line_num, int col_num,
+                                 int span, int backtrace_flags)
 {
     JSStackFrame *sf;
     JSValue str;
@@ -7848,6 +7860,8 @@ static void build_backtrace(JSContext *ctx, JSValueConst error_obj,
         if (line_num != -1)
             dbuf_printf(&dbuf, ":%d:%d", line_num, col_num);
         dbuf_putc(&dbuf, '\n');
+        if (span >= 0)
+            dbuf_printf(&dbuf, "    span %d\n", span);
         str = JS_NewString(ctx, filename);
         if (JS_IsException(str))
             return;
@@ -8939,6 +8953,9 @@ static const char * const v8_fixed_messages[][2] = {
     { "invalid destructuring target", "Invalid destructuring assignment target" },
     { "super() is only valid in a derived class constructor", "'super' keyword unexpected here" },
     { "unsupported keyword: enum", "Unexpected reserved word" },
+    { "unsupported keyword: export", "Unexpected token 'export'" },
+    { "invalid variable name in strict mode", "Unexpected eval or arguments in strict mode" },
+    { "unsupported keyword: extends", "Unexpected token 'extends'" },
     { "line terminator not allowed after throw", "Illegal newline after throw" },
     { "property constructor appears more than once", "A class may only have one constructor" },
     { "octal literals are deprecated in strict mode", "Octal literals are not allowed in strict mode." },
@@ -23609,6 +23626,10 @@ typedef struct JSParseState {
     BOOL allow_html_comments;
     BOOL ext_json; /* JSON parsing: true if accepting JSON superset */
     GetLineColCache get_line_col_cache;
+    /* OpenCodeNX: the next error at the current token is at err_ptr instead,
+       underlined up to err_end (V8's place for it); skip_close is where the
+       bracket js_parse_skip_parens_token matched is */
+    const uint8_t *err_ptr, *err_end, *skip_close;
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -23860,8 +23881,36 @@ static const char *v8_parse_unexpected(JSParseState *s, char *buf, size_t size)
 static int js_parse_error_v(JSParseState *s, const uint8_t *ptr, const char *fmt, va_list ap)
 {
     JSContext *ctx = s->ctx;
-    int line_num, col_num;
-    line_num = get_line_col(&col_num, s->buf_start, ptr - s->buf_start);
+    int line_num, col_num, span = -1;
+    const uint8_t *at = ptr, *end = NULL, *q;
+    if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+        /* OpenCodeNX: where V8 puts it, and how far it underlines */
+        if (s->err_ptr && ptr == s->token.ptr) {
+            at = s->err_ptr;
+            end = s->err_end;
+        } else if (ptr == s->token.ptr && s->buf_ptr > ptr) {
+            end = s->buf_ptr;
+        }
+        if (!end) {
+            end = at;
+            if (end < s->buf_end && (*end == '"' || *end == '\'' || *end == '`')) {
+                while (end < s->buf_end && *end != '\n' && *end != '\r')
+                    end++;   /* a string with no end */
+            } else {
+                while (end < s->buf_end && (lre_js_is_ident_next(*end) || *end >= 0x80 || *end == '#'))
+                    end++;
+                if (end == at && at < s->buf_end)
+                    end++;
+            }
+        }
+        span = 0;
+        for (q = at; q < end && *q != '\n' && *q != '\r'; q++) {
+            if (*q < 0x80 || *q >= 0xc0)
+                span++;
+        }
+    }
+    s->err_ptr = s->err_end = NULL;
+    line_num = get_line_col(&col_num, s->buf_start, at - s->buf_start);
     if (line_num == 0)
         col_num += s->col_base;
     line_num += s->line_base;
@@ -23879,8 +23928,8 @@ static int js_parse_error_v(JSParseState *s, const uint8_t *ptr, const char *fmt
     } else {
         JS_ThrowError2(ctx, JS_SYNTAX_ERROR, fmt, ap, FALSE);
     }
-    build_backtrace(ctx, ctx->rt->current_exception, s->filename,
-                    line_num + 1, col_num + 1, 0);
+    build_backtrace_span(ctx, ctx->rt->current_exception, s->filename,
+                         line_num + 1, col_num + 1, span, 0);
     return -1;
 }
 
@@ -23905,6 +23954,8 @@ static __attribute__((format(printf, 2, 3))) int js_parse_error(JSParseState *s,
     va_end(ap);
     return ret;
 }
+
+static int js_parse_error_redef(JSParseState *s, JSAtom name, const char *msg);
 
 static int js_parse_expect(JSParseState *s, int tok)
 {
@@ -24202,7 +24253,9 @@ static __exception int js_parse_regexp(JSParseState *s)
             /* LS or PS are considered as line terminator */
             if (c == CP_LS || c == CP_PS) {
             eol_error:
-                js_parse_error_pos(s, p - 1, "unexpected line terminator in regexp");
+                s->err_ptr = s->token.ptr;   /* OpenCodeNX: V8's place */
+                s->err_end = s->token.ptr + 1;
+                js_parse_error(s, "unexpected line terminator in regexp");
                 goto fail;
             }
             p = p_next;
@@ -25888,11 +25941,11 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
             fd->scope_level == fd->body_scope &&
             find_arg(ctx, fd, name) >= 0) {
             /* lexical variable redefines a parameter name */
-            return js_parse_error(s, "invalid redefinition of parameter name");
+            return js_parse_error_redef(s, name, "invalid redefinition of parameter name");
         }
 
         if (find_var_in_child_scope(ctx, fd, name, fd->scope_level) >= 0) {
-            return js_parse_error(s, "invalid redefinition of a variable");
+            return js_parse_error_redef(s, name, "invalid redefinition of a variable");
         }
 
         if (fd->is_global_var) {
@@ -25900,7 +25953,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
             hf = find_global_var(fd, name);
             if (hf && is_child_scope(ctx, fd, hf->scope_level,
                                      fd->scope_level)) {
-                return js_parse_error(s, "invalid redefinition of global identifier");
+                return js_parse_error_redef(s, name, "invalid redefinition of global identifier");
             }
         }
 
@@ -26448,6 +26501,7 @@ static int js_parse_skip_parens_token(JSParseState *s, int *pbits, BOOL no_line_
             break;
         }
         if (level <= 1) {
+            s->skip_close = last_token_ptr;
             tok = s->token.val;
             if (token_is_pseudo_keyword(s, JS_ATOM_of))
                 tok = TOK_OF;
@@ -27151,7 +27205,7 @@ static __exception int js_parse_class(JSParseState *s, BOOL is_class_expr,
                 func_kind = JS_FUNC_ASYNC_GENERATOR;
             } else if (name == JS_ATOM_constructor && !is_static) {
                 if (ctor_fd) {
-                    js_parse_error(s, "property constructor appears more than once");
+                    js_parse_error_pos(s, start_ptr, "property constructor appears more than once");
                     goto fail;
                 }
                 if (class_flags & JS_DEFINE_CLASS_HAS_HERITAGE)
@@ -27766,7 +27820,57 @@ static int js_unsupported_keyword(JSParseState *s, JSAtom atom)
                           JS_AtomGetStr(s->ctx, buf, sizeof(buf), atom));
 }
 
+static __exception int js_define_var1(JSParseState *s, JSAtom name, int tok);
+
+/* OpenCodeNX: a name declared twice, in V8's words (node mode) */
+static int js_parse_error_redef(JSParseState *s, JSAtom name, const char *msg)
+{
+    if (s->ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+        char buf1[ATOM_GET_STR_BUF_SIZE];
+        return js_parse_error(s, "Identifier '%s' has already been declared",
+                              JS_AtomGetStr(s->ctx, buf1, sizeof(buf1), name));
+    }
+    return js_parse_error(s, "%s", msg);
+}
+
+/* OpenCodeNX: where the identifier `name` is, the current token or the one
+   before it, for V8's place of an error about it; NULL if neither */
+static const uint8_t *ident_ptr(JSParseState *s, JSAtom name, const uint8_t **pend)
+{
+    char buf[ATOM_GET_STR_BUF_SIZE];
+    const char *str;
+    size_t len;
+    const uint8_t *end;
+
+    if (s->token.val == TOK_IDENT && s->token.u.ident.atom == name && s->buf_ptr > s->token.ptr) {
+        *pend = s->buf_ptr;
+        return s->token.ptr;
+    }
+    str = JS_AtomGetStr(s->ctx, buf, sizeof(buf), name);
+    len = strlen(str);
+    end = s->last_ptr;
+    if (!end || len == 0 || (size_t)(end - s->buf_start) < len || memcmp(end - len, str, len))
+        return NULL;
+    if (end - len > s->buf_start && (lre_js_is_ident_next(end[-(ptrdiff_t)len - 1]) || end[-(ptrdiff_t)len - 1] >= 0x80))
+        return NULL;
+    *pend = end;
+    return end - len;
+}
+
 static __exception int js_define_var(JSParseState *s, JSAtom name, int tok)
+{
+    const uint8_t *end = NULL, *at = NULL;
+    int ret;
+    if (s->ctx->rt->lazy_stack_atom != JS_ATOM_NULL)
+        at = ident_ptr(s, name, &end);
+    s->err_ptr = at;
+    s->err_end = end;
+    ret = js_define_var1(s, name, tok);
+    s->err_ptr = s->err_end = NULL;
+    return ret;
+}
+
+static __exception int js_define_var1(JSParseState *s, JSAtom name, int tok)
 {
     JSFunctionDef *fd = s->cur_func;
     JSVarDefEnum var_def_type;
@@ -29583,6 +29687,7 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
     int opcode, op, scope, skip_bits;
     JSAtom name0 = JS_ATOM_NULL;
     JSAtom name;
+    const uint8_t *lhs_ptr, *lhs_end;
 
     if (s->token.val == TOK_YIELD) {
         BOOL is_star = FALSE, is_async;
@@ -29768,8 +29873,10 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         /* name0 is used to check for OP_set_name pattern, not duplicated */
         name0 = s->token.u.ident.atom;
     }
+    lhs_ptr = s->token.ptr;
     if (js_parse_cond_expr(s, parse_flags))
         return -1;
+    lhs_end = s->last_ptr;
 
     op = s->token.val;
     if (op == '=' || (op >= TOK_MUL_ASSIGN && op <= TOK_POW_ASSIGN)) {
@@ -29778,8 +29885,11 @@ static __exception int js_parse_assign_expr2(JSParseState *s, int parse_flags)
         op_token_ptr = s->token.ptr;
         if (next_token(s))
             return -1;
+        s->err_ptr = lhs_ptr;   /* OpenCodeNX: V8 underlines the left-hand side */
+        s->err_end = lhs_end;
         if (get_lvalue(s, &opcode, &scope, &name, &label, NULL, (op != '='), op) < 0)
             return -1;
+        s->err_ptr = s->err_end = NULL;
 
         if (js_parse_assign_expr2(s, parse_flags)) {
             JS_FreeAtom(s->ctx, name);
@@ -30111,6 +30221,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
             if (s->token.u.ident.is_reserved) {
                 return js_parse_error_reserved_identifier(s);
             }
+            const uint8_t *name_ptr = s->token.ptr;   /* OpenCodeNX: V8's place for a missing initializer */
             name = JS_DupAtom(ctx, s->token.u.ident.atom);
             if (name == JS_ATOM_let && (tok == TOK_LET || tok == TOK_CONST)) {
                 js_parse_error(s, "'let' is not a valid lexical identifier");
@@ -30160,7 +30271,7 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
                 }
             } else {
                 if (tok == TOK_CONST) {
-                    js_parse_error(s, "missing initializer for const variable");
+                    js_parse_error_pos(s, name_ptr, "missing initializer for const variable");
                     goto var_error;
                 }
                 if (tok == TOK_LET) {
@@ -30173,12 +30284,18 @@ static __exception int js_parse_var(JSParseState *s, int parse_flags, int tok,
             }
             JS_FreeAtom(ctx, name);
         } else {
-            int skip_bits;
+            int skip_bits, next_tok = 0;
+            s->skip_close = NULL;
             if ((s->token.val == '[' || s->token.val == '{')
-            &&  js_parse_skip_parens_token(s, &skip_bits, FALSE) == '=') {
+            &&  (next_tok = js_parse_skip_parens_token(s, &skip_bits, FALSE)) == '=') {
                 emit_op(s, OP_undefined);
                 if (js_parse_destructuring_element(s, tok, 0, TRUE, skip_bits & SKIP_HAS_ELLIPSIS, TRUE, export_flag) < 0)
                     return -1;
+            } else if (next_tok > 0 && s->skip_close && ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+                /* OpenCodeNX: V8's error, under the whole pattern */
+                s->err_ptr = s->token.ptr;
+                s->err_end = s->skip_close + 1;
+                return js_parse_error(s, "Missing initializer in destructuring declaration");
             } else {
                 return js_parse_error(s, "variable name expected");
             }
@@ -30865,6 +30982,7 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
         {
             int is_cont = s->token.val - TOK_BREAK;
             int label;
+            const uint8_t *kw = s->token.ptr, *kw_end = s->buf_ptr;
 
             if (next_token(s))
                 goto fail;
@@ -30872,8 +30990,13 @@ static __exception int js_parse_statement_or_decl(JSParseState *s,
                 label = s->token.u.ident.atom;
             else
                 label = JS_ATOM_NULL;
+            if (label == JS_ATOM_NULL) {
+                s->err_ptr = kw;   /* OpenCodeNX: V8 underlines the keyword */
+                s->err_end = kw_end;
+            }
             if (emit_break(s, label, is_cont))
                 goto fail;
+            s->err_ptr = s->err_end = NULL;
             if (label != JS_ATOM_NULL) {
                 if (next_token(s))
                     goto fail;
@@ -38170,7 +38293,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         hf = find_global_var(fd, func_name);
         /* XXX: should check scope chain */
         if (hf && hf->scope_level == fd->scope_level) {
-            js_parse_error(s, "invalid redefinition of global identifier in module code");
+            js_parse_error_redef(s, func_name, "invalid redefinition of global identifier in module code");
             JS_FreeAtom(ctx, func_name);
             return -1;
         }
@@ -38196,7 +38319,7 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             hf = find_global_var(fd, func_name);
             /* XXX: should check scope chain */
             if (hf && hf->scope_level == fd->scope_level) {
-                js_parse_error(s, "invalid redefinition of global identifier");
+                js_parse_error_redef(s, func_name, "invalid redefinition of global identifier");
                 JS_FreeAtom(ctx, func_name);
                 return -1;
             }

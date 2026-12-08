@@ -24,7 +24,9 @@ if (typeof Symbol.asyncDispose !== 'symbol') Object.defineProperty(Symbol, 'asyn
 const wrapperOffsets = new Map();
 // ES modules' files: their frames name them by URL, as V8 does (file:///...).
 const esmFiles = new Set();
-const fileURLOf = (p) => 'file://' + encodeURI(p).replace(/[?#]/g, encodeURIComponent);
+// -e/stdin modules: Node shows their URL as it builds it, unencoded (…/[eval1]).
+const rawUrlFiles = new Set();
+const fileURLOf = (p) => 'file://' + (rawUrlFiles.has(p) ? p : encodeURI(p).replace(/[?#]/g, encodeURIComponent));
 const WRAPPER_NAME = '__nx_cjs';
 let stackTraceLimit = 10;
 // NODE_NX_INTERNALS=1 shows the frames of these modules too (to debug them).
@@ -38,11 +40,13 @@ function parseFrames(raw) {
   for (const line of raw.split('\n')) {
     if (!line) continue;
     let m = /^ {4}at (.*?) \((.*)\)$/.exec(line);
-    let name, loc;
+    let name, loc, parseLoc = false;
     if (m) { name = m[1]; loc = m[2]; } else {
+      // A line with no name is a syntax error's place, which QuickJS puts
+      // first: V8 shows it under the arrow, not as a frame (shownFrames).
       m = /^ {4}at (.*)$/.exec(line);
       if (!m) continue;
-      name = ''; loc = m[1];
+      name = ''; loc = m[1]; parseLoc = true;
     }
     const internal = loc.startsWith('node:internal');
     const lm = /^(.*):(\d+):(\d+)$/.exec(loc);
@@ -61,7 +65,7 @@ function parseFrames(raw) {
       text = `    at ${name} (<anonymous>)`;
     }
     else text = `    at ${name} (${loc})`;
-    out.push({ text, internal, native: loc === 'native' });
+    out.push({ text, internal, native: loc === 'native', parseLoc });
   }
   // A native that node's own code called (nx's) is part of node's insides.
   for (let i = 0; i + 1 < out.length; i++) if (out[i].native && out[i + 1].internal) out[i].internal = true;
@@ -73,9 +77,10 @@ function frameLimit() {
 }
 
 function shownFrames(frames) {
-  const out = [];
-  for (const f of frames) if (showInternals || !f.internal) out.push(f.text);
-  return out.slice(0, frameLimit());
+  const shown = frames.filter((f) => showInternals || !f.internal);
+  // A syntax error's place only when there is nothing else to show
+  const calls = shown.filter((f) => !f.parseLoc);
+  return (calls.length ? calls : shown).map((f) => f.text).slice(0, frameLimit());
 }
 
 function frameLines(raw) {
@@ -144,20 +149,138 @@ Error.captureStackTrace = function captureStackTrace(obj, fn) {
 };
 
 // The location (file, line, column) an error comes from: its first frame.
+const kSyntaxPlace = Symbol('nx.syntaxPlace');
 function errorLocation(err) {
+  if (err && Object.prototype.hasOwnProperty.call(err, kSyntaxPlace)) return err[kSyntaxPlace];
   let raw;
   try { raw = nx.errorFrames(err); } catch { return null; }
   if (!raw) return null;
+  // A syntax error: the place QuickJS's parser gives, first.
+  const pm = /^ {4}at ([^()\n]*):(\d+):(\d+)\n(?: {4}span (\d+)\n)?/.exec(raw);
+  if (pm) {
+    let col = +pm[3];
+    if (pm[2] === '1' && wrapperOffsets.has(pm[1])) col = Math.max(1, col - wrapperOffsets.get(pm[1]));
+    const span = pm[4] === undefined ? 1 : +pm[4];
+    return { file: esmFiles.has(pm[1]) ? fileURLOf(pm[1]) : pm[1], line: +pm[2], col, parse: true, span };
+  }
   for (const line of frameLines(raw)) {
     const m = /\((.*):(\d+):(\d+)\)$/.exec(line) || /^ {4}at (.*):(\d+):(\d+)$/.exec(line);
     if (m) return { file: m[1], line: +m[2], col: +m[3] };
   }
-  // Syntax errors: QuickJS's own line has the place.
-  const m = /^ {4}at ([^()]*):(\d+):(\d+)$/m.exec(raw);
-  if (m) return { file: m[1], line: +m[2], col: +m[3] };
   return null;
 }
+
 internal.errorLocation = errorLocation;
+
+// Node 22.23.5's own frames over a syntax error, by where it compiled the code.
+const cjsLoadFrames = ['wrapSafe (node:internal/modules/cjs/loader:1713:18)',
+  'Module._compile (node:internal/modules/cjs/loader:1755:20)', 'Object..js (node:internal/modules/cjs/loader:1913:10)',
+  'Module.load (node:internal/modules/cjs/loader:1505:32)', 'Function._load (node:internal/modules/cjs/loader:1309:12)',
+  'wrapModuleLoad (node:internal/modules/cjs/loader:254:19)'];
+const evalScriptFrames = ['makeContextifyScript (node:internal/vm:185:14)', 'compileScript (node:internal/process/execution:383:10)'];
+const esmEvalFrames = ['compileSourceTextModule (node:internal/modules/esm/utils:346:16)',
+  'ModuleLoader.createModuleWrap (node:internal/modules/esm/loader:266:12)'];
+const runEsmFrames = ['asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:11)',
+  'Object.runEntryPointWithESMLoader (node:internal/modules/run_main:139:19)'];
+const cjsMainTail = ['Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)',
+  'node:internal/main/run_main_module:36:49'];
+const cjsRequireTail = ['Module.require (node:internal/modules/cjs/loader:1527:12)',
+  'require (node:internal/modules/helpers:147:16)'];
+const nodeSyntaxFrames = {
+  cjsMain: [...cjsLoadFrames, ...cjsMainTail],
+  cjsRequire: [...cjsLoadFrames, ...cjsRequireTail],
+  checkCjs: ['wrapSafe (node:internal/modules/cjs/loader:1713:18)', 'checkSyntax (node:internal/main/check_syntax:78:3)'],
+  checkEsm: ['checkSyntax (node:internal/main/check_syntax:74:5)'],
+  eval: [...evalScriptFrames, 'evalTypeScript (node:internal/process/execution:256:22)', 'node:internal/main/eval_string:74:3'],
+  evalCjs: [...evalScriptFrames, 'node:internal/process/execution:447:25', '[eval]-wrapper:6:24',
+    'runScriptInContext (node:internal/process/execution:444:60)', 'evalFunction (node:internal/process/execution:88:30)',
+    'evalScript (node:internal/process/execution:100:3)', 'node:internal/main/eval_string:74:3'],
+  stdin: [...evalScriptFrames, 'evalTypeScript (node:internal/process/execution:256:22)', 'node:internal/main/eval_stdin:53:5',
+    'Socket.<anonymous> (node:internal/process/execution:201:5)', 'Socket.emit (node:events:531:35)',
+    'endReadableNT (node:internal/streams/readable:1698:12)',
+    'process.processTicksAndRejections (node:internal/process/task_queues:89:21)'],
+  evalEsm: [...esmEvalFrames, 'ModuleLoader.eval (node:internal/modules/esm/loader:306:23)', 'node:internal/process/execution:73:24',
+    ...runEsmFrames, 'evalModuleEntryPoint (node:internal/process/execution:72:47)', 'node:internal/main/eval_string:38:3'],
+  evalTsEsm: [...esmEvalFrames, 'node:internal/process/execution:317:29', ...runEsmFrames,
+    'evalTypeScriptModuleEntryPoint (node:internal/process/execution:311:47)',
+    'evalTypeScript (node:internal/process/execution:249:12)', 'node:internal/main/eval_string:74:3'],
+};
+function esmImportFrames(ts, main) {
+  return ['compileSourceTextModule (node:internal/modules/esm/utils:346:16)',
+    'ModuleLoader.moduleStrategy (node:internal/modules/esm/translators:110:18)',
+    ...(ts ? ['ModuleLoader.<anonymous> (node:internal/modules/esm/translators:661:10)'] : []),
+    '#translate (node:internal/modules/esm/loader:559:20)', 'afterLoad (node:internal/modules/esm/loader:612:29)',
+    'ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)',
+    '#createModuleJob (node:internal/modules/esm/loader:640:36)',
+    '#getJobFromResolveResult (node:internal/modules/esm/loader:353:34)',
+    'ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)',
+    ...(main ? ['async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:680:25)'] : [])];
+}
+
+// A TypeScript error's frames go on with the loader's that stripped it.
+const tsCjsFrames = ['Module._compile (node:internal/modules/cjs/loader:1733:15)', ...cjsLoadFrames.slice(2)];
+const tsEsmFrames = ['ModuleLoader.<anonymous> (node:internal/modules/esm/translators:660:29)',
+  '#translate (node:internal/modules/esm/loader:559:20)', 'afterLoad (node:internal/modules/esm/loader:612:29)',
+  'ModuleLoader.loadAndTranslate (node:internal/modules/esm/loader:617:12)',
+  '#createModuleJob (node:internal/modules/esm/loader:640:36)',
+  '#getJobFromResolveResult (node:internal/modules/esm/loader:353:34)',
+  'ModuleLoader.getModuleJobForImport (node:internal/modules/esm/loader:321:41)'];
+const kLoaderFramed = Symbol('nx.loaderFramed');
+function addTsLoaderFrames(err, frames) {
+  if (!err || typeof err !== 'object' || err[kLoaderFramed] ||
+      (err.code !== 'ERR_INVALID_TYPESCRIPT_SYNTAX' && err.code !== 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX')) return err;
+  const lines = String(err.stack).split('\n');
+  const i = lines.findIndex((l) => l.startsWith('    at stripTypeScriptModuleTypes (node:internal/modules/typescript:'));
+  if (i < 0) return err;
+  const out = [];
+  let n = 0;
+  for (const l of [...lines.slice(0, i + 1), ...frames.map((f) => `    at ${f}`), ...lines.slice(i + 1)]) {
+    if (l.startsWith('    at ') && ++n > frameLimit()) continue;
+    out.push(l);
+  }
+  setOwnStack(err, out.join('\n'));
+  Object.defineProperty(err, kLoaderFramed, { value: true, configurable: true });
+  return err;
+}
+
+// The place of a SyntaxError that compiling `file` gave, or null for any
+// other error (one the code threw, a JSON.parse's, another file's).
+function compileErrorPlace(err, file) {
+  if (!(err instanceof SyntaxError)) return null;
+  const loc = errorLocation(err);
+  if (!loc || !loc.parse) return null;
+  const f = loc.file.startsWith('file://') ? decodeURIComponent(loc.file.slice(7)) : loc.file;
+  return f === file ? loc : null;
+}
+
+// A compile error's stack as Node's: its own frames, then the code's.
+function withNodeFrames(err, frames) {
+  let raw = '';
+  try { raw = nx.errorFrames(err) || ''; } catch {}
+  const user = parseFrames(raw).filter((f) => !f.parseLoc && (showInternals || !f.internal)).map((f) => f.text);
+  const all = [...frames.map((f) => `    at ${f}`), ...user].slice(0, frameLimit());
+  setOwnStack(err, errorHeader(err) + (all.length ? '\n' + all.join('\n') : ''));
+  return err;
+}
+
+// The wrapper's own `})` is past the end of a CommonJS module's code; an
+// error there is V8's "Unexpected end of input", or a `}` too many.
+function fixWrapperSyntaxError(err, loc, content) {
+  const lines = content.split('\n');
+  if (loc.line <= lines.length) return;
+  let at = content.length;
+  try {
+    const r = internal.load('internal_ts_strip').strip(content);
+    if (r.error && r.error.start < content.length && content[r.error.start] === '}') at = r.error.start;
+  } catch {}
+  const before = content.slice(0, at).split('\n');
+  const place = { file: loc.file, line: before.length, col: before[before.length - 1].length + 1, parse: true,
+    span: at < content.length ? 1 : 0 };
+  const message = at < content.length ? "Unexpected token '}'" : 'Unexpected end of input';
+  Object.defineProperty(err, kSyntaxPlace, { value: place, configurable: true });
+  Object.defineProperty(err, 'message', { value: message, writable: true, configurable: true, enumerable: false });
+  setOwnStack(err, errorHeader(err));
+}
 
 // Node's errors with a code: "TypeError [ERR_X]: message", code 'ERR_X'.
 function codeError(Base, code, message) {
@@ -697,7 +820,7 @@ const proc = {
   domain: null,
   exitCode: undefined,
   config: { variables: {} },
-  features: { inspector: false, debug: false, uv: true, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: true, tls: true, cached_builtins: true, require_module: true, typescript: false },
+  features: { inspector: false, debug: false, uv: true, ipv6: true, tls_alpn: true, tls_sni: true, tls_ocsp: true, tls: true, cached_builtins: true, require_module: true, typescript: 'strip' },
   _exiting: false,
 };
 
@@ -1328,7 +1451,17 @@ class Module {
     }
     const prefix = `(function ${WRAPPER_NAME}(exports, require, module, __filename, __dirname) {`;
     wrapperOffsets.set(filename, prefix.length);
-    const fn = nx.evalScript(prefix + content + '\n})', filename);
+    let fn;
+    try {
+      fn = nx.evalScript(prefix + content + '\n})', filename);
+    } catch (e) {
+      const loc = compileErrorPlace(e, filename);
+      if (loc) {
+        fixWrapperSyntaxError(e, loc, content);
+        withNodeFrames(e, this.id === '.' ? nodeSyntaxFrames.cjsMain : nodeSyntaxFrames.cjsRequire);
+      }
+      throw e;
+    }
     const require = makeRequire(this);
     return fn.call(this.exports, this.exports, require, this, filename, path.dirname(filename));
   }
@@ -1455,14 +1588,38 @@ builtinCache.set('module', { exports: Module, id: 'module' });
 const globalPaths = [];   // Node's modulePaths: $NODE_PATH, ~/.node_modules...
 Module.globalPaths = globalPaths;
 Module._extensions = Object.create(null);
+// Node registers .js, .json and .node only (require('./x') looks for no
+// other); .cjs, .mjs and TypeScript's .ts, .mts and .cts load through
+// '.js', which tells them apart by their names.
 Module._extensions['.js'] = (mod, filename) => {
-  const src = readText(filename);
-  if (filename.endsWith('.js')) {
-    const scope = packageScope(filename);
-    if ((scope && scope.pkg.type === 'module') || (!(scope && scope.pkg.type === 'commonjs') && looksLikeEsm(src))) {
-      mod.exports = requireEsm(filename);
-      return;
+  let src = readText(filename);
+  let esm = false;
+  const strip = () => {
+    try {
+      return stripTs(filename, src);
+    } catch (e) {
+      throw addTsLoaderFrames(e, [...tsCjsFrames, ...(mod.id === '.' ? cjsMainTail : cjsRequireTail)]);
     }
+  };
+  if (filename.endsWith('.mjs') || filename.endsWith('.mts')) {
+    esm = true;
+  } else if (filename.endsWith('.js')) {
+    const scope = packageScope(filename);
+    esm = (scope && scope.pkg.type === 'module') || (!(scope && scope.pkg.type === 'commonjs') && looksLikeEsm(src));
+  } else if (filename.endsWith('.cts')) {
+    src = strip();
+  } else if (filename.endsWith('.ts')) {
+    const scope = packageScope(filename);
+    if (scope && scope.pkg.type === 'module') esm = true;
+    else {
+      src = strip();
+      esm = !(scope && scope.pkg.type === 'commonjs') && looksLikeEsm(src);
+    }
+  }
+  if (esm) {
+    const parent = mod[kModuleParent];
+    mod.exports = requireEsm(filename, parent ? parent.filename : undefined);
+    return;
   }
   mod._compile(src, filename);
 };
@@ -1480,8 +1637,6 @@ Module._extensions['.node'] = (mod, filename) => {
   err.code = 'ERR_DLOPEN_FAILED';
   throw err;
 };
-Module._extensions['.cjs'] = (mod, filename) => mod._compile(readText(filename), filename);
-Module._extensions['.mjs'] = (mod, filename) => { mod.exports = requireEsm(filename); };
 internal.Module = Module;
 
 // The rest of Node's Module statics, and all of them made enumerable and put
@@ -1651,18 +1806,28 @@ function makeRequire(mod) {
 }
 
 // require() of an ES module (Node 22.12): it runs at once when it has no
-// top-level await.
-function requireEsm(filename) {
-  const p = import(filename);
+// top-level await. import() would run it in a job; a module that imports it
+// runs it now, and hands over its namespace.
+let requireEsmCount = 0;
+function requireEsm(filename, parentFilename) {
+  const slot = Symbol.for('nx.requiredEsm');
+  const stub = `import * as ns from ${JSON.stringify(filename)};\nglobalThis[Symbol.for('nx.requiredEsm')] = ns;\n`;
+  const p = nx.evalScript(stub, `${filename}#require${++requireEsmCount}`, 3);
   const st = nx.promiseState(p);
+  if (st && st[0] === 1) {
+    const ns = globalThis[slot];
+    delete globalThis[slot];
+    return ns;
+  }
   if (st && st[0] === 1) return st[1];
   if (st && st[0] === 2) {
     p.catch(() => {});
     throw st[1];
   }
   p.catch(() => {});
-  const err = new Error(`require() cannot be used on an ESM graph with top-level await. Use import() instead. To see where the top-level await comes from, use --experimental-print-required-tla.\n  From ${mainModule ? mainModule.filename : nx.cwd()}\n  Requiring ${filename}`);
-  err.code = 'ERR_REQUIRE_ASYNC_MODULE';
+  const err = new (loadBuiltin('internal_errors').codes.ERR_REQUIRE_ASYNC_MODULE)(filename, parentFilename);
+  // Node's arrow is at its own throw, in its loader
+  Object.defineProperty(err, Symbol.for('nx.noArrow'), { value: true, configurable: true });
   throw err;
 }
 
@@ -1767,20 +1932,46 @@ function resolveModule(base, spec) {
 }
 
 function moduleFormat(file, src) {
-  if (file.endsWith('.mjs')) return 'module';
-  if (file.endsWith('.cjs')) return 'commonjs';
+  if (file.endsWith('.mjs') || file.endsWith('.mts')) return 'module';
+  if (file.endsWith('.cjs') || file.endsWith('.cts')) return 'commonjs';
   if (file.endsWith('.json')) return 'json';
   const scope = packageScope(file);
   if (scope && scope.pkg.type === 'module') return 'module';
   if (scope && scope.pkg.type === 'commonjs') return 'commonjs';
-  return looksLikeEsm(src) ? 'module' : 'commonjs';
+  // a .ts file of no package type: what it is once its types are gone
+  return looksLikeEsm(file.endsWith('.ts') ? stripTs(file, src) : src) ? 'module' : 'commonjs';
+}
+
+// TypeScript's types blanked out of a .ts, .mts or .cts file (Node's
+// stripTypeScriptModuleTypes), kept while the file is the same so that
+// telling its format and running it strip it once.
+const tsStripped = new Map();
+function isTsFile(file) {
+  return file.endsWith('.ts') || file.endsWith('.mts') || file.endsWith('.cts');
+}
+function stripTs(file, src, name = file) {
+  const hit = tsStripped.get(file);
+  if (hit && hit.src === src) return hit.out;
+  // an ES module's errors name it by its URL, as Node's
+  const out = loadBuiltin('internal_modules_typescript').stripTypeScriptModuleTypes(src, name);
+  tsStripped.set(file, { src, out });
+  return out;
 }
 
 function moduleSource(id) {
-  if (virtualModules.has(id)) return virtualModules.get(id);
+  if (virtualModules.has(id)) {
+    const code = virtualModules.get(id);
+    return tsRetryModules.has(id) ? evalModuleSource(id, code) : code;
+  }
   if (id.startsWith('node:')) return syntheticSource(id, loadBuiltin(id));
-  const src = readText(id);
-  const fmt = moduleFormat(id, src);
+  let src = readText(id);
+  let fmt;
+  try {
+    fmt = moduleFormat(id, src);
+    if (fmt === 'module' && isTsFile(id)) src = stripTs(id, src, fileURLOf(id));
+  } catch (e) {
+    throw addTsLoaderFrames(e, tsEsmFrames);
+  }
   if (fmt === 'json') return syntheticSource(id, JSON.parse(src));
   if (fmt === 'commonjs') {
     const exp = Module._cache[id] ? Module._cache[id].exports : Module._load(id, null, false);
@@ -1807,14 +1998,18 @@ function isErrorLike(e) {
 function printFatal(err) {
   let out = '';
   if (isErrorLike(err)) {
-    const loc = errorLocation(err);
+    const loc = err[Symbol.for('nx.noArrow')] ? null : errorLocation(err);
     if (loc) {
       const src = sourceLine(loc.file, loc.line);
       if (src !== undefined) {
         let col = Math.max(0, loc.col - 1);
-        const m = /\bthrow\s+$/.exec(src.slice(0, col));
+        // a script's arrow is at the throw; a module's where the error was made
+        const m = loc.parse || loc.file.startsWith('file://') ? null : /\bthrow\s+$/.exec(src.slice(0, col));
         if (m) col = m.index;
-        out += `${loc.file}:${loc.line}\n${src}\n${' '.repeat(col)}^\n\n`;
+        // a syntax error underlines its token
+        const width = loc.parse ? loc.span : 1;
+        const hint = err[Symbol.for('nx.tsHint')];   // -e's: swc's message under the arrow
+        out += `${loc.file}:${loc.line}\n${src}\n${' '.repeat(col)}${'^'.repeat(width)}\n${hint ? hint + '\n' : ''}\n`;
       }
     }
     let shown;
@@ -1917,7 +2112,7 @@ const flagOpts = new Set(['-c', '--check', '-h', '--help', '-v', '--version', '-
   '--experimental-default-type', '--report-on-fatalerror', '--trace-sigint', '--jitless', '--prof', '--cpu-prof', '--heap-prof']);
 
 function parseArgs(args) {
-  const o = { evalCode: null, print: false, check: false, requires: [], imports: [], inputType: null, script: null, rest: [], execArgv: [], envFiles: [] };
+  const o = { evalCode: null, print: false, check: false, requires: [], imports: [], inputType: null, inputTs: false, script: null, rest: [], execArgv: [], envFiles: [] };
   let i = 1;   // args[0] is the command's name
   for (; i < args.length; i++) {
     let a = args[i];
@@ -1967,6 +2162,7 @@ function parseArgs(args) {
             nx.exit(9);
           }
           o.inputType = val.replace('-typescript', '');
+          o.inputTs = val.endsWith('-typescript');
           break;
         case '--env-file': o.envFiles.push([val, true]); break;
         case '--env-file-if-exists': o.envFiles.push([val, false]); break;
@@ -2008,7 +2204,13 @@ function parseArgs(args) {
 function runMainFile(file) {
   const filename = Module._resolveFilename(path.resolve(file), null, true);
   const src = readText(filename);
-  if (moduleFormat(filename, src) === 'module') {
+  let fmt;
+  try {
+    fmt = moduleFormat(filename, src);
+  } catch (e) {
+    throw addTsLoaderFrames(e, [...tsCjsFrames, ...cjsMainTail]);
+  }
+  if (fmt === 'module') {
     process.argv[1] = filename;
     importMain(filename);
   } else {
@@ -2017,15 +2219,84 @@ function runMainFile(file) {
 }
 
 function importMain(id) {
-  import(id).catch((e) => { fatal(e, 'uncaughtException'); });
+  import(id).catch((e) => {
+    const loc = e instanceof SyntaxError && !Object.prototype.hasOwnProperty.call(e, 'stack') ? errorLocation(e) : null;
+    if (loc && loc.parse && loc.file.startsWith('file://')) {
+      const file = decodeURIComponent(loc.file.slice(7));
+      if (virtualModules.has(file)) {
+        if (file === id) withNodeFrames(e, tsRetryModules.has(file) ? nodeSyntaxFrames.evalTsEsm : nodeSyntaxFrames.evalEsm);
+      } else {
+        withNodeFrames(e, esmImportFrames(isTsFile(file), file === id));
+      }
+    }
+    fatal(e, 'uncaughtException');
+  });
 }
 
 let evalCounter = 0;
-function runString(code, name, inputType) {
-  const esm = inputType === 'module' || (inputType !== 'commonjs' && looksLikeEsm(code) && !/\brequire\s*\(/.test(code));
+const tsRetryModules = new Set();
+const kTsHint = Symbol.for('nx.tsHint');
+const isTsSyntaxError = (e) => e && (e.code === 'ERR_INVALID_TYPESCRIPT_SYNTAX' || e.code === 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX');
+
+// -e's ES module: compiled as it is, or else with its types stripped; when
+// it is no TypeScript either, its own SyntaxError led by swc's message.
+function evalModuleSource(id, code) {
+  try {
+    nx.evalScript(code, id, 2);
+    return code;
+  } catch (originalError) {
+    let stripped;
+    try {
+      stripped = loadBuiltin('internal_modules_typescript').stripTypeScriptModuleTypes(code, '[eval]');
+    } catch (tsError) {
+      if (isTsSyntaxError(tsError)) {
+        if (compileErrorPlace(originalError, id)) withNodeFrames(originalError, nodeSyntaxFrames.evalTsEsm);
+        try { setOwnStack(originalError, `${tsError.message}\n\n${originalError.stack}`); } catch {}
+        throw originalError;
+      }
+      throw tsError;
+    }
+    sources.set(id, stripped);
+    return stripped;
+  }
+}
+
+function runString(code, name, inputType, inputTs) {
+  if (inputTs) code = loadBuiltin('internal_modules_typescript').stripTypeScriptModuleTypes(code, '[eval]');
+  const isEsm = (c) => inputType === 'module' || (inputType !== 'commonjs' && looksLikeEsm(c) && !/\brequire\s*\(/.test(c));
+  let esm = isEsm(code);
+  let tsRetry = !inputTs && !inputType;
+  if (!esm && tsRetry) {
+    // a script that does not compile may be TypeScript
+    sources.set(`[${name}]`, code);
+    try {
+      nx.evalScript(code, `[${name}]`, 1);
+    } catch (originalError) {
+      if (!(originalError instanceof SyntaxError)) throw originalError;
+      let stripped;
+      try {
+        stripped = loadBuiltin('internal_modules_typescript').stripTypeScriptModuleTypes(code, '[eval]');
+      } catch (tsError) {
+        if (isTsSyntaxError(tsError)) {
+          Object.defineProperty(originalError, kTsHint, { value: tsError.message, configurable: true });
+          if (compileErrorPlace(originalError, `[${name}]`)) withNodeFrames(originalError, nodeSyntaxFrames[name === 'stdin' ? 'stdin' : 'eval']);
+          throw originalError;
+        }
+        throw tsError;
+      }
+      if (isEsm(stripped)) esm = true;   // Node then compiles the original as a module
+      else {
+        code = stripped;
+        tsRetry = false;
+      }
+    }
+  }
   if (esm) {
     const id = path.join(nx.cwd(), `[${name}${++evalCounter}]`);
     virtualModules.set(id, code);
+    if (tsRetry) tsRetryModules.add(id);
+    esmFiles.add(id);   // file:///…/[eval1] in its errors, as Node's
+    rawUrlFiles.add(id);
     sources.set(id, code);
     importMain(id);
     return undefined;
@@ -2040,6 +2311,14 @@ function runString(code, name, inputType) {
   defineGlobal('__filename', `[${name}]`);
   defineGlobal('__dirname', '.');
   sources.set(`[${name}]`, code);
+  if (inputType === 'commonjs' && name === 'eval') {
+    try {
+      nx.evalScript(code, `[${name}]`, 1);
+    } catch (e) {
+      if (compileErrorPlace(e, `[${name}]`)) withNodeFrames(e, nodeSyntaxFrames.evalCjs);
+      throw e;
+    }
+  }
   return nx.evalScript(code, `[${name}]`);
 }
 
@@ -2100,9 +2379,10 @@ function main() {
       nx.write(2, 'node: either --check or --eval can be used, not both\n');
       nx.exit(9);
     }
-    const r = runString(o.evalCode, 'eval', o.inputType);
+    const r = runString(o.evalCode, 'eval', o.inputType, o.inputTs);
     if (o.print) {
-      loadBuiltin('console').log(r);
+      // Node prints -p's value as the process exits, after its ticks
+      process.on('exit', () => { loadBuiltin('console').log(r); });
     }
     drainTicks();
     return;
@@ -2112,10 +2392,31 @@ function main() {
       const filename = Module._resolveFilename(scriptPath, null, true);
       const src = readText(filename);
       sources.set(filename, src);
-      if (moduleFormat(filename, src) !== 'module') {
-        const prefix = `(function ${WRAPPER_NAME}(exports, require, module, __filename, __dirname) {`;
-        wrapperOffsets.set(filename, prefix.length);
-        nx.evalScript(prefix + (src.startsWith('#!') ? '//' + src.slice(2) : src) + '\n})', filename);
+      // Node 22 checks TypeScript as JavaScript, as CommonJS, where an error
+      // only ES modules' syntax gives (export, import) is no error: V8 would
+      // retry such a file as a module.
+      const ts = isTsFile(filename);
+      if (!ts && moduleFormat(filename, src) === 'module') {
+        try {
+          nx.evalScript(src, filename, 2);
+        } catch (e) {
+          if (compileErrorPlace(e, filename)) withNodeFrames(e, nodeSyntaxFrames.checkEsm);
+          throw e;
+        }
+        return;
+      }
+      const prefix = `(function ${WRAPPER_NAME}(exports, require, module, __filename, __dirname) {`;
+      wrapperOffsets.set(filename, prefix.length);
+      try {
+        nx.evalScript(prefix + (src.startsWith('#!') ? '//' + src.slice(2) : src) + '\n})', filename, 1);
+      } catch (e) {
+        if (ts && e instanceof SyntaxError && /^(?:Cannot use import statement outside a module|Unexpected token 'export'|Cannot use 'import\.meta' outside a module)$/.test(e.message)) return;
+        const loc = compileErrorPlace(e, filename);
+        if (loc) {
+          fixWrapperSyntaxError(e, loc, src);
+          withNodeFrames(e, nodeSyntaxFrames.checkCjs);
+        }
+        throw e;
       }
       return;
     }
@@ -2135,7 +2436,7 @@ function main() {
   }
   const input = nx.stdin();
   const code = input ? nx.utf8Decode(input) : '';
-  runString(code, 'stdin', o.inputType);
+  runString(code, 'stdin', o.inputType, o.inputTs);
   drainTicks();
 }
 
