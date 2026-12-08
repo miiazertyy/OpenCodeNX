@@ -340,12 +340,18 @@ chat.
     random numbers and key derivation, `zlib` with gzip, deflate and zstd,
     `child_process` through the shell, `fetch`, `vm` with contexts of
     their own and timeouts, `v8`'s serializer byte for byte,
-    `AsyncLocalStorage` across timers, awaits and I/O, `domain`),
-    CommonJS and ES modules, on the QuickJS engine, with Node's error
-    messages and stack traces.
+    `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
+    `MessageChannel` and `BroadcastChannel` with transfer lists, source
+    maps), CommonJS and ES modules, on the QuickJS engine, with Node's
+    error messages and stack traces. `node -i` (or `node` with nothing to
+    run) is Node's REPL, with its commands, `.editor`, `.save`, `.load`
+    and top-level `await`.
     `net`, `dns`, `http` and `https`, and `tls` as a client, run on the
-    console's sockets and its TLS. There is no TLS server (the console's
-    TLS is a client only), no Brotli and no worker threads;
+    console's sockets and its TLS. `http2` packs and reads settings but
+    can't open sessions yet. There is no TLS server (the console's TLS is
+    a client only), no Brotli and no `Worker`: `worker_threads`, `cluster`,
+    `inspector`, `trace_events` and `wasi` load and answer like Node's in
+    a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
