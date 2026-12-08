@@ -27,6 +27,9 @@ int c_bc(Cmd& c);                                             // nxsh_bc.cpp
 int c_dc(Cmd& c);                                             // nxsh_bc.cpp
 int c_nc(Cmd& c);                                             // nxsh_net.cpp
 int c_serve(Cmd& c);                                          // nxsh_serve.cpp
+int c_ping(Cmd& c);                                           // nxsh_ping.cpp
+int c_tcping(Cmd& c);                                         // nxsh_ping.cpp
+int c_watch(Cmd& c);                                          // nxsh_ping.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -44,6 +47,11 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["nc"] = c_nc;
     m["netcat"] = c_nc;
     m["serve"] = c_serve;
+    m["ping"] = c_ping;
+    m["ping4"] = c_ping;
+    m["ping6"] = c_ping;
+    m["tcping"] = c_tcping;
+    m["watch"] = c_watch;
 }
 
 void util_help(std::map<std::string, std::string>& h) {
@@ -58,6 +66,11 @@ void util_help(std::map<std::string, std::string>& h) {
     h["nc"] = "nc [-46CdklNnuvz] [-p port] [-q secs] [-s addr] [-w secs] [-x proxy] [host] port...   netcat: TCP/UDP connect and listen, port scans, proxies (OpenBSD netcat)";
     h["netcat"] = h["nc"];
     h["serve"] = "serve [-b ADDRESS] [-d DIRECTORY] [-p VERSION] [port]   static file server on port 8000, like python3 -m http.server (listings, index.html, HEAD, 304)";
+    h["ping"] = "ping [-c count] [-i secs] [-W secs] [-w secs] [-s size] [-t ttl] [-nqDO46] host   ICMP echo, as iputils ping does it (a TCP fallback where ICMP isn't allowed)";
+    h["ping4"] = h["ping"];
+    h["ping6"] = h["ping"];
+    h["tcping"] = "tcping [-c count] [-i secs] [-W secs] [-p port] [-nqD46] host [port]   time TCP connections to a port: open, closed or silent";
+    h["watch"] = "watch [-n secs] [-g] [-e] [-q cycles] [-t] [-x] [-p] command   run a command every N seconds; prints each screen that changes (procps watch)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
 }
 

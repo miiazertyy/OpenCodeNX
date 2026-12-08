@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <regex>
 #include <functional>
 #include <type_traits>
 #include <string>
@@ -2539,6 +2540,52 @@ TEST(nxsh_serve) {
                  " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
              std::string("hi\nServing HTTP on 127.0.0.1 port 39191 (http://127.0.0.1:39191/) ...\n"
                          "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.0\" 200 -\n"));
+}
+
+TEST(nxsh_tcping_watch) {
+    auto run = [](const std::string& cmd) { return sh(cmd + " 2>&1"); };
+    auto mask = [](std::string s) {
+        s = std::regex_replace(s, std::regex("time=[0-9.]+ ms"), "time=T ms");
+        s = std::regex_replace(s, std::regex("time [0-9]+ms"), "time Tms");
+        s = std::regex_replace(s, std::regex("= [0-9./]+ ms"), "= R ms");
+        return s;
+    };
+    // tcping: an open port, a closed one, and its errors.
+    CHECK_EQ(mask(run("mkdir -p /tcp; serve -b 127.0.0.1 -d /tcp 39192 > /dev/null 2>&1 & sleep 0.3;"
+                      " tcping -c 2 -i 0.1 127.0.0.1 39192; echo \"st=$?\"; kill %1; wait; rm -r /tcp")),
+             std::string("TCPING 127.0.0.1 (127.0.0.1) port 39192\n"
+                         "port 39192 open on 127.0.0.1: tcp_seq=1 time=T ms\n"
+                         "port 39192 open on 127.0.0.1: tcp_seq=2 time=T ms\n\n"
+                         "--- 127.0.0.1 tcping statistics ---\n"
+                         "2 probes sent, 2 open, 0 closed, 0 unanswered, time Tms\n"
+                         "rtt min/avg/max/mdev = R ms\nst=0\n"));
+    CHECK_EQ(mask(run("tcping -c 1 -p 1 127.0.0.1; echo \"st=$?\"")),
+             std::string("TCPING 127.0.0.1 (127.0.0.1) port 1\n"
+                         "port 1 closed on 127.0.0.1: tcp_seq=1 time=T ms\n\n"
+                         "--- 127.0.0.1 tcping statistics ---\n"
+                         "1 probes sent, 0 open, 1 closed, 0 unanswered, time Tms\n\nst=1\n"));
+    CHECK(contains(run("tcping; echo \"st=$?\""), "tcping [options] <destination> [port]"));
+    CHECK(contains(run("tcping 127.0.0.1 99999; echo \"st=$?\""),
+                   "tcping: invalid port: '99999': out of range: 1 <= value <= 65535\nst=1"));
+    CHECK(contains(run("tcping -c 1 nosuch.invalid; echo \"st=$?\""), "st=2"));
+
+    // watch: each screen that changes, its exits (-g, -q, -e), -x and the title.
+    CHECK_EQ(run("mkdir -p /wt && cd /wt && rm -f wc; watch -t -n 0.1 -g 'n=$(cat wc 2>/dev/null || echo 0); echo $((n+1)) > wc;"
+                 " [ $n -lt 2 ] && echo low || echo high'; echo \"st=$?\"; cd / && rm -r /wt"),
+             std::string("low\n\nhigh\nst=0\n"));
+    CHECK_EQ(run("watch -t -n 0.1 -q 1 echo same; echo \"st=$?\""), std::string("same\nst=0\n"));
+    CHECK_EQ(run("watch -t -n 0.1 -e 'echo out; false'; echo \"st=$?\""),
+             std::string("out\ncommand exit with a non-zero status, press a key to exit\nst=8\n"));
+    // A screen that doesn't end its last line gets one, so the next starts on its own.
+    CHECK_EQ(run("watch -t -x -n 0.1 -q 0 printf '%s|' 'a b' c; echo \"st=$?\""), std::string("a b|c|\nst=0\n"));
+    CHECK_EQ(run("watch -t -n 0.1 -q 0 'echo err >&2'"), std::string("err\n"));
+    std::string titled = run("COLUMNS=60 watch -n 0.1 -q 0 echo x");
+    CHECK(starts_with(titled, "Every 0.1s: echo x"));
+    CHECK(std::regex_search(titled, std::regex(": [A-Z][a-z]{2} [A-Z][a-z]{2} [ 0-9]{2} [0-9:]{8} [0-9]{4}\n\nx\n$")));
+    CHECK_EQ(titled.find('\n'), (size_t)59);   // the date ends a column short of the edge, as in watch
+    CHECK(contains(run("watch; echo \"st=$?\""), " watch [options] command\n"));
+    CHECK_EQ(run("watch -n abc true; echo \"st=$?\""), std::string("watch: failed to parse argument: 'abc'\nst=1\n"));
+    CHECK(starts_with(run("watch --bogus true"), "watch: unrecognized option '--bogus'\n"));
 }
 
 TEST(nxsh_bash_compat) {

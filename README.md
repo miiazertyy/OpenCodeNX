@@ -306,8 +306,8 @@ chat.
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU tar, gzip, xz, GNU patch,
-  GNU bc and dc, OpenBSD netcat, Python's http.server and Info-ZIP on
-  every build, and must print the same thing.
+  GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server and
+  Info-ZIP on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -336,6 +336,15 @@ chat.
     `-p HTTP/1.1`, its error pages and its log, with `-b`, `-d` and a
     port; on the console it also prints the address to open from a phone
     or PC;
+  * `ping` (iputils): echo requests with iputils' reply lines and
+    statistics, `-c`, `-i`, `-W`, `-w`, `-s`, `-t`, `-p`, `-q`, `-D`, `-O`
+    and `-4`/`-6`. Where ICMP isn't allowed (the console, a locked-down
+    container) it times TCP connections to port 80 instead and says so;
+  * `tcping`: times TCP connections to a port, in ping's format, and says
+    whether the port is open, closed or silent;
+  * `watch` (procps): runs a command every `-n` seconds with its title
+    line, `-g`, `-e`, `-q`, `-x`, `-t` and `-p`; the output is a stream,
+    so it prints each screen that changes;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;
@@ -463,6 +472,8 @@ touched.
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |
 | [GNU bc](https://www.gnu.org/software/bc/) | `bc` and `dc` are ports: bc's grammar, byte code, number routines and math library, and dc's evaluator (GNU GPL v3) |
 | [OpenBSD netcat](https://man.openbsd.org/nc.1) | `nc` is a port of its netcat.c and socks.c, as Debian's netcat-openbsd builds them (BSD licenses, see `src/third_party/netcat/LICENSE`) |
+| [iputils](https://github.com/iputils/iputils) | `ping` follows its ping.c and ping_common.c: options, messages, schedule and statistics (BSD License, notice in `src/core/nxsh_ping.cpp`) |
+| [procps-ng](https://gitlab.com/procps-ng/procps) | `watch` follows its watch.c: options, title line and exit codes (GNU LGPL v2.1+) |
 | [Python's http.server](https://docs.python.org/3/library/http.server.html) | `serve` answers as it does; the MIME table and error page are Python's (PSF License, see `src/third_party/python/LICENSE`) |
 | zlib, bzip2, XZ Utils' liblzma, zstd | The compressors behind `gzip`, `bzip2`, `xz`, `zstd`, `tar` and `zip` |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
