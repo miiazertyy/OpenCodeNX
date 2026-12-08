@@ -28,6 +28,7 @@ extern "C" {
 #include <cstring>
 #include <exception>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <thread>
@@ -39,6 +40,12 @@ extern "C" {
 #include "nxsh_cmd.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
+
+#include <zlib.h>
+#ifdef OC_HAVE_ZSTD
+#include <zstd.h>
+#include <zstd_errors.h>
+#endif
 
 using namespace oc;
 using namespace oc::nxsh;
@@ -60,6 +67,40 @@ struct Rejection {
     JSValue reason;
 };
 
+// A stream behind node:zlib: zlib's deflate and inflate in Node's seven
+// modes, and zstd. The steps are Node's (src/node_zlib.cc).
+enum ZMode { Z_NONE_, Z_DEFLATE_, Z_INFLATE_, Z_GZIP_, Z_GUNZIP_, Z_DEFLATERAW_, Z_INFLATERAW_, Z_UNZIP_,
+             Z_BROTLI_DECODE_, Z_BROTLI_ENCODE_, Z_ZSTD_COMPRESS_, Z_ZSTD_DECOMPRESS_ };
+struct ZBox {
+    int mode = Z_NONE_;
+    bool ready = false;                    // deflateInit2 / inflateInit2 done (on the first use, as Node)
+    int level = 0, window_bits = 0, mem_level = 0, strategy = 0;
+    std::string dict;
+    z_stream strm{};
+    int err = Z_OK;
+    int flush = Z_NO_FLUSH;
+    int gzip_id_bytes = 0;                 // UNZIP: how much of the gzip magic was seen
+#ifdef OC_HAVE_ZSTD
+    ZSTD_CCtx* cctx = nullptr;
+    ZSTD_DCtx* dctx = nullptr;
+#endif
+    bool deflating() const { return mode == Z_DEFLATE_ || mode == Z_GZIP_ || mode == Z_DEFLATERAW_; }
+    void end() {
+        if (ready) {
+            if (deflating()) deflateEnd(&strm);
+            else inflateEnd(&strm);
+            ready = false;
+        }
+#ifdef OC_HAVE_ZSTD
+        if (cctx) ZSTD_freeCCtx(cctx);
+        if (dctx) ZSTD_freeDCtx(dctx);
+        cctx = nullptr;
+        dctx = nullptr;
+#endif
+    }
+    ~ZBox() { end(); }
+};
+
 struct JsRun {
     Cmd* c = nullptr;
     JSRuntime* rt = nullptr;
@@ -75,6 +116,8 @@ struct JsRun {
     int next_fd = 3;
     std::set<std::string> written;
     std::vector<Rejection> rejections;     // promises rejected with no handler yet
+    std::map<int, std::unique_ptr<ZBox>> zs;   // node:zlib streams
+    int next_z = 1;
 };
 
 thread_local JsRun* g_run = nullptr;
@@ -1030,6 +1073,330 @@ NATIVE(n_promise_state) {
     return a;
 }
 
+
+// ── node:zlib ──
+
+// The bytes of a typed array or ArrayBuffer, in place.
+uint8_t* view_ptr(JSContext* ctx, JSValueConst v, size_t* len) {
+    size_t off = 0, l = 0, el = 0, n = 0;
+    JSValue buf = JS_GetTypedArrayBuffer(ctx, v, &off, &l, &el);
+    if (JS_IsException(buf)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        uint8_t* p = JS_GetArrayBuffer(ctx, &n, v);
+        if (!p) {
+            JS_FreeValue(ctx, JS_GetException(ctx));
+            return nullptr;
+        }
+        *len = n;
+        return p;
+    }
+    uint8_t* p = JS_GetArrayBuffer(ctx, &n, buf);
+    JS_FreeValue(ctx, buf);
+    if (!p || off + l > n) return nullptr;
+    *len = l;
+    return p + off;
+}
+
+const char* zlib_code(int err) {
+    switch (err) {
+    case Z_OK: return "Z_OK";
+    case Z_STREAM_END: return "Z_STREAM_END";
+    case Z_NEED_DICT: return "Z_NEED_DICT";
+    case Z_ERRNO: return "Z_ERRNO";
+    case Z_STREAM_ERROR: return "Z_STREAM_ERROR";
+    case Z_DATA_ERROR: return "Z_DATA_ERROR";
+    case Z_MEM_ERROR: return "Z_MEM_ERROR";
+    case Z_BUF_ERROR: return "Z_BUF_ERROR";
+    case Z_VERSION_ERROR: return "Z_VERSION_ERROR";
+    }
+    return "Z_UNKNOWN_ERROR";
+}
+
+// [availOut, availIn], with [message, code, errno] after them on an error
+JSValue z_result(JSContext* ctx, uint32_t avail_out, uint32_t avail_in, const char* msg = nullptr,
+                 const char* code = nullptr, int err = 0) {
+    JSValue a = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, a, 0, JS_NewUint32(ctx, avail_out));
+    JS_SetPropertyUint32(ctx, a, 1, JS_NewUint32(ctx, avail_in));
+    if (msg) {
+        JS_SetPropertyUint32(ctx, a, 2, JS_NewString(ctx, msg));
+        JS_SetPropertyUint32(ctx, a, 3, JS_NewString(ctx, code));
+        JS_SetPropertyUint32(ctx, a, 4, JS_NewInt32(ctx, err));
+    }
+    return a;
+}
+
+JSValue z_error(JSContext* ctx, ZBox* z, const char* msg) {
+    if (z->strm.msg) msg = z->strm.msg;
+    return z_result(ctx, z->strm.avail_out, z->strm.avail_in, msg, zlib_code(z->err), z->err);
+}
+
+ZBox* z_box(JSContext* ctx, JSValueConst v) {
+    int64_t id = 0;
+    JS_ToInt64(ctx, &id, v);
+    auto it = g_run->zs.find((int)id);
+    return it == g_run->zs.end() ? nullptr : it->second.get();
+}
+
+// Node's SetDictionary: deflate and raw inflate take it at the start
+bool z_set_dict(ZBox* z) {
+    if (z->dict.empty()) return true;
+    z->err = Z_OK;
+    if (z->mode == Z_DEFLATE_ || z->mode == Z_DEFLATERAW_)
+        z->err = deflateSetDictionary(&z->strm, (const Bytef*)z->dict.data(), (uInt)z->dict.size());
+    else if (z->mode == Z_INFLATERAW_)
+        z->err = inflateSetDictionary(&z->strm, (const Bytef*)z->dict.data(), (uInt)z->dict.size());
+    return z->err == Z_OK;
+}
+
+// Node's InitZlib; false (with the message) if zlib refused
+bool z_init(ZBox* z, const char** msg) {
+    if (z->ready) return true;
+    int wb = z->window_bits;
+    if (z->mode == Z_GZIP_ || z->mode == Z_GUNZIP_) wb += 16;
+    if (z->mode == Z_UNZIP_) wb += 32;
+    if (z->mode == Z_DEFLATERAW_ || z->mode == Z_INFLATERAW_) wb = -wb;
+    z->strm = z_stream{};
+    if (z->deflating())
+        z->err = deflateInit2(&z->strm, z->level, Z_DEFLATED, wb, z->mem_level, z->strategy);
+    else
+        z->err = inflateInit2(&z->strm, wb);
+    if (z->err != Z_OK) {
+        z->dict.clear();
+        z->mode = Z_NONE_;
+        *msg = "Init error";
+        return false;
+    }
+    z->ready = true;
+    if (!z_set_dict(z)) {
+        *msg = "Failed to set dictionary";
+        return false;
+    }
+    return true;
+}
+
+bool z_reset_stream(ZBox* z) {
+    z->err = Z_OK;
+    if (z->deflating()) z->err = deflateReset(&z->strm);
+    else if (z->mode == Z_INFLATE_ || z->mode == Z_INFLATERAW_ || z->mode == Z_GUNZIP_) z->err = inflateReset(&z->strm);
+    return z->err == Z_OK && z_set_dict(z);
+}
+
+#ifdef OC_HAVE_ZSTD
+const char* zstd_code(ZSTD_ErrorCode e) {
+    switch (e) {
+    case ZSTD_error_GENERIC: return "ZSTD_error_GENERIC";
+    case ZSTD_error_prefix_unknown: return "ZSTD_error_prefix_unknown";
+    case ZSTD_error_version_unsupported: return "ZSTD_error_version_unsupported";
+    case ZSTD_error_frameParameter_unsupported: return "ZSTD_error_frameParameter_unsupported";
+    case ZSTD_error_frameParameter_windowTooLarge: return "ZSTD_error_frameParameter_windowTooLarge";
+    case ZSTD_error_corruption_detected: return "ZSTD_error_corruption_detected";
+    case ZSTD_error_checksum_wrong: return "ZSTD_error_checksum_wrong";
+    case ZSTD_error_literals_headerWrong: return "ZSTD_error_literals_headerWrong";
+    case ZSTD_error_dictionary_corrupted: return "ZSTD_error_dictionary_corrupted";
+    case ZSTD_error_dictionary_wrong: return "ZSTD_error_dictionary_wrong";
+    case ZSTD_error_parameter_unsupported: return "ZSTD_error_parameter_unsupported";
+    case ZSTD_error_parameter_outOfBound: return "ZSTD_error_parameter_outOfBound";
+    case ZSTD_error_memory_allocation: return "ZSTD_error_memory_allocation";
+    case ZSTD_error_dstSize_tooSmall: return "ZSTD_error_dstSize_tooSmall";
+    case ZSTD_error_srcSize_wrong: return "ZSTD_error_srcSize_wrong";
+    default: return "ZSTD_error_GENERIC";
+    }
+}
+#endif
+
+// zNew(mode, a, b, c, d, dictionary): zlib modes take windowBits, level,
+// memLevel, strategy; zstd takes [key, value, …] and the pledged size (-1:
+// none). Returns the stream's id, or [message, code, errno].
+NATIVE(n_z_new) {
+    JsRun* r = g_run;
+    auto z = std::make_unique<ZBox>();
+    z->mode = (int)arg_int(ctx, argc, argv, 0, 0);
+    if (argc > 5 && !JS_IsUndefined(argv[5]) && !to_bytes(ctx, argv[5], z->dict))
+        return JS_ThrowTypeError(ctx, "zlib: bad dictionary");
+    auto fail = [&](const char* msg, const char* code, int err) {
+        JSValue a = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, a, 0, JS_NewString(ctx, msg));
+        JS_SetPropertyUint32(ctx, a, 1, JS_NewString(ctx, code));
+        JS_SetPropertyUint32(ctx, a, 2, JS_NewInt32(ctx, err));
+        return a;
+    };
+    if (z->mode >= Z_DEFLATE_ && z->mode <= Z_UNZIP_) {
+        z->window_bits = (int)arg_int(ctx, argc, argv, 1, 15);
+        z->level = (int)arg_int(ctx, argc, argv, 2, Z_DEFAULT_COMPRESSION);
+        z->mem_level = (int)arg_int(ctx, argc, argv, 3, 8);
+        z->strategy = (int)arg_int(ctx, argc, argv, 4, Z_DEFAULT_STRATEGY);
+    } else if (z->mode == Z_ZSTD_COMPRESS_ || z->mode == Z_ZSTD_DECOMPRESS_) {
+#ifdef OC_HAVE_ZSTD
+        bool comp = z->mode == Z_ZSTD_COMPRESS_;
+        if (comp) z->cctx = ZSTD_createCCtx();
+        else z->dctx = ZSTD_createDCtx();
+        if (!z->cctx && !z->dctx) return fail("Could not initialize zstd instance", "ERR_ZLIB_INITIALIZATION_FAILED", -1);
+        int64_t n = 0;
+        JSValue lv = argc > 1 ? JS_GetPropertyStr(ctx, argv[1], "length") : JS_UNDEFINED;
+        JS_ToInt64(ctx, &n, lv);
+        JS_FreeValue(ctx, lv);
+        for (int64_t i = 0; i + 1 < n; i += 2) {
+            JSValue kv = JS_GetPropertyUint32(ctx, argv[1], (uint32_t)i), vv = JS_GetPropertyUint32(ctx, argv[1], (uint32_t)i + 1);
+            int32_t k = 0, v = 0;
+            JS_ToInt32(ctx, &k, kv);
+            JS_ToInt32(ctx, &v, vv);
+            JS_FreeValue(ctx, kv);
+            JS_FreeValue(ctx, vv);
+            size_t e = comp ? ZSTD_CCtx_setParameter(z->cctx, (ZSTD_cParameter)k, v)
+                            : ZSTD_DCtx_setParameter(z->dctx, (ZSTD_dParameter)k, v);
+            if (ZSTD_isError(e)) return fail("Setting parameter failed", "ERR_ZSTD_PARAM_SET_FAILED", -1);
+        }
+        int64_t pledged = arg_int(ctx, argc, argv, 2, -1);
+        if (comp && pledged >= 0 && ZSTD_isError(ZSTD_CCtx_setPledgedSrcSize(z->cctx, (unsigned long long)pledged)))
+            return fail("Could not set pledged src size", "ERR_ZLIB_INITIALIZATION_FAILED", -1);
+        if (!z->dict.empty()) {
+            size_t e = comp ? ZSTD_CCtx_loadDictionary(z->cctx, z->dict.data(), z->dict.size())
+                            : ZSTD_DCtx_loadDictionary(z->dctx, z->dict.data(), z->dict.size());
+            if (ZSTD_isError(e)) return fail("Could not load zstd dictionary", "ERR_ZLIB_DICTIONARY_LOAD_FAILED", -1);
+        }
+#else
+        return fail("zstd is not built into this node", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", -1);
+#endif
+    } else {
+        return fail("Brotli is not built into this node", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", -1);
+    }
+    int id = r->next_z++;
+    r->zs[id] = std::move(z);
+    return JS_NewInt32(ctx, id);
+}
+
+// zWrite(id, flush, in, inOff, inLen, out, outOff, outLen): Node's
+// DoThreadPoolWork and GetErrorInfo
+NATIVE(n_z_write) {
+    ZBox* z = argc >= 8 ? z_box(ctx, argv[0]) : nullptr;
+    if (!z) return JS_ThrowTypeError(ctx, "zlib binding closed");
+    int flush = (int)arg_int(ctx, argc, argv, 1, 0);
+    size_t in_len = 0, out_len = 0;
+    uint8_t* in = JS_IsUndefined(argv[2]) || JS_IsNull(argv[2]) ? nullptr : view_ptr(ctx, argv[2], &in_len);
+    uint8_t* out = view_ptr(ctx, argv[5], &out_len);
+    int64_t in_off = arg_int(ctx, argc, argv, 3, 0), in_n = arg_int(ctx, argc, argv, 4, 0);
+    int64_t out_off = arg_int(ctx, argc, argv, 6, 0), out_n = arg_int(ctx, argc, argv, 7, 0);
+    if (!out || out_off < 0 || out_n < 0 || (uint64_t)(out_off + out_n) > out_len ||
+        in_off < 0 || in_n < 0 || (in ? (uint64_t)(in_off + in_n) > in_len : in_n != 0))
+        return JS_ThrowRangeError(ctx, "zlib: buffer out of range");
+#ifdef OC_HAVE_ZSTD
+    if (z->cctx || z->dctx) {
+        ZSTD_inBuffer ib = {in ? in + in_off : nullptr, (size_t)in_n, 0};
+        ZSTD_outBuffer ob = {out + out_off, (size_t)out_n, 0};
+        size_t e = z->cctx ? ZSTD_compressStream2(z->cctx, &ob, &ib, (ZSTD_EndDirective)flush)
+                           : ZSTD_decompressStream(z->dctx, &ob, &ib);
+        uint32_t ao = (uint32_t)(ob.size - ob.pos), ai = (uint32_t)(ib.size - ib.pos);
+        if (ZSTD_isError(e)) {
+            ZSTD_ErrorCode c = ZSTD_getErrorCode(e);
+            return z_result(ctx, ao, ai, ZSTD_getErrorString(c), zstd_code(c), (int)c);
+        }
+        return z_result(ctx, ao, ai);
+    }
+#endif
+    const char* msg = nullptr;
+    if (!z_init(z, &msg)) return z_error(ctx, z, msg);
+    z->strm.next_in = in ? in + in_off : nullptr;
+    z->strm.avail_in = (uInt)in_n;
+    z->strm.next_out = out + out_off;
+    z->strm.avail_out = (uInt)out_n;
+    z->flush = flush;
+    if (z->deflating()) {
+        z->err = deflate(&z->strm, flush);
+    } else {
+        if (z->mode == Z_UNZIP_) {
+            const Bytef* nb = z->strm.avail_in > 0 ? z->strm.next_in : nullptr;
+            if (z->gzip_id_bytes == 0 && nb) {
+                if (*nb == 0x1f) {
+                    z->gzip_id_bytes = 1;
+                    nb = z->strm.avail_in == 1 ? nullptr : nb + 1;
+                } else {
+                    z->mode = Z_INFLATE_;
+                    nb = nullptr;
+                }
+            }
+            if (z->gzip_id_bytes == 1 && nb) {
+                if (*nb == 0x8b) {
+                    z->gzip_id_bytes = 2;
+                    z->mode = Z_GUNZIP_;
+                } else {
+                    z->mode = Z_INFLATE_;
+                }
+            }
+        }
+        z->err = inflate(&z->strm, flush);
+        if (z->mode != Z_INFLATERAW_ && z->err == Z_NEED_DICT && !z->dict.empty()) {
+            z->err = inflateSetDictionary(&z->strm, (const Bytef*)z->dict.data(), (uInt)z->dict.size());
+            if (z->err == Z_OK) z->err = inflate(&z->strm, flush);
+            else if (z->err == Z_DATA_ERROR) z->err = Z_NEED_DICT;
+        }
+        // more members of a gzip file; trailing zeros are padding
+        while (z->strm.avail_in > 0 && z->mode == Z_GUNZIP_ && z->err == Z_STREAM_END && z->strm.next_in[0] != 0) {
+            z_reset_stream(z);
+            z->err = inflate(&z->strm, flush);
+        }
+    }
+    switch (z->err) {
+    case Z_OK:
+    case Z_BUF_ERROR:
+        if (z->strm.avail_out != 0 && flush == Z_FINISH) return z_error(ctx, z, "unexpected end of file");
+        break;
+    case Z_STREAM_END:
+        break;
+    case Z_NEED_DICT:
+        return z_error(ctx, z, z->dict.empty() ? "Missing dictionary" : "Bad dictionary");
+    default:
+        return z_error(ctx, z, "Zlib error");
+    }
+    return z_result(ctx, z->strm.avail_out, z->strm.avail_in);
+}
+
+// zParams(id, level, strategy) / zReset(id): undefined, or [.., .., message, code, errno]
+NATIVE(n_z_params) {
+    ZBox* z = z_box(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+    if (!z) return JS_ThrowTypeError(ctx, "zlib binding closed");
+    const char* msg = nullptr;
+    if (!z_init(z, &msg)) return z_error(ctx, z, "Failed to init stream before set parameters");
+    z->err = Z_OK;
+    if (z->mode == Z_DEFLATE_ || z->mode == Z_DEFLATERAW_)
+        z->err = deflateParams(&z->strm, (int)arg_int(ctx, argc, argv, 1, 0), (int)arg_int(ctx, argc, argv, 2, 0));
+    if (z->err != Z_OK && z->err != Z_BUF_ERROR) return z_error(ctx, z, "Failed to set parameters");
+    return JS_UNDEFINED;
+}
+
+NATIVE(n_z_reset) {
+    ZBox* z = z_box(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
+    if (!z) return JS_ThrowTypeError(ctx, "zlib binding closed");
+#ifdef OC_HAVE_ZSTD
+    if (z->cctx) {
+        ZSTD_CCtx_reset(z->cctx, ZSTD_reset_session_only);
+        return JS_UNDEFINED;
+    }
+    if (z->dctx) {
+        ZSTD_DCtx_reset(z->dctx, ZSTD_reset_session_only);
+        return JS_UNDEFINED;
+    }
+#endif
+    const char* msg = nullptr;
+    if (!z_init(z, &msg)) return z_error(ctx, z, "Failed to init stream before reset");
+    if (!z_reset_stream(z)) return z_error(ctx, z, "Failed to reset stream");
+    return JS_UNDEFINED;
+}
+
+NATIVE(n_z_close) {
+    int64_t id = arg_int(ctx, argc, argv, 0, 0);
+    g_run->zs.erase((int)id);
+    return JS_UNDEFINED;
+}
+
+// crc32(data, value)
+NATIVE(n_crc32) {
+    std::string b;
+    if (argc < 1 || !to_bytes(ctx, argv[0], b)) return JS_ThrowTypeError(ctx, "crc32: bad data");
+    uint32_t v = (uint32_t)arg_int(ctx, argc, argv, 1, 0);
+    return JS_NewUint32(ctx, (uint32_t)crc32(v, (const Bytef*)b.data(), (uInt)b.size()));
+}
+
 struct Native {
     const char* name;
     JSCFunction* fn;
@@ -1050,6 +1417,8 @@ const Native kNatives[] = {
     {"evalScript", n_eval_script, 2}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0},
     {"classId", n_class_id, 1},     {"errorFrames", n_error_frames, 1},
     {"proxyDetails", n_proxy_details, 1}, {"promiseState", n_promise_state, 1},
+    {"zNew", n_z_new, 6},           {"zWrite", n_z_write, 8},       {"zParams", n_z_params, 3},
+    {"zReset", n_z_reset, 1},       {"zClose", n_z_close, 1},       {"crc32", n_crc32, 2},
 };
 
 // ── The runtime ──
