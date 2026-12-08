@@ -1553,7 +1553,41 @@ struct Analyzer {
                 if (!ops.empty()) add(ops.back());
             } else if (c == "tee") {
                 for (auto& p : operands(1)) add(p);
-            } else if (c == "sed" || c == "perl") {
+            } else if (c == "sed") {
+                // -i, -ni, -i.bak, --in-place[=SUF]; -e/-f/-l take a value, and
+                // with -e or -f every operand is a file.
+                bool inplace = false, script_opt = false, end_opts = false;
+                std::vector<std::string> ops;
+                for (size_t i = 1; i < argv.size(); i++) {
+                    const std::string& x = argv[i];
+                    if (end_opts || x.size() < 2 || x[0] != '-') {
+                        ops.push_back(x);
+                        continue;
+                    }
+                    if (x == "--") {
+                        end_opts = true;
+                    } else if (starts_with(x, "--")) {
+                        if (starts_with(x, "--in-place")) inplace = true;
+                        bool takes = starts_with(x, "--expression") || starts_with(x, "--file") || starts_with(x, "--line-length");
+                        if (starts_with(x, "--expression") || starts_with(x, "--file")) script_opt = true;
+                        if (takes && x.find('=') == std::string::npos) i++;
+                    } else {
+                        for (size_t k = 1; k < x.size(); k++) {
+                            if (x[k] == 'i') {
+                                inplace = true;
+                                break;
+                            }
+                            if (x[k] == 'e' || x[k] == 'f' || x[k] == 'l') {
+                                if (x[k] != 'l') script_opt = true;
+                                if (k + 1 == x.size()) i++;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (inplace)
+                    for (size_t i = script_opt ? 0 : 1; i < ops.size(); i++) add(ops[i]);
+            } else if (c == "perl") {
                 bool inplace = false;
                 for (auto& x : argv)
                     if (starts_with(x, "-i") || x == "--in-place") inplace = true;

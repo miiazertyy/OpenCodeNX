@@ -2444,6 +2444,33 @@ TEST(nxsh_system_commands) {
 // Every script in tests/shell runs in nxsh and in the host's real bash, each
 // in a fresh folder, and must print the same thing.
 // What tests/shell/patch.sh can't check: GNU patch 2.8 changed it.
+TEST(nxsh_sed) {
+    sh("rm -rf /sd; mkdir -p /sd && cd /sd && printf 'one\\ntwo\\nthree\\n' > f && printf 'x' > g");
+    // Hold space, N/P/D, branches, the last line without a newline.
+    CHECK_EQ(sh("cd /sd && sed '1!G;h;$!d' f"), std::string("three\ntwo\none\n"));
+    CHECK_EQ(sh("cd /sd && sed ':a;N;$!ba;s/\\n/,/g' f"), std::string("one,two,three\n"));
+    CHECK_EQ(sh("cd /sd && sed '$!N;P;D' f g"), std::string("one\ntwo\nthree\nx"));
+    CHECK_EQ(sh("cd /sd && sed -n '/two/,$p;$=' f"), std::string("two\nthree\n3\n"));
+    CHECK_EQ(sh("echo 'hello world' | sed -E 's/(\\w+) (\\w+)/\\u\\2 \\U\\1/'"), std::string("World HELLO\n"));
+    CHECK_EQ(sh("echo baaac | sed 's/a*/x/g'"), std::string("xbxcx\n"));
+    CHECK_EQ(sh("printf 'a\\tb\\n' | sed -n l"), std::string("a\\tb$\n"));
+    // In place, with a backup; w files; errors and their statuses.
+    CHECK_EQ(sh("cd /sd && cp f h && sed -i.bak '2d;w out' h && cat h h.bak out"),
+             std::string("one\nthree\none\ntwo\nthree\none\nthree\n"));
+    CHECK_EQ(sh("sed 's/a/b' 2>&1; echo $?"), std::string("sed: -e expression #1, char 5: unterminated `s' command\n1\n"));
+    CHECK_EQ(sh("sed p /sd/none 2>&1; echo $?"), std::string("sed: can't read /sd/none: No such file or directory\n2\n"));
+    CHECK_EQ(sh("sed 2q5 /sd/f; echo $?"), std::string("one\ntwo\n5\n"));
+    sh("rm -rf /sd");
+    // sed -i in every spelling writes the files it is given (and only those).
+    for (const char* cmd : {"sed -i s/a/b/ /w/a", "sed -ni.bak p /w/a", "sed --in-place=.o -e p /w/a", "sed -e p -i /w/a",
+                            "sed -E -f s.sed -i /w/a"}) {
+        nxsh::Analysis a = nxsh::analyze(cmd, "/");
+        CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/w/a") != a.write_paths.end());
+        CHECK_EQ(a.write_paths.size(), (size_t)1);
+    }
+    CHECK(nxsh::analyze("sed -n -l 5 p /w/a", "/").write_paths.empty());
+}
+
 TEST(nxsh_patch) {
     sh("rm -rf /pt; mkdir -p /pt && cd /pt && seq 1 5 > k && printf -- '--- k\\n+++ k\\n@@ -1,3 +1,3 @@\\n 1\\n-2\\n+TWO\\n 3\\n' > k.diff");
     // A file named on the command line that isn't there: the hunks fail and

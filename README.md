@@ -305,14 +305,23 @@ chat.
   brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
-  and in the real bash with GNU coreutils, GNU tar, gzip, xz, GNU patch,
-  GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server and
+  and in the real bash with GNU coreutils, GNU sed, GNU tar, gzip, xz,
+  GNU patch, GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server and
   Info-ZIP on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
-  * text: `awk`, `sed`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
+  * text: `awk`, `grep`, `sort -k`, `uniq`, `cut`, `paste`,
     `join`, `comm`, `tr`, `fold`, `column`, `expand`, `tac`, `nl`,
     `expr`, `seq`, `shuf`, `split`;
+  * `sed` (GNU sed 4.9): every command (hold space, `N`/`D`/`P`, branches,
+    `a`/`i`/`c`, `r`/`R`/`w`/`W`, `y`, `l`, `e`, `F`, `z`), every address
+    (`first~step`, `addr,+N`, `addr,~N`, `0,/re/`, `/re/I`, `M`), `s`
+    with `g`, `N`, `p`, `w`, `e`, `I`, `M` and `\U`/`\L`/`\u`/`\l`, and
+    `-n`, `-i[SUFFIX]`, `-E`, `-s`, `-z`, `-l`, `-f`, `--posix`,
+    `--sandbox`, `--debug`, with GNU's messages and exit statuses. Its
+    regular expressions are glibc's: POSIX basic and extended syntax with
+    GNU's `\w`, `\b`, `\<`, `\+`, back-references and the longest
+    leftmost match, in the C locale or UTF-8;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -469,6 +478,7 @@ touched.
 | [Inter](https://github.com/rsms/inter) and OpenMono | The WebUI's fonts, as in OpenCode (SIL Open Font License 1.1, see `romfs/web/`) |
 | [QR Code generator library](https://www.nayuki.io/page/qr-code-generator-library) | QR codes, by Project Nayuki (MIT License, see `src/ui/qrcodegen.hpp`) |
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
+| [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |
 | [GNU patch](https://www.gnu.org/software/patch/) | `patch` is a port of its logic and messages (GNU GPL v3) |
 | [GNU bc](https://www.gnu.org/software/bc/) | `bc` and `dc` are ports: bc's grammar, byte code, number routines and math library, and dc's evaluator (GNU GPL v3) |
 | [OpenBSD netcat](https://man.openbsd.org/nc.1) | `nc` is a port of its netcat.c and socks.c, as Debian's netcat-openbsd builds them (BSD licenses, see `src/third_party/netcat/LICENSE`) |
