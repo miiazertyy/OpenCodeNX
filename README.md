@@ -343,7 +343,9 @@ chat.
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
     `MessageChannel` and `BroadcastChannel` with transfer lists, source
     maps, the `WebSocket` client over `ws:` and `wss:`), CommonJS and ES
-    modules (`require()` of an ES module too), TypeScript files (`.ts`,
+    modules (`require()` of an ES module too, `import.meta.main`, imports
+    with a query or hash, and `module.registerHooks()`'s resolve and load
+    hooks for both), TypeScript files (`.ts`,
     `.mts`, `.cts`, and `-e` code) with their types stripped as Node 22
     does, on the QuickJS engine, with Node's error messages, syntax errors
     and stack traces. `node -i` (or `node` with nothing to

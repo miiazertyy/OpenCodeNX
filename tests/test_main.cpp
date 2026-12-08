@@ -2830,6 +2830,150 @@ cancel ECANCELLED
                  std::string("127.0.0.1,[::1]:5353\n"));
         sh("rm -r " + d);
     }
+    {
+        // module.registerHooks(): resolve and load hooks for require() and
+        // import, as Node 22 runs them; import.meta, and imports with a query.
+        const std::string d = "/tmp/oc-hooks";
+        sh("mkdir -p " + d + " && touch " + d + "/boom.mjs");
+        sh("cat > " + d + "/dep.js <<'OC_EOF'\n" R"OCJS(module.exports = { dep: 'original' };
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/esm.mjs <<'OC_EOF'\n" R"OCJS(export const where = 'esm file';
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/ts.ts <<'OC_EOF'\n" R"OCJS(const n: number = 41; module.exports = n + 1;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/main.js <<'OC_EOF'\n" R"OCJS(const { registerHooks } = require('module');
+const seen = [];
+const h1 = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === 'virtual:greet') return { url: 'virtual:greet', shortCircuit: true, format: 'commonjs' };
+    if (specifier === 'virtual:esm') return { url: 'virtual:esm', shortCircuit: true, format: 'module' };
+    if (specifier === 'alias-dep') return nextResolve('./dep.js', context);
+    const r = nextResolve(specifier, context);
+    seen.push(['resolve', specifier, r.url.replace(/^file:\/\/.*\//, 'file:///…/'), r.format, typeof context.parentURL, context.conditions.join()]);
+    return r;
+  },
+  load(url, context, nextLoad) {
+    if (url === 'virtual:greet') return { format: 'commonjs', source: 'module.exports = "hello from a hook"', shortCircuit: true };
+    if (url === 'virtual:esm') return { format: 'module', source: 'export default 7; export const x = 1;', shortCircuit: true };
+    const r = nextLoad(url, context);
+    seen.push(['load', url.replace(/^file:\/\/.*\//, 'file:///…/'), r.format, typeof r.source, context.format]);
+    if (url.endsWith('dep.js')) return { ...r, source: String(r.source).replace('original', 'patched') };
+    return r;
+  },
+});
+console.log(require('./dep.js'), require('alias-dep') === require('./dep.js'));
+console.log(require('virtual:greet'));
+console.log(require('./ts.ts'));
+console.log(require('node:path').sep, require('os') === require('node:os'));
+console.log(require('./esm.mjs').where);
+console.log(typeof h1.deregister, Object.isFrozen(h1));
+for (const s of seen) console.log(JSON.stringify(s));
+seen.length = 0;
+import('virtual:esm').then((ns) => {
+  console.log('esm', ns.default, ns.x);
+  return import('./esm.mjs?q=1');
+}).then((ns) => {
+  console.log('esm2', ns.where);
+  for (const s of seen) console.log(JSON.stringify(s));
+  h1.deregister();
+  try { require('virtual:greet2'); } catch (e) { console.log(e.code); }
+  // short-circuit errors and bad results
+  const h2 = registerHooks({ resolve(s, c, next) { if (s === 'bad1') return { url: 'x:y' }; if (s === 'bad2') return { url: 5, shortCircuit: true }; return next(s, c); } });
+  for (const s of ['bad1', 'bad2']) try { require(s); } catch (e) { console.log(e.code, e.message); }
+  h2.deregister();
+  const h3 = registerHooks({ load(u, c, next) { if (u.endsWith('esm.mjs')) return { format: 'module', source: 5, shortCircuit: true }; return next(u, c); } });
+  try { require('./esm.mjs'); } catch (e) { console.log('cached-or', e.code); }
+  h3.deregister();
+  try { registerHooks({ resolve: 5 }); } catch (e) { console.log(e.code, e.message); }
+  const h4 = registerHooks({ load(u, c, next) { if (u === 'node:fs') return { format: 'commonjs', source: 'module.exports = "fake fs"', shortCircuit: true }; return next(u, c); } });
+  console.log(require('fs'));
+  h4.deregister();
+  console.log(typeof require('fs').readFileSync);
+});
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/data.json <<'OC_EOF'\n" R"OCJS({ "a": 1 }
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/lib.cjs <<'OC_EOF'\n" R"OCJS(module.exports = { fromCjs: true, n: 1 };
+)OCJS" "OC_EOF\n");
+        sh("cat > " + d + "/emain.mjs <<'OC_EOF'\n" R"OCJS(import { registerHooks } from 'node:module';
+const log = [];
+registerHooks({
+  resolve(spec, ctx, next) {
+    if (spec === 'my:config') return { url: 'my:config', format: 'json', shortCircuit: true };
+    if (spec === 'fs-alias') return next('node:fs', ctx);
+    const r = next(spec, ctx);
+    log.push(`resolve ${spec} -> ${r.url.replace(/^file:\/\/.*\//, '')} ${r.format}`);
+    return r;
+  },
+  load(url, ctx, next) {
+    if (url === 'my:config') return { format: 'json', source: '{"answer": 42}', shortCircuit: true };
+    const r = next(url, ctx);
+    log.push(`load ${url.replace(/^file:\/\/.*\//, '')} ${r.format} ${r.source === null ? 'null' : r.source.constructor.name} ${ctx.format}`);
+    if (url.endsWith('lib.cjs')) return { format: 'commonjs', source: 'module.exports = { fromHook: 1 };' };
+    if (url.endsWith('.mjs')) return { ...r, source: String(r.source).replace('esm file', 'esm, hooked') };
+    return r;
+  },
+});
+const cfg = await import('my:config');
+const fs = await import('fs-alias');
+const lib = await import('./lib.cjs');
+const esm = await import('./esm.mjs');
+const json = await import('./data.json', { with: { type: 'json' } });
+console.log(cfg.default, typeof fs.readFileSync, lib.default, esm.where, json.default);
+console.log(import.meta.resolve('./esm.mjs').replace(/^file:\/\/.*\//, ''));
+for (const l of log) console.log(l);
+registerHooks({ load(url, ctx, next) { if (url.endsWith('boom.mjs')) throw new Error('hook failed'); return next(url, ctx); } });
+try { await import('./boom.mjs'); } catch (e) { console.log(e.message); }
+try { await import('unknown:thing'); } catch (e) { console.log(e.code, e.message); }
+)OCJS" "OC_EOF\n");
+        CHECK_EQ(sh("cd " + d + " && node main.js 2>&1"), std::string(R"OCJS({ dep: 'patched' } true
+hello from a hook
+42
+/ true
+esm file
+function true
+["resolve","./dep.js","file:///…/dep.js",null,"string","require,node,node-addons,module-sync"]
+["load","file:///…/dep.js",null,"string",null]
+["resolve","./ts.ts","file:///…/ts.ts",null,"string","require,node,node-addons,module-sync"]
+["load","file:///…/ts.ts","typescript","string","typescript"]
+["resolve","node:path","node:path",null,"string","require,node,node-addons,module-sync"]
+["load","node:path","builtin","object","builtin"]
+["resolve","os","node:os",null,"string","require,node,node-addons,module-sync"]
+["load","node:os","builtin","object","builtin"]
+["resolve","node:os","node:os",null,"string","require,node,node-addons,module-sync"]
+["load","node:os","builtin","object","builtin"]
+["resolve","./esm.mjs","file:///…/esm.mjs",null,"string","require,node,node-addons,module-sync"]
+["load","file:///…/esm.mjs","module","string","module"]
+esm 7 1
+esm2 esm file
+["resolve","./esm.mjs?q=1","file:///…/esm.mjs?q=1","module","string","node,import,module-sync,node-addons"]
+["load","file:///…/esm.mjs?q=1","module","object","module"]
+MODULE_NOT_FOUND
+ERR_INVALID_RETURN_PROPERTY_VALUE Expected true to be returned for the "shortCircuit" from the "resolve" hook but got undefined.
+ERR_INVALID_RETURN_PROPERTY_VALUE Expected a URL string to be returned for the "url" from the "resolve" hook but got type number (5).
+ERR_INVALID_ARG_TYPE The "hooks.resolve" property must be of type function. Received type number (5)
+fake fs
+undefined
+)OCJS"));
+        CHECK_EQ(sh("cd " + d + " && node emain.mjs 2>&1"), std::string(R"OCJS({ answer: 42 } function { fromHook: 1 } esm, hooked { a: 1 }
+esm.mjs
+load node:fs builtin null undefined
+resolve ./lib.cjs -> lib.cjs commonjs
+load lib.cjs commonjs Buffer commonjs
+resolve ./esm.mjs -> esm.mjs module
+load esm.mjs module Buffer module
+resolve ./data.json -> data.json json
+load data.json json Buffer json
+resolve ./esm.mjs -> esm.mjs module
+hook failed
+ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node are supported by the default ESM loader. Received protocol 'unknown:'
+)OCJS"));
+        CHECK_EQ(sh("cd " + d + R"~( && node --input-type=module -e 'console.log(import.meta.main, import.meta.url.endsWith("[eval1]")); const m = await import("./esm.mjs?v=2#x"); console.log(m.where)')~"),
+                 std::string(R"OCJS(true true
+esm file
+)OCJS"));
+        sh("rm -r " + d);
+    }
 }
 
 TEST(nxsh_lua) {

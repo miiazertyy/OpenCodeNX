@@ -2850,6 +2850,8 @@ char* module_normalize(JSContext* ctx, const char* base, const char* name, void*
     return out;
 }
 
+bool call_hook(JSContext* ctx, const char* name, int argc, JSValueConst* argv, JSValue* result = nullptr);
+
 JSModuleDef* module_loader(JSContext* ctx, const char* name, void*) {
     JSValue fn = JS_GetPropertyStr(ctx, g_hooks->obj, "moduleSource");
     JSValue arg = JS_NewString(ctx, name);
@@ -2862,23 +2864,12 @@ JSModuleDef* module_loader(JSContext* ctx, const char* name, void*) {
     JSValue func = JS_Eval(ctx, code.c_str(), code.size(), name, JS_EVAL_TYPE_MODULE | JS_EVAL_FLAG_COMPILE_ONLY);
     if (JS_IsException(func)) return nullptr;
     JSModuleDef* m = (JSModuleDef*)JS_VALUE_GET_PTR(func);
-    // import.meta: url, filename, dirname.
+    // import.meta: hooks.moduleMeta(name, meta) fills it in.
     JSValue meta = JS_GetImportMeta(ctx, m);
     if (!JS_IsException(meta)) {
-        std::string n = name;
-        bool file = !n.empty() && n[0] == '/';
-        set_str(ctx, meta, "url", file ? "file://" + n : n);
-        if (file) {
-            set_str(ctx, meta, "filename", n);
-            set_str(ctx, meta, "dirname", vfs::dirname(n));
-        }
-        JSValue mf = JS_GetPropertyStr(ctx, g_hooks->obj, "metaResolve");
-        JSValue nm = JS_NewString(ctx, name);
-        JSValue bound = JS_Call(ctx, mf, g_hooks->obj, 1, &nm);
-        JS_FreeValue(ctx, mf);
-        JS_FreeValue(ctx, nm);
-        if (JS_IsException(bound)) JS_FreeValue(ctx, JS_GetException(ctx));
-        else JS_SetPropertyStr(ctx, meta, "resolve", bound);
+        JSValue args[2] = {JS_NewString(ctx, name), meta};
+        if (!call_hook(ctx, "moduleMeta", 2, args)) JS_FreeValue(ctx, JS_GetException(ctx));
+        JS_FreeValue(ctx, args[0]);
         JS_FreeValue(ctx, meta);
     }
     JS_FreeValue(ctx, func);
@@ -2886,7 +2877,7 @@ JSModuleDef* module_loader(JSContext* ctx, const char* name, void*) {
 }
 
 // Calls hooks.<name>(args...). False when it threw (the exception is left).
-bool call_hook(JSContext* ctx, const char* name, int argc, JSValueConst* argv, JSValue* result = nullptr) {
+bool call_hook(JSContext* ctx, const char* name, int argc, JSValueConst* argv, JSValue* result) {
     JSValue fn = JS_GetPropertyStr(ctx, g_hooks->obj, name);
     JSValue res = JS_Call(ctx, fn, g_hooks->obj, argc, argv);
     JS_FreeValue(ctx, fn);

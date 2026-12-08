@@ -26,7 +26,14 @@ const wrapperOffsets = new Map();
 const esmFiles = new Set();
 // -e/stdin modules: Node shows their URL as it builds it, unencoded (…/[eval1]).
 const rawUrlFiles = new Set();
-const fileURLOf = (p) => 'file://' + (rawUrlFiles.has(p) ? p : encodeURI(p).replace(/[?#]/g, encodeURIComponent));
+// ES modules imported with a query or a fragment (./m.mjs?v=2): id → [file, "?v=2"].
+const idSuffixes = new Map();
+const fileOfId = (id) => (idSuffixes.has(id) ? idSuffixes.get(id)[0] : id);
+function fileURLOf(p) {
+  const q = idSuffixes.get(p);
+  if (q) return fileURLOf(q[0]) + q[1];
+  return 'file://' + (rawUrlFiles.has(p) ? p : encodeURI(p).replace(/[?#]/g, encodeURIComponent));
+}
 const WRAPPER_NAME = '__nx_cjs';
 let stackTraceLimit = 10;
 // NODE_NX_INTERNALS=1 shows the frames of these modules too (to debug them).
@@ -448,6 +455,19 @@ function isBuiltin(name) {
   return builtinSet.has(name) || name === 'test' || name === 'test/reporters' || name === 'sqlite' || name === 'sea';
 }
 internal.isBuiltin = isBuiltin;
+// Node's BuiltinModule questions, for the module hooks.
+const schemeOnly = new Set(['test', 'test/reporters', 'sqlite', 'sea']);
+internal.BuiltinModule = {
+  canBeRequiredByUsers: (id) => builtinSet.has(id) || schemeOnly.has(id),
+  canBeRequiredWithoutScheme: (id) => builtinSet.has(id),
+  normalizeRequirableId(id) {
+    if (id.startsWith('node:')) {
+      const bare = id.slice(5);
+      return builtinSet.has(bare) || schemeOnly.has(bare) ? bare : undefined;
+    }
+    return builtinSet.has(id) ? id : undefined;
+  },
+};
 
 // A module's file: "internal/streams/end-of-stream" is internal_streams_end_of_stream.js.
 function builtinFile(name) {
@@ -1519,10 +1539,33 @@ class Module {
   }
 
   static _load(request, parent, isMain) {
-    const filename = Module._resolveFilename(request, parent, isMain);
-    if (isBuiltin(filename) && !filename.startsWith('/')) return loadBuiltin(filename);
+    // Node's cache of what a request from a folder resolved to: asked first,
+    // before any resolving (or resolve hook)
+    let relKey;
+    if (parent) {
+      relKey = `${parent.path}\x00${request}`;
+      const known = relativeResolveCache[relKey];
+      if (known !== undefined) {
+        const hit = Module._cache[known];
+        if (hit !== undefined) {
+          if (parent.children && !parent.children.includes(hit)) parent.children.push(hit);
+          return hit.exports;
+        }
+        delete relativeResolveCache[relKey];
+      }
+    }
+    let filename, url, format, fromHook;
+    if (resolveHooked()) ({ filename, url, format } = resolveForCJSWithHooks(request, parent, isMain));
+    else filename = Module._resolveFilename(request, parent, isMain);
+    if (isBuiltin(filename) && !filename.startsWith('/')) {
+      if (!loadHooked()) return loadBuiltin(filename);
+      // the load hooks may give a built-in's name a module of their own
+      fromHook = loadBuiltinWithHooks(filename.startsWith('node:') ? filename.slice(5) : filename, url, format);
+      if (!fromHook) return loadBuiltin(filename);
+      format = fromHook.format;
+    }
     if (exposeInternals && filename.startsWith('internal/')) return loadBuiltin(filename);
-    const cached = Module._cache[filename];
+    const cached = fromHook ? undefined : Module._cache[filename];
     if (cached) {
       if (parent && parent.children && !parent.children.includes(cached)) parent.children.push(cached);
       return cached.exports;
@@ -1533,7 +1576,11 @@ class Module {
       mod.id = '.';
       mainModule = mod;
     }
+    mod[kURL] = url;
+    mod[kFormat] = format;
+    if (fromHook) mod[kModuleSource] = fromHook.source;
     Module._cache[filename] = mod;
+    if (parent) relativeResolveCache[relKey] = filename;
     let threw = true;
     try {
       mod.load(filename);
@@ -1541,6 +1588,7 @@ class Module {
     } finally {
       if (threw) {
         delete Module._cache[filename];
+        if (parent) delete relativeResolveCache[relKey];
         if (parent && parent.children) {
           const i = parent.children.indexOf(mod);
           if (i >= 0) parent.children.splice(i, 1);
@@ -1569,6 +1617,7 @@ class Module {
 }
 Module._cache = Object.create(null);
 Module._pathCache = Object.create(null);
+const relativeResolveCache = Object.create(null);
 let wrapperPatched = false;
 let moduleWrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
 let moduleWrap = function wrap(script) { return moduleWrapper[0] + script + moduleWrapper[1]; };
@@ -1591,7 +1640,151 @@ Module._extensions = Object.create(null);
 // Node registers .js, .json and .node only (require('./x') looks for no
 // other); .cjs, .mjs and TypeScript's .ts, .mts and .cts load through
 // '.js', which tells them apart by their names.
+
+// ── module.registerHooks(): Node's hooks in this thread ──
+// When there are any, require() and import ask them to resolve and load
+// modules: Node's resolveForCJSWithHooks() and loadSource() for require(),
+// and its ES module loader's resolveSync() and loadSync() for import.
+const kURL = Symbol('kURL');
+const kFormat = Symbol('kFormat');
+const kModuleSource = Symbol('kModuleSource');
+const cjsConditions = Object.freeze(['require', 'node', 'node-addons', 'module-sync']);
+const esmConditions = Object.freeze(['node', 'import', 'module-sync', 'node-addons']);
+let moduleHooks;
+const hooksModule = () => (moduleHooks ??= loadBuiltin('internal/modules/customization_hooks'));
+const resolveHooked = () => moduleHooks !== undefined && moduleHooks.resolveHooks.length > 0;
+const loadHooked = () => moduleHooks !== undefined && moduleHooks.loadHooks.length > 0;
+const errorCodes = () => loadBuiltin('internal_errors').codes;
+
+function resolveForCJSWithHooks(request, parent, isMain) {
+  const h = hooksModule();
+  let defaultURL;
+  let defaultFilename;
+  let parentURL;
+  if (parent) {
+    if (!parent[kURL] && parent.filename) parent[kURL] = h.convertCJSFilenameToURL(parent.filename);
+    parentURL = parent[kURL];
+  }
+  const result = h.resolveWithHooks(request, parentURL, undefined, cjsConditions, (specifier, context) => {
+    const conditions = context.conditions;
+    if (conditions !== undefined && conditions !== cjsConditions && !Array.isArray(conditions)) {
+      throw new (errorCodes().ERR_INVALID_ARG_VALUE)('context.conditions', conditions, 'expected an array');
+    }
+    if (specifier.startsWith('node:')) {
+      defaultFilename = internal.BuiltinModule.normalizeRequirableId(specifier);
+      if (!defaultFilename) throw new (errorCodes().ERR_UNKNOWN_BUILTIN_MODULE)(specifier);
+    } else {
+      defaultFilename = String(Module._resolveFilename(specifier, parent, isMain));
+    }
+    defaultURL = h.convertCJSFilenameToURL(defaultFilename);
+    return { __proto__: null, url: defaultURL };
+  });
+  const filename = result.url === defaultURL ? defaultFilename : h.convertURLToCJSFilename(result.url);
+  return { url: result.url, format: result.format, filename, parentURL };
+}
+
+// The source the hooks' last nextLoad() reads for require().
+function defaultLoadImpl(filename, format) {
+  switch (format) {
+    case undefined:
+    case null:
+    case 'module':
+    case 'commonjs':
+    case 'json':
+    case 'module-typescript':
+    case 'commonjs-typescript':
+    case 'typescript':
+      return loadBuiltin('fs').readFileSync(filename, 'utf8');
+    case 'builtin':
+      return null;
+    default:
+      throw new (errorCodes().ERR_UNKNOWN_MODULE_FORMAT)(format, hooksModule().convertCJSFilenameToURL(filename));
+  }
+}
+function cjsDefaultLoad(url, filename) {
+  return function defaultLoad(urlFromHook, context) {
+    const file = urlFromHook === url ? filename : hooksModule().convertURLToCJSFilename(urlFromHook);
+    return { source: defaultLoadImpl(file, context.format), format: context.format };
+  };
+}
+
+// A built-in through the load hooks: their result when they made it
+// something else, else null.
+function loadBuiltinWithHooks(id, url, format) {
+  url ??= `node:${id}`;
+  const h = hooksModule();
+  const result = h.loadWithHooks(url, format || 'builtin', undefined, cjsConditions, cjsDefaultLoad(url, id), h.validateLoadStrict);
+  return result.format && result.format !== 'builtin' ? result : null;
+}
+
+function loadSource(mod, filename, formatFromNode) {
+  if (mod[kFormat] === undefined) mod[kFormat] = formatFromNode;
+  if (mod[kModuleSource] !== undefined) return { source: mod[kModuleSource], format: mod[kFormat] };
+  if (!loadHooked()) return { source: defaultLoadImpl(filename, formatFromNode), format: formatFromNode };
+  const h = hooksModule();
+  if (mod[kURL] === undefined) mod[kURL] = h.convertCJSFilenameToURL(filename);
+  const result = h.loadWithHooks(mod[kURL], mod[kFormat], undefined, cjsConditions, cjsDefaultLoad(mod[kURL], filename), h.validateLoadStrict);
+  if (result.format !== undefined) mod[kFormat] = result.format;
+  mod[kModuleSource] = result.source;
+  return { source: mod[kModuleSource], format: mod[kFormat] };
+}
+
+// Node's format for a file required by its name and package type.
+function formatFromName(filename) {
+  if (filename.endsWith('.cjs')) return 'commonjs';
+  if (filename.endsWith('.mjs')) return 'module';
+  if (filename.endsWith('.mts')) return 'module-typescript';
+  if (filename.endsWith('.cts')) return 'commonjs-typescript';
+  if (!filename.endsWith('.js') && !filename.endsWith('.ts')) return undefined;
+  const scope = packageScope(filename);
+  const type = scope ? scope.pkg.type : undefined;
+  if (filename.endsWith('.js')) return type === 'module' || type === 'commonjs' ? type : undefined;
+  return type === 'module' ? 'module-typescript' : type === 'commonjs' ? 'commonjs-typescript' : 'typescript';
+}
+
+// require() of a module the hooks had a say in: its source and format
+// from loadSource(), compiled as that format says.
+const esmSourceOverride = new Map();   // file → source for require(esm)
+function loadWithFormat(mod, filename) {
+  let { source, format } = loadSource(mod, filename, formatFromName(filename));
+  const strip = () => {
+    try {
+      return stripTs(filename, source);
+    } catch (e) {
+      throw addTsLoaderFrames(e, [...tsCjsFrames, ...(mod.id === '.' ? cjsMainTail : cjsRequireTail)]);
+    }
+  };
+  if (format === 'typescript') {
+    source = strip();
+    format = looksLikeEsm(source) ? 'module' : 'commonjs';
+  } else if (format === 'module-typescript' || format === 'commonjs-typescript') {
+    source = strip();
+    format = format === 'module-typescript' ? 'module' : 'commonjs';
+  } else if (format === undefined || format === null) {
+    format = looksLikeEsm(source) ? 'module' : 'commonjs';
+  }
+  if (format === 'module') {
+    const parent = mod[kModuleParent];
+    esmSourceOverride.set(filename, source);
+    try {
+      mod.exports = requireEsm(filename, parent ? parent.filename : undefined);
+    } finally {
+      esmSourceOverride.delete(filename);
+    }
+  } else if (format === 'commonjs') {
+    mod._compile(source, filename);
+  } else if (format === 'json') {
+    mod.exports = JSON.parse(source.charCodeAt(0) === 0xFEFF ? source.slice(1) : source);
+  } else {
+    throw new (errorCodes().ERR_UNKNOWN_MODULE_FORMAT)(format, mod[kURL] || hooksModule().convertCJSFilenameToURL(filename));
+  }
+}
+
 Module._extensions['.js'] = (mod, filename) => {
+  if (loadHooked() || mod[kModuleSource] !== undefined) {
+    loadWithFormat(mod, filename);
+    return;
+  }
   let src = readText(filename);
   let esm = false;
   const strip = () => {
@@ -1624,7 +1817,7 @@ Module._extensions['.js'] = (mod, filename) => {
   mod._compile(src, filename);
 };
 Module._extensions['.json'] = (mod, filename) => {
-  const src = readText(filename);
+  const src = loadHooked() || mod[kModuleSource] !== undefined ? loadSource(mod, filename, 'json').source : readText(filename);
   try {
     mod.exports = JSON.parse(src.charCodeAt(0) === 0xFEFF ? src.slice(1) : src);
   } catch (e) {
@@ -1693,9 +1886,7 @@ internal.Module = Module;
     },
     syncBuiltinESMExports: Module.syncBuiltinESMExports,
     Module,
-    registerHooks() {
-      throw codeError(Error, 'ERR_NOT_SUPPORTED', "module.registerHooks() is not available in OpenCodeNX's node yet");
-    },
+    registerHooks(hooks) { return hooksModule().registerHooks(hooks); },
     builtinModules: Module.builtinModules,
     runMain: Module.runMain,
     register: Module.register,
@@ -1812,7 +2003,13 @@ let requireEsmCount = 0;
 function requireEsm(filename, parentFilename) {
   const slot = Symbol.for('nx.requiredEsm');
   const stub = `import * as ns from ${JSON.stringify(filename)};\nglobalThis[Symbol.for('nx.requiredEsm')] = ns;\n`;
-  const p = nx.evalScript(stub, `${filename}#require${++requireEsmCount}`, 3);
+  directImports.add(filename);   // resolved already: no hooks again
+  let p;
+  try {
+    p = nx.evalScript(stub, `${filename}#require${++requireEsmCount}`, 3);
+  } finally {
+    directImports.delete(filename);
+  }
   const st = nx.promiseState(p);
   if (st && st[0] === 1) {
     const ns = globalThis[slot];
@@ -1884,13 +2081,23 @@ function resolveModule(base, spec) {
     return spec;
   }
   if (builtinSet.has(spec)) return 'node:' + spec;
-  if (spec.startsWith('file:')) spec = loadBuiltin('url').fileURLToPath(spec);
-  const baseFile = base && base.startsWith('/') ? base : path.join(nx.cwd(), '[eval]');
+  const baseFile = base && base.startsWith('/') ? fileOfId(base) : path.join(nx.cwd(), '[eval]');
   const dir = path.dirname(baseFile);
-  if (spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
-    const p = path.resolve(dir, spec);
+  if (spec.startsWith('file:') || spec.startsWith('/') || spec.startsWith('./') || spec.startsWith('../') || spec === '.' || spec === '..') {
+    // a URL relative to the importer's: its query and fragment name a module
+    // of their own, on the same file
+    const u = new URL(spec, fileURLOf(baseFile));
+    const suffix = u.search + u.hash;
+    u.search = '';
+    u.hash = '';
+    const p = loadBuiltin('url').fileURLToPath(u);
     const k = statKind(p);
-    if (k === 1) return p;
+    if (k === 1) {
+      if (!suffix) return p;
+      const id = p + suffix;
+      idSuffixes.set(id, [p, suffix]);
+      return id;
+    }
     if (k === 2) {
       const err = new Error(`Directory import '${p}' is not supported resolving ES modules imported from ${baseFile}`);
       err.code = 'ERR_UNSUPPORTED_DIR_IMPORT';
@@ -1910,6 +2117,9 @@ function resolveModule(base, spec) {
     virtualModules.set(spec, m[1] === 'application/json' ? syntheticSource(spec, JSON.parse(body)) : body);
     return spec;
   }
+  // a URL of another scheme is what it says (loading it is what fails, or
+  // a load hook's to do)
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(spec) && URL.canParse(spec)) return spec;
   const { name, sub } = splitPackage(spec);
   for (const nm of nodeModulePaths(dir)) {
     const pkgDir = path.join(nm, name);
@@ -1958,23 +2168,213 @@ function stripTs(file, src, name = file) {
   return out;
 }
 
+// ── import through the module hooks ──
+
+const esmFormats = new Map();      // id → the format the resolve hooks gave
+const directImports = new Set();   // require(esm)'s own import, resolved already
+const isEvalModule = (id) => virtualModules.has(id) && !id.startsWith('data:');
+
+function idToURL(id) { return id.startsWith('/') ? fileURLOf(id) : id; }
+function urlToId(url) {
+  if (url.startsWith('file:')) {
+    const u = new URL(url);
+    const suffix = u.search + u.hash;
+    u.search = '';
+    u.hash = '';
+    const file = loadBuiltin('url').fileURLToPath(u);
+    if (!suffix) return file;
+    idSuffixes.set(file + suffix, [file, suffix]);
+    return file + suffix;
+  }
+  if (builtinSet.has(url)) return `node:${url}`;
+  return url;
+}
+const sourceText = (source) => (typeof source === 'string' ? source : nx.utf8Decode(source));
+
+// Node's extname() of a module's URL path.
+function urlExtname(file) {
+  for (let i = file.length - 1; i > 0; i--) {
+    if (file[i] === '/') return '';
+    if (file[i] === '.') return file[i - 1] === '/' ? '' : file.slice(i);
+  }
+  return '';
+}
+
+// Node's format of a file: from its extension and package type, and, when
+// those leave it open, from its source (null while there is none yet).
+function fileFormat(file, source) {
+  const ext = urlExtname(file);
+  const type = () => {
+    const scope = packageScope(file);
+    const t = scope ? scope.pkg.type : undefined;
+    return t === 'module' || t === 'commonjs' ? t : 'none';
+  };
+  if (ext === '.js' || ext === '') {
+    const t = type();
+    if (t !== 'none') return t;
+    if (source == null) return null;
+    return looksLikeEsm(sourceText(source)) ? 'module' : 'commonjs';
+  }
+  if (ext === '.ts') {
+    const t = type();
+    if (t !== 'none') return `${t}-typescript`;
+    if (source == null) return null;
+    return looksLikeEsm(stripTs(file, sourceText(source))) ? 'module-typescript' : 'commonjs-typescript';
+  }
+  return { '.cjs': 'commonjs', '.json': 'json', '.mjs': 'module', '.wasm': 'wasm', '.mts': 'module-typescript', '.cts': 'commonjs-typescript' }[ext];
+}
+
+function dataURLFormat(url) {
+  const m = /^data:([^/]+\/[^;,]+)(?:[^,]*?)(;base64)?,/.exec(url);
+  const mime = m ? m[1] : null;
+  if (mime && /^\s*(text|application)\/javascript\s*(;\s*charset=utf-?8\s*)?$/i.test(mime)) return 'module';
+  if (mime === 'application/json') return 'json';
+  if (mime === 'application/wasm') return 'wasm';
+  return null;
+}
+
+// import's resolution: the hooks' when there are any (their last nextResolve
+// is the loader's own, answering as Node's defaultResolve does).
+function resolveImport(base, spec) {
+  if (!resolveHooked() || directImports.has(spec) || isEvalModule(spec)) return resolveModule(base, spec);
+  const h = hooksModule();
+  const parentURL = base ? idToURL(base) : undefined;
+  const result = h.resolveWithHooks(spec, parentURL, { __proto__: null }, esmConditions, (specifier, context) => {
+    const from = context.parentURL === undefined ? base : urlToId(`${context.parentURL}`);
+    const id = resolveModule(from, `${specifier}`);
+    const out = { __proto__: null, url: idToURL(id) };
+    if (id.startsWith('/')) out.format = fileFormat(fileOfId(id));
+    return out;
+  });
+  const id = urlToId(result.url);
+  if (result.format != null) esmFormats.set(id, result.format);
+  else esmFormats.delete(id);
+  return id;
+}
+
+// The hooks' last nextLoad() for import: Node's defaultLoadSync.
+function esmDefaultLoad(url, context) {
+  url = `${url}`;
+  let { format, source } = context;
+  const scheme = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(url);
+  const protocol = scheme ? `${scheme[1].toLowerCase()}:` : '';
+  if (protocol !== 'file:' && protocol !== 'data:' && protocol !== 'node:') {
+    throw new (errorCodes().ERR_UNSUPPORTED_ESM_URL_SCHEME)(new URL(url), ['file', 'data', 'node']);
+  }
+  let shouldBeReloadedByCJSLoader = false;
+  if (protocol === 'node:') {
+    source = null;
+    format ??= 'builtin';
+  } else {
+    const B = loadBuiltin('buffer').Buffer;
+    if (source == null) {
+      if (protocol === 'file:') {
+        source = loadBuiltin('fs').readFileSync(fileOfId(urlToId(url)));
+      } else {
+        const m = /^data:[^,]*?(;base64)?,([\s\S]*)$/.exec(url);
+        if (!m) throw new (errorCodes().ERR_INVALID_URL)(url);
+        source = m[1] ? B.from(m[2], 'base64') : B.from(decodeURIComponent(m[2]));
+      }
+    }
+    if (format == null) {
+      if (protocol === 'data:') {
+        format = dataURLFormat(url);
+      } else {
+        const file = fileOfId(urlToId(url));
+        format = fileFormat(file, source);
+        if (format === undefined) throw new (errorCodes().ERR_UNKNOWN_FILE_EXTENSION)(urlExtname(file), file);
+      }
+    }
+    shouldBeReloadedByCJSLoader = format === 'commonjs';
+  }
+  return { __proto__: null, format, responseURL: url, source, shouldBeReloadedByCJSLoader };
+}
+
+// A module's source through the load hooks, made into what QuickJS compiles.
+function moduleSourceWithHooks(id) {
+  const h = hooksModule();
+  const url = idToURL(id);
+  const result = h.loadWithHooks(url, esmFormats.get(id), { __proto__: null }, esmConditions, esmDefaultLoad, h.validateLoadSloppy);
+  let { format, source } = result;
+  if (format == null) {
+    const m = /^data:([^/]+\/[^;,]+)(?:[^,]*?)(;base64)?,/.exec(url);
+    throw new (errorCodes().ERR_UNKNOWN_MODULE_FORMAT)(m ? m[1] : format, url);
+  }
+  switch (format) {
+    case 'builtin':
+      return syntheticSource(id, loadBuiltin(id.startsWith('node:') ? id : urlToId(url)));
+    case 'json':
+      return syntheticSource(id, JSON.parse(sourceText(source)));
+    case 'module-typescript':
+    case 'module': {
+      let src = sourceText(source);
+      if (format === 'module-typescript') {
+        try {
+          src = stripTs(id, src, url);
+        } catch (e) {
+          throw addTsLoaderFrames(e, tsEsmFrames);
+        }
+      }
+      sources.set(id, src);
+      if (id.startsWith('/')) esmFiles.add(id);
+      return src.startsWith('#!') ? '//' + src.slice(2) : src;
+    }
+    case 'commonjs-typescript':
+    case 'commonjs': {
+      const file = fileOfId(id);
+      const cached = Module._cache[file];
+      if (cached) return syntheticSource(id, cached.exports);
+      if (format === 'commonjs' && (result.shouldBeReloadedByCJSLoader || source == null)) {
+        return syntheticSource(id, Module._load(file, null, false));
+      }
+      let src = sourceText(source);
+      if (format === 'commonjs-typescript') src = stripTs(id, src, url);
+      // the hooks' source, run as CommonJS
+      const mod = new Module(file, null);
+      mod[kModuleSource] = src;
+      mod[kFormat] = 'commonjs';
+      mod[kURL] = url;
+      Module._cache[file] = mod;
+      try {
+        mod.load(file);
+      } catch (e) {
+        delete Module._cache[file];
+        throw e;
+      }
+      return syntheticSource(id, mod.exports);
+    }
+    default:
+      throw new (errorCodes().ERR_UNKNOWN_MODULE_FORMAT)(format, url);
+  }
+}
+
 function moduleSource(id) {
+  if (esmSourceOverride.has(id)) {
+    // require(esm) of a module whose source the hooks gave
+    const src = esmSourceOverride.get(id);
+    sources.set(id, src);
+    if (id.startsWith('/')) esmFiles.add(id);
+    return src.startsWith('#!') ? '//' + src.slice(2) : src;
+  }
+  if (loadHooked() && !isEvalModule(id)) return moduleSourceWithHooks(id);
   if (virtualModules.has(id)) {
     const code = virtualModules.get(id);
     return tsRetryModules.has(id) ? evalModuleSource(id, code) : code;
   }
   if (id.startsWith('node:')) return syntheticSource(id, loadBuiltin(id));
-  let src = readText(id);
+  if (!id.startsWith('/')) throw new (errorCodes().ERR_UNSUPPORTED_ESM_URL_SCHEME)(new URL(id), ['file', 'data', 'node']);
+  const file = fileOfId(id);
+  let src = readText(file);
   let fmt;
   try {
-    fmt = moduleFormat(id, src);
-    if (fmt === 'module' && isTsFile(id)) src = stripTs(id, src, fileURLOf(id));
+    fmt = moduleFormat(file, src);
+    if (fmt === 'module' && isTsFile(file)) src = stripTs(id, src, fileURLOf(id));
   } catch (e) {
     throw addTsLoaderFrames(e, tsEsmFrames);
   }
   if (fmt === 'json') return syntheticSource(id, JSON.parse(src));
   if (fmt === 'commonjs') {
-    const exp = Module._cache[id] ? Module._cache[id].exports : Module._load(id, null, false);
+    const exp = Module._cache[file] ? Module._cache[file].exports : Module._load(file, null, false);
     return syntheticSource(id, exp);
   }
   sources.set(id, src);
@@ -1982,9 +2382,22 @@ function moduleSource(id) {
   return src.startsWith('#!') ? '//' + src.slice(2) : src;
 }
 
+// import.meta as Node's: dirname and filename for a file, main, resolve, url.
+let mainEsmId;
+function moduleMeta(id, meta) {
+  if (id.startsWith('/')) {
+    const file = fileOfId(id);
+    meta.dirname = path.dirname(file);
+    meta.filename = file;
+  }
+  meta.main = id === mainEsmId;
+  meta.resolve = metaResolve(id);
+  meta.url = idToURL(id);
+}
+
 function metaResolve(id) {
   return function resolve(spec) {
-    const r = resolveModule(id, String(spec));
+    const r = resolveImport(id, String(spec));
     return r.startsWith('/') ? 'file://' + r : r;
   };
 }
@@ -2212,6 +2625,7 @@ function runMainFile(file) {
   }
   if (fmt === 'module') {
     process.argv[1] = filename;
+    mainEsmId = filename;
     importMain(filename);
   } else {
     Module._load(filename, null, true);
@@ -2298,6 +2712,7 @@ function runString(code, name, inputType, inputTs) {
     esmFiles.add(id);   // file:///…/[eval1] in its errors, as Node's
     rawUrlFiles.add(id);
     sources.set(id, code);
+    mainEsmId = id;
     importMain(id);
     return undefined;
   }
@@ -2461,8 +2876,8 @@ return {
   },
   uncaught(err) { return fatal(err, 'uncaughtException'); },
   rejection: onRejection,
-  resolveModule,
+  resolveModule: resolveImport,
   moduleSource,
-  metaResolve,
+  moduleMeta,
 };
 })
