@@ -55,6 +55,7 @@ void set_user_agent(const std::string& ua);
 void set_tls_verify(bool verify);
 void set_ca_file(const std::string& real_path);
 bool tls_verify();
+std::string ca_file();   // the CA bundle set_ca_file named, or empty
 
 Response perform(const Request& req);
 

@@ -108,7 +108,27 @@ function removeColors(str) {
   return String.prototype.replace.call(str, colorRegExp, '');
 }
 
+// A weak reference that can be held strongly while counted (diagnostics_channel).
+class WeakReference {
+  #weak;
+  #strong = null;
+  #refCount = 0;
+  constructor(object) { this.#weak = new WeakRef(object); }
+  incRef() {
+    this.#refCount++;
+    if (this.#refCount === 1) this.#strong = this.#weak.deref();
+    return this.#refCount;
+  }
+  decRef() {
+    this.#refCount--;
+    if (this.#refCount === 0) this.#strong = null;
+    return this.#refCount;
+  }
+  get() { return this.#weak.deref(); }
+}
+
 module.exports = {
+  WeakReference,
   assignFunctionName,
   getConstructorOf,
   removeColors,
@@ -134,6 +154,11 @@ module.exports = {
   join: (a, s) => a.join(s),
   toUSVString: (s) => String(s).toWellFormed(),
   isWindows: false,
+  customPromisifyArgs: Symbol.for('nx.promisify.customArgs'),
+  guessHandleType(fd) {
+    if (fd >= 0 && fd <= 2) return internal.nx.isatty(fd) ? 'TTY' : 'PIPE';
+    return 'UNKNOWN';
+  },
   isMacOS: false,
   SymbolDispose: Symbol.dispose,
   SymbolAsyncDispose: Symbol.asyncDispose,

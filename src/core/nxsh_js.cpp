@@ -18,6 +18,13 @@ extern "C" {
 #include "../third_party/quickjs/quickjs.h"
 }
 
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -41,6 +48,7 @@ extern "C" {
 #include "util.hpp"
 #include "vfs.hpp"
 
+#include <curl/curl.h>
 #include <zlib.h>
 #ifdef OC_HAVE_ZSTD
 #include <zstd.h>
@@ -49,6 +57,10 @@ extern "C" {
 
 using namespace oc;
 using namespace oc::nxsh;
+
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 namespace {
 
@@ -101,6 +113,8 @@ struct ZBox {
     ~ZBox() { end(); }
 };
 
+struct NetSock;
+
 struct JsRun {
     Cmd* c = nullptr;
     JSRuntime* rt = nullptr;
@@ -118,6 +132,8 @@ struct JsRun {
     std::vector<Rejection> rejections;     // promises rejected with no handler yet
     std::map<int, std::unique_ptr<ZBox>> zs;   // node:zlib streams
     int next_z = 1;
+    std::map<int, std::unique_ptr<NetSock>> socks;   // node:net sockets
+    int next_sock = 1;
 };
 
 thread_local JsRun* g_run = nullptr;
@@ -306,6 +322,25 @@ const UvErr kUvErrs[] = {
     {ENOSYS, "ENOSYS", -38, "function not implemented"},
     {EBUSY, "EBUSY", -16, "resource busy or locked"},
     {EIO, "EIO", -5, "i/o error"},
+    {EPIPE, "EPIPE", -32, "broken pipe"},
+    {EAGAIN, "EAGAIN", -11, "resource temporarily unavailable"},
+    {EADDRINUSE, "EADDRINUSE", -98, "address already in use"},
+    {EADDRNOTAVAIL, "EADDRNOTAVAIL", -99, "address not available"},
+    {EAFNOSUPPORT, "EAFNOSUPPORT", -97, "address family not supported"},
+    {EALREADY, "EALREADY", -114, "connection already in progress"},
+    {ECONNABORTED, "ECONNABORTED", -103, "software caused connection abort"},
+    {ECONNREFUSED, "ECONNREFUSED", -111, "connection refused"},
+    {ECONNRESET, "ECONNRESET", -104, "connection reset by peer"},
+    {EHOSTUNREACH, "EHOSTUNREACH", -113, "host is unreachable"},
+    {EISCONN, "EISCONN", -106, "socket is already connected"},
+    {EMSGSIZE, "EMSGSIZE", -90, "message too long"},
+    {ENETDOWN, "ENETDOWN", -100, "network is down"},
+    {ENETUNREACH, "ENETUNREACH", -101, "network is unreachable"},
+    {ENOBUFS, "ENOBUFS", -105, "no buffer space available"},
+    {ENOTCONN, "ENOTCONN", -107, "socket is not connected"},
+    {ENOTSOCK, "ENOTSOCK", -88, "socket operation on non-socket"},
+    {ETIMEDOUT, "ETIMEDOUT", -110, "connection timed out"},
+    {ENOMEM, "ENOMEM", -12, "not enough memory"},
 };
 
 // Throws {code, errno, syscall, path, dest, message} for the library to wrap.
@@ -1397,6 +1432,790 @@ NATIVE(n_crc32) {
     return JS_NewUint32(ctx, (uint32_t)crc32(v, (const Bytef*)b.data(), (uInt)b.size()));
 }
 
+// ── Sockets: node:net, node:tls and node:dns ──
+//
+// Every socket is non-blocking. netPoll (from the loop's turn) does the work
+// that is ready and answers with events; wait_ms wakes early when a socket
+// has something. TLS runs on curl, with the connected socket handed to it
+// (CONNECT_ONLY), so certificates are checked against the bundle the rest of
+// the app uses.
+
+int uv_errno(int e) {
+    for (auto& x : kUvErrs)
+        if (x.sys == e) return x.uv;
+#ifdef __linux__
+    return -e;
+#else
+    return -5;
+#endif
+}
+
+enum { SK_STREAM, SK_SERVER };
+enum { TLS_NONE, TLS_HANDSHAKE, TLS_ON, TLS_FAILED };
+enum { EV_CONN = 1, EV_CONNECT, EV_DRAIN, EV_SHUTDOWN, EV_READ, EV_SECURE };
+constexpr int kNotYet = 1;   // connect_status while the connect is under way
+
+struct NetSock {
+    int kind = SK_STREAM;
+    int fd = -1;
+    int family = 0;
+    bool v6only = false;
+    int delayed_error = 0;       // a bind's EADDRINUSE, given by listen or connect (as libuv does)
+    bool listening = false;
+    bool connecting = false;
+    int connect_status = kNotYet;
+    bool reading = false;
+    bool ended = false;          // EOF or a read error was reported
+    bool shut_pending = false;
+    std::string wq;              // bytes the socket has not taken yet
+    size_t woff = 0;
+    int tls = TLS_NONE;
+    CURL* easy = nullptr;
+    CURLM* multi = nullptr;
+    int tls_what = 0;            // what curl waits for during the handshake
+    char errbuf[CURL_ERROR_SIZE] = {0};
+    std::string tls_log;         // curl's notes on the handshake (version, cipher)
+    struct curl_slist* resolve = nullptr;
+    ~NetSock() {
+        if (multi) {
+            if (easy) curl_multi_remove_handle(multi, easy);
+            curl_multi_cleanup(multi);
+        }
+        if (easy) curl_easy_cleanup(easy);
+        if (resolve) curl_slist_free_all(resolve);
+        if (fd >= 0) ::close(fd);
+    }
+};
+
+NetSock* find_sock(int64_t id) {
+    auto it = g_run->socks.find((int)id);
+    return it == g_run->socks.end() ? nullptr : it->second.get();
+}
+
+void sock_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl != -1) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+}
+
+bool make_addr(const std::string& ip, int port, int family, sockaddr_storage& ss, socklen_t& len) {
+    memset(&ss, 0, sizeof ss);
+    if (family == 6) {
+        auto* a = (sockaddr_in6*)&ss;
+        a->sin6_family = AF_INET6;
+        a->sin6_port = htons((uint16_t)port);
+        std::string host = ip;
+        size_t pct = host.find('%');
+        if (pct != std::string::npos) {
+            std::string scope = host.substr(pct + 1);
+            host.resize(pct);
+            a->sin6_scope_id = (uint32_t)atoi(scope.c_str());
+        }
+        if (inet_pton(AF_INET6, host.c_str(), &a->sin6_addr) != 1) return false;
+        len = sizeof *a;
+    } else {
+        auto* a = (sockaddr_in*)&ss;
+        a->sin_family = AF_INET;
+        a->sin_port = htons((uint16_t)port);
+        if (inet_pton(AF_INET, ip.c_str(), &a->sin_addr) != 1) return false;
+        len = sizeof *a;
+    }
+    return true;
+}
+
+// [address, port, 'IPv4' | 'IPv6']
+JSValue addr_value(JSContext* ctx, const sockaddr_storage& ss) {
+    char buf[INET6_ADDRSTRLEN + 1] = {0};
+    int port = 0;
+    const char* fam = "IPv4";
+    if (ss.ss_family == AF_INET6) {
+        auto* a = (const sockaddr_in6*)&ss;
+        inet_ntop(AF_INET6, &a->sin6_addr, buf, sizeof buf);
+        port = ntohs(a->sin6_port);
+        fam = "IPv6";
+    } else {
+        auto* a = (const sockaddr_in*)&ss;
+        inet_ntop(AF_INET, &a->sin_addr, buf, sizeof buf);
+        port = ntohs(a->sin_port);
+    }
+    JSValue o = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, o, 0, JS_NewString(ctx, buf));
+    JS_SetPropertyUint32(ctx, o, 1, JS_NewInt32(ctx, port));
+    JS_SetPropertyUint32(ctx, o, 2, JS_NewString(ctx, fam));
+    return o;
+}
+
+// The socket for an address family, made when bind or connect first needs it.
+int sock_ensure(NetSock* s, int family) {
+    if (s->fd >= 0) return 0;
+    int fd = ::socket(family == 6 ? AF_INET6 : AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return uv_errno(errno);
+    sock_nonblock(fd);
+    s->fd = fd;
+    s->family = family;
+    return 0;
+}
+
+// tcpNew(): a handle, its socket made later.
+NATIVE(n_tcp_new) {
+    JsRun* r = g_run;
+    int id = r->next_sock++;
+    r->socks[id] = std::make_unique<NetSock>();
+    return JS_NewInt32(ctx, id);
+}
+
+// tcpBind(id, ip, port, family, flags): 0 or a libuv error.
+NATIVE(n_tcp_bind) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    std::string ip = arg_str(ctx, argc, argv, 1);
+    int port = (int)arg_int(ctx, argc, argv, 2, 0);
+    int family = (int)arg_int(ctx, argc, argv, 3, 4);
+    int flags = (int)arg_int(ctx, argc, argv, 4, 0);
+    sockaddr_storage ss;
+    socklen_t len;
+    if (!make_addr(ip, port, family, ss, len)) return JS_NewInt32(ctx, -22);
+    if (s->fd >= 0 && s->family != family) return JS_NewInt32(ctx, -22);
+    int st = sock_ensure(s, family);
+    if (st) return JS_NewInt32(ctx, st);
+    int one = 1;
+    setsockopt(s->fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+#ifdef IPV6_V6ONLY
+    if (family == 6) {
+        int v6 = (flags & 1) ? 1 : 0;
+        setsockopt(s->fd, IPPROTO_IPV6, IPV6_V6ONLY, &v6, sizeof v6);
+    }
+#endif
+    if (::bind(s->fd, (sockaddr*)&ss, len) != 0) {
+        if (errno == EADDRINUSE) s->delayed_error = uv_errno(errno);
+        else return JS_NewInt32(ctx, uv_errno(errno));
+    }
+    return JS_NewInt32(ctx, 0);
+}
+
+// tcpConnect(id, ip, port, family): 0, then a connect event; or an error now.
+NATIVE(n_tcp_connect) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    std::string ip = arg_str(ctx, argc, argv, 1);
+    int port = (int)arg_int(ctx, argc, argv, 2, 0);
+    int family = (int)arg_int(ctx, argc, argv, 3, 4);
+    sockaddr_storage ss;
+    socklen_t len;
+    if (!make_addr(ip, port, family, ss, len)) return JS_NewInt32(ctx, -22);
+    if (s->connecting) return JS_NewInt32(ctx, -114);
+    int st = sock_ensure(s, family);
+    if (st) return JS_NewInt32(ctx, st);
+    s->connecting = true;
+    s->connect_status = kNotYet;
+    if (s->delayed_error) s->connect_status = s->delayed_error;
+    else if (::connect(s->fd, (sockaddr*)&ss, len) == 0) s->connect_status = 0;
+    else if (errno != EINPROGRESS && errno != EAGAIN && errno != EWOULDBLOCK) s->connect_status = uv_errno(errno);
+    return JS_NewInt32(ctx, 0);
+}
+
+// tcpListen(id, backlog): 0 or a libuv error. Connections come as events.
+NATIVE(n_tcp_listen) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    int backlog = (int)arg_int(ctx, argc, argv, 1, 511);
+    if (s->delayed_error) return JS_NewInt32(ctx, s->delayed_error);
+    if (s->fd < 0) {
+        // Never bound: any port, as libuv does.
+        int st = sock_ensure(s, 4);
+        if (st) return JS_NewInt32(ctx, st);
+    }
+    if (::listen(s->fd, backlog) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    s->kind = SK_SERVER;
+    s->listening = true;
+    return JS_NewInt32(ctx, 0);
+}
+
+// sockRead(id, on)
+NATIVE(n_sock_read) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    s->reading = arg_bool(ctx, argc, argv, 1);
+    return JS_NewInt32(ctx, 0);
+}
+
+// Sends what is queued. 0, or a libuv error.
+int sock_flush(NetSock* s) {
+    while (s->woff < s->wq.size()) {
+        const char* p = s->wq.data() + s->woff;
+        size_t n = s->wq.size() - s->woff;
+        if (s->tls == TLS_ON) {
+            size_t sent = 0;
+            CURLcode rc = curl_easy_send(s->easy, p, n, &sent);
+            if (rc == CURLE_AGAIN) break;
+            if (rc != CURLE_OK) return -32;
+            s->woff += sent;
+        } else {
+            ssize_t w = ::send(s->fd, p, n, MSG_NOSIGNAL);
+            if (w < 0) {
+                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+                return uv_errno(errno);
+            }
+            s->woff += (size_t)w;
+        }
+    }
+    if (s->woff >= s->wq.size()) {
+        s->wq.clear();
+        s->woff = 0;
+    }
+    return 0;
+}
+
+// sockWrite(id, data): the bytes left queued (a drain event when they go), or
+// a libuv error.
+NATIVE(n_sock_write) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s || s->fd < 0) return JS_NewInt32(ctx, -9);
+    std::string data;
+    if (argc < 2 || !to_bytes(ctx, argv[1], data)) return JS_ThrowTypeError(ctx, "sockWrite: bad data");
+    if (s->tls == TLS_FAILED) return JS_NewInt32(ctx, -32);
+    s->wq.append(data);
+    if (!s->connecting && s->tls != TLS_HANDSHAKE) {
+        int st = sock_flush(s);
+        if (st < 0) {
+            s->wq.clear();
+            s->woff = 0;
+            return JS_NewInt32(ctx, st);
+        }
+    }
+    return JS_NewInt64(ctx, (int64_t)(s->wq.size() - s->woff));
+}
+
+// sockShutdown(id): 0, then a shutdown event once the queue is sent.
+NATIVE(n_sock_shutdown) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s || s->fd < 0) return JS_NewInt32(ctx, -107);
+    s->shut_pending = true;
+    return JS_NewInt32(ctx, 0);
+}
+
+// sockClose(id, reset)
+NATIVE(n_sock_close) {
+    JsRun* r = g_run;
+    int id = (int)arg_int(ctx, argc, argv, 0, 0);
+    auto it = r->socks.find(id);
+    if (it == r->socks.end()) return JS_UNDEFINED;
+    if (arg_bool(ctx, argc, argv, 1) && it->second->fd >= 0) {
+        struct linger lg = {1, 0};
+        setsockopt(it->second->fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg);
+    }
+    r->socks.erase(it);
+    return JS_UNDEFINED;
+}
+
+// sockName(id, peer): [address, port, family] or a libuv error.
+NATIVE(n_sock_name) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s) return JS_NewInt32(ctx, -9);
+    if (s->fd < 0) return JS_NewInt32(ctx, -22);
+    sockaddr_storage ss;
+    socklen_t len = sizeof ss;
+    memset(&ss, 0, sizeof ss);
+    int rc = arg_bool(ctx, argc, argv, 1) ? getpeername(s->fd, (sockaddr*)&ss, &len) : getsockname(s->fd, (sockaddr*)&ss, &len);
+    if (rc != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    return addr_value(ctx, ss);
+}
+
+// sockOpt(id, which, on, delaySeconds): which 0 is TCP_NODELAY, 1 keep-alive.
+NATIVE(n_sock_opt) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s || s->fd < 0) return JS_NewInt32(ctx, 0);
+    int which = (int)arg_int(ctx, argc, argv, 1, 0);
+    int on = arg_bool(ctx, argc, argv, 2) ? 1 : 0;
+    int rc = 0;
+    if (which == 0) {
+        rc = setsockopt(s->fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    } else {
+        rc = setsockopt(s->fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+#ifdef TCP_KEEPIDLE
+        int delay = (int)arg_int(ctx, argc, argv, 3, 0);
+        if (on && delay > 0) setsockopt(s->fd, IPPROTO_TCP, TCP_KEEPIDLE, &delay, sizeof delay);
+#endif
+    }
+    return JS_NewInt32(ctx, rc == 0 ? 0 : uv_errno(errno));
+}
+
+// ── TLS ──
+
+curl_socket_t tls_open_socket(void* fd, curlsocktype, struct curl_sockaddr*) { return (curl_socket_t) * (int*)fd; }
+int tls_sockopt(void*, curl_socket_t, curlsocktype) { return CURL_SOCKOPT_ALREADY_CONNECTED; }
+int tls_close_socket(void*, curl_socket_t) { return 0; }   // the handle closes it
+int tls_socket_cb(CURL*, curl_socket_t, int what, void* sock, void*) {
+    ((NetSock*)sock)->tls_what = what == CURL_POLL_REMOVE ? 0 : what;
+    return 0;
+}
+int tls_debug(CURL*, curl_infotype type, char* data, size_t size, void* sock) {
+    NetSock* s = (NetSock*)sock;
+    if (type == CURLINFO_TEXT && s->tls_log.size() < 8192) s->tls_log.append(data, size);
+    return 0;
+}
+
+bool ssl_is_openssl() {
+    curl_version_info_data* v = curl_version_info(CURLVERSION_NOW);
+    return v && v->ssl_version && strncmp(v->ssl_version, "OpenSSL", 7) == 0;
+}
+
+// A verify result as Node names it: [code, message], or empty.
+struct VerifyErr {
+    const char* code;
+    const char* message;
+};
+VerifyErr verify_error(long vr) {
+    if (vr == 0) return {"", ""};
+    if (ssl_is_openssl()) {
+        switch (vr) {
+            case 2: return {"UNABLE_TO_GET_ISSUER_CERT", "unable to get issuer certificate"};
+            case 7: return {"CERT_SIGNATURE_FAILURE", "certificate signature failure"};
+            case 9: return {"CERT_NOT_YET_VALID", "certificate is not yet valid"};
+            case 10: return {"CERT_HAS_EXPIRED", "certificate has expired"};
+            case 18: return {"DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed certificate"};
+            case 19: return {"SELF_SIGNED_CERT_IN_CHAIN", "self-signed certificate in certificate chain"};
+            case 20: return {"UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "unable to get local issuer certificate"};
+            case 21: return {"UNABLE_TO_VERIFY_LEAF_SIGNATURE", "unable to verify the first certificate"};
+            case 23: return {"CERT_REVOKED", "certificate revoked"};
+            case 24: return {"INVALID_CA", "invalid CA certificate"};
+            case 26: return {"INVALID_PURPOSE", "unsupported certificate purpose"};
+            case 62: return {"ERR_TLS_CERT_ALTNAME_INVALID", ""};
+            default: return {"UNSPECIFIED", "unspecified certificate verification error"};
+        }
+    }
+    // mbedTLS: MBEDTLS_X509_BADCERT_* flags.
+    if (vr & 0x01) return {"CERT_HAS_EXPIRED", "certificate has expired"};
+    if (vr & 0x0200) return {"CERT_NOT_YET_VALID", "certificate is not yet valid"};
+    if (vr & 0x02) return {"CERT_REVOKED", "certificate revoked"};
+    if (vr & 0x08) return {"UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "unable to get local issuer certificate"};
+    if (vr & 0x04) return {"ERR_TLS_CERT_ALTNAME_INVALID", ""};
+    return {"UNSPECIFIED", "unspecified certificate verification error"};
+}
+
+// tlsStart(id, servername, verifyPeer, verifyHost, ca, cert, key): 0, then a
+// secure event; or a libuv error. Bytes written meanwhile wait for the
+// handshake. verifyHost off leaves the name check to the script (a
+// checkServerIdentity of its own).
+NATIVE(n_tls_start) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s || s->fd < 0 || s->kind != SK_STREAM) return JS_NewInt32(ctx, -9);
+    if (s->tls != TLS_NONE) return JS_NewInt32(ctx, -22);
+    std::string servername = arg_str(ctx, argc, argv, 1);
+    bool verify = arg_bool(ctx, argc, argv, 2);
+    bool verify_host = arg_bool(ctx, argc, argv, 3);
+    std::string ca, cert, key;
+    bool has_ca = argc > 4 && JS_IsString(argv[4]);
+    if (has_ca) ca = to_str(ctx, argv[4]);
+    if (argc > 5 && JS_IsString(argv[5])) cert = to_str(ctx, argv[5]);
+    if (argc > 6 && JS_IsString(argv[6])) key = to_str(ctx, argv[6]);
+
+    sockaddr_storage ss;
+    socklen_t len = sizeof ss;
+    if (getpeername(s->fd, (sockaddr*)&ss, &len) != 0) return JS_NewInt32(ctx, uv_errno(errno));
+    char ip[INET6_ADDRSTRLEN + 1] = {0};
+    int port;
+    if (ss.ss_family == AF_INET6) {
+        inet_ntop(AF_INET6, &((sockaddr_in6*)&ss)->sin6_addr, ip, sizeof ip);
+        port = ntohs(((sockaddr_in6*)&ss)->sin6_port);
+    } else {
+        inet_ntop(AF_INET, &((sockaddr_in*)&ss)->sin_addr, ip, sizeof ip);
+        port = ntohs(((sockaddr_in*)&ss)->sin_port);
+    }
+    std::string ipurl = ss.ss_family == AF_INET6 ? "[" + std::string(ip) + "]" : std::string(ip);
+    std::string host = servername.empty() ? ipurl : servername;
+    std::string url = "https://" + host + ":" + std::to_string(port) + "/";
+
+    CURL* e = curl_easy_init();
+    if (!e) return JS_NewInt32(ctx, -12);
+    s->easy = e;
+    if (!servername.empty()) {
+        // The name is for SNI and the certificate; the address is this socket's.
+        s->resolve = curl_slist_append(nullptr, (servername + ":" + std::to_string(port) + ":" + ipurl).c_str());
+        curl_easy_setopt(e, CURLOPT_RESOLVE, s->resolve);
+    }
+    curl_easy_setopt(e, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(e, CURLOPT_CONNECT_ONLY, 1L);
+    curl_easy_setopt(e, CURLOPT_PROXY, "");
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_OPENSOCKETFUNCTION, tls_open_socket);
+    curl_easy_setopt(e, CURLOPT_OPENSOCKETDATA, &s->fd);
+    curl_easy_setopt(e, CURLOPT_SOCKOPTFUNCTION, tls_sockopt);
+    curl_easy_setopt(e, CURLOPT_CLOSESOCKETFUNCTION, tls_close_socket);
+    curl_easy_setopt(e, CURLOPT_ERRORBUFFER, s->errbuf);
+    curl_easy_setopt(e, CURLOPT_SSL_ENABLE_ALPN, 0L);
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, verify ? 1L : 0L);
+    curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, verify && verify_host ? 2L : 0L);
+    curl_easy_setopt(e, CURLOPT_CERTINFO, 1L);
+    curl_easy_setopt(e, CURLOPT_VERBOSE, 1L);
+    curl_easy_setopt(e, CURLOPT_DEBUGFUNCTION, tls_debug);
+    curl_easy_setopt(e, CURLOPT_DEBUGDATA, s);
+    if (has_ca) {
+        struct curl_blob blob = {(void*)ca.data(), ca.size(), CURL_BLOB_COPY};
+        curl_easy_setopt(e, CURLOPT_CAINFO, nullptr);
+        curl_easy_setopt(e, CURLOPT_CAPATH, nullptr);
+        curl_easy_setopt(e, CURLOPT_CAINFO_BLOB, &blob);
+    } else {
+        std::string bundle = http::ca_file();
+        if (!bundle.empty()) curl_easy_setopt(e, CURLOPT_CAINFO, bundle.c_str());
+    }
+    if (!cert.empty()) {
+        struct curl_blob blob = {(void*)cert.data(), cert.size(), CURL_BLOB_COPY};
+        curl_easy_setopt(e, CURLOPT_SSLCERT_BLOB, &blob);
+        curl_easy_setopt(e, CURLOPT_SSLCERTTYPE, "PEM");
+    }
+    if (!key.empty()) {
+        struct curl_blob blob = {(void*)key.data(), key.size(), CURL_BLOB_COPY};
+        curl_easy_setopt(e, CURLOPT_SSLKEY_BLOB, &blob);
+        curl_easy_setopt(e, CURLOPT_SSLKEYTYPE, "PEM");
+    }
+    s->multi = curl_multi_init();
+    if (!s->multi) return JS_NewInt32(ctx, -12);
+    curl_multi_setopt(s->multi, CURLMOPT_SOCKETFUNCTION, tls_socket_cb);
+    curl_multi_setopt(s->multi, CURLMOPT_SOCKETDATA, s);
+    curl_multi_add_handle(s->multi, e);
+    s->tls = TLS_HANDSHAKE;
+    int running = 0;
+    curl_multi_perform(s->multi, &running);
+    return JS_NewInt32(ctx, 0);
+}
+
+// tlsInfo(id): {log, certs: [["Subject:...", ...], ...]} after the handshake:
+// curl's notes (the version and cipher) and the peer's chain, leaf first.
+NATIVE(n_tls_info) {
+    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
+    if (!s || !s->easy) return JS_UNDEFINED;
+    JSValue o = JS_NewObject(ctx);
+    set_str(ctx, o, "log", s->tls_log);
+    JSValue certs = JS_NewArray(ctx);
+    struct curl_certinfo* ci = nullptr;
+    if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &ci) == CURLE_OK && ci) {
+        for (int i = 0; i < ci->num_of_certs; i++) {
+            JSValue one = JS_NewArray(ctx);
+            uint32_t k = 0;
+            for (struct curl_slist* l = ci->certinfo[i]; l; l = l->next) JS_SetPropertyUint32(ctx, one, k++, JS_NewString(ctx, l->data));
+            JS_SetPropertyUint32(ctx, certs, (uint32_t)i, one);
+        }
+    }
+    JS_SetPropertyStr(ctx, o, "certs", certs);
+    return o;
+}
+
+// caBundle(): the PEM text of the certificates TLS trusts by default.
+NATIVE(n_ca_bundle) {
+    std::string path = http::ca_file();
+    if (path.empty()) {
+        curl_version_info_data* v = curl_version_info(CURLVERSION_NOW);
+        if (v && v->cainfo) path = v->cainfo;
+    }
+    if (path.empty()) return JS_UNDEFINED;
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return JS_UNDEFINED;
+    std::string text;
+    char buf[65536];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+    fclose(f);
+    return JS_NewStringLen(ctx, text.data(), text.size());
+}
+
+// A handshake that ended: the event.
+JSValue tls_done_event(JSContext* ctx, int id, NetSock* s, CURLcode rc) {
+    JSValue ev = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, ev, 0, JS_NewInt32(ctx, id));
+    JS_SetPropertyUint32(ctx, ev, 1, JS_NewInt32(ctx, EV_SECURE));
+    long vr = 0;
+    curl_easy_getinfo(s->easy, CURLINFO_SSL_VERIFYRESULT, &vr);
+    VerifyErr ve = verify_error(vr);
+    if (rc == CURLE_OK) {
+        JS_SetPropertyUint32(ctx, ev, 2, JS_NewInt32(ctx, 0));
+        JS_SetPropertyUint32(ctx, ev, 3, JS_NewString(ctx, ve.code));
+        JS_SetPropertyUint32(ctx, ev, 4, JS_NewString(ctx, ve.message));
+        s->tls = TLS_ON;
+        return ev;
+    }
+    s->tls = TLS_FAILED;
+    std::string code, msg = s->errbuf[0] ? s->errbuf : curl_easy_strerror(rc);
+    if (rc == CURLE_PEER_FAILED_VERIFICATION) {
+        if (vr == 0 && (msg.find("subject name") != std::string::npos || msg.find("alternative") != std::string::npos ||
+                        msg.find("CN") != std::string::npos))
+            ve = {"ERR_TLS_CERT_ALTNAME_INVALID", ""};
+        code = ve.code[0] ? ve.code : "UNABLE_TO_VERIFY_LEAF_SIGNATURE";
+        msg = ve.message[0] ? ve.message : "";
+    } else if (rc == CURLE_SEND_ERROR || rc == CURLE_RECV_ERROR || msg.find("SSL_ERROR_SYSCALL") != std::string::npos ||
+               msg.find("reset") != std::string::npos || msg.find("closed") != std::string::npos) {
+        code = "ECONNRESET";
+        msg = "Client network socket disconnected before secure TLS connection was established";
+    } else {
+        // OpenSSL: "...routines::wrong version number" is ERR_SSL_WRONG_VERSION_NUMBER.
+        size_t at = msg.find("routines:");
+        if (at != std::string::npos) {
+            size_t b = msg.find_first_not_of(':', at + 9);
+            size_t e = msg.find(':', b);
+            std::string reason = b == std::string::npos ? "" : msg.substr(b, e == std::string::npos ? std::string::npos : e - b);
+            code = "ERR_SSL_";
+            for (char ch : reason) code += ch == ' ' ? '_' : (char)toupper((unsigned char)ch);
+        } else {
+            code = "ERR_SSL_HANDSHAKE_FAILURE";
+        }
+    }
+    JS_SetPropertyUint32(ctx, ev, 2, JS_NewInt32(ctx, -1));
+    JS_SetPropertyUint32(ctx, ev, 3, JS_NewString(ctx, code.c_str()));
+    JS_SetPropertyUint32(ctx, ev, 4, JS_NewString(ctx, msg.c_str()));
+    return ev;
+}
+
+// The sockets to watch and for what. `now` is set when one has work that
+// needs no waiting (a connect that already ended, a shutdown to send).
+void sock_pollfds(JsRun* r, std::vector<pollfd>& pf, std::vector<int>& ids, bool& now) {
+    now = false;
+    for (auto& kv : r->socks) {
+        NetSock* s = kv.second.get();
+        if (s->fd < 0) continue;
+        short ev = 0;
+        if (s->kind == SK_SERVER) {
+            if (s->listening) ev = POLLIN;
+        } else if (s->connecting) {
+            if (s->connect_status != kNotYet) now = true;
+            ev = POLLOUT;
+        } else if (s->tls == TLS_HANDSHAKE) {
+            if (s->tls_what & CURL_POLL_IN) ev |= POLLIN;
+            if (s->tls_what & CURL_POLL_OUT) ev |= POLLOUT;
+            if (!ev) ev = POLLIN;
+        } else if (s->tls != TLS_FAILED) {
+            if (s->reading && !s->ended) ev |= POLLIN;
+            if (s->woff < s->wq.size()) ev |= POLLOUT;
+            if (s->shut_pending && s->wq.empty()) now = true;
+        }
+        if (!ev) continue;
+        pf.push_back({s->fd, ev, 0});
+        ids.push_back(kv.first);
+    }
+}
+
+// netPoll(): the events of the sockets: [id, type, ...].
+NATIVE(n_net_poll) {
+    JsRun* r = g_run;
+    std::vector<pollfd> pf;
+    std::vector<int> ids;
+    bool now;
+    sock_pollfds(r, pf, ids, now);
+    if (!pf.empty()) ::poll(pf.data(), (nfds_t)pf.size(), 0);
+    std::map<int, short> ready;
+    for (size_t i = 0; i < pf.size(); i++) ready[ids[i]] |= pf[i].revents;
+
+    JSValue evs = JS_NewArray(ctx);
+    uint32_t n = 0;
+    auto push = [&](int id, int type, std::initializer_list<JSValue> rest) {
+        JSValue ev = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, ev, 0, JS_NewInt32(ctx, id));
+        JS_SetPropertyUint32(ctx, ev, 1, JS_NewInt32(ctx, type));
+        uint32_t k = 2;
+        for (JSValue v : rest) JS_SetPropertyUint32(ctx, ev, k++, v);
+        JS_SetPropertyUint32(ctx, evs, n++, ev);
+    };
+    std::vector<int> all;
+    for (auto& kv : r->socks) all.push_back(kv.first);
+    for (int id : all) {
+        NetSock* s = find_sock(id);
+        if (!s || s->fd < 0) continue;
+        short rv = ready.count(id) ? ready[id] : 0;
+        if (s->kind == SK_SERVER) {
+            if (!s->listening || !(rv & (POLLIN | POLLERR | POLLHUP))) continue;
+            for (int k = 0; k < 64; k++) {
+                int c = ::accept(s->fd, nullptr, nullptr);
+                if (c < 0) {
+                    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR && errno != ECONNABORTED)
+                        push(id, EV_CONN, {JS_NewInt32(ctx, uv_errno(errno)), JS_NewInt32(ctx, 0)});
+                    break;
+                }
+                sock_nonblock(c);
+                auto ns = std::make_unique<NetSock>();
+                ns->fd = c;
+                ns->family = s->family;
+                int nid = r->next_sock++;
+                r->socks[nid] = std::move(ns);
+                push(id, EV_CONN, {JS_NewInt32(ctx, 0), JS_NewInt32(ctx, nid)});
+            }
+            continue;
+        }
+        if (s->connecting) {
+            int st = s->connect_status;
+            if (st == kNotYet && (rv & (POLLOUT | POLLERR | POLLHUP))) {
+                int e = 0;
+                socklen_t l = sizeof e;
+                getsockopt(s->fd, SOL_SOCKET, SO_ERROR, &e, &l);
+                st = e ? uv_errno(e) : 0;
+            }
+            if (st != kNotYet) {
+                s->connecting = false;
+                push(id, EV_CONNECT, {JS_NewInt32(ctx, st)});
+            }
+            continue;
+        }
+        if (s->tls == TLS_HANDSHAKE) {
+            int running = 0;
+            curl_multi_perform(s->multi, &running);
+            CURLMsg* m;
+            int left;
+            while ((m = curl_multi_info_read(s->multi, &left)))
+                if (m->msg == CURLMSG_DONE) {
+                    JSValue ev = tls_done_event(ctx, id, s, m->data.result);
+                    JS_SetPropertyUint32(ctx, evs, n++, ev);
+                }
+            if (s->tls != TLS_ON) continue;
+            rv |= POLLIN | POLLOUT;
+        }
+        if (s->tls == TLS_FAILED) continue;
+        if (s->woff < s->wq.size() && (s->tls == TLS_ON || (rv & (POLLOUT | POLLERR | POLLHUP)))) {
+            int st = sock_flush(s);
+            if (st < 0) {
+                s->wq.clear();
+                s->woff = 0;
+                push(id, EV_DRAIN, {JS_NewInt32(ctx, st)});
+            } else if (s->wq.empty()) {
+                push(id, EV_DRAIN, {JS_NewInt32(ctx, 0)});
+            }
+        }
+        if (s->shut_pending && s->wq.empty()) {
+            s->shut_pending = false;
+            int st = ::shutdown(s->fd, SHUT_WR) == 0 ? 0 : uv_errno(errno);
+            push(id, EV_SHUTDOWN, {JS_NewInt32(ctx, st)});
+        }
+        if (s->reading && !s->ended && (s->tls == TLS_ON || (rv & (POLLIN | POLLERR | POLLHUP)))) {
+            std::string got;
+            int end = 0;
+            char buf[65536];
+            while (got.size() < ((size_t)1 << 20)) {
+                if (s->tls == TLS_ON) {
+                    size_t k = 0;
+                    CURLcode rc = curl_easy_recv(s->easy, buf, sizeof buf, &k);
+                    if (rc == CURLE_AGAIN) break;
+                    if (rc != CURLE_OK) {
+                        end = -104;
+                        break;
+                    }
+                    if (k == 0) {
+                        end = -4095;
+                        break;
+                    }
+                    got.append(buf, k);
+                } else {
+                    ssize_t k = ::recv(s->fd, buf, sizeof buf, 0);
+                    if (k < 0) {
+                        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+                        end = uv_errno(errno);
+                        break;
+                    }
+                    if (k == 0) {
+                        end = -4095;
+                        break;
+                    }
+                    got.append(buf, (size_t)k);
+                }
+            }
+            if (!got.empty()) push(id, EV_READ, {JS_NewInt64(ctx, (int64_t)got.size()), new_ab(ctx, got)});
+            if (end) {
+                s->ended = true;
+                push(id, EV_READ, {JS_NewInt32(ctx, end)});
+            }
+        }
+    }
+    return evs;
+}
+
+// ── DNS ──
+
+int eai_uv(int rc) {
+    switch (rc) {
+#ifdef EAI_ADDRFAMILY
+        case EAI_ADDRFAMILY: return -3000;
+#endif
+        case EAI_AGAIN: return -3001;
+        case EAI_BADFLAGS: return -3002;
+        case EAI_FAIL: return -3004;
+        case EAI_FAMILY: return -3005;
+        case EAI_MEMORY: return -3006;
+#if defined(EAI_NODATA) && EAI_NODATA != EAI_NONAME
+        case EAI_NODATA: return -3007;
+#endif
+        case EAI_NONAME: return -3008;
+#ifdef EAI_OVERFLOW
+        case EAI_OVERFLOW: return -3009;
+#endif
+        case EAI_SERVICE: return -3010;
+        case EAI_SOCKTYPE: return -3011;
+#ifdef EAI_SYSTEM
+        case EAI_SYSTEM: return uv_errno(errno);
+#endif
+        default: return -3004;
+    }
+}
+
+// dnsLookup(host, family, hints): [[address, family]...] or a libuv error.
+// hints are Node's: ADDRCONFIG 1024, V4MAPPED 2048, ALL 256.
+NATIVE(n_dns_lookup) {
+    std::string host = arg_str(ctx, argc, argv, 0);
+    int family = (int)arg_int(ctx, argc, argv, 1, 0);
+    int hints = (int)arg_int(ctx, argc, argv, 2, 0);
+    struct addrinfo h;
+    memset(&h, 0, sizeof h);
+    h.ai_family = family == 4 ? AF_INET : family == 6 ? AF_INET6 : AF_UNSPEC;
+    h.ai_socktype = SOCK_STREAM;
+#ifdef AI_ADDRCONFIG
+    if (hints & 1024) h.ai_flags |= AI_ADDRCONFIG;
+#endif
+#ifdef AI_V4MAPPED
+    if (hints & 2048) h.ai_flags |= AI_V4MAPPED;
+#endif
+#ifdef AI_ALL
+    if (hints & 256) h.ai_flags |= AI_ALL;
+#endif
+    struct addrinfo* res = nullptr;
+    int rc = getaddrinfo(host.c_str(), nullptr, &h, &res);
+    if (rc != 0) return JS_NewInt32(ctx, eai_uv(rc));
+    JSValue out = JS_NewArray(ctx);
+    uint32_t n = 0;
+    for (struct addrinfo* a = res; a; a = a->ai_next) {
+        char buf[INET6_ADDRSTRLEN + 1] = {0};
+        int fam;
+        if (a->ai_family == AF_INET) {
+            inet_ntop(AF_INET, &((sockaddr_in*)a->ai_addr)->sin_addr, buf, sizeof buf);
+            fam = 4;
+        } else if (a->ai_family == AF_INET6) {
+            inet_ntop(AF_INET6, &((sockaddr_in6*)a->ai_addr)->sin6_addr, buf, sizeof buf);
+            fam = 6;
+        } else {
+            continue;
+        }
+        JSValue p = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, p, 0, JS_NewString(ctx, buf));
+        JS_SetPropertyUint32(ctx, p, 1, JS_NewInt32(ctx, fam));
+        JS_SetPropertyUint32(ctx, out, n++, p);
+    }
+    freeaddrinfo(res);
+    return out;
+}
+
+// dnsLookupService(address, port): [hostname, service] or a libuv error.
+NATIVE(n_dns_lookup_service) {
+    std::string ip = arg_str(ctx, argc, argv, 0);
+    int port = (int)arg_int(ctx, argc, argv, 1, 0);
+    sockaddr_storage ss;
+    socklen_t len;
+    if (!make_addr(ip, port, ip.find(':') != std::string::npos ? 6 : 4, ss, len)) return JS_NewInt32(ctx, -22);
+    char host[1025] = {0}, serv[64] = {0};
+    int rc = getnameinfo((sockaddr*)&ss, len, host, sizeof host, serv, sizeof serv, NI_NAMEREQD);
+    if (rc != 0) return JS_NewInt32(ctx, eai_uv(rc));
+    JSValue o = JS_NewArray(ctx);
+    JS_SetPropertyUint32(ctx, o, 0, JS_NewString(ctx, host));
+    JS_SetPropertyUint32(ctx, o, 1, JS_NewString(ctx, serv));
+    return o;
+}
+
 struct Native {
     const char* name;
     JSCFunction* fn;
@@ -1419,6 +2238,11 @@ const Native kNatives[] = {
     {"proxyDetails", n_proxy_details, 1}, {"promiseState", n_promise_state, 1},
     {"zNew", n_z_new, 6},           {"zWrite", n_z_write, 8},       {"zParams", n_z_params, 3},
     {"zReset", n_z_reset, 1},       {"zClose", n_z_close, 1},       {"crc32", n_crc32, 2},
+    {"tcpNew", n_tcp_new, 0},       {"tcpBind", n_tcp_bind, 5},     {"tcpConnect", n_tcp_connect, 4},
+    {"tcpListen", n_tcp_listen, 2}, {"sockRead", n_sock_read, 2},   {"sockWrite", n_sock_write, 2},
+    {"sockShutdown", n_sock_shutdown, 1}, {"sockClose", n_sock_close, 2}, {"sockName", n_sock_name, 2},
+    {"sockOpt", n_sock_opt, 4},     {"tlsStart", n_tls_start, 7},   {"tlsInfo", n_tls_info, 1},
+    {"caBundle", n_ca_bundle, 0},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsLookupService", n_dns_lookup_service, 2},
 };
 
 // ── The runtime ──
@@ -1574,16 +2398,29 @@ bool check_rejections(JsRun* r) {
     return true;
 }
 
-// Sleeps until the next timer, looking at the shell's stop every 20 ms.
+// Sleeps until the next timer or until a socket has something, looking at
+// the shell's stop every 20 ms.
 bool wait_ms(JsRun* r, double ms) {
     auto until = std::chrono::steady_clock::now() + std::chrono::microseconds((int64_t)(ms * 1000));
+    std::vector<pollfd> pf;
+    std::vector<int> ids;
     while (std::chrono::steady_clock::now() < until) {
         if (!r->c->alive()) {
             r->interrupted = true;
             return false;
         }
-        auto left = until - std::chrono::steady_clock::now();
-        std::this_thread::sleep_for(std::min<std::chrono::steady_clock::duration>(left, std::chrono::milliseconds(20)));
+        auto left = std::min<std::chrono::steady_clock::duration>(until - std::chrono::steady_clock::now(), std::chrono::milliseconds(20));
+        pf.clear();
+        ids.clear();
+        bool now = false;
+        if (!r->socks.empty()) sock_pollfds(r, pf, ids, now);
+        if (now) return true;
+        if (pf.empty()) {
+            std::this_thread::sleep_for(left);
+            continue;
+        }
+        int ms_left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(left).count();
+        if (::poll(pf.data(), (nfds_t)pf.size(), std::max(ms_left, 1)) > 0) return true;
     }
     return true;
 }

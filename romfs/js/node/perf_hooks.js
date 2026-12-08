@@ -337,6 +337,19 @@ const constants = {
   NODE_PERFORMANCE_GC_FLAGS_SCHEDULE_IDLE: 64,
 };
 
+// For internal/perf/observe: the entries of node:net, node:dns and node:http.
+internal.perfHooks = {
+  now,
+  hasObserver(type) {
+    for (const o of observers) if (o._types.has(type)) return true;
+    return false;
+  },
+  nodeEntry(name, type, start, duration, detail) {
+    const e = hide(new PerformanceEntry(kConstruct, name, type, start, duration, detail));
+    for (const o of observers) o._queue(e);
+  },
+};
+
 module.exports = {
   Performance, PerformanceEntry, PerformanceMark, PerformanceMeasure, PerformanceObserver,
   PerformanceObserverEntryList, PerformanceResourceTiming, monitorEventLoopDelay, createHistogram,

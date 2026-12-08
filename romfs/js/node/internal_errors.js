@@ -214,11 +214,12 @@ class ConnResetException extends Error {
   get ['constructor']() { return Error; }
 }
 class ExceptionWithHostPort extends Error {
-  constructor(err, syscall, address, port) {
+  constructor(err, syscall, address, port, additional) {
     const code = require('util').getSystemErrorName(err);
     let details = '';
     if (port && port > 0) details = ` ${address}:${port}`;
     else if (address) details = ` ${address}`;
+    if (additional) details += ` - Local (${additional})`;
     super(`${syscall} ${code}${details}`);
     this.errno = err;
     this.code = code;
@@ -228,7 +229,41 @@ class ExceptionWithHostPort extends Error {
   }
   get ['constructor']() { return Error; }
 }
-const UVExceptionWithHostPort = ExceptionWithHostPort;
+class UVExceptionWithHostPort extends Error {
+  constructor(err, syscall, address, port) {
+    const util = require('util');
+    const code = util.getSystemErrorName(err);
+    const uvmsg = util.getSystemErrorMessage(err);
+    let details = '';
+    if (port && port > 0) details = ` ${address}:${port}`;
+    else if (address) details = ` ${address}`;
+    super(`${syscall} ${code}: ${uvmsg}${details}`);
+    this.code = code;
+    this.errno = err;
+    this.syscall = syscall;
+    this.address = address;
+    if (port) this.port = port;
+  }
+  get ['constructor']() { return Error; }
+}
+// A failed lookup: a libuv number (EAI_NONAME and EAI_NODATA are 'ENOTFOUND')
+// or a c-ares code.
+class DNSException extends Error {
+  constructor(code, syscall, hostname) {
+    let errno;
+    if (typeof code === 'number') {
+      errno = code;
+      if (code === -3007 || code === -3008) code = 'ENOTFOUND';
+      else code = require('util').getSystemErrorName(code);
+    }
+    super(`${syscall} ${code}${hostname ? ` ${hostname}` : ''}`);
+    this.errno = errno;
+    this.code = code;
+    this.syscall = syscall;
+    if (hostname) this.hostname = hostname;
+  }
+  get ['constructor']() { return Error; }
+}
 function isStackOverflowError(err) {
   return err != null && (err.name === 'RangeError' || err.name === 'InternalError') && /stack/i.test(String(err.message));
 }
@@ -1043,7 +1078,7 @@ E('ERR_WORKER_UNSUPPORTED_OPERATION',
 E('ERR_ZSTD_INVALID_PARAM', '%s is not a valid zstd parameter', RangeError);
 module.exports = {
   AbortError, aggregateTwoErrors, NodeAggregateError, codes, ConnResetException, determineSpecificType, E,
-  ErrnoException, ExceptionWithHostPort, formatList, genericNodeError, getMessage, hideInternalStackFrames,
+  DNSException, ErrnoException, ExceptionWithHostPort, formatList, genericNodeError, getMessage, hideInternalStackFrames,
   hideStackFrames, inspectWithNoCustomRetry, isErrorStackTraceLimitWritable, isStackOverflowError, kIsNodeError,
   SystemError, UVException, UVExceptionWithHostPort, addNumericalSeparator,
   kEnhanceStackBeforeInspector: Symbol('kEnhanceStackBeforeInspector'),

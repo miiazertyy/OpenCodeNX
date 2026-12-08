@@ -52,6 +52,7 @@ void set_user_agent(const std::string& ua) { std::lock_guard<std::mutex> l(g_mu)
 void set_tls_verify(bool v) { std::lock_guard<std::mutex> l(g_mu); g_verify = v; }
 void set_ca_file(const std::string& p) { std::lock_guard<std::mutex> l(g_mu); g_ca_file = p; }
 bool tls_verify() { std::lock_guard<std::mutex> l(g_mu); return g_verify; }
+std::string ca_file() { std::lock_guard<std::mutex> l(g_mu); return g_ca_file; }
 
 std::string Response::header(const std::string& name) const {
     std::string n = to_lower(name);

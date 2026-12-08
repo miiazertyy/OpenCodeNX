@@ -22,6 +22,9 @@ if (typeof Symbol.asyncDispose !== 'symbol') Object.defineProperty(Symbol, 'asyn
 
 // Where each CommonJS wrapper starts, to fix the columns of its first line.
 const wrapperOffsets = new Map();
+// ES modules' files: their frames name them by URL, as V8 does (file:///...).
+const esmFiles = new Set();
+const fileURLOf = (p) => 'file://' + encodeURI(p).replace(/[?#]/g, encodeURIComponent);
 const WRAPPER_NAME = '__nx_cjs';
 let stackTraceLimit = 10;
 // NODE_NX_INTERNALS=1 shows the frames of these modules too (to debug them).
@@ -45,6 +48,8 @@ function parseFrames(raw) {
     const lm = /^(.*):(\d+):(\d+)$/.exec(loc);
     if (lm && lm[2] === '1' && wrapperOffsets.has(lm[1])) {
       loc = `${lm[1]}:1:${Math.max(1, +lm[3] - wrapperOffsets.get(lm[1]))}`;
+    } else if (lm && esmFiles.has(lm[1])) {
+      loc = `${fileURLOf(lm[1])}:${lm[2]}:${lm[3]}`;
     }
     let text;
     if (name === WRAPPER_NAME || name.endsWith(`.${WRAPPER_NAME}`)) text = `    at Object.<anonymous> (${loc})`;
@@ -289,18 +294,23 @@ internal.promiseState = nx.promiseState;
 
 // ── Built-in modules ────────────────────────────────────────────────────────
 
-const builtinNames = ['assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process', 'cluster', 'console', 'constants',
-  'crypto', 'dgram', 'diagnostics_channel', 'dns', 'dns/promises', 'domain', 'events', 'fs', 'fs/promises', 'http', 'http2',
-  'https', 'inspector', 'module', 'net', 'os', 'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'punycode',
-  'querystring', 'readline', 'readline/promises', 'repl', 'stream', 'stream/consumers', 'stream/promises', 'stream/web',
-  'string_decoder', 'sys', 'timers', 'timers/promises', 'tls', 'trace_events', 'tty', 'url', 'util', 'util/types', 'v8',
-  'vm', 'wasi', 'worker_threads', 'zlib'];
+const builtinNames = ['_http_agent', '_http_client', '_http_common', '_http_incoming', '_http_outgoing',
+  '_http_server', '_stream_duplex', '_stream_passthrough', '_stream_readable', '_stream_transform', '_stream_wrap',
+  '_stream_writable', '_tls_common', '_tls_wrap', 'assert', 'assert/strict', 'async_hooks', 'buffer', 'child_process',
+  'cluster', 'console', 'constants', 'crypto', 'dgram', 'diagnostics_channel', 'dns', 'dns/promises', 'domain',
+  'events', 'fs', 'fs/promises', 'http', 'http2', 'https', 'inspector', 'inspector/promises', 'module', 'net', 'os',
+  'path', 'path/posix', 'path/win32', 'perf_hooks', 'process', 'punycode', 'querystring', 'readline',
+  'readline/promises', 'repl', 'stream', 'stream/consumers', 'stream/promises', 'stream/web', 'string_decoder', 'sys',
+  'timers', 'timers/promises', 'tls', 'trace_events', 'tty', 'url', 'util', 'util/types', 'v8', 'vm', 'wasi',
+  'worker_threads', 'zlib'];
 const builtinSet = new Set(builtinNames);
 // Modules whose file is another's.
 const builtinFiles = {
   sys: 'util', 'path/posix': 'path', 'internal/util/types': 'util_types', 'internal/abort_controller': 'internal_event_target',
   'internal/util/inspect': 'internal_inspect', 'internal/util/comparisons': 'internal_comparisons',
-  'internal/process/task_queues': 'timers',
+  _stream_duplex: 'internal_streams_duplex', _stream_passthrough: 'internal_streams_passthrough',
+  _stream_readable: 'internal_streams_readable', _stream_transform: 'internal_streams_transform',
+  _stream_writable: 'internal_streams_writable',
 };
 const builtinCache = new Map();
 let exposeInternals = false;   // node --expose-internals: require('internal/...')
@@ -504,6 +514,7 @@ function next() {
 // A turn of the loop: expired timers, then I/O callbacks, then immediates;
 // one callback per call, so that promise jobs run between them.
 function fillReady() {
+  if (internal.onPoll) internal.onPoll();   // sockets (internal/net_binding)
   const now = nowMs();
   const due = [...timers.values()].filter((t) => t._due <= now).sort((a, b) => a._due - b._due || a._seq - b._seq);
   for (const t of due) ready.push(['timer', t]);
@@ -841,6 +852,7 @@ function readText(p) { return nx.utf8Decode(nx.readFile(p)); }
 const sources = new Map();   // filename → source, for the location of errors
 internal.sources = sources;
 function sourceLine(file, n) {
+  if (file.startsWith('file://')) file = decodeURIComponent(file.slice(7));
   let src = sources.get(file);
   if (src === undefined) {
     try { src = readText(file); } catch { return undefined; }
@@ -1127,6 +1139,7 @@ Module._pathCache = Object.create(null);
 Module.wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
 Module.builtinModules = builtinNames.slice();
 Module.Module = Module;
+builtinCache.set('module', { exports: Module, id: 'module' });
 const globalPaths = [];
 Module.globalPaths = globalPaths;
 Module._extensions = Object.create(null);
@@ -1192,7 +1205,7 @@ function requireEsm(filename) {
 // ES module syntax in a file that could be either (Node's detection).
 function looksLikeEsm(src) {
   const s = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  return /^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s) || /\bimport\.meta\b/.test(s) || /^\s*await\s/m.test(s);
+  return /^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s) || /\bimport\.meta\b/.test(s) || /^await\s/m.test(s);   // top-level await: at the start of a line, unindented
 }
 internal.looksLikeEsm = looksLikeEsm;
 
@@ -1310,6 +1323,7 @@ function moduleSource(id) {
     return syntheticSource(id, exp);
   }
   sources.set(id, src);
+  if (id.startsWith('/')) esmFiles.add(id);
   return src.startsWith('#!') ? '//' + src.slice(2) : src;
 }
 
@@ -1352,6 +1366,7 @@ function printFatal(err) {
   nx.write(2, out);
 }
 
+let fatalShown = false;
 function fatal(err, origin) {
   if (process._captureFn) {
     process._captureFn(err);
@@ -1361,6 +1376,10 @@ function fatal(err, origin) {
     process.emit('uncaughtException', err, origin);
     return true;
   }
+  // One error ends the process once (an ES module's failure comes both as
+  // the import's rejection and as its evaluation's).
+  if (fatalShown) nx.exit(exitCodeValue ?? 1);
+  fatalShown = true;
   if (process.listenerCount('uncaughtExceptionMonitor') > 0) process.emit('uncaughtExceptionMonitor', err, origin);
   printFatal(err);
   process.exitCode = err && err.code === 'ERR_UNHANDLED_REJECTION' ? 1 : 1;
