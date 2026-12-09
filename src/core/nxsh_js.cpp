@@ -52,12 +52,6 @@ extern "C" {
 
 #include <curl/curl.h>
 #include <zlib.h>
-#ifdef OC_HAVE_OPENSSL
-#include <openssl/err.h>
-#include <openssl/pem.h>
-#include <openssl/ssl.h>
-#include <openssl/x509.h>
-#endif
 #ifdef OC_HAVE_ZSTD
 #include <zstd.h>
 #include <zstd_errors.h>
@@ -1605,7 +1599,6 @@ int uv_errno(int e) {
 }
 
 enum { SK_STREAM, SK_SERVER, SK_UDP };
-enum { TLS_NONE, TLS_HANDSHAKE, TLS_ON, TLS_FAILED };
 enum { EV_CONN = 1, EV_CONNECT, EV_DRAIN, EV_SHUTDOWN, EV_READ, EV_SECURE, EV_MESSAGE };
 constexpr int kNotYet = 1;   // connect_status while the connect is under way
 
@@ -1623,26 +1616,8 @@ struct NetSock {
     bool shut_pending = false;
     std::string wq;              // bytes the socket has not taken yet
     size_t woff = 0;
-    int tls = TLS_NONE;
-    CURL* easy = nullptr;
-    CURLM* multi = nullptr;
-    int tls_what = 0;            // what curl waits for during the handshake
-    char errbuf[CURL_ERROR_SIZE] = {0};
-    std::string tls_log;         // curl's notes on the handshake (version, cipher)
-    struct curl_slist* resolve = nullptr;
-    bool node_verify = false;    // the check is the script's (Node's way): curl only reports it
-    bool host_checked = false;   // curl checked the name in the handshake
     bool more = false;           // a read stopped short with bytes still waiting
-    std::string ca_pem;          // the roots a node_verify handshake trusts ("" = the default ones)
-    std::string ca_dir;          // the roots given, one file each, for a curl without blobs
     ~NetSock() {
-        if (!ca_dir.empty()) vfs::remove_tree(ca_dir);
-        if (multi) {
-            if (easy) curl_multi_remove_handle(multi, easy);
-            curl_multi_cleanup(multi);
-        }
-        if (easy) curl_easy_cleanup(easy);
-        if (resolve) curl_slist_free_all(resolve);
         if (fd >= 0) ::close(fd);
     }
 };
@@ -1807,20 +1782,12 @@ int sock_flush(NetSock* s) {
     while (s->woff < s->wq.size()) {
         const char* p = s->wq.data() + s->woff;
         size_t n = s->wq.size() - s->woff;
-        if (s->tls == TLS_ON) {
-            size_t sent = 0;
-            CURLcode rc = curl_easy_send(s->easy, p, n, &sent);
-            if (rc == CURLE_AGAIN) break;
-            if (rc != CURLE_OK) return -32;
-            s->woff += sent;
-        } else {
-            ssize_t w = ::send(s->fd, p, n, MSG_NOSIGNAL);
-            if (w < 0) {
-                if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
-                return uv_errno(errno);
-            }
-            s->woff += (size_t)w;
+        ssize_t w = ::send(s->fd, p, n, MSG_NOSIGNAL);
+        if (w < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+            return uv_errno(errno);
         }
+        s->woff += (size_t)w;
     }
     if (s->woff >= s->wq.size()) {
         s->wq.clear();
@@ -1836,9 +1803,8 @@ NATIVE(n_sock_write) {
     if (!s || s->fd < 0) return JS_NewInt32(ctx, -9);
     std::string data;
     if (argc < 2 || !to_bytes(ctx, argv[1], data)) return JS_ThrowTypeError(ctx, "sockWrite: bad data");
-    if (s->tls == TLS_FAILED) return JS_NewInt32(ctx, -32);
     s->wq.append(data);
-    if (!s->connecting && s->tls != TLS_HANDSHAKE) {
+    if (!s->connecting) {
         int st = sock_flush(s);
         if (st < 0) {
             s->wq.clear();
@@ -2159,61 +2125,7 @@ NATIVE(n_udp_opt) {
     return JS_NewInt32(ctx, -22);
 }
 
-// ── TLS ──
-
-curl_socket_t tls_open_socket(void* fd, curlsocktype, struct curl_sockaddr*) { return (curl_socket_t) * (int*)fd; }
-int tls_sockopt(void*, curl_socket_t, curlsocktype) { return CURL_SOCKOPT_ALREADY_CONNECTED; }
-int tls_close_socket(void*, curl_socket_t) { return 0; }   // the handle closes it
-int tls_socket_cb(CURL*, curl_socket_t, int what, void* sock, void*) {
-    ((NetSock*)sock)->tls_what = what == CURL_POLL_REMOVE ? 0 : what;
-    return 0;
-}
-int tls_debug(CURL*, curl_infotype type, char* data, size_t size, void* sock) {
-    NetSock* s = (NetSock*)sock;
-    if (type == CURLINFO_TEXT && s->tls_log.size() < 8192) s->tls_log.append(data, size);
-    return 0;
-}
-
-bool ssl_is_openssl() {
-    curl_version_info_data* v = curl_version_info(CURLVERSION_NOW);
-    return v && v->ssl_version && strncmp(v->ssl_version, "OpenSSL", 7) == 0;
-}
-
-// A verify result as Node names it: [code, message], or empty.
-struct VerifyErr {
-    const char* code;
-    const char* message;
-};
-VerifyErr verify_error(long vr) {
-    if (vr == 0) return {"", ""};
-    if (ssl_is_openssl()) {
-        switch (vr) {
-            case 2: return {"UNABLE_TO_GET_ISSUER_CERT", "unable to get issuer certificate"};
-            case 7: return {"CERT_SIGNATURE_FAILURE", "certificate signature failure"};
-            case 9: return {"CERT_NOT_YET_VALID", "certificate is not yet valid"};
-            case 10: return {"CERT_HAS_EXPIRED", "certificate has expired"};
-            case 18: return {"DEPTH_ZERO_SELF_SIGNED_CERT", "self-signed certificate"};
-            case 19: return {"SELF_SIGNED_CERT_IN_CHAIN", "self-signed certificate in certificate chain"};
-            case 20: return {"UNABLE_TO_GET_ISSUER_CERT_LOCALLY", "unable to get local issuer certificate"};
-            case 21: return {"UNABLE_TO_VERIFY_LEAF_SIGNATURE", "unable to verify the first certificate"};
-            case 23: return {"CERT_REVOKED", "certificate revoked"};
-            case 24: return {"INVALID_CA", "invalid CA certificate"};
-            case 26: return {"INVALID_PURPOSE", "unsupported certificate purpose"};
-            case 62: return {"ERR_TLS_CERT_ALTNAME_INVALID", ""};
-            default: return {"UNSPECIFIED", "unspecified certificate verification error"};
-        }
-    }
-    // Another library (the console's ssl service): its own numbers, which
-    // name no reason Node has a code for.
-    return {"UNABLE_TO_VERIFY_LEAF_SIGNATURE", "unable to verify the first certificate"};
-}
-
-// The console's result as its error screens write it: 2123-0207.
-std::string result_text(long vr) {
-    char b[32];
-    snprintf(b, sizeof b, "%04ld-%04ld", 2000 + (vr & 0x1ff), (vr >> 9) & 0x1fff);
-    return b;
-}
+// ── TLS roots ──
 
 // Where the default roots are: the app's bundle, else curl's.
 std::string default_ca_path() {
@@ -2227,256 +2139,30 @@ std::string default_ca_path() {
     return path;
 }
 
-#ifdef OC_HAVE_OPENSSL
-// Node's trust, in a store of this connection's own: the roots it was given,
-// or the default ones. curl verifies nothing itself (verifypeer off) but
-// reports what OpenSSL found, and the script turns the certificate down, or
-// not, as Node does.
-CURLcode tls_ossl_ctx(CURL*, void* sslctx, void* sock) {
-    NetSock* s = (NetSock*)sock;
-    X509_STORE* st = X509_STORE_new();
-    if (!st) return CURLE_OUT_OF_MEMORY;
-    if (!s->ca_pem.empty()) {
-        BIO* b = BIO_new_mem_buf(s->ca_pem.data(), (int)s->ca_pem.size());
-        X509* x;
-        while (b && (x = PEM_read_bio_X509(b, nullptr, nullptr, nullptr)) != nullptr) {
-            X509_STORE_add_cert(st, x);
-            X509_free(x);
-        }
-        if (b) BIO_free(b);
-    } else {
-        std::string path = default_ca_path();
-        if (path.empty() || X509_STORE_load_locations(st, path.c_str(), nullptr) != 1) X509_STORE_set_default_paths(st);
-    }
-    ERR_clear_error();
-    SSL_CTX_set_cert_store((SSL_CTX*)sslctx, st);
-    return CURLE_OK;
-}
-#endif
-
-// tlsStart(id, servername, verifyPeer, verifyHost, ca, cert, key): 0, then a
-// secure event; or a libuv error. Bytes written meanwhile wait for the
-// handshake. verifyHost off leaves the name check to the script (a
-// checkServerIdentity of its own).
-NATIVE(n_tls_start) {
-    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
-    if (!s || s->fd < 0 || s->kind != SK_STREAM) return JS_NewInt32(ctx, -9);
-    if (s->tls != TLS_NONE) return JS_NewInt32(ctx, -22);
-    std::string servername = arg_str(ctx, argc, argv, 1);
-    bool verify = arg_bool(ctx, argc, argv, 2);
-    bool verify_host = arg_bool(ctx, argc, argv, 3);
-    std::string ca, cert, key;
-    bool has_ca = argc > 4 && JS_IsString(argv[4]);
-    if (has_ca) ca = to_str(ctx, argv[4]);
-    if (argc > 5 && JS_IsString(argv[5])) cert = to_str(ctx, argv[5]);
-    if (argc > 6 && JS_IsString(argv[6])) key = to_str(ctx, argv[6]);
-
-    sockaddr_storage ss;
-    socklen_t len = sizeof ss;
-    if (getpeername(s->fd, (sockaddr*)&ss, &len) != 0) return JS_NewInt32(ctx, uv_errno(errno));
-    char ip[INET6_ADDRSTRLEN + 1] = {0};
-    int port;
-    if (ss.ss_family == AF_INET6) {
-        inet_ntop(AF_INET6, &((sockaddr_in6*)&ss)->sin6_addr, ip, sizeof ip);
-        port = ntohs(((sockaddr_in6*)&ss)->sin6_port);
-    } else {
-        inet_ntop(AF_INET, &((sockaddr_in*)&ss)->sin_addr, ip, sizeof ip);
-        port = ntohs(((sockaddr_in*)&ss)->sin_port);
-    }
-    std::string ipurl = ss.ss_family == AF_INET6 ? "[" + std::string(ip) + "]" : std::string(ip);
-    std::string host = servername.empty() ? ipurl : servername;
-    std::string url = "https://" + host + ":" + std::to_string(port) + "/";
-
-    CURL* e = curl_easy_init();
-    if (!e) return JS_NewInt32(ctx, -12);
-    s->easy = e;
-    if (!servername.empty()) {
-        // The name is for SNI and the certificate; the address is this socket's.
-        s->resolve = curl_slist_append(nullptr, (servername + ":" + std::to_string(port) + ":" + ipurl).c_str());
-        curl_easy_setopt(e, CURLOPT_RESOLVE, s->resolve);
-    }
-    curl_easy_setopt(e, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(e, CURLOPT_CONNECT_ONLY, 1L);
-    curl_easy_setopt(e, CURLOPT_PROXY, "");
-    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(e, CURLOPT_OPENSOCKETFUNCTION, tls_open_socket);
-    curl_easy_setopt(e, CURLOPT_OPENSOCKETDATA, &s->fd);
-    curl_easy_setopt(e, CURLOPT_SOCKOPTFUNCTION, tls_sockopt);
-    curl_easy_setopt(e, CURLOPT_CLOSESOCKETFUNCTION, tls_close_socket);
-    curl_easy_setopt(e, CURLOPT_ERRORBUFFER, s->errbuf);
-    curl_easy_setopt(e, CURLOPT_SSL_ENABLE_ALPN, 0L);
-    curl_easy_setopt(e, CURLOPT_CERTINFO, 1L);
-    curl_easy_setopt(e, CURLOPT_VERBOSE, 1L);
-    curl_easy_setopt(e, CURLOPT_DEBUGFUNCTION, tls_debug);
-    curl_easy_setopt(e, CURLOPT_DEBUGDATA, s);
-#ifdef OC_HAVE_OPENSSL
-    s->node_verify = ssl_is_openssl();
-#endif
-    if (s->node_verify) {
-        // Node's way: the handshake goes on whatever the certificate, and the
-        // script decides (rejectUnauthorized, checkServerIdentity).
-        s->ca_pem = has_ca ? ca : "";
-        curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, 0L);
-        curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, 0L);
-#ifdef OC_HAVE_OPENSSL
-        curl_easy_setopt(e, CURLOPT_SSL_CTX_FUNCTION, tls_ossl_ctx);
-        curl_easy_setopt(e, CURLOPT_SSL_CTX_DATA, s);
-#endif
-    } else {
-        // curl checks, and a certificate it turns down ends the handshake.
-        curl_easy_setopt(e, CURLOPT_SSL_VERIFYPEER, verify ? 1L : 0L);
-        curl_easy_setopt(e, CURLOPT_SSL_VERIFYHOST, verify && verify_host ? 2L : 0L);
-        s->host_checked = verify && verify_host;
-        if (has_ca) {
-#if LIBCURL_VERSION_NUM >= 0x074d00
-            struct curl_blob blob = {(void*)ca.data(), ca.size(), CURL_BLOB_COPY};
-            curl_easy_setopt(e, CURLOPT_CAINFO, nullptr);
-            curl_easy_setopt(e, CURLOPT_CAPATH, nullptr);
-            curl_easy_setopt(e, CURLOPT_CAINFO_BLOB, &blob);
-#else
-            // One file per certificate in a folder of their own (the
-            // console's TLS takes a file's first certificate).
-            s->ca_dir = vfs::join(vfs::home(), "tmp/tls-ca-" + platform::random_hex(6));
-            vfs::mkdirs(s->ca_dir);
-            size_t at = 0, k = 0;
-            const std::string kEnd = "-----END CERTIFICATE-----";
-            while ((at = ca.find("-----BEGIN CERTIFICATE-----", at)) != std::string::npos) {
-                size_t end = ca.find(kEnd, at);
-                if (end == std::string::npos) break;
-                end += kEnd.size();
-                vfs::write_file(vfs::join(s->ca_dir, std::to_string(k++) + ".pem"), ca.substr(at, end - at) + "\n");
-                at = end;
-            }
-            std::string real = vfs::real(s->ca_dir);
-            curl_easy_setopt(e, CURLOPT_CAINFO, nullptr);
-            curl_easy_setopt(e, CURLOPT_CAPATH, real.c_str());
-#endif
-        } else {
-            std::string bundle = http::ca_file();
-            if (!bundle.empty()) curl_easy_setopt(e, CURLOPT_CAINFO, bundle.c_str());
-        }
-    }
-#if LIBCURL_VERSION_NUM >= 0x074700
-    if (!cert.empty()) {
-        struct curl_blob blob = {(void*)cert.data(), cert.size(), CURL_BLOB_COPY};
-        curl_easy_setopt(e, CURLOPT_SSLCERT_BLOB, &blob);
-        curl_easy_setopt(e, CURLOPT_SSLCERTTYPE, "PEM");
-    }
-    if (!key.empty()) {
-        struct curl_blob blob = {(void*)key.data(), key.size(), CURL_BLOB_COPY};
-        curl_easy_setopt(e, CURLOPT_SSLKEY_BLOB, &blob);
-        curl_easy_setopt(e, CURLOPT_SSLKEYTYPE, "PEM");
-    }
-#else
-    if (!cert.empty() || !key.empty()) return JS_NewInt32(ctx, -95);   // ENOTSUP: no PEM client certificates
-#endif
-    s->multi = curl_multi_init();
-    if (!s->multi) return JS_NewInt32(ctx, -12);
-    curl_multi_setopt(s->multi, CURLMOPT_SOCKETFUNCTION, tls_socket_cb);
-    curl_multi_setopt(s->multi, CURLMOPT_SOCKETDATA, s);
-    curl_multi_add_handle(s->multi, e);
-    s->tls = TLS_HANDSHAKE;
-    int running = 0;
-    curl_multi_perform(s->multi, &running);
-    return JS_NewInt32(ctx, 0);
-}
-
-// tlsInfo(id): {log, certs: [["Subject:...", ...], ...]} after the handshake:
-// curl's notes (the version and cipher) and the peer's chain, leaf first.
-NATIVE(n_tls_info) {
-    NetSock* s = find_sock(arg_int(ctx, argc, argv, 0, 0));
-    if (!s || !s->easy) return JS_UNDEFINED;
-    JSValue o = JS_NewObject(ctx);
-    set_str(ctx, o, "log", s->tls_log);
-    JSValue certs = JS_NewArray(ctx);
-    struct curl_certinfo* ci = nullptr;
-    if (curl_easy_getinfo(s->easy, CURLINFO_CERTINFO, &ci) == CURLE_OK && ci) {
-        for (int i = 0; i < ci->num_of_certs; i++) {
-            JSValue one = JS_NewArray(ctx);
-            uint32_t k = 0;
-            for (struct curl_slist* l = ci->certinfo[i]; l; l = l->next) JS_SetPropertyUint32(ctx, one, k++, JS_NewString(ctx, l->data));
-            JS_SetPropertyUint32(ctx, certs, (uint32_t)i, one);
-        }
-    }
-    JS_SetPropertyStr(ctx, o, "certs", certs);
-    return o;
-}
-
-// caBundle(): the PEM text of the certificates TLS trusts by default.
+// caBundle(): the PEM text of the certificates TLS trusts by default: the
+// bundle's, else the system's own (the console's trusted roots).
 NATIVE(n_ca_bundle) {
     std::string path = default_ca_path();
-    if (path.empty()) return JS_UNDEFINED;
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return JS_UNDEFINED;
     std::string text;
-    char buf[65536];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
-    fclose(f);
-    return JS_NewStringLen(ctx, text.data(), text.size());
-}
-
-// A handshake that ended: the event.
-JSValue tls_done_event(JSContext* ctx, int id, NetSock* s, CURLcode rc) {
-    JSValue ev = JS_NewArray(ctx);
-    JS_SetPropertyUint32(ctx, ev, 0, JS_NewInt32(ctx, id));
-    JS_SetPropertyUint32(ctx, ev, 1, JS_NewInt32(ctx, EV_SECURE));
-    long vr = 0;
-    curl_easy_getinfo(s->easy, CURLINFO_SSL_VERIFYRESULT, &vr);
-    VerifyErr ve = verify_error(vr);
-    if (rc == CURLE_OK) {
-        // A check curl did not enforce (node_verify, or rejectUnauthorized
-        // false): what it found, for authorized and authorizationError.
-        bool report = s->node_verify || ssl_is_openssl();
-        JS_SetPropertyUint32(ctx, ev, 2, JS_NewInt32(ctx, 0));
-        JS_SetPropertyUint32(ctx, ev, 3, JS_NewString(ctx, report ? ve.code : ""));
-        JS_SetPropertyUint32(ctx, ev, 4, JS_NewString(ctx, report ? ve.message : ""));
-        JS_SetPropertyUint32(ctx, ev, 5, JS_NewBool(ctx, s->host_checked));
-        s->tls = TLS_ON;
-        return ev;
-    }
-    s->tls = TLS_FAILED;
-    std::string code, msg = s->errbuf[0] ? s->errbuf : curl_easy_strerror(rc);
-    if (rc == CURLE_PEER_FAILED_VERIFICATION) {
-        if (vr == 0 && (msg.find("subject name") != std::string::npos || msg.find("alternative") != std::string::npos ||
-                        msg.find("CN") != std::string::npos))
-            ve = {"ERR_TLS_CERT_ALTNAME_INVALID", ""};
-        code = ve.code[0] ? ve.code : "UNABLE_TO_VERIFY_LEAF_SIGNATURE";
-        std::string why = msg;
-        msg = ve.message[0] ? ve.message : "";
-        if (!ssl_is_openssl() && code != "ERR_TLS_CERT_ALTNAME_INVALID") {
-            msg = "unable to verify the first certificate";
-            if (vr) msg += " (the console's TLS: " + result_text(vr) + ")";
-            else if (!why.empty()) msg += " (" + why + ")";
-        }
-    } else if (rc == CURLE_SEND_ERROR || rc == CURLE_RECV_ERROR || msg.find("SSL_ERROR_SYSCALL") != std::string::npos ||
-               msg.find("reset") != std::string::npos || msg.find("closed") != std::string::npos) {
-        code = "ECONNRESET";
-        msg = "Client network socket disconnected before secure TLS connection was established";
+    if (FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb")) {
+        char buf[65536];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof buf, f)) > 0) text.append(buf, n);
+        fclose(f);
     } else {
-        // OpenSSL: "...routines::wrong version number" is ERR_SSL_WRONG_VERSION_NUMBER.
-        size_t at = msg.find("routines:");
-        if (at != std::string::npos) {
-            size_t b = msg.find_first_not_of(':', at + 9);
-            size_t e = msg.find(':', b);
-            std::string reason = b == std::string::npos ? "" : msg.substr(b, e == std::string::npos ? std::string::npos : e - b);
-            code = "ERR_SSL_";
-            for (char ch : reason) code += ch == ' ' ? '_' : (char)toupper((unsigned char)ch);
-        } else {
-            code = "ERR_SSL_HANDSHAKE_FAILURE";
+        for (const std::string& der : platform::system_ca_certs()) {
+            std::string b64 = base64_encode(der);
+            text += "-----BEGIN CERTIFICATE-----\n";
+            for (size_t at = 0; at < b64.size(); at += 64) text += b64.substr(at, 64) + "\n";
+            text += "-----END CERTIFICATE-----\n";
         }
     }
-    JS_SetPropertyUint32(ctx, ev, 2, JS_NewInt32(ctx, -1));
-    JS_SetPropertyUint32(ctx, ev, 3, JS_NewString(ctx, code.c_str()));
-    JS_SetPropertyUint32(ctx, ev, 4, JS_NewString(ctx, msg.c_str()));
-    JS_SetPropertyUint32(ctx, ev, 5, JS_FALSE);
-    return ev;
+    if (text.empty()) return JS_UNDEFINED;
+    return JS_NewStringLen(ctx, text.data(), text.size());
 }
 
 // The sockets to watch and for what. `now` is set when one has work that
 // needs no waiting (a connect that already ended, a shutdown to send).
-// `soon` is set when a socket is to be looked at again shortly whatever poll
-// says: one the console's ssl service holds (its bytes are not on our fd).
 void sock_pollfds(JsRun* r, std::vector<pollfd>& pf, std::vector<int>& ids, bool& now, bool& soon) {
     now = false;
     soon = false;
@@ -2484,12 +2170,6 @@ void sock_pollfds(JsRun* r, std::vector<pollfd>& pf, std::vector<int>& ids, bool
         NetSock* s = kv.second.get();
         if (s->fd < 0) continue;
         if (s->more) now = true;
-#ifdef __SWITCH__
-        if (s->tls == TLS_HANDSHAKE || s->tls == TLS_ON) {
-            soon = true;
-            continue;
-        }
-#endif
         short ev = 0;
         if (s->kind == SK_UDP) {
             if (s->reading) ev = POLLIN;
@@ -2498,11 +2178,7 @@ void sock_pollfds(JsRun* r, std::vector<pollfd>& pf, std::vector<int>& ids, bool
         } else if (s->connecting) {
             if (s->connect_status != kNotYet) now = true;
             ev = POLLOUT;
-        } else if (s->tls == TLS_HANDSHAKE) {
-            if (s->tls_what & CURL_POLL_IN) ev |= POLLIN;
-            if (s->tls_what & CURL_POLL_OUT) ev |= POLLOUT;
-            if (!ev) ev = POLLIN;
-        } else if (s->tls != TLS_FAILED) {
+        } else {
             if (s->reading && !s->ended) ev |= POLLIN;
             if (s->woff < s->wq.size()) ev |= POLLOUT;
             if (s->shut_pending && s->wq.empty()) now = true;
@@ -2592,21 +2268,7 @@ NATIVE(n_net_poll) {
             }
             continue;
         }
-        if (s->tls == TLS_HANDSHAKE) {
-            int running = 0;
-            curl_multi_perform(s->multi, &running);
-            CURLMsg* m;
-            int left;
-            while ((m = curl_multi_info_read(s->multi, &left)))
-                if (m->msg == CURLMSG_DONE) {
-                    JSValue ev = tls_done_event(ctx, id, s, m->data.result);
-                    JS_SetPropertyUint32(ctx, evs, n++, ev);
-                }
-            if (s->tls != TLS_ON) continue;
-            rv |= POLLIN | POLLOUT;
-        }
-        if (s->tls == TLS_FAILED) continue;
-        if (s->woff < s->wq.size() && (s->tls == TLS_ON || (rv & (POLLOUT | POLLERR | POLLHUP)))) {
+        if (s->woff < s->wq.size() && (rv & (POLLOUT | POLLERR | POLLHUP))) {
             int st = sock_flush(s);
             if (st < 0) {
                 s->wq.clear();
@@ -2621,7 +2283,7 @@ NATIVE(n_net_poll) {
             int st = ::shutdown(s->fd, SHUT_WR) == 0 ? 0 : uv_errno(errno);
             push(id, EV_SHUTDOWN, {JS_NewInt32(ctx, st)});
         }
-        if (s->reading && !s->ended && (s->tls == TLS_ON || (rv & (POLLIN | POLLERR | POLLHUP)))) {
+        if (s->reading && !s->ended && (rv & (POLLIN | POLLERR | POLLHUP))) {
             std::string got;
             int end = 0;
             char buf[65536];
@@ -2631,32 +2293,17 @@ NATIVE(n_net_poll) {
                     s->more = true;   // the rest next turn
                     break;
                 }
-                if (s->tls == TLS_ON) {
-                    size_t k = 0;
-                    CURLcode rc = curl_easy_recv(s->easy, buf, sizeof buf, &k);
-                    if (rc == CURLE_AGAIN) break;
-                    if (rc != CURLE_OK) {
-                        end = -104;
-                        break;
-                    }
-                    if (k == 0) {
-                        end = -4095;
-                        break;
-                    }
-                    got.append(buf, k);
-                } else {
-                    ssize_t k = ::recv(s->fd, buf, sizeof buf, 0);
-                    if (k < 0) {
-                        if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
-                        end = uv_errno(errno);
-                        break;
-                    }
-                    if (k == 0) {
-                        end = -4095;
-                        break;
-                    }
-                    got.append(buf, (size_t)k);
+                ssize_t k = ::recv(s->fd, buf, sizeof buf, 0);
+                if (k < 0) {
+                    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) break;
+                    end = uv_errno(errno);
+                    break;
                 }
+                if (k == 0) {
+                    end = -4095;
+                    break;
+                }
+                got.append(buf, (size_t)k);
             }
             if (!got.empty()) push(id, EV_READ, {JS_NewInt64(ctx, (int64_t)got.size()), new_ab(ctx, got)});
             if (end) {
@@ -2807,7 +2454,7 @@ const Native kNatives[] = {
     {"tcpNew", n_tcp_new, 0},       {"tcpBind", n_tcp_bind, 5},     {"tcpConnect", n_tcp_connect, 4},
     {"tcpListen", n_tcp_listen, 2}, {"sockRead", n_sock_read, 2},   {"sockWrite", n_sock_write, 2},
     {"sockShutdown", n_sock_shutdown, 1}, {"sockClose", n_sock_close, 2}, {"sockName", n_sock_name, 2},
-    {"sockOpt", n_sock_opt, 4},     {"tlsStart", n_tls_start, 7},   {"tlsInfo", n_tls_info, 1},
+    {"sockOpt", n_sock_opt, 4},     
     {"caBundle", n_ca_bundle, 0},   {"vmContext", n_vm_context, 0}, {"vmEval", n_vm_eval, 7}, {"asyncContext", n_async_context, 0}, {"setAsyncContext", n_set_async_context, 1},   {"netPoll", n_net_poll, 0},     {"dnsLookup", n_dns_lookup, 3}, {"dnsServers", n_dns_servers, 0}, {"dnsLookupService", n_dns_lookup_service, 2},
 };
 
@@ -3022,6 +2669,7 @@ void event_loop(JsRun* r) {
 namespace oc::nxsh {
 
 void register_http2(JSContext* ctx, JSValue nx);  // nxsh_http2.cpp
+void register_tls(JSContext* ctx, JSValue nx);    // nxsh_tls.cpp
 
 int c_js(Cmd& c) {
     JsRun* outer = g_run;
@@ -3069,6 +2717,7 @@ int c_js(Cmd& c) {
             JSValue nx = JS_NewObject(ctx);
             for (auto& n : kNatives) JS_SetPropertyStr(ctx, nx, n.name, JS_NewCFunction(ctx, n.fn, n.name, n.len));
             register_http2(ctx, nx);
+    register_tls(ctx, nx);
             JSValue argv = JS_NewArray(ctx);
             for (size_t i = 0; i < c.args.size(); i++)
                 JS_SetPropertyUint32(ctx, argv, (uint32_t)i, JS_NewStringLen(ctx, c.args[i].data(), c.args[i].size()));

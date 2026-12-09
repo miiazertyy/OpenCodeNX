@@ -44,21 +44,18 @@ set_source_files_properties(${NGHTTP2_SOURCES} PROPERTIES
   COMPILE_OPTIONS "-w"
   COMPILE_DEFINITIONS "BUILDING_NGHTTP2;NGHTTP2_STATICLIB;HAVE_CONFIG_H;_U_=")
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} src/platform/platform_host.cpp)
-target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes)
-target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB)
+# Mbed TLS, for node's tls on both sides (src/core/nxsh_tls.cpp), with the
+# app's configuration (src/third_party/mbedtls/include/mbedtls_oc_user_config.h).
+file(GLOB MBEDTLS_SOURCES CONFIGURE_DEPENDS src/third_party/mbedtls/library/*.c)
+set_source_files_properties(${MBEDTLS_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include)
+target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
-
-# OpenSSL, when curl uses it: node:tls checks certificates as Node does (the
-# handshake goes on and the script decides), reading OpenSSL's verdict.
-find_package(OpenSSL)
-if(OPENSSL_FOUND)
-  target_link_libraries(occore PUBLIC OpenSSL::SSL OpenSSL::Crypto)
-  target_compile_definitions(occore PUBLIC OC_HAVE_OPENSSL=1)
-endif()
 
 # bzip2, xz and zstd for the shell's compressors and tar, when installed
 # (libbz2-dev liblzma-dev libzstd-dev); the Switch build always has them.

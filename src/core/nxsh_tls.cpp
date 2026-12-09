@@ -1,0 +1,966 @@
+// Mbed TLS connections for node's tls, both sides.
+//
+// Node's TLSWrap (src/crypto/crypto_tls.cc) runs OpenSSL on two memory BIOs
+// between a stream and JS. romfs/js/node/internal_tls_binding.js does what
+// TLSWrap does in JS, on the connections of this file: Mbed TLS with its
+// records going through two byte queues. The script feeds in what the
+// socket read, takes out what is to be written, and reads and writes the
+// clear text in between.
+//
+// nx.tlsContext()       a context, Node's SecureContext: certificates with
+//                       their keys, the trusted CAs and CRLs, the server's
+//                       ticket keys and session cache.
+// nx.tlsRoots(pem)      a set of trusted roots that contexts can share (the
+//                       default ones: tls.rootCertificates and
+//                       NODE_EXTRA_CA_CERTS, or setDefaultCACertificates').
+// nx.tlsConn(context, isServer)
+//                       a connection, set up (setup()) once the script has
+//                       said how: what to verify, the server name, ALPN,
+//                       ciphers, a session to resume.
+// nx.tlsCiphers()       the cipher suites this build has, as IANA numbers.
+// nx.tlsStrerror(code)  Mbed TLS's words for an error code.
+
+#include <ctime>
+
+#include "mbedtls/ctr_drbg.h"
+#include "mbedtls/entropy.h"
+#include "mbedtls/error.h"
+#include "mbedtls/pk.h"
+#include "mbedtls/platform_time.h"
+#include "mbedtls/ssl.h"
+#include "mbedtls/ssl_cache.h"
+#include "mbedtls/ssl_ciphersuites.h"
+#include "mbedtls/ssl_ticket.h"
+#include "mbedtls/x509_crl.h"
+#include "mbedtls/x509_crt.h"
+#include "psa/crypto.h"
+
+#include <cstring>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "../platform/platform.hpp"
+#include "../third_party/quickjs/quickjs.h"
+
+extern "C" {
+int oc_tls_hs_resumed(mbedtls_ssl_context* ssl);
+int oc_tls_hs_group(mbedtls_ssl_context* ssl);
+int oc_tls_last_alert(mbedtls_ssl_context* ssl);
+int oc_tls_post_hs_pending(mbedtls_ssl_context* ssl);
+int oc_tls_sent_alert(mbedtls_ssl_context* ssl);
+
+// Mbed TLS's entropy source (MBEDTLS_ENTROPY_HARDWARE_ALT): the console's
+// csrng, or the host's.
+int mbedtls_hardware_poll(void*, unsigned char* output, size_t len, size_t* olen) {
+    oc::platform::random_bytes(output, len);
+    *olen = len;
+    return 0;
+}
+
+#if defined(MBEDTLS_PLATFORM_MS_TIME_ALT)
+// Its millisecond clock (the Switch's: Mbed TLS knows none there), for the
+// age of TLS 1.3 tickets.
+mbedtls_ms_time_t mbedtls_ms_time(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return (mbedtls_ms_time_t)time(nullptr) * 1000;
+    return (mbedtls_ms_time_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+#endif
+}
+
+namespace oc::nxsh {
+
+namespace {
+
+// ── randomness, for every context and connection of the process ──
+
+std::once_flag g_init_once;
+bool g_ready = false;
+mbedtls_entropy_context g_entropy;
+mbedtls_ctr_drbg_context g_drbg;
+
+bool global_init() {
+    std::call_once(g_init_once, [] {
+        if (psa_crypto_init() != PSA_SUCCESS) return;
+        mbedtls_entropy_init(&g_entropy);
+        mbedtls_ctr_drbg_init(&g_drbg);
+        static const unsigned char pers[] = "opencodenx node tls";
+        g_ready = mbedtls_ctr_drbg_seed(&g_drbg, mbedtls_entropy_func, &g_entropy, pers, sizeof pers - 1) == 0;
+    });
+    return g_ready;
+}
+
+int rng(void*, unsigned char* out, size_t len) {
+    return mbedtls_ctr_drbg_random(&g_drbg, out, len);   // locks: MBEDTLS_THREADING_C
+}
+
+// ── bytes from JS: a string, an ArrayBuffer or a view ──
+
+struct Bytes {
+    std::string data;
+    bool ok = false;
+};
+
+Bytes bytes_of(JSContext* ctx, JSValueConst v) {
+    Bytes b;
+    if (JS_IsString(v)) {
+        size_t n;
+        const char* s = JS_ToCStringLen(ctx, &n, v);
+        if (!s) return b;
+        b.data.assign(s, n);
+        JS_FreeCString(ctx, s);
+        b.ok = true;
+        return b;
+    }
+    size_t size = 0;
+    uint8_t* p = JS_GetArrayBuffer(ctx, &size, v);
+    if (p) {
+        b.data.assign((const char*)p, size);
+        b.ok = true;
+        return b;
+    }
+    JS_FreeValue(ctx, JS_GetException(ctx));
+    size_t off = 0, len = 0, per = 0;
+    JSValue ab = JS_GetTypedArrayBuffer(ctx, v, &off, &len, &per);
+    if (JS_IsException(ab)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return b;
+    }
+    p = JS_GetArrayBuffer(ctx, &size, ab);
+    JS_FreeValue(ctx, ab);
+    if (p && off + len <= size) {
+        b.data.assign((const char*)p + off, len);
+        b.ok = true;
+    }
+    return b;
+}
+
+JSValue u8(JSContext* ctx, const void* p, size_t n) {
+    JSValue ab = JS_NewArrayBufferCopy(ctx, (const uint8_t*)p, n);
+    JSValue args[3] = {ab, JS_UNDEFINED, JS_UNDEFINED};
+    JSValue v = JS_NewTypedArray(ctx, 3, args, JS_TYPED_ARRAY_UINT8);
+    JS_FreeValue(ctx, ab);
+    return v;
+}
+
+int32_t i32(JSContext* ctx, int argc, JSValueConst* argv, int i, int32_t def = 0) {
+    if (i >= argc || JS_IsUndefined(argv[i]) || JS_IsNull(argv[i])) return def;
+    int32_t v = def;
+    JS_ToInt32(ctx, &v, argv[i]);
+    return v;
+}
+
+bool is_pem(const std::string& s) { return s.find("-----BEGIN") != std::string::npos; }
+
+// Certificates, PEM (one or more) or DER: 0, or Mbed TLS's error.
+int parse_certs(mbedtls_x509_crt* chain, const std::string& s) {
+    if (is_pem(s)) {
+        std::string z = s;
+        z.push_back('\0');
+        int r = mbedtls_x509_crt_parse(chain, (const unsigned char*)z.data(), z.size());
+        return r < 0 ? r : 0;   // >0: some were not certificates, the rest are in
+    }
+    return mbedtls_x509_crt_parse_der(chain, (const unsigned char*)s.data(), s.size());
+}
+
+// ── trusted roots, shared ──
+
+struct Chain {
+    mbedtls_x509_crt crt;
+    int count = 0;
+    Chain() { mbedtls_x509_crt_init(&crt); }
+    ~Chain() { mbedtls_x509_crt_free(&crt); }
+    Chain(const Chain&) = delete;
+    Chain& operator=(const Chain&) = delete;
+    // Each certificate of another chain, again (their DER).
+    void add_all(const mbedtls_x509_crt* from) {
+        for (const mbedtls_x509_crt* c = from; c && c->raw.p; c = c->next)
+            if (mbedtls_x509_crt_parse_der(&crt, c->raw.p, c->raw.len) == 0) count++;
+    }
+};
+
+JSClassID g_roots_class = 0, g_ctx_class = 0, g_conn_class = 0;
+std::once_flag g_class_once;
+
+struct RootsHolder {
+    std::shared_ptr<Chain> chain;
+};
+
+// ── contexts ──
+
+struct CertKey {
+    mbedtls_x509_crt crt;
+    mbedtls_pk_context pk;
+    bool has_crt = false, has_key = false;
+    CertKey() {
+        mbedtls_x509_crt_init(&crt);
+        mbedtls_pk_init(&pk);
+    }
+    ~CertKey() {
+        mbedtls_x509_crt_free(&crt);
+        mbedtls_pk_free(&pk);
+    }
+};
+
+struct Ctx {
+    std::vector<std::unique_ptr<CertKey>> certs;
+    std::shared_ptr<Chain> ca;   // the trusted CAs: this context's own, or shared roots
+    bool own_ca = false;
+    mbedtls_x509_crl crl;
+    bool has_crl = false;
+    std::mutex mu;   // the server state below, which connections set up
+    bool tickets_ready = false;
+    mbedtls_ssl_ticket_context ticket;
+    unsigned char ticket_keys[48] = {0};
+    bool ticket_keys_set = false;
+    uint32_t session_timeout = 300;
+    bool cache_ready = false;
+    mbedtls_ssl_cache_context cache;
+
+    Ctx() {
+        mbedtls_x509_crl_init(&crl);
+        mbedtls_ssl_ticket_init(&ticket);
+        mbedtls_ssl_cache_init(&cache);
+    }
+    ~Ctx() {
+        mbedtls_x509_crl_free(&crl);
+        mbedtls_ssl_ticket_free(&ticket);
+        mbedtls_ssl_cache_free(&cache);
+    }
+    Ctx(const Ctx&) = delete;
+    Ctx& operator=(const Ctx&) = delete;
+
+    // The CA list to add to: this context's own (a copy of the shared roots
+    // it used until now).
+    Chain& own_chain() {
+        if (!own_ca) {
+            auto mine = std::make_shared<Chain>();
+            if (ca) mine->add_all(&ca->crt);
+            ca = mine;
+            own_ca = true;
+        }
+        return *ca;
+    }
+
+    // A server's tickets and cache, made when a first connection needs them.
+    bool server_state() {
+        std::lock_guard<std::mutex> lock(mu);
+        if (!cache_ready) {
+            mbedtls_ssl_cache_set_timeout(&cache, (int)session_timeout);
+            cache_ready = true;
+        }
+        if (tickets_ready) return true;
+        if (mbedtls_ssl_ticket_setup(&ticket, rng, nullptr, MBEDTLS_CIPHER_AES_256_GCM, session_timeout) != 0) return false;
+        if (!ticket_keys_set) {
+            rng(nullptr, ticket_keys, sizeof ticket_keys);
+            ticket_keys_set = true;
+        }
+        mbedtls_ssl_ticket_rotate(&ticket, ticket_keys, MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, ticket_keys + 16, 32, session_timeout);
+        tickets_ready = true;
+        return true;
+    }
+};
+
+struct CtxHolder {
+    std::shared_ptr<Ctx> ctx;
+};
+
+Ctx* ctx_of(JSValueConst v) {
+    auto* h = (CtxHolder*)JS_GetOpaque(v, g_ctx_class);
+    return h ? h->ctx.get() : nullptr;
+}
+
+// ── connections ──
+
+constexpr int kKeyMismatch = -0x7f01;   // a key that is no certificate's
+
+struct Conn {
+    std::shared_ptr<Ctx> ctx;   // the context it was made with
+    std::shared_ptr<Ctx> sni;   // the one a server's SNICallback chose
+    bool server = false;
+    bool setup_done = false, hs_over = false, failed = false, eof = false;
+    mbedtls_ssl_config conf;
+    mbedtls_ssl_context ssl;
+    std::string in;   // what the peer sent, not read yet
+    size_t in_off = 0;
+    std::string out;   // what is to be sent
+    std::vector<int> suites;
+    std::vector<uint16_t> groups;
+    std::vector<std::string> alpn_names;
+    std::vector<const char*> alpn;
+    std::string servername;   // what a client asked a server for (SNI)
+    int resumed = 0, group = 0;
+    int last_err = 0, last_alert = -1, sent_alert = -1;
+    struct Verified {
+        int depth;
+        uint32_t flags;
+        std::string der;
+    };
+    std::vector<Verified> verified;
+    bool required = false;     // the peer's certificate is required (and checked)
+
+    Conn() {
+        mbedtls_ssl_config_init(&conf);
+        mbedtls_ssl_init(&ssl);
+    }
+    ~Conn() {
+        mbedtls_ssl_free(&ssl);
+        mbedtls_ssl_config_free(&conf);
+    }
+    Conn(const Conn&) = delete;
+    Conn& operator=(const Conn&) = delete;
+
+    int fail(int r) {
+        failed = true;
+        last_err = r;
+        last_alert = r == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE ? oc_tls_last_alert(&ssl) : -1;
+        sent_alert = oc_tls_sent_alert(&ssl);
+        return -1;
+    }
+};
+
+int bio_send(void* p, const unsigned char* buf, size_t len) {
+    ((Conn*)p)->out.append((const char*)buf, len);
+    return (int)len;
+}
+
+int bio_recv(void* p, unsigned char* buf, size_t len) {
+    Conn* c = (Conn*)p;
+    size_t avail = c->in.size() - c->in_off;
+    if (avail == 0) return MBEDTLS_ERR_SSL_WANT_READ;
+    size_t n = avail < len ? avail : len;
+    memcpy(buf, c->in.data() + c->in_off, n);
+    c->in_off += n;
+    if (c->in_off == c->in.size()) {
+        c->in.clear();
+        c->in_off = 0;
+    }
+    return (int)n;
+}
+
+// Every certificate the check looked at, with what it found: the script
+// decides, as Node's VerifyCallback lets OpenSSL go on whatever it finds.
+int verify_cb(void* p, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+    Conn* c = (Conn*)p;
+    c->verified.push_back({depth, *flags, std::string((const char*)crt->raw.p, crt->raw.len)});
+    // With the check optional the handshake goes on anyway, and what it
+    // found stays with the session (a resumed one has no check of its own);
+    // a required one would stop at the first finding.
+    if (c->required) *flags = 0;
+    return 0;
+}
+
+int sni_cb(void* p, mbedtls_ssl_context*, const unsigned char* name, size_t len) {
+    ((Conn*)p)->servername.assign((const char*)name, len);
+    return 0;
+}
+
+// ── JS classes ──
+
+void roots_finalizer(JSRuntime*, JSValue v) { delete (RootsHolder*)JS_GetOpaque(v, g_roots_class); }
+void ctx_finalizer(JSRuntime*, JSValue v) { delete (CtxHolder*)JS_GetOpaque(v, g_ctx_class); }
+void conn_finalizer(JSRuntime*, JSValue v) { delete (Conn*)JS_GetOpaque(v, g_conn_class); }
+
+bool classes_ready(JSContext* ctx) {
+    std::call_once(g_class_once, [] {
+        JS_NewClassID(&g_roots_class);
+        JS_NewClassID(&g_ctx_class);
+        JS_NewClassID(&g_conn_class);
+    });
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    if (JS_IsRegisteredClass(rt, g_conn_class)) return true;
+    JSClassDef roots = {"TlsRoots", roots_finalizer, nullptr, nullptr, nullptr};
+    JSClassDef cdef = {"TlsContext", ctx_finalizer, nullptr, nullptr, nullptr};
+    JSClassDef conn = {"TlsConnection", conn_finalizer, nullptr, nullptr, nullptr};
+    return JS_NewClass(rt, g_roots_class, &roots) == 0 && JS_NewClass(rt, g_ctx_class, &cdef) == 0 &&
+           JS_NewClass(rt, g_conn_class, &conn) == 0;
+}
+
+#define TLS_FN(name) JSValue name(JSContext* ctx, JSValueConst this_val, int argc, JSValueConst* argv)
+#define ARG(i) ((i) < argc ? argv[i] : JS_UNDEFINED)
+
+// ── nx.tlsRoots(pem) ──
+
+TLS_FN(n_tls_roots) {
+    if (!classes_ready(ctx)) return JS_EXCEPTION;
+    auto* h = new RootsHolder{std::make_shared<Chain>()};
+    Bytes b = bytes_of(ctx, ARG(0));
+    if (b.ok && !b.data.empty()) {
+        std::string z = b.data;
+        z.push_back('\0');
+        mbedtls_x509_crt_parse(&h->chain->crt, (const unsigned char*)z.data(), z.size());
+        for (mbedtls_x509_crt* c = &h->chain->crt; c && c->raw.p; c = c->next) h->chain->count++;
+    }
+    JSValue obj = JS_NewObjectClass(ctx, g_roots_class);
+    JS_SetOpaque(obj, h);
+    return obj;
+}
+
+// ── nx.tlsContext() and its methods ──
+
+TLS_FN(n_tls_context) {
+    if (!classes_ready(ctx) || !global_init()) return JS_ThrowInternalError(ctx, "TLS is not available");
+    JSValue obj = JS_NewObjectClass(ctx, g_ctx_class);
+    JS_SetOpaque(obj, new CtxHolder{std::make_shared<Ctx>()});
+    return obj;
+}
+
+// setCert(pem): the certificate and the chain to send with it. 0, or an error.
+TLS_FN(ctx_set_cert) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_NewInt32(ctx, -1);
+    Bytes b = bytes_of(ctx, ARG(0));
+    auto ck = std::make_unique<CertKey>();
+    int r = parse_certs(&ck->crt, b.data);
+    if (r != 0) return JS_NewInt32(ctx, r);
+    // A key given first waits for its certificate.
+    for (auto& e : c->certs) {
+        if (e->has_key && !e->has_crt && mbedtls_pk_check_pair(&ck->crt.pk, &e->pk, rng, nullptr) == 0) {
+            mbedtls_x509_crt_free(&e->crt);
+            e->crt = ck->crt;
+            mbedtls_x509_crt_init(&ck->crt);
+            e->has_crt = true;
+            return JS_NewInt32(ctx, 0);
+        }
+    }
+    ck->has_crt = true;
+    c->certs.push_back(std::move(ck));
+    return JS_NewInt32(ctx, 0);
+}
+
+// setKey(pem, passphrase): the private key of a certificate. 0, or an error.
+TLS_FN(ctx_set_key) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_NewInt32(ctx, -1);
+    Bytes b = bytes_of(ctx, ARG(0));
+    Bytes pass;
+    if (!JS_IsUndefined(ARG(1)) && !JS_IsNull(ARG(1))) pass = bytes_of(ctx, ARG(1));
+    std::string z = b.data;
+    if (is_pem(z)) z.push_back('\0');
+    auto ck = std::make_unique<CertKey>();
+    int r = mbedtls_pk_parse_key(&ck->pk, (const unsigned char*)z.data(), z.size(),
+                                 pass.ok ? (const unsigned char*)pass.data.data() : nullptr, pass.ok ? pass.data.size() : 0,
+                                 rng, nullptr);
+    if (r != 0) return JS_NewInt32(ctx, r);
+    // As OpenSSL keeps a key per type: one whose certificate (of its type)
+    // it does not match is an error; one of another type waits for its own.
+    bool any_crt = false;
+    for (auto& e : c->certs) {
+        if (!e->has_crt || e->has_key) continue;
+        if (mbedtls_pk_get_type(&e->crt.pk) != mbedtls_pk_get_type(&ck->pk)) continue;
+        any_crt = true;
+        if (mbedtls_pk_check_pair(&e->crt.pk, &ck->pk, rng, nullptr) == 0) {
+            mbedtls_pk_free(&e->pk);
+            e->pk = ck->pk;
+            mbedtls_pk_init(&ck->pk);
+            e->has_key = true;
+            return JS_NewInt32(ctx, 0);
+        }
+    }
+    if (any_crt) return JS_NewInt32(ctx, kKeyMismatch);
+    ck->has_key = true;
+    c->certs.push_back(std::move(ck));
+    return JS_NewInt32(ctx, 0);
+}
+
+// addCA(pem): trusted CAs, added to this context's own list. How many.
+TLS_FN(ctx_add_ca) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_NewInt32(ctx, -1);
+    Bytes b = bytes_of(ctx, ARG(0));
+    Chain& ch = c->own_chain();
+    int before = 0;
+    for (mbedtls_x509_crt* x = &ch.crt; x && x->raw.p; x = x->next) before++;
+    int r = parse_certs(&ch.crt, b.data);
+    int after = 0;
+    for (mbedtls_x509_crt* x = &ch.crt; x && x->raw.p; x = x->next) after++;
+    ch.count = after;
+    return JS_NewInt32(ctx, after > before ? after - before : r);
+}
+
+// useRoots(roots): trust these too (shared while nothing else is added).
+TLS_FN(ctx_use_roots) {
+    Ctx* c = ctx_of(this_val);
+    auto* h = (RootsHolder*)JS_GetOpaque(ARG(0), g_roots_class);
+    if (!c || !h) return JS_UNDEFINED;
+    if (c->own_ca || (c->ca && c->ca != h->chain)) c->own_chain().add_all(&h->chain->crt);
+    else c->ca = h->chain;
+    return JS_UNDEFINED;
+}
+
+TLS_FN(ctx_add_crl) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_NewInt32(ctx, -1);
+    Bytes b = bytes_of(ctx, ARG(0));
+    std::string z = b.data;
+    if (is_pem(z)) z.push_back('\0');
+    int r = mbedtls_x509_crl_parse(&c->crl, (const unsigned char*)z.data(), z.size());
+    if (r == 0) c->has_crl = true;
+    return JS_NewInt32(ctx, r);
+}
+
+// setTicketKeys(48 bytes) / getTicketKeys(): the keys a server's tickets
+// are sealed with.
+TLS_FN(ctx_set_ticket_keys) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_UNDEFINED;
+    Bytes b = bytes_of(ctx, ARG(0));
+    if (b.data.size() != 48) return JS_UNDEFINED;
+    std::lock_guard<std::mutex> lock(c->mu);
+    memcpy(c->ticket_keys, b.data.data(), 48);
+    c->ticket_keys_set = true;
+    if (c->tickets_ready)
+        mbedtls_ssl_ticket_rotate(&c->ticket, c->ticket_keys, MBEDTLS_SSL_TICKET_KEY_NAME_BYTES, c->ticket_keys + 16, 32, c->session_timeout);
+    return JS_UNDEFINED;
+}
+
+TLS_FN(ctx_get_ticket_keys) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_UNDEFINED;
+    std::lock_guard<std::mutex> lock(c->mu);
+    if (!c->ticket_keys_set) {
+        rng(nullptr, c->ticket_keys, sizeof c->ticket_keys);
+        c->ticket_keys_set = true;
+    }
+    return u8(ctx, c->ticket_keys, 48);
+}
+
+TLS_FN(ctx_set_session_timeout) {
+    Ctx* c = ctx_of(this_val);
+    if (c) c->session_timeout = (uint32_t)i32(ctx, argc, argv, 0, 300);
+    return JS_UNDEFINED;
+}
+
+// getCertificate(): the first certificate's DER, or null.
+TLS_FN(ctx_get_certificate) {
+    Ctx* c = ctx_of(this_val);
+    if (!c) return JS_NULL;
+    for (auto& e : c->certs)
+        if (e->has_crt) return u8(ctx, e->crt.raw.p, e->crt.raw.len);
+    return JS_NULL;
+}
+
+// ── nx.tlsConn(context, isServer) and its methods ──
+
+Conn* conn_of(JSValueConst v) { return (Conn*)JS_GetOpaque(v, g_conn_class); }
+
+TLS_FN(n_tls_conn) {
+    if (!classes_ready(ctx) || !global_init()) return JS_ThrowInternalError(ctx, "TLS is not available");
+    auto* h = (CtxHolder*)JS_GetOpaque(ARG(0), g_ctx_class);
+    if (!h) return JS_ThrowTypeError(ctx, "not a TLS context");
+    Conn* c = new Conn();
+    c->ctx = h->ctx;
+    c->server = JS_ToBool(ctx, ARG(1));
+    JSValue obj = JS_NewObjectClass(ctx, g_conn_class);
+    JS_SetOpaque(obj, c);
+    return obj;
+}
+
+JSValue prop(JSContext* ctx, JSValueConst o, const char* name) { return JS_GetPropertyStr(ctx, o, name); }
+
+int prop_int(JSContext* ctx, JSValueConst o, const char* name, int def) {
+    JSValue v = prop(ctx, o, name);
+    int32_t r = def;
+    if (!JS_IsUndefined(v) && !JS_IsNull(v)) JS_ToInt32(ctx, &r, v);
+    JS_FreeValue(ctx, v);
+    return r;
+}
+
+std::vector<int> prop_ints(JSContext* ctx, JSValueConst o, const char* name) {
+    std::vector<int> out;
+    JSValue v = prop(ctx, o, name);
+    if (JS_IsArray(ctx, v)) {
+        JSValue lv = prop(ctx, v, "length");
+        int32_t n = 0;
+        JS_ToInt32(ctx, &n, lv);
+        JS_FreeValue(ctx, lv);
+        for (int32_t i = 0; i < n; i++) {
+            JSValue e = JS_GetPropertyUint32(ctx, v, (uint32_t)i);
+            int32_t x = 0;
+            JS_ToInt32(ctx, &x, e);
+            JS_FreeValue(ctx, e);
+            out.push_back(x);
+        }
+    }
+    JS_FreeValue(ctx, v);
+    return out;
+}
+
+// setup({verify, servername, alpn, suites, groups, minVersion, maxVersion,
+// serverPreference, session, sniContext, caList, tickets}): 0, or an error.
+//   verify: 0 none, 1 look and go on, 2 a server that wants a certificate
+//   come what may (Node's SSL_VERIFY_FAIL_IF_NO_PEER_CERT).
+TLS_FN(conn_setup) {
+    Conn* c = conn_of(this_val);
+    if (!c || c->setup_done) return JS_NewInt32(ctx, -1);
+    JSValueConst o = ARG(0);
+    JSValue sv0 = prop(ctx, o, "sniContext");
+    if (auto* sh = (CtxHolder*)JS_GetOpaque(sv0, g_ctx_class)) c->sni = sh->ctx;
+    JS_FreeValue(ctx, sv0);
+    Ctx* src = c->sni ? c->sni.get() : c->ctx.get();
+    mbedtls_ssl_config* conf = &c->conf;
+    int r = mbedtls_ssl_config_defaults(conf, c->server ? MBEDTLS_SSL_IS_SERVER : MBEDTLS_SSL_IS_CLIENT,
+                                        MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    if (r) return JS_NewInt32(ctx, r);
+    mbedtls_ssl_conf_rng(conf, rng, nullptr);
+    int minv = prop_int(ctx, o, "minVersion", 0x0303), maxv = prop_int(ctx, o, "maxVersion", 0x0304);
+    if (minv < 0x0303) minv = 0x0303;
+    if (maxv > 0x0304) maxv = 0x0304;
+    mbedtls_ssl_conf_min_tls_version(conf, (mbedtls_ssl_protocol_version)minv);
+    mbedtls_ssl_conf_max_tls_version(conf, (mbedtls_ssl_protocol_version)maxv);
+    c->suites = prop_ints(ctx, o, "suites");
+    if (!c->suites.empty()) {
+        c->suites.push_back(0);
+        mbedtls_ssl_conf_ciphersuites(conf, c->suites.data());
+    }
+    for (int g : prop_ints(ctx, o, "groups")) c->groups.push_back((uint16_t)g);
+    if (!c->groups.empty()) {
+        c->groups.push_back(0);
+        mbedtls_ssl_conf_groups(conf, c->groups.data());
+    }
+    mbedtls_ssl_conf_tls13_key_exchange_modes(
+        conf, MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL | MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
+
+    int verify = prop_int(ctx, o, "verify", c->server ? 0 : 1);
+    mbedtls_ssl_conf_authmode(conf, verify == 0 ? MBEDTLS_SSL_VERIFY_NONE
+                                    : verify == 2 ? MBEDTLS_SSL_VERIFY_REQUIRED
+                                                  : MBEDTLS_SSL_VERIFY_OPTIONAL);
+    c->required = verify == 2;
+    mbedtls_ssl_conf_verify(conf, verify_cb, c);
+    if (src->ca) mbedtls_ssl_conf_ca_chain(conf, &src->ca->crt, src->has_crl ? &src->crl : nullptr);
+    for (auto& e : src->certs)
+        if (e->has_crt && e->has_key) mbedtls_ssl_conf_own_cert(conf, &e->crt, &e->pk);
+
+    JSValue alpn = prop(ctx, o, "alpn");
+    if (JS_IsArray(ctx, alpn)) {
+        JSValue lv = prop(ctx, alpn, "length");
+        int32_t n = 0;
+        JS_ToInt32(ctx, &n, lv);
+        JS_FreeValue(ctx, lv);
+        for (int32_t i = 0; i < n; i++) {
+            JSValue e = JS_GetPropertyUint32(ctx, alpn, (uint32_t)i);
+            Bytes b = bytes_of(ctx, e);
+            JS_FreeValue(ctx, e);
+            if (b.ok && !b.data.empty()) c->alpn_names.push_back(b.data);
+        }
+        for (auto& s : c->alpn_names) c->alpn.push_back(s.c_str());
+        c->alpn.push_back(nullptr);
+        if (c->alpn.size() > 1) mbedtls_ssl_conf_alpn_protocols(conf, c->alpn.data());
+    }
+    JS_FreeValue(ctx, alpn);
+
+    if (c->server) {
+        JSValue pref = prop(ctx, o, "serverPreference");
+        mbedtls_ssl_conf_preference_order(conf, JS_ToBool(ctx, pref) ? MBEDTLS_SSL_SRV_CIPHERSUITE_ORDER_SERVER
+                                                                      : MBEDTLS_SSL_SRV_CIPHERSUITE_ORDER_CLIENT);
+        JS_FreeValue(ctx, pref);
+        if (src->server_state()) {
+            mbedtls_ssl_conf_session_tickets_cb(conf, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, &src->ticket);
+            mbedtls_ssl_conf_session_cache(conf, &src->cache, mbedtls_ssl_cache_get, mbedtls_ssl_cache_set);
+        }
+        mbedtls_ssl_conf_new_session_tickets(conf, (uint16_t)prop_int(ctx, o, "tickets", 2));
+        mbedtls_ssl_conf_sni(conf, sni_cb, c);
+        JSValue cal = prop(ctx, o, "caList");
+        mbedtls_ssl_conf_cert_req_ca_list(conf, JS_ToBool(ctx, cal) ? MBEDTLS_SSL_CERT_REQ_CA_LIST_ENABLED
+                                                                    : MBEDTLS_SSL_CERT_REQ_CA_LIST_DISABLED);
+        JS_FreeValue(ctx, cal);
+    } else {
+        mbedtls_ssl_conf_session_tickets(conf, MBEDTLS_SSL_SESSION_TICKETS_ENABLED);
+        mbedtls_ssl_conf_tls13_enable_signal_new_session_tickets(conf, MBEDTLS_SSL_TLS1_3_SIGNAL_NEW_SESSION_TICKETS_ENABLED);
+    }
+
+    r = mbedtls_ssl_setup(&c->ssl, conf);
+    if (r) return JS_NewInt32(ctx, r);
+    if (!c->server) {
+        JSValue sn = prop(ctx, o, "servername");
+        Bytes b;
+        if (JS_IsString(sn)) b = bytes_of(ctx, sn);
+        JS_FreeValue(ctx, sn);
+        // The name goes out for SNI; the check of the certificate's names is
+        // the script's (checkServerIdentity), so no name at all is fine.
+        r = mbedtls_ssl_set_hostname(&c->ssl, b.ok && !b.data.empty() ? b.data.c_str() : nullptr);
+        if (r) return JS_NewInt32(ctx, r);
+        JSValue sv = prop(ctx, o, "session");
+        if (!JS_IsUndefined(sv) && !JS_IsNull(sv)) {
+            Bytes sb = bytes_of(ctx, sv);
+            mbedtls_ssl_session sess;
+            mbedtls_ssl_session_init(&sess);
+            if (sb.ok && mbedtls_ssl_session_load(&sess, (const unsigned char*)sb.data.data(), sb.data.size()) == 0)
+                mbedtls_ssl_set_session(&c->ssl, &sess);
+            mbedtls_ssl_session_free(&sess);
+        }
+        JS_FreeValue(ctx, sv);
+    }
+    mbedtls_ssl_set_bio(&c->ssl, c, bio_send, bio_recv, nullptr);
+    c->setup_done = true;
+    return JS_NewInt32(ctx, 0);
+}
+
+// feed(bytes): what the peer sent.
+TLS_FN(conn_feed) {
+    Conn* c = conn_of(this_val);
+    if (!c) return JS_UNDEFINED;
+    Bytes b = bytes_of(ctx, ARG(0));
+    if (c->in_off > 65536 && c->in_off * 2 > c->in.size()) {
+        c->in.erase(0, c->in_off);
+        c->in_off = 0;
+    }
+    c->in.append(b.data);
+    return JS_UNDEFINED;
+}
+
+constexpr int kWant = 0, kHandshakeDone = 1, kEof = 2, kNewSession = 3, kError = -1;
+
+// read(): clear text (a Uint8Array), or what happened instead: 0 nothing
+// until more comes, 1 the handshake just ended, 2 the peer closed (its
+// close_notify), 3 a new session ticket came, -1 an error (lastError()).
+TLS_FN(conn_read) {
+    Conn* c = conn_of(this_val);
+    if (!c || !c->setup_done) return JS_NewInt32(ctx, kWant);
+    if (c->failed) return JS_NewInt32(ctx, kError);
+    if (c->eof) return JS_NewInt32(ctx, kEof);
+    if (!c->hs_over) {
+        while (!mbedtls_ssl_is_handshake_over(&c->ssl)) {
+            int res = oc_tls_hs_resumed(&c->ssl);
+            if (res >= 0) c->resumed = res;
+            int g = oc_tls_hs_group(&c->ssl);
+            if (g) c->group = g;
+            int r = mbedtls_ssl_handshake_step(&c->ssl);
+            if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return JS_NewInt32(ctx, kWant);
+            if (r != 0) return JS_NewInt32(ctx, c->fail(r));
+        }
+        c->hs_over = true;
+        return JS_NewInt32(ctx, kHandshakeDone);
+    }
+    unsigned char buf[16384];
+    int r = mbedtls_ssl_read(&c->ssl, buf, sizeof buf);
+    // A TLS 1.3 NewSessionTicket is first only noted (the read says "want
+    // more" with the record already here); the next read takes it in. So
+    // "want" while a post-handshake message waits is not "want" yet.
+    for (int tries = 0; r == MBEDTLS_ERR_SSL_WANT_READ && oc_tls_post_hs_pending(&c->ssl) && tries < 4; tries++)
+        r = mbedtls_ssl_read(&c->ssl, buf, sizeof buf);
+    if (r > 0) return u8(ctx, buf, (size_t)r);
+    if (r == 0 || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY) {
+        c->eof = true;
+        return JS_NewInt32(ctx, kEof);
+    }
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) return JS_NewInt32(ctx, kWant);
+    if (r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET) return JS_NewInt32(ctx, kNewSession);
+    return JS_NewInt32(ctx, c->fail(r));
+}
+
+// write(bytes): how many went in (all of them), -2 before the handshake
+// ended, -1 an error.
+TLS_FN(conn_write) {
+    Conn* c = conn_of(this_val);
+    if (!c || !c->setup_done) return JS_NewInt32(ctx, -2);
+    if (c->failed) return JS_NewInt32(ctx, kError);
+    if (!c->hs_over) return JS_NewInt32(ctx, -2);
+    Bytes b = bytes_of(ctx, ARG(0));
+    size_t off = 0;
+    while (off < b.data.size()) {
+        int r = mbedtls_ssl_write(&c->ssl, (const unsigned char*)b.data.data() + off, b.data.size() - off);
+        if (r > 0) {
+            off += (size_t)r;
+            continue;
+        }
+        if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) break;
+        return JS_NewInt32(ctx, c->fail(r));
+    }
+    return JS_NewInt32(ctx, (int32_t)off);
+}
+
+// takeOut(): what is to be sent (a Uint8Array), or null.
+TLS_FN(conn_take_out) {
+    Conn* c = conn_of(this_val);
+    if (!c || c->out.empty()) return JS_NULL;
+    JSValue v = u8(ctx, c->out.data(), c->out.size());
+    c->out.clear();
+    return v;
+}
+
+TLS_FN(conn_pending_out) {
+    Conn* c = conn_of(this_val);
+    return JS_NewInt32(ctx, c ? (int32_t)c->out.size() : 0);
+}
+
+TLS_FN(conn_pending_in) {
+    Conn* c = conn_of(this_val);
+    return JS_NewInt32(ctx, c ? (int32_t)(c->in.size() - c->in_off) : 0);
+}
+
+// shutdown(): a close_notify, after the handshake.
+TLS_FN(conn_shutdown) {
+    Conn* c = conn_of(this_val);
+    if (c && c->setup_done && c->hs_over && !c->failed) mbedtls_ssl_close_notify(&c->ssl);
+    return JS_UNDEFINED;
+}
+
+void set_str(JSContext* ctx, JSValue o, const char* name, const char* s) {
+    if (s) JS_SetPropertyStr(ctx, o, name, JS_NewString(ctx, s));
+}
+
+// info(): {established, protocol, cipher, alpn, servername, resumed, group}
+TLS_FN(conn_info) {
+    Conn* c = conn_of(this_val);
+    if (!c) return JS_UNDEFINED;
+    JSValue o = JS_NewObject(ctx);
+    JS_SetPropertyStr(ctx, o, "established", JS_NewBool(ctx, c->hs_over));
+    if (c->setup_done && c->hs_over) {
+        set_str(ctx, o, "protocol", mbedtls_ssl_get_version(&c->ssl));
+        JS_SetPropertyStr(ctx, o, "cipher", JS_NewInt32(ctx, mbedtls_ssl_get_ciphersuite_id_from_ssl(&c->ssl)));
+        set_str(ctx, o, "alpn", mbedtls_ssl_get_alpn_protocol(&c->ssl));
+    }
+    if (!c->servername.empty()) JS_SetPropertyStr(ctx, o, "servername", JS_NewStringLen(ctx, c->servername.data(), c->servername.size()));
+    JS_SetPropertyStr(ctx, o, "resumed", JS_NewBool(ctx, c->resumed == 1));
+    JS_SetPropertyStr(ctx, o, "group", JS_NewInt32(ctx, c->group));
+    if (c->setup_done && c->hs_over)
+        JS_SetPropertyStr(ctx, o, "verifyResult", JS_NewUint32(ctx, mbedtls_ssl_get_verify_result(&c->ssl)));
+    return o;
+}
+
+// peerChain(): the peer's certificates as it sent them (DER), leaf first.
+TLS_FN(conn_peer_chain) {
+    Conn* c = conn_of(this_val);
+    JSValue arr = JS_NewArray(ctx);
+    if (!c || !c->setup_done) return arr;
+    uint32_t i = 0;
+    for (const mbedtls_x509_crt* x = mbedtls_ssl_get_peer_cert(&c->ssl); x && x->raw.p; x = x->next)
+        JS_SetPropertyUint32(ctx, arr, i++, u8(ctx, x->raw.p, x->raw.len));
+    return arr;
+}
+
+// verified(): [[depth, flags, der], ...] as the check went, root first.
+TLS_FN(conn_verified) {
+    Conn* c = conn_of(this_val);
+    JSValue arr = JS_NewArray(ctx);
+    if (!c) return arr;
+    uint32_t i = 0;
+    for (auto& v : c->verified) {
+        JSValue e = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, e, 0, JS_NewInt32(ctx, v.depth));
+        JS_SetPropertyUint32(ctx, e, 1, JS_NewUint32(ctx, v.flags));
+        JS_SetPropertyUint32(ctx, e, 2, u8(ctx, v.der.data(), v.der.size()));
+        JS_SetPropertyUint32(ctx, arr, i++, e);
+    }
+    return arr;
+}
+
+// session(): the session to resume later (Mbed TLS's own bytes), or null.
+TLS_FN(conn_session) {
+    Conn* c = conn_of(this_val);
+    if (!c || !c->setup_done || !c->hs_over) return JS_NULL;
+    mbedtls_ssl_session sess;
+    mbedtls_ssl_session_init(&sess);
+    JSValue out = JS_NULL;
+    if (mbedtls_ssl_get_session(&c->ssl, &sess) == 0) {
+        size_t n = 0;
+        mbedtls_ssl_session_save(&sess, nullptr, 0, &n);
+        std::vector<unsigned char> buf(n);
+        if (n && mbedtls_ssl_session_save(&sess, buf.data(), n, &n) == 0) out = u8(ctx, buf.data(), n);
+    }
+    mbedtls_ssl_session_free(&sess);
+    return out;
+}
+
+// exportKeyingMaterial(length, label, context|undefined): bytes, or an error.
+TLS_FN(conn_export_keying_material) {
+    Conn* c = conn_of(this_val);
+    if (!c || !c->hs_over) return JS_NewInt32(ctx, -1);
+    int32_t len = i32(ctx, argc, argv, 0);
+    Bytes label = bytes_of(ctx, ARG(1));
+    bool use_ctx = !JS_IsUndefined(ARG(2)) && !JS_IsNull(ARG(2));
+    Bytes context;
+    if (use_ctx) context = bytes_of(ctx, ARG(2));
+    if (len <= 0) return JS_NewInt32(ctx, -1);
+    std::vector<unsigned char> out((size_t)len);
+    int r = mbedtls_ssl_export_keying_material(&c->ssl, out.data(), out.size(), label.data.data(), label.data.size(),
+                                               (const unsigned char*)context.data.data(), context.data.size(), use_ctx);
+    if (r) return JS_NewInt32(ctx, r);
+    return u8(ctx, out.data(), out.size());
+}
+
+// lastError(): [code, alert it received or -1, alert it sent or -1]
+TLS_FN(conn_last_error) {
+    Conn* c = conn_of(this_val);
+    JSValue e = JS_NewArray(ctx);
+    if (!c) return e;
+    JS_SetPropertyUint32(ctx, e, 0, JS_NewInt32(ctx, c->last_err));
+    JS_SetPropertyUint32(ctx, e, 1, JS_NewInt32(ctx, c->last_alert));
+    JS_SetPropertyUint32(ctx, e, 2, JS_NewInt32(ctx, c->sent_alert));
+    return e;
+}
+
+TLS_FN(conn_destroy) {
+    Conn* c = conn_of(this_val);
+    if (!c) return JS_UNDEFINED;
+    JS_SetOpaque(this_val, nullptr);
+    delete c;
+    return JS_UNDEFINED;
+}
+
+TLS_FN(ctx_close) { return JS_UNDEFINED; }
+
+// ── statics ──
+
+TLS_FN(n_tls_ciphers) {
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t i = 0;
+    for (const int* p = mbedtls_ssl_list_ciphersuites(); p && *p; p++) JS_SetPropertyUint32(ctx, arr, i++, JS_NewInt32(ctx, *p));
+    return arr;
+}
+
+TLS_FN(n_tls_strerror) {
+    char buf[256];
+    mbedtls_strerror(i32(ctx, argc, argv, 0), buf, sizeof buf);
+    return JS_NewString(ctx, buf);
+}
+
+struct Method {
+    const char* name;
+    int len;
+    JSCFunction* fn;
+};
+
+const Method kCtxProto[] = {
+    {"setCert", 1, ctx_set_cert},           {"setKey", 2, ctx_set_key},
+    {"addCA", 1, ctx_add_ca},               {"useRoots", 1, ctx_use_roots},
+    {"addCRL", 1, ctx_add_crl},             {"setTicketKeys", 1, ctx_set_ticket_keys},
+    {"getTicketKeys", 0, ctx_get_ticket_keys}, {"setSessionTimeout", 1, ctx_set_session_timeout},
+    {"getCertificate", 0, ctx_get_certificate}, {"close", 0, ctx_close},
+};
+
+const Method kConnProto[] = {
+    {"setup", 1, conn_setup},           {"feed", 1, conn_feed},
+    {"read", 0, conn_read},             {"write", 1, conn_write},
+    {"takeOut", 0, conn_take_out},      {"pendingOut", 0, conn_pending_out},
+    {"pendingIn", 0, conn_pending_in},  {"shutdown", 0, conn_shutdown},
+    {"info", 0, conn_info},             {"peerChain", 0, conn_peer_chain},
+    {"verified", 0, conn_verified},     {"session", 0, conn_session},
+    {"exportKeyingMaterial", 3, conn_export_keying_material},
+    {"lastError", 0, conn_last_error},  {"destroy", 0, conn_destroy},
+};
+
+void set_proto(JSContext* ctx, JSClassID id, const Method* m, size_t n) {
+    JSValue proto = JS_NewObject(ctx);
+    for (size_t i = 0; i < n; i++) JS_SetPropertyStr(ctx, proto, m[i].name, JS_NewCFunction(ctx, m[i].fn, m[i].name, m[i].len));
+    JS_SetClassProto(ctx, id, proto);
+}
+
+}  // namespace
+
+// Adds tlsContext, tlsRoots, tlsConn, tlsCiphers and tlsStrerror to `nx`.
+void register_tls(JSContext* ctx, JSValue nx) {
+    if (!classes_ready(ctx)) return;
+    set_proto(ctx, g_ctx_class, kCtxProto, sizeof kCtxProto / sizeof kCtxProto[0]);
+    set_proto(ctx, g_conn_class, kConnProto, sizeof kConnProto / sizeof kConnProto[0]);
+    JS_SetPropertyStr(ctx, nx, "tlsContext", JS_NewCFunction(ctx, n_tls_context, "tlsContext", 0));
+    JS_SetPropertyStr(ctx, nx, "tlsRoots", JS_NewCFunction(ctx, n_tls_roots, "tlsRoots", 1));
+    JS_SetPropertyStr(ctx, nx, "tlsConn", JS_NewCFunction(ctx, n_tls_conn, "tlsConn", 2));
+    JS_SetPropertyStr(ctx, nx, "tlsCiphers", JS_NewCFunction(ctx, n_tls_ciphers, "tlsCiphers", 0));
+    JS_SetPropertyStr(ctx, nx, "tlsStrerror", JS_NewCFunction(ctx, n_tls_strerror, "tlsStrerror", 1));
+}
+
+}  // namespace oc::nxsh

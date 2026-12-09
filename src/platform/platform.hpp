@@ -48,6 +48,10 @@ std::vector<std::string> dns_servers(int* timeout_ms = nullptr);
 
 // Cryptographically strong random bytes (pairing codes, tokens, PKCE).
 void random_bytes(void* out, size_t n);
+// The certificates the system itself trusts for TLS (DER), when it keeps its
+// own: the console's built-in roots. Empty on a computer (its bundle file is
+// used instead).
+std::vector<std::string> system_ca_certs();
 std::string random_hex(size_t bytes);
 
 // Memory this process uses, and what it may use (the performance overlay).

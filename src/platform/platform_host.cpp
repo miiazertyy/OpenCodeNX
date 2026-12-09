@@ -199,6 +199,7 @@ void random_bytes(void* out, size_t n) {
     if (f) fclose(f);
     for (size_t i = got; i < n; i++) ((unsigned char*)out)[i] = (unsigned char)random_u64();
 }
+std::vector<std::string> system_ca_certs() { return {}; }
 void set_busy(bool) {}
 void haptic_click() {}
 void haptic_update(int64_t) {}

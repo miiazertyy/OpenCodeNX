@@ -354,13 +354,17 @@ chat.
     and top-level `await`.
     `net`, `dgram` (UDP, with broadcast and multicast), `dns` (lookups,
     and `resolve*()` asking the network's DNS servers itself for every
-    record type, over TCP when a reply is too big), `http` and `https`,
-    and `tls` as a client, run on the console's sockets and its TLS.
-    `http2` runs on nghttp2: clients and servers over h2c (plain TCP or
-    any socket you give it), the compat API, trailers, server push,
+    record type, over TCP when a reply is too big), `http`, `https` and
+    `tls` run on the console's sockets. `tls` and `https` are clients and
+    servers on Mbed TLS (TLS 1.2 and 1.3): ALPN, SNI (`SNICallback`,
+    `addContext`), client certificates, session resumption, TLS over any
+    stream, and Node's checks and errors, worded as OpenSSL words them;
+    the trusted roots are the console's own. `http2` runs on nghttp2:
+    clients and servers over TLS (h2, `createSecureServer`) or h2c (plain
+    TCP or any socket you give it), the compat API, trailers, server push,
     `respondWithFile()`, ping, settings, `altsvc` and
     `performServerHandshake()`, with Node's frames on the wire. There is no
-    TLS server yet (the console's TLS is a client only), so no h2 over TLS, no Brotli and no `Worker`: `worker_threads`, `cluster`,
+    Brotli, no PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
@@ -523,6 +527,7 @@ touched.
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
+| [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2`, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |
 | [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
 | [amaro](https://github.com/nodejs/amaro) and [swc](https://swc.rs) | `node`'s TypeScript type stripping follows amaro's strip-only mode and swc's fast strip: what is blanked and the errors (MIT License and Apache License 2.0, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |

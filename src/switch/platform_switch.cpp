@@ -306,6 +306,28 @@ void random_bytes(void* out, size_t n) {
     randomGet(out, n);   // seeded from the kernel's entropy
 }
 
+// The console's built-in CA certificates that it trusts (the ssl service's
+// list: the ones it marks not trusted any more are left out).
+std::vector<std::string> system_ca_certs() {
+    std::vector<std::string> out;
+    if (R_FAILED(sslInitialize(3))) return out;
+    u32 id = (u32)SslCaCertificateId_All;
+    u32 size = 0;
+    if (R_SUCCEEDED(sslGetCertificateBufSize(&id, 1, &size)) && size > 0) {
+        std::vector<u8> buf(size);
+        u32 total = 0;
+        if (R_SUCCEEDED(sslGetCertificates(buf.data(), size, &id, 1, &total))) {
+            const SslBuiltInCertificateInfo* info = (const SslBuiltInCertificateInfo*)buf.data();
+            for (u32 i = 0; i < total; i++) {
+                if (info[i].status != SslTrustedCertStatus_EnabledTrusted || !info[i].cert_data || !info[i].cert_size) continue;
+                out.emplace_back((const char*)info[i].cert_data, (size_t)info[i].cert_size);
+            }
+        }
+    }
+    sslExit();
+    return out;
+}
+
 bool online() {
     if (!g_nifm) return false;
     NifmInternetConnectionType type;

@@ -44,7 +44,6 @@ const EV_CONNECT = 2;
 const EV_DRAIN = 3;
 const EV_SHUTDOWN = 4;
 const EV_READ = 5;
-const EV_SECURE = 6;
 const EV_MESSAGE = 7;
 
 function dispatch(ev) {
@@ -58,7 +57,6 @@ function dispatch(ev) {
     case EV_DRAIN: h._onDrain(ev[2]); break;
     case EV_SHUTDOWN: h._onShutdown(ev[2]); break;
     case EV_READ: h._onRead(ev[2], ev[3]); break;
-    case EV_SECURE: h._onSecure(ev[2], ev[3], ev[4], ev[5]); break;
     case EV_MESSAGE: h._onMessage(ev[2], ev[3], ev[4]); break;
   }
 }
@@ -100,7 +98,6 @@ class TCP {
     this._connectReq = null;
     this._writeReqs = [];
     this._shutdownReq = null;
-    this._secure = null;
     this._userBuf = null;
     this.bytesRead = 0;
     this.bytesWritten = 0;
@@ -109,7 +106,7 @@ class TCP {
 
   _update() {
     const alive = !this._closed && this._ref && (this._listening || this._readOn || this._connectReq !== null ||
-      this._writeReqs.length > 0 || this._shutdownReq !== null || this._secure !== null);
+      this._writeReqs.length > 0 || this._shutdownReq !== null);
     if (alive !== this._alive) {
       this._alive = alive;
       if (alive) internal.ref();
@@ -274,23 +271,6 @@ class TCP {
   unref() { this._ref = false; this._update(); }
   hasRef() { return this._ref && !this._closed; }
 
-  // TLS on this connection (node:tls): bytes written meanwhile wait for it.
-  _startTLS(opts, callback) {
-    const err = nx.tlsStart(this._id, opts.servername || '', !!opts.verify,
-                             opts.verifyHost !== false, opts.ca, opts.cert, opts.key);
-    if (err) return err;
-    this._secure = callback;
-    this._update();
-    return 0;
-  }
-  _onSecure(status, code, message, hostChecked) {
-    const cb = this._secure;
-    this._secure = null;
-    this._update();
-    if (cb) cb(status, code, message, hostChecked);
-  }
-  _tlsInfo() { return nx.tlsInfo(this._id); }
-
   close(callback) { this._close(false, callback); }
   reset(callback) {
     this._close(true, callback);
@@ -309,7 +289,6 @@ class TCP {
     this._connectReq = null;
     this._writeReqs = [];
     this._shutdownReq = null;
-    this._secure = null;
     setImmediate(() => {
       if (connect && typeof connect.oncomplete === 'function') connect.oncomplete(UV_ECANCELED, this, connect, false, false);
       for (const req of writes) req.oncomplete(UV_ECANCELED);

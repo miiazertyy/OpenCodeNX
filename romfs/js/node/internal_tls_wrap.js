@@ -18,10 +18,7 @@ const net = require('net');
 const tls = require('tls');
 const common = require('internal/tls/common');
 const { kReinitializeHandle } = require('internal/net');
-// TLS here runs on a socket's own connection (curl's): not over a JS stream.
-function JSStreamSocket() {
-  throw require('internal/tls_binding').unavailable('TLS over a stream that is not a net.Socket');
-}
+const JSStreamSocket = require('internal/js_stream_socket');
 const { Buffer } = require('buffer');
 let debug = require('internal/util/debuglog').debuglog('tls', (fn) => {
   debug = fn;
@@ -41,7 +38,6 @@ const {
     ERR_SOCKET_CLOSED,
     ERR_TLS_ALPN_CALLBACK_INVALID_RESULT,
     ERR_TLS_ALPN_CALLBACK_WITH_PROTOCOLS,
-    ERR_TLS_CERT_ALTNAME_INVALID,
     ERR_TLS_DH_PARAM_SIZE,
     ERR_TLS_HANDSHAKE_TIMEOUT,
     ERR_TLS_INVALID_CONTEXT,
@@ -67,6 +63,8 @@ const {
   validateString,
   validateUint32,
 } = require('internal/validators');
+// No X509Certificate objects here (crypto.X509Certificate is unavailable);
+// the handle never gives the certificate it would wrap.
 class InternalX509Certificate {
   constructor() { throw require('internal/tls_binding').unavailable('X509Certificate'); }
 }
@@ -1169,7 +1167,6 @@ TLSSocket.prototype._start = function() {
 
   if (this._tlsOptions.requestOCSP)
     this._handle.requestOCSP();
-  this._handle._connectOptions = this[kConnectOptions];
   this._handle.start();
 };
 
@@ -1405,9 +1402,6 @@ function tlsConnectionListener(rawSocket) {
 //   "CERT_REJECTED"
 //
 function Server(options, listener) {
-  // curl is a TLS client only.
-  throw require('internal/tls_binding').unavailable('A TLS server (tls.createServer, https.createServer)');
-  // eslint-disable-next-line no-unreachable
   if (!(this instanceof Server))
     return new Server(options, listener);
 
@@ -1766,19 +1760,12 @@ function onConnectSecure() {
 
   // Verify that server's identity matches it's certificate's names
   // Unless server has resumed our existing session
-  // Node's own name check is curl's in the handshake (_hostVerified).
-  if (!verifyError && !this.isSessionReused() && !this._handle._hostVerified) {
+  if (!verifyError && !this.isSessionReused()) {
     const cert = this.getPeerCertificate(true);
     verifyError = options.checkServerIdentity(
       getSessionServerIdentity(options),
       cert,
     );
-    // A name curl turned down is never let through.
-    if (!verifyError && this._handle._altnameFailed) {
-      const host = getSessionServerIdentity(options);
-      verifyError = new ERR_TLS_CERT_ALTNAME_INVALID(
-        `Host: ${host}. is not in the cert's altnames: ${cert.subjectaltname}`, host, cert);
-    }
   }
 
   if (verifyError) {

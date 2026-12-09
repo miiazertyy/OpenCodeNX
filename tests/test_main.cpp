@@ -2655,6 +2655,75 @@ srv.listen(0, () => {
                          "202 GET text/plain\n"
                          "/a?b 2.0 t true number h2c false\n"
                          "ECONNREFUSED connect\n"));
+    // tls on Mbed TLS: a server and a client with ALPN, https, http2 over TLS
+    // (h2), the handshake's errors as OpenSSL words them, a session resumed.
+    CHECK_EQ(sh("node -e '\n" R"~(const tls = require("tls"), https = require("https"), h2 = require("http2");
+const key = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpt+JtDDmTRrz6txg
+D2h6t3pwO9AkLVz8iukTgFLQMpChRANCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+
+W2/VvLuJnxGXQc5op240yUGYMh5jtb5EoUYtL+CBnpWrvMA5fDEghCSb
+-----END PRIVATE KEY-----`, cert = `-----BEGIN CERTIFICATE-----
+MIIBmzCCAUGgAwIBAgIUCEu88S7pqPu/BhUB+pa/RMzBYLAwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIwOTA1MDY1N1oYDzIxMjYxMTE1
+MDUwNjU3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+W2/VvLuJnxGXQc5op240yUGY
+Mh5jtb5EoUYtL+CBnpWrvMA5fDEghCSbo28wbTAdBgNVHQ4EFgQUA6AO5aXivNtN
+G1qVNzt6nWXYH9AwHwYDVR0jBBgwFoAUA6AO5aXivNtNG1qVNzt6nWXYH9AwDwYD
+VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI
+zj0EAwIDSAAwRQIgUUXuIOejiFve+PlEw4pUVnKtzp7IPFwy9wvzDRfVkF0CIQCF
+zUCok8YvMVIrJ5uYA0I9WGZ6bZt+D5hXR6ydDoqSfw==
+-----END CERTIFICATE-----`;
+const out = [];
+const once = (srv, fn) => new Promise((done) => srv.listen(0, () => fn(srv.address().port, () => { srv.close(); done(); })));
+(async () => {
+  await once(tls.createServer({ key, cert, ALPNProtocols: ["h2", "x"] }, (s) => s.on("data", (d) => s.end("re:" + d))), (port, done) => {
+    const c = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: cert, ALPNProtocols: ["x"] }, () => {
+      out.push([c.authorized, c.getProtocol(), c.alpnProtocol, c.getCipher().name].join(" "));
+      c.write("hi");
+    });
+    c.on("data", (d) => out.push(String(d)));
+    c.on("close", done);
+  });
+  await once(https.createServer({ key, cert }, (req, res) => res.end(req.method + " " + req.url)), (port, done) => {
+    https.get({ port, host: "127.0.0.1", servername: "localhost", ca: cert, path: "/a?b" }, (res) => {
+      let b = ""; res.on("data", (d) => b += d); res.on("end", () => { out.push(res.statusCode + " " + b); done(); });
+    });
+  });
+  await once(h2.createSecureServer({ key, cert }, (req, res) => res.end("h" + req.httpVersion + " " + req.url)), (port, done) => {
+    const c = h2.connect("https://localhost:" + port, { ca: cert });
+    const r = c.request({ ":path": "/x" });
+    let b = ""; r.on("data", (d) => b += d);
+    r.on("end", () => { out.push(c.alpnProtocol + " " + b); c.close(); done(); });
+  });
+  for (const [name, so, co] of [["alpn", { ALPNProtocols: ["h2"] }, { ALPNProtocols: ["x"], ca: cert }], ["trust", {}, {}], ["name", {}, { ca: cert, servername: "other" }]]) {
+    await once(tls.createServer({ key, cert, ...so }).on("tlsClientError", (e) => out.push(name + " srv " + e.code)), (port, done) => {
+      const c = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ...co });
+      c.on("error", (e) => out.push(name + " cli " + e.code));
+      c.on("close", () => setTimeout(done, 20));
+    });
+  }
+  await once(tls.createServer({ key, cert }, (s) => s.end("x")), (port, done) => {
+    let sess;
+    const c1 = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: cert });
+    c1.on("session", (s) => sess = s); c1.resume();
+    c1.on("close", () => {
+      const c2 = tls.connect({ port, host: "127.0.0.1", servername: "localhost", ca: cert, session: sess }, () => out.push("resumed " + c2.isSessionReused()));
+      c2.resume(); c2.on("close", done);
+    });
+  });
+  console.log(out.join("\n"));
+})();)~" "'"),
+             std::string("true TLSv1.3 x TLS_AES_256_GCM_SHA384\n"
+                         "re:hi\n"
+                         "200 GET /a?b\n"
+                         "h2 h2.0 /x\n"
+                         "alpn srv ERR_SSL_NO_APPLICATION_PROTOCOL\n"
+                         "alpn cli ERR_SSL_TLSV1_ALERT_NO_APPLICATION_PROTOCOL\n"
+                         "trust cli DEPTH_ZERO_SELF_SIGNED_CERT\n"
+                         "trust srv ECONNRESET\n"
+                         "name cli ERR_TLS_CERT_ALTNAME_INVALID\n"
+                         "name srv ECONNRESET\n"
+                         "resumed true\n"));
     {
         // The NRO carries Node's library gzipped (the Makefile's romfs rule),
         // a module inflated when it is required.
