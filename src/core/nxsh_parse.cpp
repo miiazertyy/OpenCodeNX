@@ -1509,6 +1509,14 @@ struct Analyzer {
                     skip = 1;
                     while (skip < argv.size() && argv[skip][0] == '-') skip++;
                     skip++;
+                } else if (w == "sshpass") {
+                    // sshpass [-p PASS | -f FILE | -e[VAR]] [-P PROMPT] [-v] COMMAND...
+                    a.network = true;
+                    skip = 1;
+                    while (skip < argv.size() && argv[skip].size() > 1 && argv[skip][0] == '-') {
+                        const std::string& o = argv[skip];
+                        skip += (o == "-p" || o == "-f" || o == "-P" || o == "-d") ? 2 : 1;
+                    }
                 }
                 if (!skip) break;
                 skip = std::min(skip, argv.size());
@@ -1518,7 +1526,7 @@ struct Analyzer {
             if (argv.empty()) return;
             const std::string& c = argv[0];
             if (c == "cd" && argv.size() > 1) cwd = vfs::normalize(cwd, argv[1]);
-            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "git", "node", "qjs"};
+            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id", "sshpass", "git", "node", "qjs"};
             for (auto* x : net)
                 if (c == x) a.network = true;
             if (c == "eval") {
@@ -1618,6 +1626,43 @@ struct Analyzer {
             } else if (c == "find") {
                 for (size_t i = 1; i < argv.size(); i++)
                     if (argv[i] == "-delete") add(cwd + "/*");
+            } else if (c == "ssh" || c == "ssh-copy-id" || c == "ssh-keyscan" || c == "scp" || c == "sftp" || c == "ssh-keygen") {
+                // known_hosts (ssh adds hosts it meets), keys, and what scp and
+                // sftp download.
+                std::string ssh_dir = vfs::home() + "/.ssh";
+                if (c != "ssh-keyscan") add(ssh_dir + "/known_hosts");
+                if (c == "scp") {
+                    std::vector<std::string> ops;
+                    for (size_t i = 1; i < argv.size(); i++) {
+                        const std::string& w = argv[i];
+                        if (w.size() > 1 && w[0] == '-') {
+                            if (w.size() == 2 && std::string("cDFiJloPSX").find(w[1]) != std::string::npos) i++;
+                            continue;
+                        }
+                        ops.push_back(w);
+                    }
+                    if (!ops.empty()) {
+                        const std::string& t = ops.back();
+                        size_t colon = t.find(':'), slash = t.find('/');
+                        bool remote = colon != std::string::npos && (slash == std::string::npos || colon < slash);
+                        if (!remote) {
+                            add(t);
+                            add((t.empty() ? cwd : vfs::normalize(cwd, t)) + "/*");
+                        }
+                    }
+                } else if (c == "sftp") {
+                    add(cwd + "/*");
+                } else if (c == "ssh-keygen") {
+                    bool file = false;
+                    for (size_t i = 1; i + 1 < argv.size(); i++)
+                        if (argv[i] == "-f") {
+                            add(argv[i + 1]);
+                            add(argv[i + 1] + ".pub");
+                            add(argv[i + 1] + ".old");
+                            file = true;
+                        }
+                    if (!file) add(ssh_dir + "/*");
+                }
             }
             return;
         }

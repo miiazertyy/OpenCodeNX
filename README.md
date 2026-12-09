@@ -416,6 +416,21 @@ chat.
   * `watch` (procps): runs a command every `-n` seconds with its title
     line, `-g`, `-e`, `-q`, `-x`, `-t` and `-p`; the output is a stream,
     so it prints each screen that changes;
+  * `ssh`, `scp` and `sftp` (OpenSSH 10's, on libssh2): `ssh` runs
+    commands on other machines with stdin, stdout, stderr and the exit
+    status passed through, reads `~/.ssh/config` (`Host`, `Match`,
+    `Include`), keeps `known_hosts` as OpenSSH does (hashed names, the
+    warning for a changed key) and logs in with Ed25519, ECDSA and RSA
+    keys (with passphrases), passwords and keyboard-interactive; `-G`,
+    `-Q`, `-N`, `-s`, `-tt` and the `-o` options. `scp` copies files and
+    folders over SFTP (`-r`, `-p`, globs, `-O` for the old protocol, and
+    remote to remote through the console) and `sftp` runs its commands
+    from `-b` or stdin. `ssh-keygen` makes keys in OpenSSH's format
+    (`-t`, `-b`, `-N`, `-C`), changes passphrases and comments, prints
+    fingerprints and their pictures, and does `-y`, `-e`, `-i`, `-F`, `-R`
+    and `-H`. `ssh-keyscan`, `ssh-copy-id` and `sshpass` come with them.
+    The console has no terminal to ask on, so a new host is added as with
+    `accept-new`, and passwords come from `sshpass` or `SSH_ASKPASS`;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;
@@ -544,7 +559,11 @@ touched.
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
-| [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2`, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |
+| [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2` and the cryptography under libssh2, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |
+| [libssh2](https://libssh2.org) | The SSH library under `ssh`, `scp` and `sftp`, by Sara Golemon, Daniel Stenberg and its contributors, on Mbed TLS with OpenCodeNX's code for Ed25519, curve25519, AES-GCM and OpenSSH key files (BSD 3-Clause License, see `src/third_party/libssh2/COPYING`) |
+| [TweetNaCl](https://tweetnacl.cr.yp.to) | Ed25519 and curve25519 for libssh2 and `ssh-keygen`, by Daniel J. Bernstein, Wesley Janssen, Tanja Lange, Peter Schwabe, Matthew Dempsky and Sjaak Smetsers (public domain) |
+| [OpenSSH](https://www.openssh.com) | `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan` and `ssh-copy-id` follow its options, messages, `ssh_config` and file formats (BSD licenses) |
+| [sshpass](https://sourceforge.net/projects/sshpass/) | `sshpass` takes its options, messages and exit codes (GNU GPL v2+) |
 | [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
 | [amaro](https://github.com/nodejs/amaro) and [swc](https://swc.rs) | `node`'s TypeScript type stripping follows amaro's strip-only mode and swc's fast strip: what is blanked and the errors (MIT License and Apache License 2.0, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |

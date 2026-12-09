@@ -1,0 +1,153 @@
+// nxsh_ssh.hpp — the SSH client that ssh, scp, sftp, ssh-keyscan and
+// ssh-copy-id share (src/core/nxsh_ssh.cpp), and the key formats ssh-keygen
+// writes (src/core/nxsh_sshkey.cpp). On libssh2 (src/third_party/libssh2)
+// and Mbed TLS.
+#pragma once
+#include <libssh2.h>
+#include <libssh2_sftp.h>
+
+#include <map>
+#include <string>
+#include <vector>
+
+#include "nxsh.hpp"
+
+namespace oc::nxsh::ssh {
+
+// Thrown when the command is cancelled or runs out of time.
+struct Stop {};
+
+// ssh_config options, as ssh reads them: the command line first, then the
+// config file's blocks that match; the first value given for an option wins
+// (IdentityFile, CertificateFile, SendEnv and the forwardings add up).
+struct Config {
+    std::map<std::string, std::vector<std::string>> v;   // lower-case keyword → values
+    bool has(const std::string& key) const { return v.count(key) > 0; }
+    std::string get(const std::string& key, const std::string& def = "") const;
+    const std::vector<std::string>& all(const std::string& key) const;
+    void put(const std::string& key, const std::vector<std::string>& values);   // unless already set
+};
+
+// "Keyword=value" or "Keyword value" (-o). False, with ssh's message in err,
+// for an option ssh doesn't know or a bad value.
+bool parse_option(Config& cfg, const std::string& text, std::string& err);
+
+// A destination: [user@]host[:path] or scheme://[user@]host[:port][/path].
+struct Dest {
+    std::string user, host, path;
+    int port = -1;
+    bool has_path = false;
+};
+bool parse_uri(const std::string& s, const std::string& scheme, Dest& d);
+// scp/sftp's host:path (false: a local path).
+bool parse_remote(const std::string& s, Dest& d);
+
+// What ssh's options say, for one connection.
+struct Settings {
+    std::string prog = "ssh";        // in messages
+    Config cfg;                      // command line options (-o, -p, -l, -i, ...)
+    std::string config_file;         // -F ("none": no file)
+    int verbose = 0;                 // -v -vv -vvv
+    bool quiet = false;              // -q
+};
+
+class Client {
+public:
+    Client(Cmd& c, const Settings& st);
+    ~Client();
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
+
+    // Reads the config file for the host as given, and works out the name to
+    // connect to, the user and the port. False (message printed) on a bad
+    // config file.
+    bool configure(const std::string& host, const std::string& user, int port);
+    // Connects, checks the host key and logs in. False with ssh's message
+    // printed (the command then exits 255).
+    bool open();
+    // Connects and exchanges keys only (ssh-keyscan); open() goes on from here.
+    bool handshake();
+    // A session channel, or null with the message printed.
+    LIBSSH2_CHANNEL* channel();
+    // An SFTP session, or null with sftp's message printed.
+    LIBSSH2_SFTP* sftp();
+
+    // libssh2 in non-blocking mode: f() again while it says EAGAIN, waiting
+    // for the socket in between (and seeing a cancel).
+    template <class F>
+    auto call(F f) -> decltype(f()) {
+        for (;;) {
+            auto rc = f();
+            if (rc != LIBSSH2_ERROR_EAGAIN) return rc;
+            wait_socket();
+        }
+    }
+    template <class F>
+    auto call_ptr(F f) -> decltype(f()) {
+        for (;;) {
+            auto p = f();
+            if (p || libssh2_session_last_errno(s) != LIBSSH2_ERROR_EAGAIN) return p;
+            wait_socket();
+        }
+    }
+    void wait_socket(int max_ms = -1);   // throws Stop
+    std::string last_error();
+    void debug(int level, const std::string& msg);   // -v lines on stderr
+    void say(const std::string& msg);                // stderr, unless -q
+    void error(const std::string& msg);              // stderr
+
+    Cmd& c;
+    Settings st;
+    Config cfg;                  // everything: command line and config file
+    LIBSSH2_SESSION* s = nullptr;
+    int fd = -1;
+    std::string host;            // as given (known_hosts, messages)
+    std::string hostname;        // to connect to
+    std::string user;
+    int port = 22;
+    std::string ip;              // the address connected to
+    std::string password;        // from sshpass or SSH_ASKPASS, once asked
+    bool have_password = false;
+
+private:
+    bool read_config(const std::string& vpath, bool user_file, int depth);
+    bool tcp_connect();
+    bool check_host_key();
+    bool authenticate();
+    bool ask(const std::string& prompt, bool passphrase, std::string& answer);
+    std::vector<std::string> known_files() const;
+    friend void kbd_callback(const char*, int, const char*, int, int, const LIBSSH2_USERAUTH_KBDINT_PROMPT*,
+                             LIBSSH2_USERAUTH_KBDINT_RESPONSE*, void**);
+};
+
+// SHA256:base64 (no padding) of a key blob, as ssh prints fingerprints.
+std::string fingerprint_sha256(const std::string& blob);
+std::string fingerprint_md5(const std::string& blob);   // MD5:aa:bb:...
+// ssh's name for a key type: "ED25519", "ECDSA", "RSA".
+std::string key_type_label(const std::string& type);
+// The drunken bishop picture ssh-keygen and VisualHostKey draw.
+std::string randomart(const std::string& digest, const std::string& title, const std::string& hash_name);
+// The bits of a public key blob (256, 384, 521, 3072 ...); 0 if unknown.
+int key_bits(const std::string& blob);
+std::string blob_type(const std::string& blob);   // "ssh-ed25519", ...
+
+// A known_hosts host field matches a name ("[host]:port" for other ports):
+// patterns, negations and hashed (|1|salt|hash) entries.
+bool known_host_matches(const std::string& field, const std::string& name);
+std::string known_host_name(const std::string& host, int port);
+std::string hash_known_host(const std::string& name);   // |1|salt|hash
+
+// The user's name on the console, as ssh takes it for the remote one.
+std::string local_user(Cmd& c);
+std::string home_dir(Cmd& c);   // $HOME (virtual path)
+
+// The password sshpass gives the command it runs, and the prompt it answers
+// (default "assword").
+struct PassGiver {
+    bool active = false;
+    std::string password;
+    std::string prompt = "assword";
+};
+PassGiver& pass_giver();   // this thread's
+
+}  // namespace oc::nxsh::ssh

@@ -3840,6 +3840,160 @@ TEST(nxsh_bash_compat) {
     vfs::remove_tree("/bashcompat");
 }
 
+// ─── SSH (what needs no server: keys, config, known_hosts, errors) ───────────
+
+TEST(nxsh_ssh_keygen) {
+    vfs::remove_tree("/sshk");
+    vfs::mkdirs("/sshk");
+    int code = -1;
+    std::string out = sh("ssh-keygen -t ed25519 -f /sshk/k -N '' -C test", &code);
+    CHECK_EQ(code, 0);
+    CHECK(starts_with(out, "Generating public/private ed25519 key pair.\nYour identification has been saved in /sshk/k\n"
+                           "Your public key has been saved in /sshk/k.pub\nThe key fingerprint is:\nSHA256:"));
+    CHECK(contains(out, "The key's randomart image is:\n+--[ED25519 256]--+\n"));
+    CHECK(ends_with(out, "+----[SHA256]-----+\n"));
+    std::string priv, pub;
+    vfs::read_file("/sshk/k", priv);
+    vfs::read_file("/sshk/k.pub", pub);
+    CHECK(starts_with(priv, "-----BEGIN OPENSSH PRIVATE KEY-----\n"));
+    CHECK(ends_with(priv, "-----END OPENSSH PRIVATE KEY-----\n"));
+    CHECK(starts_with(pub, "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI"));
+    CHECK(ends_with(pub, " test\n"));
+    // -y gives the public key back; -l the fingerprint, from either file.
+    CHECK_EQ(sh("ssh-keygen -y -f /sshk/k"), pub);
+    std::string fp = sh("ssh-keygen -l -f /sshk/k.pub");
+    CHECK(starts_with(fp, "256 SHA256:"));
+    CHECK(ends_with(fp, " test (ED25519)\n"));
+    CHECK_EQ(sh("ssh-keygen -l -f /sshk/k"), fp);
+    CHECK(contains(out, "\n" + fp.substr(4, fp.find(' ', 4) - 4) + " test\n"));
+    CHECK(starts_with(sh("ssh-keygen -l -E md5 -f /sshk/k.pub"), "256 MD5:"));
+    // -c and -p, then the passphrase is needed.
+    CHECK_EQ(sh("ssh-keygen -c -C newc -f /sshk/k"), std::string("Old comment: test\nComment 'newc' applied\n"));
+    CHECK_EQ(sh("ssh-keygen -p -N secret -f /sshk/k"),
+             std::string("Key has comment 'newc'\nYour identification has been saved with the new passphrase.\n"));
+    CHECK_EQ(sh("ssh-keygen -y -P wrong -f /sshk/k; echo st=$?"),
+             std::string("Load key \"/sshk/k\": incorrect passphrase supplied to decrypt private key\nst=255\n"));
+    CHECK_EQ(sh("ssh-keygen -y -P secret -f /sshk/k"), pub.substr(0, pub.rfind(' ')) + " newc\n");
+    CHECK(ends_with(sh("echo secret | ssh-keygen -y -f /sshk/k"), "Enter passphrase for \"/sshk/k\": " + pub.substr(0, pub.rfind(' ')) + " newc\n"));
+    CHECK_EQ(sh("ssh-keygen -l -f /sshk/k"), fp.substr(0, fp.find(" test ")) + " newc (ED25519)\n");
+    CHECK_EQ(sh("ssh-keygen -p -P secret -N '' -f /sshk/k >/dev/null; ssh-keygen -y -f /sshk/k"), pub.substr(0, pub.rfind(' ')) + " newc\n");
+    // ECDSA and RSA (RSA with a passphrase).
+    CHECK_EQ(sh("ssh-keygen -q -t ecdsa -b 521 -f /sshk/e -N ''; echo st=$?"), std::string("st=0\n"));
+    std::string efp = sh("ssh-keygen -l -f /sshk/e");
+    CHECK(starts_with(efp, "521 SHA256:"));
+    CHECK(ends_with(efp, " switch@nxsh-host (ECDSA)\n"));
+    CHECK(starts_with(sh("ssh-keygen -y -f /sshk/e"), "ecdsa-sha2-nistp521 AAAAE2VjZHNhLXNoYTItbmlzdHA1MjE"));
+    CHECK_EQ(sh("ssh-keygen -q -t rsa -b 1024 -f /sshk/r -N pw -C r; echo st=$?"), std::string("st=0\n"));
+    CHECK(starts_with(sh("ssh-keygen -l -f /sshk/r.pub"), "1024 SHA256:"));
+    CHECK(starts_with(sh("ssh-keygen -y -P pw -f /sshk/r"), "ssh-rsa AAAAB3NzaC1yc2EAAAADAQAB"));
+    // Errors and questions, as OpenSSH's.
+    CHECK_EQ(sh("ssh-keygen -t rsa -b 512 -f /sshk/x -N ''; echo st=$?"), std::string("Invalid RSA key length: minimum is 1024 bits\nst=255\n"));
+    CHECK_EQ(sh("ssh-keygen -t ecdsa -b 300 -f /sshk/x -N ''; echo st=$?"),
+             std::string("Invalid ECDSA key length: valid lengths are 256, 384 or 521 bits\nst=255\n"));
+    CHECK_EQ(sh("ssh-keygen -t foo; echo st=$?"), std::string("unknown key type foo\nst=255\n"));
+    CHECK_EQ(sh("ssh-keygen -l -f /sshk/none; echo st=$?"), std::string("ssh-keygen: /sshk/none: No such file or directory\nst=255\n"));
+    CHECK_EQ(sh("ssh-keygen -l -f /sshk/r.pub -E sha1; echo st=$?"), std::string("Invalid hash algorithm \"sha1\"\nst=255\n"));
+    CHECK_EQ(sh("echo n | ssh-keygen -q -t ed25519 -f /sshk/k -N ''; echo st=$?"), std::string("/sshk/k already exists.\nOverwrite (y/n)? st=1\n"));
+    CHECK_EQ(sh("printf 'a\\nb\\n' | ssh-keygen -q -t ed25519 -f /sshk/p; echo st=$?"),
+             std::string("Enter passphrase for \"/sshk/p\" (empty for no passphrase): Enter same passphrase again: "
+                         "Passphrases do not match.  Try again.\nst=1\n"));
+    // A known key: its fingerprints and pictures as OpenSSH draws them.
+    vfs::write_file("/sshk/fx.pub", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILDJ+78LkbGxfHll7/ddU7w0BNbmnqhsHmEzyZQp1+1i test\n");
+    CHECK_EQ(sh("ssh-keygen -l -f /sshk/fx.pub"), std::string("256 SHA256:4tEmkLo0QHPoEYIiK6txVcvXs1cW6utMdYrDRaf4diQ test (ED25519)\n"));
+    CHECK_EQ(sh("ssh-keygen -B -f /sshk/fx.pub"), std::string("256 xivil-kynav-gedig-mohas-bicod-hezir-midys-tibuh-hypud-pecin-myxux test (ED25519)\n"));
+    CHECK_EQ(sh("ssh-keygen -lv -E md5 -f /sshk/fx.pub"),
+             std::string("256 MD5:78:31:ed:7f:58:b2:dc:5a:c1:6c:2c:e6:ce:9d:ea:8b test (ED25519)\n"
+                         "+--[ED25519 256]--+\n|                 |\n|         .       |\n|        o .      |\n"
+                         "|       . +   +   |\n|      . S . + B  |\n|       .   = O . |\n|            * +  |\n"
+                         "|           + = . |\n|          E.Boo  |\n+------[MD5]------+\n"));
+    // -e and -i: RFC 4716 and back.
+    std::string rfc = sh("ssh-keygen -e -f /sshk/fx.pub");
+    CHECK_EQ(rfc, std::string("---- BEGIN SSH2 PUBLIC KEY ----\nComment: \"256-bit ED25519, converted by switch@nxsh-host from OpenSSH\"\n"
+                              "AAAAC3NzaC1lZDI1NTE5AAAAILDJ+78LkbGxfHll7/ddU7w0BNbmnqhsHmEzyZQp1+1i\n---- END SSH2 PUBLIC KEY ----\n"));
+    vfs::write_file("/sshk/fx.rfc", rfc);
+    CHECK_EQ(sh("ssh-keygen -i -f /sshk/fx.rfc"), std::string("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILDJ+78LkbGxfHll7/ddU7w0BNbmnqhsHmEzyZQp1+1i\n"));
+    vfs::remove_tree("/sshk");
+}
+
+TEST(nxsh_ssh_known_hosts) {
+    vfs::remove_tree("/skh");
+    vfs::mkdirs("/skh");
+    const std::string key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILDJ+78LkbGxfHll7/ddU7w0BNbmnqhsHmEzyZQp1+1i";
+    vfs::write_file("/skh/kh", "a.example " + key + "\n[b.example]:2222 " + key + "\n*.wild.example " + key + "\n");
+    CHECK_EQ(sh("ssh-keygen -F a.example -f /skh/kh"), "# Host a.example found: line 1 \na.example " + key + "\n");
+    // "[host]:port" is a name, not a bracket expression.
+    CHECK_EQ(sh("ssh-keygen -F '[b.example]:2222' -f /skh/kh"), "# Host [b.example]:2222 found: line 2 \n[b.example]:2222 " + key + "\n");
+    CHECK_EQ(sh("ssh-keygen -F '[b.example]:2223' -f /skh/kh; echo st=$?"), std::string("st=1\n"));
+    CHECK_EQ(sh("ssh-keygen -F x.wild.example -f /skh/kh | tail -1"), "*.wild.example " + key + "\n");
+    CHECK_EQ(sh("ssh-keygen -F zz -f /skh/kh; echo st=$?"), std::string("st=1\n"));
+    CHECK_EQ(sh("ssh-keygen -lF a.example -f /skh/kh"),
+             std::string("# Host a.example found: line 1 \na.example ED25519 SHA256:4tEmkLo0QHPoEYIiK6txVcvXs1cW6utMdYrDRaf4diQ\n"));
+    CHECK_EQ(sh("cp /skh/kh /skh/kh2; ssh-keygen -R a.example -f /skh/kh2"),
+             std::string("# Host a.example found: line 1\n/skh/kh2 updated.\nOriginal contents retained as /skh/kh2.old\n"));
+    std::string t;
+    vfs::read_file("/skh/kh2", t);
+    CHECK_EQ(t, "[b.example]:2222 " + key + "\n*.wild.example " + key + "\n");
+    CHECK_EQ(sh("ssh-keygen -R zz -f /skh/kh2; echo st=$?"), std::string("Host zz not found in /skh/kh2\nst=0\n"));
+    CHECK_EQ(sh("cp /skh/kh /skh/kh3; ssh-keygen -H -f /skh/kh3"),
+             std::string("/skh/kh3 updated.\nOriginal contents retained as /skh/kh3.old\n"
+                         "WARNING: /skh/kh3.old contains unhashed entries\nDelete this file to ensure privacy of hostnames\n"));
+    vfs::read_file("/skh/kh3", t);
+    CHECK(starts_with(t, "|1|"));
+    CHECK(contains(t, "\n*.wild.example " + key + "\n"));   // patterns can't be hashed
+    CHECK(starts_with(sh("ssh-keygen -F a.example -f /skh/kh3"), "# Host a.example found: line 1 \n|1|"));
+    CHECK(starts_with(sh("ssh-keygen -F '[b.example]:2222' -f /skh/kh3"), "# Host [b.example]:2222 found: line 2 \n|1|"));
+    CHECK_EQ(sh("ssh-keygen -F a.example -H -f /skh/kh | tail -1 | cut -c1-3"), std::string("|1|\n"));
+    vfs::remove_tree("/skh");
+}
+
+TEST(nxsh_ssh_config_and_errors) {
+    vfs::mkdirs("/switch/OpenCodeNX/.ssh");
+    vfs::write_file("/switch/OpenCodeNX/.ssh/config",
+                    "Host dev\n  HostName dev.example.org\n  User alice\n  Port 2200\n  IdentityFile ~/.ssh/dev_key\n"
+                    "Host *.example.org dev\n  User bob\n  Compression yes\nMatch host dev.example.org\n  ServerAliveInterval 30\n"
+                    "Host *\n  Port 22\n  ConnectTimeout 5\n");
+    std::string g = sh("ssh -G dev");
+    CHECK(starts_with(g, "host dev\n"));
+    for (const char* line : {"\nhostname dev.example.org\n", "\nuser alice\n", "\nport 2200\n", "\ncompression yes\n",
+                             "\nconnecttimeout 5\n", "\nidentityfile ~/.ssh/dev_key\n", "\nserveraliveinterval 30\n"})
+        CHECK(contains(g, line));
+    g = sh("ssh -G -o User=carol -p 9 dev");
+    CHECK(contains(g, "\nuser carol\n"));
+    CHECK(contains(g, "\nport 9\n"));
+    CHECK_EQ(sh("ssh -G -o Bogus=1 x; echo st=$?"), std::string("command-line line 0: Bad configuration option: bogus\nst=255\n"));
+    vfs::write_file("/switch/OpenCodeNX/.ssh/config", "Host x\n  Foo bar\n");
+    CHECK_EQ(sh("ssh -G x; echo st=$?"), std::string("/switch/OpenCodeNX/.ssh/config: line 2: Bad configuration option: foo\n"
+                                                     "/switch/OpenCodeNX/.ssh/config: terminating, 1 bad configuration options\nst=255\n"));
+    vfs::remove_file("/switch/OpenCodeNX/.ssh/config");
+    CHECK(starts_with(sh("ssh -V"), "OpenCodeNX ssh, libssh2 1.11.1, Mbed TLS 3."));
+    CHECK(starts_with(sh("ssh; echo st=$?"), "usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy]"));
+    CHECK(ends_with(sh("ssh; echo st=$?"), "\nst=255\n"));
+    CHECK(contains(sh("ssh -Q cipher"), "\nchacha20-poly1305@openssh.com\n") || starts_with(sh("ssh -Q cipher"), "chacha20-poly1305@openssh.com\n"));
+    CHECK(contains(sh("ssh -Q kex"), "curve25519-sha256\n"));
+    // A closed port: OpenSSH's message and 255.
+    CHECK_EQ(sh("ssh -p 1 127.0.0.1 true; echo st=$?"), std::string("ssh: connect to host 127.0.0.1 port 1: Connection refused\nst=255\n"));
+    CHECK_EQ(sh("ssh -J jump host true; echo st=$?"), std::string("ssh: ProxyJump is not supported on the console\nst=255\n"));
+    CHECK(starts_with(sh("scp; echo st=$?"), "usage: scp [-346ABCOpqRrsTv]"));
+    CHECK(starts_with(sh("sftp; echo st=$?"), "usage: sftp [-46AaCfNpqrv]"));
+    CHECK(starts_with(sh("sshpass; echo st=$?"), "Usage: sshpass [-f|-d|-p|-e[env_var]] [-hV] command parameters\n"));
+    // scp between local files copies them here.
+    vfs::write_file("/scp_a.txt", "local copy\n");
+    CHECK_EQ(sh("scp /scp_a.txt /scp_b.txt && cat /scp_b.txt"), std::string("local copy\n"));
+    vfs::remove_file("/scp_a.txt");
+    vfs::remove_file("/scp_b.txt");
+    // Permission checks see the network and what gets written.
+    nxsh::Analysis a = nxsh::analyze("scp host:/x /dl/", "/");
+    CHECK(a.network);
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/dl") != a.write_paths.end());
+    a = nxsh::analyze("sshpass -p pw rm /y", "/");
+    CHECK(a.network);
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/y") != a.write_paths.end());
+    a = nxsh::analyze("ssh-keygen -t ed25519 -f /k -N ''", "/");
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/k.pub") != a.write_paths.end());
+    CHECK(!a.network);
+    CHECK(nxsh::analyze("ssh-keyscan host", "/").network);
+}
+
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);
