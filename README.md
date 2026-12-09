@@ -342,7 +342,8 @@ chat.
     their own and timeouts, `v8`'s serializer byte for byte,
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
     `MessageChannel` and `BroadcastChannel` with transfer lists, source
-    maps, the `WebSocket` client over `ws:` and `wss:`), CommonJS and ES
+    maps, the `WebSocket` client over `ws:` and `wss:`, `_stream_wrap`'s
+    sockets over any JS stream), CommonJS and ES
     modules (`require()` of an ES module too, `import.meta.main`, imports
     with a query or hash, and `module.registerHooks()`'s resolve and load
     hooks for both), TypeScript files (`.ts`,

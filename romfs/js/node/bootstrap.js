@@ -844,41 +844,15 @@ const proc = {
   _exiting: false,
 };
 
+// process.emitWarning: Node's (internal/process/warning), loaded when first
+// used; its warnings are printed by the 'warning' listener main() adds.
+let warningModule;
+function lazyWarning() {
+  warningModule ??= loadBuiltin('internal/process/warning');
+  return warningModule;
+}
 function emitWarning(warning, type, code, ctor) {
-  if (typeof type === 'object' && type !== null) {
-    const o = type;
-    type = o.type;
-    code = o.code;
-    if (o.detail) warning = `${warning}\n${o.detail}`;
-  } else if (typeof type === 'function') {
-    ctor = type; type = undefined; code = undefined;
-  } else if (typeof code === 'function') {
-    ctor = code; code = undefined;
-  }
-  let w = warning;
-  if (typeof w === 'string') {
-    w = new Error(w);
-    w.name = String(type || 'Warning');
-    if (code !== undefined) w.code = code;
-  } else if (!(w instanceof Error)) {
-    throw internal.argTypeError('warning', ['Error', 'string'], warning);
-  }
-  if (w.name === 'DeprecationWarning' && process.noDeprecation) return;
-  nextTick(() => {
-    process.emit('warning', w);
-    if (process.noProcessWarnings || process.env.NODE_NO_WARNINGS === '1') return;
-    if (w.name === 'DeprecationWarning' && process.throwDeprecation) throw w;
-    let msg = `(node:${process.pid}) `;
-    if (w.code) msg += `[${w.code}] `;
-    msg += `${w.name}: ${w.message}\n`;
-    if (!internal.warnedOnce) {
-      internal.warnedOnce = true;
-      msg += w.name === 'DeprecationWarning'
-        ? '(Use `node --trace-deprecation ...` to show where the warning was created)\n'
-        : '(Use `node --trace-warnings ...` to show where the warning was created)\n';
-    }
-    nx.write(2, msg);
-  });
+  return lazyWarning().emitWarning(warning, type, code, ctor);
 }
 internal.emitWarning = emitWarning;
 
@@ -1479,6 +1453,12 @@ class Module {
       if (loc) {
         fixWrapperSyntaxError(e, loc, content);
         withNodeFrames(e, this.id === '.' ? nodeSyntaxFrames.cjsMain : nodeSyntaxFrames.cjsRequire);
+        // ES module syntax where it can't be retried as a module: Node warns
+        // before the error, at once (node_contextify.cc).
+        if (!detectsModule(this, filename) && shouldRetryAsESM(e, content, filename)) {
+          lazyWarning().emitWarningSync(`Failed to load the ES module: ${filename}. Make sure to set "type": "module" ` +
+            'in the nearest package.json file or use the .mjs extension.');
+        }
       }
       throw e;
     }
@@ -2028,6 +2008,39 @@ function requireEsm(filename, parentFilename) {
   throw err;
 }
 
+// Whether a CommonJS file that fails to compile could be retried as an ES
+// module (Node's wrapSafe): not when it has to be CommonJS (.cjs, .cts, a
+// "type": "commonjs" package, the hooks' format) or detection is off.
+function detectsModule(mod, filename) {
+  if (filename.endsWith('.cjs') || filename.endsWith('.cts') || mod[kFormat] === 'commonjs' ||
+      mod[kFormat] === 'commonjs-typescript') return false;
+  const scope = packageScope(filename);
+  if (scope && scope.pkg.type === 'commonjs') return false;
+  const { getOptionValue } = loadBuiltin('internal/options');
+  return getOptionValue(mod.id === '.' ? '--experimental-detect-module' : '--experimental-require-module');
+}
+
+// Node's ShouldRetryAsESM: a syntax error only ES modules' syntax gives, or
+// one CommonJS alone throws (its variables declared again, top-level await)
+// in a file that compiles as a module.
+const esmSyntaxErrors = ['Cannot use import statement outside a module', "Unexpected token 'export'",
+  "Cannot use 'import.meta' outside a module"];
+const cjsOnlyErrors = ["Identifier 'module' has already been declared", "Identifier 'exports' has already been declared",
+  "Identifier 'require' has already been declared", "Identifier '__filename' has already been declared",
+  "Identifier '__dirname' has already been declared", 'await is only valid in async functions and the top level bodies of modules',
+  'missing ) after argument list', 'SyntaxError: Unexpected'];
+function shouldRetryAsESM(err, code, filename) {
+  const message = `${err.name}: ${err.message}`;
+  if (esmSyntaxErrors.some((m) => message.includes(m))) return true;
+  if (!cjsOnlyErrors.some((m) => message.includes(m))) return false;
+  try {
+    nx.evalScript(code, loadBuiltin('url').pathToFileURL(filename).href, 2);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // ES module syntax in a file that could be either (Node's detection).
 function looksLikeEsm(src) {
   const s = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
@@ -2515,6 +2528,7 @@ This node is QuickJS ${nx.sysinfo().quickjs} with Node's built-in modules, writt
 const valueOpts = new Set(['-e', '--eval', '-p', '--print', '-r', '--require', '--import', '--input-type', '--env-file',
   '--env-file-if-exists', '--title', '--stack-size', '--max-old-space-size', '--conditions', '-C', '--loader',
   '--experimental-loader', '--unhandled-rejections', '--redirect-warnings', '--disable-warning', '--max-http-header-size']);
+internal.nodeValueOptions = valueOpts;
 const flagOpts = new Set(['-c', '--check', '-h', '--help', '-v', '--version', '-i', '--interactive', '--no-warnings',
   '--no-deprecation', '--throw-deprecation', '--trace-deprecation', '--trace-warnings', '--trace-uncaught', '--enable-source-maps',
   '--preserve-symlinks', '--preserve-symlinks-main', '--pending-deprecation', '--no-experimental-fetch', '--expose-gc',
@@ -2523,6 +2537,10 @@ const flagOpts = new Set(['-c', '--check', '-h', '--help', '-v', '--version', '-
   '--experimental-require-module', '--no-experimental-require-module', '--experimental-detect-module',
   '--no-experimental-detect-module', '--experimental-vm-modules', '--experimental-strip-types', '--experimental-transform-types',
   '--experimental-default-type', '--report-on-fatalerror', '--trace-sigint', '--jitless', '--prof', '--cpu-prof', '--heap-prof']);
+
+function processFlag(name) {
+  Object.defineProperty(process, name, { value: true, writable: false, enumerable: true, configurable: true });
+}
 
 function parseArgs(args) {
   const o = { evalCode: null, print: false, check: false, requires: [], imports: [], inputType: null, inputTs: false, script: null, rest: [], execArgv: [], envFiles: [] };
@@ -2596,10 +2614,12 @@ function parseArgs(args) {
       case '-h': case '--help': nx.write(1, USAGE); nx.exit(0); break;
       case '-v': case '--version': nx.write(1, VERSION + '\n'); nx.exit(0); break;
       case '-i': case '--interactive': o.interactive = true; break;
-      case '--no-warnings': process.noProcessWarnings = true; break;
-      case '--no-deprecation': process.noDeprecation = true; break;
-      case '--throw-deprecation': process.throwDeprecation = true; break;
-      case '--trace-deprecation': process.traceDeprecation = true; break;
+      // As Node's: read-only properties of process, there only when set.
+      case '--no-warnings': processFlag('noProcessWarnings'); break;
+      case '--no-deprecation': processFlag('noDeprecation'); break;
+      case '--throw-deprecation': processFlag('throwDeprecation'); break;
+      case '--trace-deprecation': processFlag('traceDeprecation'); break;
+      case '--trace-warnings': processFlag('traceProcessWarnings'); break;
       case '--test': case '--watch':
         nx.write(2, `node: ${a} is not available in OpenCodeNX's node\n`);
         nx.exit(9);
@@ -2770,6 +2790,9 @@ function main() {
     if (strict || statKind(path.resolve(f)) === 1) loadEnvFile(f, false);
   }
   process.execArgv = o.execArgv;
+  if (loadBuiltin('internal/options').getOptionValue('--warnings') && process.env.NODE_NO_WARNINGS !== '1') {
+    process.on('warning', lazyWarning().onWarning);
+  }
   const scriptPath = o.script && o.script !== '-' ? path.resolve(o.script) : null;
   process.argv = [EXEC_PATH, ...(scriptPath ? [scriptPath] : o.evalCode === null && o.script === '-' ? ['-'] : []), ...o.rest];
   orderProcessKeys();

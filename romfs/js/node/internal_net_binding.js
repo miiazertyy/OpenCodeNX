@@ -119,7 +119,8 @@ class TCP {
 
   get isStreamBase() { return true; }
   getAsyncId() { return this._asyncId; }
-  getProviderType() { return this._type === 1 ? 'TCPSERVERWRAP' : 'TCPWRAP'; }
+  // async_wrap's Providers numbers, as Node's: TCPSERVERWRAP 39, TCPWRAP 40.
+  getProviderType() { return this._type === 1 ? 39 : 40; }
   get fd() { return -1; }
 
   open() { return uv.UV_EBADF; }
@@ -325,6 +326,92 @@ const tcp_wrap = {
   TCPConnectWrap,
   constants: { SOCKET: 0, SERVER: 1, UV_TCP_IPV6ONLY: 1 },
 };
+
+// ── js_stream: a stream handle whose reads, writes and shutdowns are JS's ──
+// (Node's src/js_stream.cc with StreamBase's methods): the owner, a
+// JSStreamSocket, sets onreadstart, onreadstop, onshutdown, onwrite and
+// isClosing, and gives its reads with readBuffer() and emitEOF().
+class JSStream {
+  constructor() {
+    this.onread = null;
+    this.reading = false;
+    this._userBuf = null;
+    this.bytesRead = 0;
+    this.bytesWritten = 0;
+    this._asyncId = asyncIds++;
+  }
+
+  get isStreamBase() { return true; }
+  getAsyncId() { return this._asyncId; }
+  getProviderType() { return 19; }   // JSSTREAM
+  get fd() { return -1; }
+  useUserBuffer(buf) { this._userBuf = buf; }
+
+  readStart() { return this.onreadstart() | 0; }
+  readStop() { return this.onreadstop() | 0; }
+  shutdown(req) { return this.onshutdown(req) | 0; }
+
+  // A write is never done at once: the owner finishes it with finishWrite().
+  _write(req, bufs) {
+    let total = 0;
+    for (let i = 0; i < bufs.length; i++) total += bufs[i].length;
+    this.bytesWritten += total;
+    const B = lazyBuffer();
+    const copies = [];
+    for (let i = 0; i < bufs.length; i++) copies.push(B.from(bufs[i]));
+    const err = this.onwrite(req, copies) | 0;
+    streamBaseState[kBytesWritten] = total;
+    streamBaseState[kLastWriteWasAsync] = err === 0 ? 1 : 0;
+    return err;
+  }
+  writeBuffer(req, data) { return this._write(req, [data]); }
+  writeUtf8String(req, s) { return this._write(req, [toBytes(s, 'utf8')]); }
+  writeLatin1String(req, s) { return this._write(req, [toBytes(s, 'latin1')]); }
+  writeAsciiString(req, s) { return this._write(req, [toBytes(s, 'ascii')]); }
+  writeUcs2String(req, s) { return this._write(req, [toBytes(s, 'utf16le')]); }
+  writev(req, chunks, allBuffers) {
+    const parts = [];
+    if (allBuffers) {
+      for (let i = 0; i < chunks.length; i++) parts.push(chunks[i]);
+    } else {
+      for (let i = 0; i < chunks.length; i += 2) parts.push(toBytes(chunks[i], chunks[i + 1]));
+    }
+    return this._write(req, parts);
+  }
+
+  finishWrite(req, status) { this._done(req, status); }
+  finishShutdown(req, status) { this._done(req, status); }
+  _done(req, status) {
+    if (typeof req.oncomplete === 'function') req.oncomplete(status, this, undefined);
+  }
+
+  // The owner's data, read into memory of the reader's (all of it at once,
+  // or the stream's own buffer a piece at a time).
+  readBuffer(chunk) {
+    const src = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let off = 0;
+    while (off < src.length) {
+      if (this._userBuf) {
+        const n = Math.min(this._userBuf.length, src.length - off);
+        this._userBuf.set(src.subarray(off, off + n));
+        off += n;
+        this._emitRead(n, undefined);
+      } else {
+        const ab = src.slice(off).buffer;
+        const n = ab.byteLength;
+        off += n;
+        this._emitRead(n, ab);
+      }
+    }
+  }
+  emitEOF() { this._emitRead(UV_EOF, undefined); }
+  _emitRead(nread, arrayBuffer) {
+    if (nread > 0) this.bytesRead += nread;
+    streamBaseState[kReadBytesOrError] = nread;
+    streamBaseState[kArrayBufferOffset] = 0;
+    if (typeof this.onread === 'function') this.onread(arrayBuffer);
+  }
+}
 
 // No Unix sockets or named pipes here: a pipe says so when used.
 class Pipe {
@@ -613,7 +700,7 @@ class UDP {
   }
 
   getAsyncId() { return this._asyncId; }
-  getProviderType() { return 'UDPWRAP'; }
+  getProviderType() { return 43; }   // UDPWRAP
   get fd() { return -1; }
   open() { return uv.UV_EINVAL; }
 
@@ -745,6 +832,7 @@ module.exports = {
   tcp_wrap,
   pipe_wrap,
   udp_wrap,
+  js_stream: { JSStream },
   cares_wrap,
   block_list,
   UV_EOF,

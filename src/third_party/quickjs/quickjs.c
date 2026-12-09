@@ -23630,6 +23630,7 @@ typedef struct JSParseState {
        underlined up to err_end (V8's place for it); skip_close is where the
        bracket js_parse_skip_parens_token matched is */
     const uint8_t *err_ptr, *err_end, *skip_close;
+    BOOL err_whole;   /* OpenCodeNX: a name declared again keeps err_ptr..err_end (a class) */
 } JSParseState;
 
 typedef struct JSOpCode {
@@ -23815,6 +23816,30 @@ static int get_line_col_cached(GetLineColCache *s, int *pcol_num, const uint8_t 
     return s->line_num;
 }
 
+/* OpenCodeNX: `import x` or `await x` where they are not allowed: the
+   keyword before the token, which V8's message names and underlines (1 for
+   import, 2 for await, 0 for neither), and where it starts */
+static int v8_keyword_before(JSParseState *s, const uint8_t **start)
+{
+    const uint8_t *w = s->token.ptr;
+    int t = s->token.val;
+
+    while (w > s->buf_start && (w[-1] == ' ' || w[-1] == '\t'))
+        w--;
+    if (w - s->buf_start >= 6 && !memcmp(w - 6, "import", 6) &&
+        (w - 6 == s->buf_start || !lre_js_is_ident_next(w[-7])) && t != '(' && t != '.') {
+        *start = w - 6;
+        return 1;
+    }
+    if (w - s->buf_start >= 5 && !memcmp(w - 5, "await", 5) &&
+        (w - 5 == s->buf_start || !lre_js_is_ident_next(w[-6])) && w != s->token.ptr &&
+        !(s->cur_func && (s->cur_func->func_kind & JS_FUNC_ASYNC))) {
+        *start = w - 5;
+        return 2;
+    }
+    return 0;
+}
+
 /* OpenCodeNX: V8's message for the token the parser did not expect */
 static const char *v8_parse_unexpected(JSParseState *s, char *buf, size_t size)
 {
@@ -23824,21 +23849,16 @@ static const char *v8_parse_unexpected(JSParseState *s, char *buf, size_t size)
     int t = s->token.val, len = (int)(s->buf_ptr - s->token.ptr);
     const char *name;
 
-    const uint8_t *w = s->token.ptr;
+    const uint8_t *w;
 
     if (len < 0 || len > 64)
         len = 0;
-    /* the word before the token: `import x` and `await x` outside where
-       they are allowed */
-    while (w > s->buf_start && (w[-1] == ' ' || w[-1] == '\t'))
-        w--;
-    if (w - s->buf_start >= 6 && !memcmp(w - 6, "import", 6) &&
-        (w - 6 == s->buf_start || !lre_js_is_ident_next(w[-7])) && t != '(' && t != '.')
+    switch (v8_keyword_before(s, &w)) {
+    case 1:
         return "Cannot use import statement outside a module";
-    if (w - s->buf_start >= 5 && !memcmp(w - 5, "await", 5) &&
-        (w - 5 == s->buf_start || !lre_js_is_ident_next(w[-6])) && w != s->token.ptr &&
-        !(s->cur_func && (s->cur_func->func_kind & JS_FUNC_ASYNC)))
+    case 2:
         return "await is only valid in async functions and the top level bodies of modules";
+    }
     switch (t) {
     case TOK_EOF:
         return "Unexpected end of input";
@@ -23882,12 +23902,24 @@ static int js_parse_error_v(JSParseState *s, const uint8_t *ptr, const char *fmt
 {
     JSContext *ctx = s->ctx;
     int line_num, col_num, span = -1;
-    const uint8_t *at = ptr, *end = NULL, *q;
+    const uint8_t *at = ptr, *end = NULL, *q, *kw;
+    BOOL unexpected = ctx->rt->lazy_stack_atom != JS_ATOM_NULL && ptr == s->token.ptr &&
+        (!strcmp(fmt, "expecting '%c'") ||
+         !strcmp(fmt, "unexpected token in expression: '%.*s'") ||
+         !strcmp(fmt, "expecting field name") ||
+         !strcmp(fmt, "variable name expected") ||
+         !strcmp(fmt, "invalid property name") ||
+         !strcmp(fmt, "expecting target") ||
+         !strcmp(fmt, "class statement requires a name"));
     if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
         /* OpenCodeNX: where V8 puts it, and how far it underlines */
+        int k;
         if (s->err_ptr && ptr == s->token.ptr) {
             at = s->err_ptr;
             end = s->err_end;
+        } else if (unexpected && (k = v8_keyword_before(s, &kw)) != 0) {
+            at = kw;   /* the import or await V8's message is about */
+            end = kw + (k == 1 ? 6 : 5);
         } else if (ptr == s->token.ptr && s->buf_ptr > ptr) {
             end = s->buf_ptr;
         }
@@ -23914,14 +23946,7 @@ static int js_parse_error_v(JSParseState *s, const uint8_t *ptr, const char *fmt
     if (line_num == 0)
         col_num += s->col_base;
     line_num += s->line_base;
-    if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL && ptr == s->token.ptr &&
-        (!strcmp(fmt, "expecting '%c'") ||
-         !strcmp(fmt, "unexpected token in expression: '%.*s'") ||
-         !strcmp(fmt, "expecting field name") ||
-         !strcmp(fmt, "variable name expected") ||
-         !strcmp(fmt, "invalid property name") ||
-         !strcmp(fmt, "expecting target") ||
-         !strcmp(fmt, "class statement requires a name"))) {
+    if (unexpected) {
         char buf[128];
         /* OpenCodeNX: V8 names the token it found, not the one it wanted */
         JS_ThrowError2Fmt(ctx, JS_SYNTAX_ERROR, "%s", v8_parse_unexpected(s, buf, sizeof(buf)));
@@ -23956,6 +23981,7 @@ static __attribute__((format(printf, 2, 3))) int js_parse_error(JSParseState *s,
 }
 
 static int js_parse_error_redef(JSParseState *s, JSAtom name, const char *msg);
+static void v8_redef_place(JSParseState *s);
 
 static int js_parse_expect(JSParseState *s, int tok)
 {
@@ -25893,12 +25919,34 @@ typedef enum {
     JS_VAR_DEF_VAR,
 } JSVarDefEnum;
 
+/* OpenCodeNX: whether a module's code imports a binding of that name (its
+   imports are its top function's closure variables) */
+static BOOL is_import_binding(JSFunctionDef *fd, JSAtom name)
+{
+    int i;
+    if (!fd->module)
+        return FALSE;
+    for (i = 0; i < fd->closure_var_count; i++) {
+        if (fd->closure_var[i].var_name == name)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                       JSVarDefEnum var_def_type)
 {
     JSContext *ctx = s->ctx;
     JSVarDef *vd;
     int idx;
+    BOOL whole_name = FALSE;   /* OpenCodeNX: V8 underlines a catch parameter's name */
+
+    /* OpenCodeNX: a module's import declared again in its scope (QuickJS let
+       the declaration hide the import) */
+    if (var_def_type != JS_VAR_DEF_WITH && var_def_type != JS_VAR_DEF_CATCH &&
+        (var_def_type == JS_VAR_DEF_VAR || fd->scope_level == fd->body_scope) &&
+        is_import_binding(fd, name))
+        return js_parse_error_redef(s, name, "invalid redefinition of an import binding");
 
     switch (var_def_type) {
     case JS_VAR_DEF_WITH:
@@ -25921,6 +25969,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                         goto redef_lex_error;
                     }
                 } else if (fd->vars[idx].var_kind == JS_VAR_CATCH && (fd->vars[idx].scope_level + 2) == fd->scope_level) {
+                    whole_name = TRUE;
                     goto redef_lex_error;
                 }
             } else {
@@ -25929,6 +25978,8 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
                     /* redefining a scoped var in the same scope: error */
                     if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {   /* OpenCodeNX */
                         char buf1[ATOM_GET_STR_BUF_SIZE];
+                        if (!whole_name)
+                            v8_redef_place(s);
                         return js_parse_error(s, "Identifier '%s' has already been declared",
                                               JS_AtomGetStr(ctx, buf1, sizeof(buf1), name));
                     }
@@ -25996,6 +26047,7 @@ static int define_var(JSParseState *s, JSFunctionDef *fd, JSAtom name,
             /* error to redefine a var that inside a lexical scope */
             if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {   /* OpenCodeNX */
                 char buf1[ATOM_GET_STR_BUF_SIZE];
+                v8_redef_place(s);
                 return js_parse_error(s, "Identifier '%s' has already been declared",
                                       JS_AtomGetStr(ctx, buf1, sizeof(buf1), name));
             }
@@ -27355,8 +27407,16 @@ static __exception int js_parse_class(JSParseState *s, BOOL is_class_expr,
 
     /* the class statements have a block level scope */
     if (class_var_name != JS_ATOM_NULL) {
-        if (define_var(s, fd, class_var_name, JS_VAR_DEF_LET) < 0)
+        /* OpenCodeNX: declared again, V8 underlines the whole class */
+        s->err_ptr = class_start_ptr;
+        s->err_end = s->last_ptr;
+        s->err_whole = TRUE;
+        if (define_var(s, fd, class_var_name, JS_VAR_DEF_LET) < 0) {
+            s->err_whole = FALSE;
             goto fail;
+        }
+        s->err_ptr = s->err_end = NULL;
+        s->err_whole = FALSE;
         emit_op(s, OP_scope_put_var_init);
         emit_atom(s, class_var_name);
         emit_u16(s, fd->scope_level);
@@ -27822,10 +27882,22 @@ static int js_unsupported_keyword(JSParseState *s, JSAtom atom)
 
 static __exception int js_define_var1(JSParseState *s, JSAtom name, int tok);
 
+/* OpenCodeNX: V8 marks a name declared again with one caret, at its start
+   (unless a place was given already) */
+static void v8_redef_place(JSParseState *s)
+{
+    if (s->err_whole)
+        return;
+    if (!s->err_ptr)
+        s->err_ptr = s->token.ptr;
+    s->err_end = s->err_ptr + 1;
+}
+
 /* OpenCodeNX: a name declared twice, in V8's words (node mode) */
 static int js_parse_error_redef(JSParseState *s, JSAtom name, const char *msg)
 {
     if (s->ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+        v8_redef_place(s);
         char buf1[ATOM_GET_STR_BUF_SIZE];
         return js_parse_error(s, "Identifier '%s' has already been declared",
                               JS_AtomGetStr(s->ctx, buf1, sizeof(buf1), name));
@@ -28731,7 +28803,8 @@ static __exception int js_parse_postfix_expr(JSParseState *s, int parse_flags)
             if (!token_is_pseudo_keyword(s, JS_ATOM_meta))
                 return js_parse_error(s, "meta expected");
             if (!s->is_module)
-                return js_parse_error(s, "import.meta only valid in module code");
+                return js_parse_error(s, s->ctx->rt->lazy_stack_atom != JS_ATOM_NULL ?   /* OpenCodeNX: V8's words */
+                                      "Cannot use 'import.meta' outside a module" : "import.meta only valid in module code");
             if (next_token(s))
                 return -1;
             emit_op(s, OP_special_object);
@@ -33580,8 +33653,12 @@ static int add_closure_var(JSContext *ctx, JSFunctionDef *s,
                            BOOL is_const, BOOL is_lexical,
                            JSVarKindEnum var_kind);
 
+/* OpenCodeNX: whole_start, when not NULL, is where the import statement
+   starts: V8 underlines a default or namespace import declared again from
+   there to its name (a named one, at its name) */
 static int add_import(JSParseState *s, JSModuleDef *m,
-                      JSAtom local_name, JSAtom import_name, BOOL is_star)
+                      JSAtom local_name, JSAtom import_name, BOOL is_star,
+                      const uint8_t *whole_start)
 {
     JSContext *ctx = s->ctx;
     int i, var_idx;
@@ -33591,10 +33668,30 @@ static int add_import(JSParseState *s, JSModuleDef *m,
         return js_parse_error(s, "invalid import binding");
 
     if (local_name != JS_ATOM_default) {
+        const uint8_t *end = NULL;
+        /* OpenCodeNX: V8 marks the local name of an import declared again */
+        if (ctx->rt->lazy_stack_atom != JS_ATOM_NULL) {
+            s->err_ptr = ident_ptr(s, local_name, &end);
+            s->err_end = end;
+            if (s->err_ptr && whole_start) {
+                s->err_ptr = whole_start;
+                s->err_whole = TRUE;
+            }
+        }
         for (i = 0; i < s->cur_func->closure_var_count; i++) {
             if (s->cur_func->closure_var[i].var_name == local_name)
-                return js_parse_error(s, "duplicate import binding");
+                goto redef;
         }
+        /* OpenCodeNX: a name the module declared already is no import's */
+        if (find_global_var(s->cur_func, local_name)) {
+        redef:
+            js_parse_error_redef(s, local_name, i < s->cur_func->closure_var_count ?
+                                 "duplicate import binding" : "invalid redefinition of an import binding");
+            s->err_whole = FALSE;
+            return -1;
+        }
+        s->err_ptr = s->err_end = NULL;
+        s->err_whole = FALSE;
     }
 
     var_idx = add_closure_var(ctx, s->cur_func,
@@ -33621,6 +33718,7 @@ static __exception int js_parse_import(JSParseState *s)
     JSModuleDef *m = s->cur_func->module;
     JSAtom local_name, import_name, module_name;
     int first_import, i, idx;
+    const uint8_t *import_ptr = s->token.ptr;   /* OpenCodeNX: where the statement starts */
 
     if (next_token(s))
         return -1;
@@ -33652,7 +33750,7 @@ static __exception int js_parse_import(JSParseState *s)
             import_name = JS_ATOM_default;
             if (next_token(s))
                 goto fail;
-            if (add_import(s, m, local_name, import_name, FALSE))
+            if (add_import(s, m, local_name, import_name, FALSE, import_ptr))
                 goto fail;
             JS_FreeAtom(ctx, local_name);
 
@@ -33678,7 +33776,7 @@ static __exception int js_parse_import(JSParseState *s)
             import_name = JS_ATOM__star_;
             if (next_token(s))
                 goto fail;
-            if (add_import(s, m, local_name, import_name, TRUE))
+            if (add_import(s, m, local_name, import_name, TRUE, import_ptr))
                 goto fail;
             JS_FreeAtom(ctx, local_name);
         } else if (s->token.val == '{') {
@@ -33727,7 +33825,7 @@ static __exception int js_parse_import(JSParseState *s)
                     }
                     local_name = JS_DupAtom(ctx, import_name);
                 }
-                if (add_import(s, m, local_name, import_name, FALSE))
+                if (add_import(s, m, local_name, import_name, FALSE, NULL))
                     goto fail;
                 JS_FreeAtom(ctx, local_name);
                 JS_FreeAtom(ctx, import_name);
@@ -38292,7 +38390,10 @@ static __exception int js_parse_function_decl2(JSParseState *s,
         JSGlobalVar *hf;
         hf = find_global_var(fd, func_name);
         /* XXX: should check scope chain */
-        if (hf && hf->scope_level == fd->scope_level) {
+        if ((hf && hf->scope_level == fd->scope_level) ||
+            (fd->scope_level == fd->body_scope && is_import_binding(fd, func_name))) {   /* OpenCodeNX: or an import's */
+            s->err_ptr = ptr;   /* OpenCodeNX: V8 marks where the function starts */
+            s->err_end = ptr + 1;
             js_parse_error_redef(s, func_name, "invalid redefinition of global identifier in module code");
             JS_FreeAtom(ctx, func_name);
             return -1;
@@ -38749,7 +38850,12 @@ static __exception int js_parse_function_decl2(JSParseState *s,
             }
         } else {
             if (!s->cur_func->is_global_var) {
-                int var_idx = define_var(s, s->cur_func, func_name, JS_VAR_DEF_VAR);
+                int var_idx;
+                /* OpenCodeNX: declared again, V8 marks where the function starts */
+                s->err_ptr = ptr;
+                s->err_end = ptr + 1;
+                var_idx = define_var(s, s->cur_func, func_name, JS_VAR_DEF_VAR);
+                s->err_ptr = s->err_end = NULL;
 
                 if (var_idx < 0)
                     goto fail;
@@ -38766,6 +38872,15 @@ static __exception int js_parse_function_decl2(JSParseState *s,
                     func_var_name = JS_ATOM__default_; /* export default */
                 else
                     func_var_name = func_name;
+                /* OpenCodeNX: a name the script declared with let, const or
+                   class is no function's (GlobalDeclarationInstantiation's
+                   SyntaxError, which QuickJS did not give) */
+                if (find_lexical_decl(ctx, s->cur_func, func_var_name, s->cur_func->scope_first, FALSE) >= 0) {
+                    s->err_ptr = ptr;
+                    s->err_end = ptr + 1;
+                    js_parse_error_redef(s, func_var_name, "invalid redefinition of lexical identifier");
+                    goto fail;
+                }
                 /* the variable will be assigned at the top of the function */
                 hf = add_global_var(ctx, s->cur_func, func_var_name);
                 if (!hf)

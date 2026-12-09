@@ -32,17 +32,38 @@ const defaults = {
   '--use-system-ca': false,
   '--tls-keylog': '',
   '--experimental-network-inspection': false,
+  '--warnings': true,
+  '--experimental-detect-module': true,
+  '--experimental-require-module': true,
+  '--disable-warning': [],
+  '--redirect-warnings': '',
+  '--diagnostic-dir': '',
 };
 
+// An option's value: its last setting on the command line (each one, for an
+// option given more than once like --disable-warning), its value given as
+// --name=value or as the argument after it.
 function getOptionValue(name) {
-  let value = defaults[name];
-  for (const arg of process.execArgv || []) {
-    if (arg === name) value = true;
-    else if (arg === `--no-${name.slice(2)}`) value = false;
-    else if (arg.startsWith(`${name}=`)) {
-      const v = arg.slice(name.length + 1);
-      value = typeof defaults[name] === 'number' ? Number(v) : v;
+  const def = defaults[name];
+  const list = Array.isArray(def);
+  let value = list ? [] : def;
+  const argv = process.execArgv || [];
+  const takesValue = internal.nodeValueOptions;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    let v;
+    if (arg === name) {
+      v = typeof def === 'boolean' || def === undefined ? true : argv[i + 1];
+    } else if (arg === `--no-${name.slice(2)}` && typeof def === 'boolean') {
+      v = false;
+    } else if (arg.startsWith(`${name}=`)) {
+      v = arg.slice(name.length + 1);
     }
+    // The argument after an option that takes one is its value, not an option.
+    if (takesValue && takesValue.has(arg)) i++;
+    if (v === undefined) continue;
+    if (list) value.push(v);
+    else value = typeof def === 'number' ? Number(v) : v;
   }
   return value;
 }

@@ -2973,6 +2973,301 @@ ERR_UNSUPPORTED_ESM_URL_SCHEME Only URLs with a scheme in: file, data, and node 
 esm file
 )OCJS"));
         sh("rm -r " + d);
+        // _stream_wrap (JSStreamSocket over a JS stream) and process warnings, as Node 22's.
+        const std::string w = "/tmp/oc-wrap";
+        sh("mkdir -p " + w);
+        sh("cat > " + w + "/sw1.js <<'OC_EOF'\n" R"OCJS(const { Duplex } = require('stream');
+const StreamWrap = require('_stream_wrap');
+const log = [];
+process.on('warning', (w) => console.log('warning', w.name, w.code, w.message));
+// A duplex that answers what is written to it in capitals.
+const inner = new Duplex({
+  read() {},
+  write(chunk, enc, cb) { log.push('inner write ' + chunk); this.push(String(chunk).toUpperCase()); cb(); },
+  final(cb) { log.push('inner final'); this.push(null); cb(); },
+});
+const w = new StreamWrap(inner);
+console.log(w instanceof require('net').Socket, w._handle.getProviderType(), typeof w._handle.getAsyncId(),
+  StreamWrap.StreamWrap === StreamWrap, w.readable, w.writable, w.connecting, w.remoteAddress);
+w.setEncoding('utf8');
+w.on('data', (d) => console.log('data', JSON.stringify(d)));
+w.on('end', () => console.log('end'));
+w.on('finish', () => console.log('finish'));
+w.on('close', (e) => console.log('close', e, log, w.destroyed));
+w.write('hello ');
+w.write(Buffer.from('world'));
+w.cork(); w.write('a'); w.write('b', 'latin1'); w.uncork();
+w.end('!', () => console.log('end cb', w.bytesWritten, w.bytesRead));
+console.log('sync', w.writableLength, w.bytesWritten);
+)OCJS" "OC_EOF\n");
+        sh("cat > " + w + "/sw2.js <<'OC_EOF'\n" R"OCJS(// Errors: a string from the inner stream, an inner error, and destroy.
+const { Duplex, PassThrough } = require('stream');
+const StreamWrap = require('_stream_wrap');
+process.removeAllListeners('warning');
+const a = new PassThrough();
+const wa = new StreamWrap(a);
+wa.on('error', (e) => console.log('a error', e.code, e.message));
+wa.on('close', () => console.log('a close'));
+a.setEncoding('utf8');
+a.write('text');
+
+const b = new Duplex({ read() {}, write(c, e, cb) { cb(new Error('nope')); } });
+const wb = new StreamWrap(b);
+wb.on('error', (e) => console.log('b error', e.message));
+wb.on('close', (h) => console.log('b close', h, b.destroyed));
+wb.write('x', (err) => console.log('b write cb', err && err.code, err && err.message));
+
+const c = new PassThrough();
+const wc = new StreamWrap(c);
+wc.on('close', () => console.log('c close', c.destroyed));
+c.on('close', () => console.log('c inner close'));
+wc.write('pending');
+wc.destroy();
+console.log('c sync', wc.destroyed);
+
+// Inner stream ends first: the wrapper ends too.
+const d = new PassThrough();
+const wd = new StreamWrap(d);
+wd.on('data', (x) => console.log('d data', String(x)));
+wd.on('end', () => { console.log('d end'); wd.end(); });
+wd.on('close', () => console.log('d close'));
+d.end('bye');
+)OCJS" "OC_EOF\n");
+        sh("cat > " + w + "/sw3.js <<'OC_EOF'\n" R"OCJS(// http over a wrapped duplex pair: a client and a server with no sockets.
+const http = require('http');
+const { duplexPair } = require('stream');
+const StreamWrap = require('_stream_wrap');
+process.removeAllListeners('warning');
+const server = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => body += c);
+  req.on('end', () => res.end(`${req.method} ${req.url} ${body}`));
+});
+const [cs, ss] = duplexPair();
+server.emit('connection', new StreamWrap(ss));
+const req = http.request({ method: 'POST', path: '/p', createConnection: () => new StreamWrap(cs), headers: { connection: 'close' } }, (res) => {
+  console.log(res.statusCode, res.headers['content-length']);
+  res.setEncoding('utf8');
+  res.on('data', (d) => console.log('body', d));
+  res.on('end', () => console.log('res end'));
+});
+req.end('payload');
+)OCJS" "OC_EOF\n");
+        sh("cat > " + w + "/wn.js <<'OC_EOF'\n" R"OCJS(const out = [];
+process.on('warning', (w) => out.push([w.name, w.code, w.message, w.detail, typeof w.stack]));
+process.emitWarning('plain');
+process.emitWarning('typed', 'CustomWarning');
+process.emitWarning('coded', 'CustomWarning', 'C1');
+process.emitWarning('opts', { type: 'T2', code: 'C2', detail: 'more' });
+process.emitWarning(new Error('an error'));
+function f() { process.emitWarning('ctor', f); }
+f();
+for (const bad of [[5], ['x', 5], ['x', 'T', 5], [null]]) {
+  try { process.emitWarning(...bad); } catch (e) { console.log(e.code, e.message); }
+}
+console.log(process.listenerCount('warning'));
+setTimeout(() => console.log(out), 10);
+)OCJS" "OC_EOF\n");
+        CHECK_EQ(sh("cd " + w + " && node sw1.js 2>&1 | sed \"s/node:[0-9]*/node:PID/\""),
+                 std::string(R"OCJS(true 19 number true true true false undefined
+sync 14 14
+(node:PID) [DEP0125] DeprecationWarning: The _stream_wrap module is deprecated.
+(Use `node --trace-deprecation ...` to show where the warning was created)
+warning DeprecationWarning DEP0125 The _stream_wrap module is deprecated.
+data "HELLO "
+data "WORLD"
+data "A"
+data "B"
+data "!"
+end
+end cb 14 14
+finish
+close false [
+  'inner write hello ',
+  'inner write world',
+  'inner write a',
+  'inner write b',
+  'inner write !',
+  'inner final'
+] true
+)OCJS"));
+        CHECK_EQ(sh("cd " + w + " && node sw2.js 2>&1 | sed \"s/node:[0-9]*/node:PID/\""),
+                 std::string(R"OCJS(a error ERR_STREAM_WRAP Stream has StringDecoder set or is in objectMode
+c sync true
+d data bye
+c inner close
+b error nope
+d end
+c close true
+b write cb EPIPE write EPIPE
+b close false true
+d close
+)OCJS"));
+        CHECK_EQ(sh("cd " + w + " && node sw3.js 2>&1 | sed \"s/node:[0-9]*/node:PID/\""),
+                 std::string(R"OCJS(200 15
+body POST /p payload
+res end
+)OCJS"));
+        CHECK_EQ(sh("cd " + w + " && node wn.js 2>&1 | sed \"s/node:[0-9]*/node:PID/\""),
+                 std::string(R"OCJS(ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received type number (5)
+ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (5)
+ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (5)
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received null
+2
+(node:PID) Warning: plain
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:PID) CustomWarning: typed
+(node:PID) [C1] CustomWarning: coded
+(node:PID) [C2] T2: opts
+more
+(node:PID) Error: an error
+(node:PID) Warning: ctor
+[
+  [ 'Warning', undefined, 'plain', undefined, 'string' ],
+  [ 'CustomWarning', undefined, 'typed', undefined, 'string' ],
+  [ 'CustomWarning', 'C1', 'coded', undefined, 'string' ],
+  [ 'T2', 'C2', 'opts', 'more', 'string' ],
+  [ 'Error', undefined, 'an error', undefined, 'string' ],
+  [ 'Warning', undefined, 'ctor', undefined, 'string' ]
+]
+)OCJS"));
+        CHECK_EQ(sh("cd " + w + " && node --disable-warning C2 --disable-warning=DeprecationWarning wn.js 2>&1 | sed \"s/node:[0-9]*/node:PID/\""),
+                 std::string(R"OCJS(ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received type number (5)
+ERR_INVALID_ARG_TYPE The "type" argument must be of type string. Received type number (5)
+ERR_INVALID_ARG_TYPE The "code" argument must be of type string. Received type number (5)
+ERR_INVALID_ARG_TYPE The "warning" argument must be of type string or an instance of Error. Received null
+2
+(node:PID) Warning: plain
+(Use `node --trace-warnings ...` to show where the warning was created)
+(node:PID) CustomWarning: typed
+(node:PID) [C1] CustomWarning: coded
+(node:PID) Error: an error
+(node:PID) Warning: ctor
+[
+  [ 'Warning', undefined, 'plain', undefined, 'string' ],
+  [ 'CustomWarning', undefined, 'typed', undefined, 'string' ],
+  [ 'CustomWarning', 'C1', 'coded', undefined, 'string' ],
+  [ 'T2', 'C2', 'opts', 'more', 'string' ],
+  [ 'Error', undefined, 'an error', undefined, 'string' ],
+  [ 'Warning', undefined, 'ctor', undefined, 'string' ]
+]
+)OCJS"));
+        CHECK_EQ(sh(R"~(node --no-warnings -e "process.emitWarning('x'); setTimeout(() => console.log(process.listenerCount('warning'), process.noProcessWarnings))" 2>&1; NODE_NO_WARNINGS=1 node -e "process.emitWarning('x'); console.log(process.listenerCount('warning'))" 2>&1; node --trace-warnings -e "process.emitWarning('x')" 2>&1 | sed -n 2p)~"),
+                 std::string("0 true\n0\n    at [eval]:1:9\n"));
+        sh("rm -r " + w);
+        // ES module syntax in CommonJS (Node's warning), and names declared again, as V8 marks them.
+        const std::string y = "/tmp/oc-syn";
+        sh("mkdir -p " + y + "/p");
+        sh("cat > " + y + "/x.mjs <<'OC_EOF'\n" R"OCJS(export const a = 1;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/a.cjs <<'OC_EOF'\n" R"OCJS(const require = 1;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/b.cjs <<'OC_EOF'\n" R"OCJS(await 1;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/c.cjs <<'OC_EOF'\n" R"OCJS(console.log(import.meta.url);
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/e.cjs <<'OC_EOF'\n" R"OCJS(import x from "y";
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/p/package.json <<'OC_EOF'\n" R"OCJS({"type":"commonjs"}
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/p/f.js <<'OC_EOF'\n" R"OCJS(export default 1;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r6.js <<'OC_EOF'\n" R"OCJS(let abcdef; let abcdef;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r9.js <<'OC_EOF'\n" R"OCJS(try {} catch (err) { let err; }
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r10.js <<'OC_EOF'\n" R"OCJS(let fn; function fn() {}
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r5.js <<'OC_EOF'\n" R"OCJS(class A {}; class A {}
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r12.mjs <<'OC_EOF'\n" R"OCJS(import {a} from "./x.mjs"; let a;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r14.mjs <<'OC_EOF'\n" R"OCJS(import {a} from "./nope.mjs"; let a;
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r16.mjs <<'OC_EOF'\n" R"OCJS(import {a} from "./x.mjs"; function a() {}
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r17.mjs <<'OC_EOF'\n" R"OCJS(import {a} from "./x.mjs"; { let a = 2; console.log(a); }
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r22.mjs <<'OC_EOF'\n" R"OCJS(var q;
+import * as q from "./x.mjs";
+)OCJS" "OC_EOF\n");
+        sh("cat > " + y + "/r21.mjs <<'OC_EOF'\n" R"OCJS(let q;
+import {a as q} from "./x.mjs";
+)OCJS" "OC_EOF\n");
+        CHECK_EQ(sh("cd " + y + R"~( && for f in a.cjs b.cjs c.cjs e.cjs p/f.js r6.js r9.js r10.js r5.js r12.mjs r14.mjs r16.mjs r17.mjs r22.mjs r21.mjs; do node $f 2>&1 | grep -v '^    at \|^$\|^Node.js' | sed 's/node:[0-9]*/node:PID/'; done; node -e "let fn; function fn() {}" 2>&1 | grep -v '^    at \|^$\|^Node.js')~"),
+                 std::string(R"OCJS((node:PID) Warning: Failed to load the ES module: /tmp/oc-syn/a.cjs. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(Use `node --trace-warnings ...` to show where the warning was created)
+/tmp/oc-syn/a.cjs:1
+const require = 1;
+      ^
+SyntaxError: Identifier 'require' has already been declared
+(node:PID) Warning: Failed to load the ES module: /tmp/oc-syn/b.cjs. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(Use `node --trace-warnings ...` to show where the warning was created)
+/tmp/oc-syn/b.cjs:1
+await 1;
+^^^^^
+SyntaxError: await is only valid in async functions and the top level bodies of modules
+(node:PID) Warning: Failed to load the ES module: /tmp/oc-syn/c.cjs. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(Use `node --trace-warnings ...` to show where the warning was created)
+/tmp/oc-syn/c.cjs:1
+console.log(import.meta.url);
+                   ^^^^
+SyntaxError: Cannot use 'import.meta' outside a module
+(node:PID) Warning: Failed to load the ES module: /tmp/oc-syn/e.cjs. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(Use `node --trace-warnings ...` to show where the warning was created)
+/tmp/oc-syn/e.cjs:1
+import x from "y";
+^^^^^^
+SyntaxError: Cannot use import statement outside a module
+(node:PID) Warning: Failed to load the ES module: /tmp/oc-syn/p/f.js. Make sure to set "type": "module" in the nearest package.json file or use the .mjs extension.
+(Use `node --trace-warnings ...` to show where the warning was created)
+/tmp/oc-syn/p/f.js:1
+export default 1;
+^^^^^^
+SyntaxError: Unexpected token 'export'
+/tmp/oc-syn/r6.js:1
+let abcdef; let abcdef;
+                ^
+SyntaxError: Identifier 'abcdef' has already been declared
+/tmp/oc-syn/r9.js:1
+try {} catch (err) { let err; }
+                         ^^^
+SyntaxError: Identifier 'err' has already been declared
+/tmp/oc-syn/r10.js:1
+let fn; function fn() {}
+        ^
+SyntaxError: Identifier 'fn' has already been declared
+/tmp/oc-syn/r5.js:1
+class A {}; class A {}
+            ^^^^^^^^^^
+SyntaxError: Identifier 'A' has already been declared
+file:///tmp/oc-syn/r12.mjs:1
+import {a} from "./x.mjs"; let a;
+                               ^
+SyntaxError: Identifier 'a' has already been declared
+file:///tmp/oc-syn/r14.mjs:1
+import {a} from "./nope.mjs"; let a;
+                                  ^
+SyntaxError: Identifier 'a' has already been declared
+file:///tmp/oc-syn/r16.mjs:1
+import {a} from "./x.mjs"; function a() {}
+                           ^
+SyntaxError: Identifier 'a' has already been declared
+2
+file:///tmp/oc-syn/r22.mjs:2
+import * as q from "./x.mjs";
+^^^^^^^^^^^^^
+SyntaxError: Identifier 'q' has already been declared
+file:///tmp/oc-syn/r21.mjs:2
+import {a as q} from "./x.mjs";
+             ^
+SyntaxError: Identifier 'q' has already been declared
+[eval]:1
+let fn; function fn() {}
+        ^
+SyntaxError: Identifier 'fn' has already been declared
+)OCJS"));
+        sh("rm -r " + y);
     }
 }
 

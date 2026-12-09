@@ -295,7 +295,7 @@ class TLSWrap {
   }
 
   getAsyncId() { return this._parent.getAsyncId(); }
-  getProviderType() { return 'TLSWRAP'; }
+  getProviderType() { return 64; }   // TLSWRAP, in async_wrap's Providers
   get fd() { return this._parent.fd; }
   get bytesRead() { return this._parent.bytesRead; }
   get bytesWritten() { return this._parent.bytesWritten; }
