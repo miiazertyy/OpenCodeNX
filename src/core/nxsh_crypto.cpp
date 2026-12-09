@@ -27,7 +27,9 @@
 //                           primes
 
 #include "mbedtls/aes.h"
+#include "mbedtls/aria.h"
 #include "mbedtls/bignum.h"
+#include "mbedtls/camellia.h"
 #include "mbedtls/ccm.h"
 #include "mbedtls/chacha20.h"
 #include "mbedtls/chachapoly.h"
@@ -43,7 +45,10 @@
 #include "mbedtls/pkcs5.h"
 #include "mbedtls/platform_util.h"
 #include "mbedtls/rsa.h"
+#include "mbedtls/sha1.h"
 
+#include <algorithm>
+#include <array>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -291,12 +296,78 @@ CR_FN(n_hkdf) {
 // ── ciphers ──
 //
 // The block modes are written here, as OpenSSL runs them (what each update()
-// gives back, how padding is checked); Mbed TLS gives the block functions,
-// GCM, CCM, ChaCha20 and Poly1305, and XTS.
+// gives back, how padding is checked), and OCB (RFC 7253) and the CMS
+// Triple-DES key wrap (RFC 3217) with them; Mbed TLS gives the block
+// functions (but SM4's, below), GCM, CCM, ChaCha20 and Poly1305, and XTS.
 
 enum Mode {
-    kEcb = 1, kCbc, kCfb, kCfb8, kCfb1, kOfb, kCtr, kXts, kGcm, kCcm, kWrap, kWrapPad, kStream, kChaChaPoly,
+    kEcb = 1, kCbc, kCfb, kCfb8, kCfb1, kOfb, kCtr, kXts, kGcm, kCcm, kWrap, kWrapPad, kStream, kChaChaPoly, kOcb,
+    kDes3Wrap,
 };
+enum Algo { kAes, kDes3, kAria, kCamellia, kSm4 };
+
+// SM4 (GB/T 32907-2016): the S-box, and the key schedule and rounds.
+const unsigned char kSm4Sbox[256] = {
+    0xd6, 0x90, 0xe9, 0xfe, 0xcc, 0xe1, 0x3d, 0xb7, 0x16, 0xb6, 0x14, 0xc2, 0x28, 0xfb, 0x2c, 0x05, 0x2b, 0x67, 0x9a,
+    0x76, 0x2a, 0xbe, 0x04, 0xc3, 0xaa, 0x44, 0x13, 0x26, 0x49, 0x86, 0x06, 0x99, 0x9c, 0x42, 0x50, 0xf4, 0x91, 0xef,
+    0x98, 0x7a, 0x33, 0x54, 0x0b, 0x43, 0xed, 0xcf, 0xac, 0x62, 0xe4, 0xb3, 0x1c, 0xa9, 0xc9, 0x08, 0xe8, 0x95, 0x80,
+    0xdf, 0x94, 0xfa, 0x75, 0x8f, 0x3f, 0xa6, 0x47, 0x07, 0xa7, 0xfc, 0xf3, 0x73, 0x17, 0xba, 0x83, 0x59, 0x3c, 0x19,
+    0xe6, 0x85, 0x4f, 0xa8, 0x68, 0x6b, 0x81, 0xb2, 0x71, 0x64, 0xda, 0x8b, 0xf8, 0xeb, 0x0f, 0x4b, 0x70, 0x56, 0x9d,
+    0x35, 0x1e, 0x24, 0x0e, 0x5e, 0x63, 0x58, 0xd1, 0xa2, 0x25, 0x22, 0x7c, 0x3b, 0x01, 0x21, 0x78, 0x87, 0xd4, 0x00,
+    0x46, 0x57, 0x9f, 0xd3, 0x27, 0x52, 0x4c, 0x36, 0x02, 0xe7, 0xa0, 0xc4, 0xc8, 0x9e, 0xea, 0xbf, 0x8a, 0xd2, 0x40,
+    0xc7, 0x38, 0xb5, 0xa3, 0xf7, 0xf2, 0xce, 0xf9, 0x61, 0x15, 0xa1, 0xe0, 0xae, 0x5d, 0xa4, 0x9b, 0x34, 0x1a, 0x55,
+    0xad, 0x93, 0x32, 0x30, 0xf5, 0x8c, 0xb1, 0xe3, 0x1d, 0xf6, 0xe2, 0x2e, 0x82, 0x66, 0xca, 0x60, 0xc0, 0x29, 0x23,
+    0xab, 0x0d, 0x53, 0x4e, 0x6f, 0xd5, 0xdb, 0x37, 0x45, 0xde, 0xfd, 0x8e, 0x2f, 0x03, 0xff, 0x6a, 0x72, 0x6d, 0x6c,
+    0x5b, 0x51, 0x8d, 0x1b, 0xaf, 0x92, 0xbb, 0xdd, 0xbc, 0x7f, 0x11, 0xd9, 0x5c, 0x41, 0x1f, 0x10, 0x5a, 0xd8, 0x0a,
+    0xc1, 0x31, 0x88, 0xa5, 0xcd, 0x7b, 0xbd, 0x2d, 0x74, 0xd0, 0x12, 0xb8, 0xe5, 0xb4, 0xb0, 0x89, 0x69, 0x97, 0x4a,
+    0x0c, 0x96, 0x77, 0x7e, 0x65, 0xb9, 0xf1, 0x09, 0xc5, 0x6e, 0xc6, 0x84, 0x18, 0xf0, 0x7d, 0xec, 0x3a, 0xdc, 0x4d,
+    0x20, 0x79, 0xee, 0x5f, 0x3e, 0xd7, 0xcb, 0x39, 0x48,
+};
+inline uint32_t rotl32(uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
+inline uint32_t sm4_tau(uint32_t a) {
+    return ((uint32_t)kSm4Sbox[a >> 24] << 24) | ((uint32_t)kSm4Sbox[(a >> 16) & 255] << 16) |
+           ((uint32_t)kSm4Sbox[(a >> 8) & 255] << 8) | kSm4Sbox[a & 255];
+}
+inline uint32_t load_be32(const unsigned char* p) {
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+inline void store_be32(unsigned char* p, uint32_t v) {
+    p[0] = (unsigned char)(v >> 24);
+    p[1] = (unsigned char)(v >> 16);
+    p[2] = (unsigned char)(v >> 8);
+    p[3] = (unsigned char)v;
+}
+void sm4_setkey(uint32_t rk[32], const unsigned char* key) {
+    static const uint32_t kFk[4] = {0xa3b1bac6, 0x56aa3350, 0x677d9197, 0xb27022dc};
+    uint32_t k[4];
+    for (int i = 0; i < 4; i++) k[i] = load_be32(key + 4 * i) ^ kFk[i];
+    for (int i = 0; i < 32; i++) {
+        uint32_t ck = 0;
+        for (int j = 0; j < 4; j++) ck = (ck << 8) | (uint32_t)(((4 * i + j) * 7) & 255);
+        uint32_t b = sm4_tau(k[1] ^ k[2] ^ k[3] ^ ck);
+        uint32_t t = k[0] ^ b ^ rotl32(b, 13) ^ rotl32(b, 23);
+        rk[i] = t;
+        k[0] = k[1];
+        k[1] = k[2];
+        k[2] = k[3];
+        k[3] = t;
+    }
+    mbedtls_platform_zeroize(k, sizeof k);
+}
+void sm4_crypt(const uint32_t rk[32], bool dec, const unsigned char* in, unsigned char* out) {
+    uint32_t x[4];
+    for (int i = 0; i < 4; i++) x[i] = load_be32(in + 4 * i);
+    for (int i = 0; i < 32; i++) {
+        uint32_t b = sm4_tau(x[1] ^ x[2] ^ x[3] ^ rk[dec ? 31 - i : i]);
+        uint32_t t = x[0] ^ b ^ rotl32(b, 2) ^ rotl32(b, 10) ^ rotl32(b, 18) ^ rotl32(b, 24);
+        x[0] = x[1];
+        x[1] = x[2];
+        x[2] = x[3];
+        x[3] = t;
+    }
+    for (int i = 0; i < 4; i++) store_be32(out + 4 * i, x[3 - i]);
+    mbedtls_platform_zeroize(x, sizeof x);
+}
 enum CipherError {
     kBadDecrypt = -1,       // the padding is wrong
     kWrongFinalBlock = -2,  // not a whole number of blocks
@@ -307,8 +378,8 @@ enum CipherError {
 };
 
 struct Cipher {
-    int mode = 0;
-    bool aes = true, encrypt = true, padding = true, started = false, finished = false, tag_set = false;
+    int mode = 0, alg = kAes;
+    bool encrypt = true, padding = true, started = false, finished = false, tag_set = false;
     bool ccm_failed = false;
     size_t bs = 16, tag_len = 16, num = 0;
     unsigned char iv[16] = {0}, ks[16] = {0};
@@ -321,6 +392,13 @@ struct Cipher {
     mbedtls_ccm_context ccm;
     mbedtls_chacha20_context cc;
     mbedtls_chachapoly_context cp;
+    mbedtls_aria_context renc, rdec;
+    mbedtls_camellia_context cenc, cdec;
+    uint32_t sm4_rk[32] = {0};
+    // OCB: L_*, L_$ and L_i, the offset and checksum so far, the blocks done.
+    std::vector<std::array<unsigned char, 16>> ocb_l;
+    unsigned char ocb_star[16] = {0}, ocb_dollar[16] = {0}, ocb_off[16] = {0}, ocb_sum[16] = {0};
+    uint64_t ocb_n = 0;
 
     Cipher() {
         mbedtls_aes_init(&aenc);
@@ -332,6 +410,10 @@ struct Cipher {
         mbedtls_ccm_init(&ccm);
         mbedtls_chacha20_init(&cc);
         mbedtls_chachapoly_init(&cp);
+        mbedtls_aria_init(&renc);
+        mbedtls_aria_init(&rdec);
+        mbedtls_camellia_init(&cenc);
+        mbedtls_camellia_init(&cdec);
     }
     ~Cipher() {
         mbedtls_aes_free(&aenc);
@@ -343,18 +425,138 @@ struct Cipher {
         mbedtls_ccm_free(&ccm);
         mbedtls_chacha20_free(&cc);
         mbedtls_chachapoly_free(&cp);
+        mbedtls_aria_free(&renc);
+        mbedtls_aria_free(&rdec);
+        mbedtls_camellia_free(&cenc);
+        mbedtls_camellia_free(&cdec);
+        mbedtls_platform_zeroize(sm4_rk, sizeof sm4_rk);
+        for (auto& l : ocb_l) mbedtls_platform_zeroize(l.data(), l.size());
+        mbedtls_platform_zeroize(ocb_star, sizeof ocb_star);
+        mbedtls_platform_zeroize(ocb_dollar, sizeof ocb_dollar);
+        mbedtls_platform_zeroize(ocb_off, sizeof ocb_off);
+        mbedtls_platform_zeroize(ocb_sum, sizeof ocb_sum);
         mbedtls_platform_zeroize(&key[0], key.size());
     }
     Cipher(const Cipher&) = delete;
     Cipher& operator=(const Cipher&) = delete;
 
     void enc_block(const unsigned char* in, unsigned char* out) {
-        if (aes) mbedtls_aes_crypt_ecb(&aenc, MBEDTLS_AES_ENCRYPT, in, out);
-        else mbedtls_des3_crypt_ecb(&denc, in, out);
+        switch (alg) {
+        case kAes: mbedtls_aes_crypt_ecb(&aenc, MBEDTLS_AES_ENCRYPT, in, out); break;
+        case kDes3: mbedtls_des3_crypt_ecb(&denc, in, out); break;
+        case kAria: mbedtls_aria_crypt_ecb(&renc, in, out); break;
+        case kCamellia: mbedtls_camellia_crypt_ecb(&cenc, MBEDTLS_CAMELLIA_ENCRYPT, in, out); break;
+        default: sm4_crypt(sm4_rk, false, in, out); break;
+        }
     }
     void dec_block(const unsigned char* in, unsigned char* out) {
-        if (aes) mbedtls_aes_crypt_ecb(&adec, MBEDTLS_AES_DECRYPT, in, out);
-        else mbedtls_des3_crypt_ecb(&ddec, in, out);
+        switch (alg) {
+        case kAes: mbedtls_aes_crypt_ecb(&adec, MBEDTLS_AES_DECRYPT, in, out); break;
+        case kDes3: mbedtls_des3_crypt_ecb(&ddec, in, out); break;
+        case kAria: mbedtls_aria_crypt_ecb(&rdec, in, out); break;
+        case kCamellia: mbedtls_camellia_crypt_ecb(&cdec, MBEDTLS_CAMELLIA_DECRYPT, in, out); break;
+        default: sm4_crypt(sm4_rk, true, in, out); break;
+        }
+    }
+
+    // OCB's L_i, doubled from L_$ as far as it is wanted.
+    const unsigned char* ocb_li(unsigned i) {
+        while (ocb_l.size() <= i) {
+            std::array<unsigned char, 16> next;
+            ocb_double(ocb_l.empty() ? ocb_dollar : ocb_l.back().data(), next.data());
+            ocb_l.push_back(next);
+        }
+        return ocb_l[i].data();
+    }
+    static void ocb_double(const unsigned char* in, unsigned char* out) {
+        unsigned carry = in[0] >> 7;
+        for (int i = 0; i < 15; i++) out[i] = (unsigned char)((in[i] << 1) | (in[i + 1] >> 7));
+        out[15] = (unsigned char)((in[15] << 1) ^ (carry ? 0x87 : 0));
+    }
+    // RFC 7253 4.2: L_* and L_$ from the key, Offset_0 from the nonce.
+    void ocb_start(const unsigned char* n, size_t nlen) {
+        unsigned char zero[16] = {0}, nonce[16] = {0}, ktop[16], stretch[24];
+        enc_block(zero, ocb_star);
+        ocb_double(ocb_star, ocb_dollar);
+        nonce[0] = (unsigned char)(((tag_len * 8) % 128) << 1);
+        nonce[15 - nlen] |= 1;
+        memcpy(nonce + 16 - nlen, n, nlen);
+        unsigned bottom = nonce[15] & 0x3f;
+        nonce[15] &= 0xc0;
+        enc_block(nonce, ktop);
+        memcpy(stretch, ktop, 16);
+        for (int i = 0; i < 8; i++) stretch[16 + i] = ktop[i] ^ ktop[i + 1];
+        unsigned byte = bottom / 8, bit = bottom % 8;
+        for (unsigned i = 0; i < 16; i++)
+            ocb_off[i] = (unsigned char)((stretch[i + byte] << bit) | (bit ? stretch[i + byte + 1] >> (8 - bit) : 0));
+        mbedtls_platform_zeroize(ktop, sizeof ktop);
+        mbedtls_platform_zeroize(stretch, sizeof stretch);
+    }
+    static unsigned ntz(uint64_t v) {
+        unsigned n = 0;
+        while (!(v & 1)) {
+            v >>= 1;
+            n++;
+        }
+        return n;
+    }
+    // Whole blocks of the message, each with its offset.
+    void ocb_blocks(const unsigned char* in, size_t n, unsigned char* out) {
+        unsigned char t[16];
+        for (size_t at = 0; at < n; at += 16) {
+            const unsigned char* li = ocb_li(ntz(++ocb_n));
+            for (int i = 0; i < 16; i++) {
+                ocb_off[i] ^= li[i];
+                t[i] = in[at + i] ^ ocb_off[i];
+            }
+            if (encrypt) enc_block(t, t);
+            else dec_block(t, t);
+            for (int i = 0; i < 16; i++) {
+                out[at + i] = t[i] ^ ocb_off[i];
+                ocb_sum[i] ^= encrypt ? in[at + i] : out[at + i];
+            }
+        }
+        mbedtls_platform_zeroize(t, sizeof t);
+    }
+    // The last partial block, then the tag (with HASH(K, A)).
+    void ocb_finish(const unsigned char* in, size_t n, unsigned char* out, unsigned char* tag) {
+        unsigned char pad[16], t[16];
+        if (n > 0) {
+            for (int i = 0; i < 16; i++) ocb_off[i] ^= ocb_star[i];
+            enc_block(ocb_off, pad);
+            for (size_t i = 0; i < n; i++) {
+                out[i] = in[i] ^ pad[i];
+                ocb_sum[i] ^= encrypt ? in[i] : out[i];
+            }
+            ocb_sum[n] ^= 0x80;
+        }
+        for (int i = 0; i < 16; i++) t[i] = ocb_sum[i] ^ ocb_off[i] ^ ocb_dollar[i];
+        enc_block(t, tag);
+        // HASH(K, A)
+        unsigned char off[16] = {0}, sum[16] = {0};
+        const unsigned char* a = (const unsigned char*)aad.data();
+        size_t alen = aad.size(), whole = alen / 16 * 16;
+        uint64_t j = 0;
+        for (size_t at = 0; at < whole; at += 16) {
+            const unsigned char* li = ocb_li(ntz(++j));
+            for (int i = 0; i < 16; i++) {
+                off[i] ^= li[i];
+                t[i] = a[at + i] ^ off[i];
+            }
+            enc_block(t, t);
+            for (int i = 0; i < 16; i++) sum[i] ^= t[i];
+        }
+        if (alen > whole) {
+            memset(t, 0, 16);
+            memcpy(t, a + whole, alen - whole);
+            t[alen - whole] = 0x80;
+            for (int i = 0; i < 16; i++) t[i] ^= off[i] ^ ocb_star[i];
+            enc_block(t, t);
+            for (int i = 0; i < 16; i++) sum[i] ^= t[i];
+        }
+        for (int i = 0; i < 16; i++) tag[i] ^= sum[i];
+        mbedtls_platform_zeroize(pad, sizeof pad);
+        mbedtls_platform_zeroize(t, sizeof t);
     }
 
     // ECB and CBC: whole blocks.
@@ -525,6 +727,51 @@ int key_wrap(Cipher* c, const std::string& in, std::string& out) {
     return 0;
 }
 
+// The CMS Triple-DES key wrap (RFC 3217), OpenSSL's des3-wrap: each update
+// wraps (or unwraps) what it is given, with an IV of its own each time.
+int des3_wrap(Cipher* c, const std::string& in, std::string& out) {
+    static const unsigned char kIv[8] = {0x4a, 0xdd, 0xa2, 0x2c, 0x79, 0xe8, 0x21, 0x05};
+    size_t len = in.size();
+    if (len == 0) return 0;
+    if (len % 8) return kBadLength;
+    unsigned char sha[20];
+    std::string t, u;
+    int r = 0;
+    if (c->encrypt) {
+        // IV || 3DES-CBC(IV, CEK || ICV), turned round, then 3DES-CBC again.
+        unsigned char iv[8];
+        if (mbedtls_sha1((const unsigned char*)in.data(), len, sha) != 0 || rng(nullptr, iv, 8) != 0) {
+            r = kBadState;
+        } else {
+            t = in;
+            t.append((const char*)sha, 8);
+            u.assign((const char*)iv, 8);
+            memcpy(c->iv, iv, 8);
+            c->blocks((const unsigned char*)t.data(), t.size(), u);
+            std::reverse(u.begin(), u.end());
+            memcpy(c->iv, kIv, 8);
+            c->blocks((const unsigned char*)u.data(), u.size(), out);
+        }
+    } else if (len < 24) {
+        r = kBadLength;
+    } else {
+        memcpy(c->iv, kIv, 8);
+        c->blocks((const unsigned char*)in.data(), len, t);
+        std::reverse(t.begin(), t.end());
+        memcpy(c->iv, t.data(), 8);
+        c->blocks((const unsigned char*)t.data() + 8, len - 8, u);
+        if (mbedtls_sha1((const unsigned char*)u.data(), len - 16, sha) != 0 ||
+            mbedtls_ct_memcmp(sha, u.data() + len - 16, 8) != 0)
+            r = kBadDecrypt;
+        else
+            out.assign(u.data(), len - 16);
+    }
+    mbedtls_platform_zeroize(sha, sizeof sha);
+    if (!t.empty()) mbedtls_platform_zeroize(&t[0], t.size());
+    if (!u.empty()) mbedtls_platform_zeroize(&u[0], u.size());
+    return r;
+}
+
 // cipherNew(algo, mode, encrypt, key, iv, tagLength): the key and IV lengths
 // are checked by the caller.
 CR_FN(n_cipher_new) {
@@ -541,23 +788,42 @@ CR_FN(n_cipher_new) {
     const unsigned char* k = (const unsigned char*)key.data();
     unsigned kbits = (unsigned)key.size() * 8;
     int r = 0;
-    if (algo == "aes") {
+    if (tag_len >= 0) c->tag_len = (size_t)tag_len;
+    bool needs_dec = !encrypt && (mode == kEcb || mode == kCbc || mode == kWrap || mode == kWrapPad || mode == kOcb);
+    if (algo == "aes" || algo == "aria") {
+        bool aria = algo == "aria";
         c->bs = 16;
-        if (mode == kXts) {
+        c->alg = aria ? kAria : kAes;
+        mbedtls_cipher_id_t id = aria ? MBEDTLS_CIPHER_ID_ARIA : MBEDTLS_CIPHER_ID_AES;
+        if (mode == kXts && !aria) {
             r = encrypt ? mbedtls_aes_xts_setkey_enc(&c->xts, k, kbits) : mbedtls_aes_xts_setkey_dec(&c->xts, k, kbits);
         } else if (mode == kGcm) {
-            r = mbedtls_gcm_setkey(&c->gcm, MBEDTLS_CIPHER_ID_AES, k, kbits);
+            r = mbedtls_gcm_setkey(&c->gcm, id, k, kbits);
             if (r == 0) r = mbedtls_gcm_starts(&c->gcm, encrypt ? MBEDTLS_GCM_ENCRYPT : MBEDTLS_GCM_DECRYPT,
                                                (const unsigned char*)iv.data(), iv.size());
         } else if (mode == kCcm) {
-            r = mbedtls_ccm_setkey(&c->ccm, MBEDTLS_CIPHER_ID_AES, k, kbits);
+            r = mbedtls_ccm_setkey(&c->ccm, id, k, kbits);
+        } else if (aria) {
+            r = mbedtls_aria_setkey_enc(&c->renc, k, kbits);
+            if (r == 0 && needs_dec) r = mbedtls_aria_setkey_dec(&c->rdec, k, kbits);
         } else {
             r = mbedtls_aes_setkey_enc(&c->aenc, k, kbits);
-            bool needs_dec = !encrypt && (mode == kEcb || mode == kCbc || mode == kWrap || mode == kWrapPad);
             if (r == 0 && needs_dec) r = mbedtls_aes_setkey_dec(&c->adec, k, kbits);
+            if (r == 0 && mode == kOcb) {
+                if (iv.empty() || iv.size() > 15) return JS_NewInt32(ctx, kBadSetup);
+                c->ocb_start((const unsigned char*)iv.data(), iv.size());
+            }
         }
+    } else if (algo == "camellia") {
+        c->alg = kCamellia;
+        r = mbedtls_camellia_setkey_enc(&c->cenc, k, kbits);
+        if (r == 0 && needs_dec) r = mbedtls_camellia_setkey_dec(&c->cdec, k, kbits);
+    } else if (algo == "sm4") {
+        if (key.size() != 16) return JS_NewInt32(ctx, kBadSetup);
+        c->alg = kSm4;
+        sm4_setkey(c->sm4_rk, k);
     } else if (algo == "des-ede" || algo == "des-ede3") {
-        c->aes = false;
+        c->alg = kDes3;
         c->bs = 8;
         bool three = algo == "des-ede3";
         if (key.size() != (three ? 24u : 16u)) return JS_NewInt32(ctx, kBadSetup);
@@ -585,8 +851,8 @@ CR_FN(n_cipher_new) {
     if (mode == kWrap || mode == kWrapPad) c->wrap_iv = iv;
     else if (mode == kCcm) c->wrap_iv = iv;   // the nonce, for the one pass
     else if (mode == kXts) memcpy(c->iv, iv.data(), iv.size() < 16 ? iv.size() : 16);
-    else if (mode != kGcm && mode != kStream && mode != kChaChaPoly) memcpy(c->iv, iv.data(), iv.size() < 16 ? iv.size() : 16);
-    if (tag_len > 0) c->tag_len = (size_t)tag_len;
+    else if (mode != kGcm && mode != kStream && mode != kChaChaPoly && mode != kOcb && mode != kDes3Wrap)
+        memcpy(c->iv, iv.data(), iv.size() < 16 ? iv.size() : 16);
     JSValue o = JS_NewObjectClass(ctx, g_cipher_class);
     JS_SetOpaque(o, c.release());
     return o;
@@ -669,6 +935,21 @@ CR_FN(cipher_update) {
         if (r != 0) return JS_NewInt32(ctx, r);
         break;
     }
+    case kDes3Wrap: {
+        int r = des3_wrap(c, in, out);
+        if (r != 0) return JS_NewInt32(ctx, r);
+        break;
+    }
+    case kOcb: {
+        // Whole blocks as they come; a part block waits for more, or final().
+        if (c->tag_len < 1 || c->tag_len > 16) return JS_NewInt32(ctx, kBadState);
+        c->buf += in;
+        size_t n = c->buf.size() / 16 * 16;
+        out.resize(n);
+        if (n) c->ocb_blocks((const unsigned char*)c->buf.data(), n, (unsigned char*)&out[0]);
+        c->buf.erase(0, n);
+        break;
+    }
     case kStream:
         out.resize(in.size());
         if (!in.empty() && mbedtls_chacha20_update(&c->cc, in.size(), ip, (unsigned char*)&out[0]) != 0)
@@ -749,13 +1030,29 @@ CR_FN(cipher_final) {
         if (mbedtls_chachapoly_finish(&c->cp, t) != 0) return JS_NewInt32(ctx, kBadState);
         if (c->encrypt) {
             c->tag.assign((const char*)t, c->tag_len);
-        } else if (!c->tag_set || c->tag.size() > 16 || mbedtls_ct_memcmp(t, c->tag.data(), c->tag.size()) != 0) {
+        } else if (c->tag_set && (c->tag.size() > 16 || mbedtls_ct_memcmp(t, c->tag.data(), c->tag.size()) != 0)) {
+            // OpenSSL checks only a tag it was given (Node's decipher
+            // won't end without one; a legacy PEM has none).
+            return JS_NewInt32(ctx, kAuthFailed);
+        }
+        break;
+    }
+    case kOcb: {
+        if (c->tag_len < 1 || c->tag_len > 16) return JS_NewInt32(ctx, kAuthFailed);
+        unsigned char t[16];
+        out.resize(c->buf.size());
+        c->ocb_finish((const unsigned char*)c->buf.data(), c->buf.size(), out.empty() ? t : (unsigned char*)&out[0], t);
+        c->buf.clear();
+        if (c->encrypt) {
+            c->tag.assign((const char*)t, c->tag_len);
+        } else if (!c->tag_set || c->tag.size() != c->tag_len || mbedtls_ct_memcmp(t, c->tag.data(), c->tag.size()) != 0) {
             return JS_NewInt32(ctx, kAuthFailed);
         }
         break;
     }
     case kWrap:
     case kWrapPad:
+    case kDes3Wrap:
         break;
     default:
         break;   // the stream modes have nothing held back
@@ -787,6 +1084,9 @@ CR_FN(cipher_set_aad) {
     case kChaChaPoly:
         if (c->started) return JS_FALSE;
         return JS_NewBool(ctx, mbedtls_chachapoly_update_aad(&c->cp, (const unsigned char*)a.data(), a.size()) == 0);
+    case kOcb:   // HASH(K, A) doesn't depend on the message: any time before final()
+        c->aad += a;
+        return JS_TRUE;
     default:
         return JS_FALSE;
     }

@@ -330,8 +330,9 @@ function readPkcs8(buf) {
     }
     case OID.x25519: case OID.x448: case OID.ed25519: case OID.ed448: {
       const kind = { [OID.x25519]: 'x25519', [OID.x448]: 'x448', [OID.ed25519]: 'ed25519', [OID.ed448]: 'ed448' }[oid];
-      const priv = der.content(inner, der.whole(inner, 0x04));
-      if (priv.length !== rawLength(kind, true)) return null;
+      asn1trace ??= require('internal/crypto_asn1trace');
+      const priv = asn1trace.octets(inner);
+      if (!priv || priv.length !== rawLength(kind, true)) return null;
       return rawData(kKeyTypePrivate, kind, priv);
     }
     case OID.dsa: case OID.dhKeyAgreement: {
@@ -402,15 +403,19 @@ function readPrivateDer(buf, encType) {
   return readPkcs8(buf);
 }
 
-// Is this a PKCS#8 EncryptedPrivateKeyInfo (an AlgorithmIdentifier first)?
-function isEncryptedPkcs8(buf) {
-  try {
-    const top = der.whole(buf, 0x30);
-    const f = der.children(buf, top);
-    return f.length === 2 && f[0].tag === 0x30 && f[1].tag === 0x04;
-  } catch {
-    return false;
+// A DER private key given as PKCS#1 or SEC1: OpenSSL's decoders take any
+// key that reads, whatever its type or form.
+function readAnyPrivateDer(buf) {
+  for (const read of [readPkcs8, (b) => readPrivateDer(b, kKeyEncodingPKCS1), (b) => readPrivateDer(b, kKeyEncodingSEC1),
+                      readDsaPrivate]) {
+    try {
+      const d = read(buf);
+      if (d) return d;
+    } catch (e) {
+      if (!(e instanceof der.DerError)) throw e;
+    }
   }
+  return null;
 }
 
 // Is this a PKCS#1 RSAPrivateKey (a version, then more than two numbers)?
@@ -425,12 +430,36 @@ function isRsaPrivateKey(buf) {
 
 // ── Password-based encryption ──
 
-const pbeCiphers = {
-  '2.16.840.1.101.3.4.1.2': ['aes-128-cbc', 16],
-  '2.16.840.1.101.3.4.1.22': ['aes-192-cbc', 24],
-  '2.16.840.1.101.3.4.1.42': ['aes-256-cbc', 32],
-  '1.2.840.113549.3.7': ['des-ede3-cbc', 24],
-};
+// PBES2's ciphers by OID: the cipher, its key length, and its parameters
+// (an IV; nothing for ECB; for key wrap, what OpenSSL writes, a stray
+// element, with the wrap's default IV used).
+const pbeCiphers = {};
+const pbeByName = {};
+function addPbe(oid, name, key, kind = 'iv') {
+  pbeCiphers[oid] = [name, key, kind];
+  pbeByName[name] = oid;
+}
+for (const [bits, at] of [[128, 0], [192, 20], [256, 40]]) {
+  const k = bits / 8, a = `aes-${bits}`, n = (bits - 128) / 64;
+  const aes = (i) => `2.16.840.1.101.3.4.1.${at + i}`;
+  addPbe(aes(1), `${a}-ecb`, k, 'empty');
+  addPbe(aes(2), `${a}-cbc`, k);
+  addPbe(aes(3), `${a}-ofb`, k);
+  addPbe(aes(4), `${a}-cfb`, k);
+  addPbe(aes(5), `id-aes${bits}-wrap`, k, 'wrap');
+  addPbe(aes(8), `id-aes${bits}-wrap-pad`, k, 'wrap');
+  // OpenSSL writes CFB's OID for AES's CFB1 and CFB8, and runs CFB.
+  pbeByName[`${a}-cfb1`] = pbeByName[`${a}-cfb8`] = aes(4);
+  ['ecb', 'cbc', 'cfb', 'ofb', 'ctr'].forEach((m, i) =>
+    addPbe(`1.2.410.200046.1.1.${5 * n + i + 1}`, `aria-${bits}-${m}`, k, m === 'ecb' ? 'empty' : 'iv'));
+  addPbe(`1.2.392.200011.61.1.1.1.${n + 2}`, `camellia-${bits}-cbc`, k);
+  for (const [m, i] of [['ecb', 1], ['ofb', 3], ['cfb', 4], ['ctr', 9]])
+    addPbe(`0.3.4401.5.3.1.9.${at + i}`, `camellia-${bits}-${m}`, k, m === 'ecb' ? 'empty' : 'iv');
+}
+for (const [m, i] of [['ecb', 1], ['cbc', 2], ['ofb', 3], ['cfb', 4], ['ctr', 7]])
+  addPbe(`1.2.156.10197.1.104.${i}`, `sm4-${m}`, 16, m === 'ecb' ? 'empty' : 'iv');
+addPbe('1.3.14.3.2.17', 'des-ede', 16, 'empty');
+addPbe('1.2.840.113549.3.7', 'des-ede3-cbc', 24);
 const prfs = {
   '1.2.840.113549.2.7': 'sha1',
   '1.2.840.113549.2.8': 'sha224',
@@ -460,28 +489,55 @@ function decryptPkcs8(buf, passphrase) {
   for (let i = 2; i < kparams.length; i++) {
     if (kparams[i].tag === 0x30) prf = prfs[der.oid(buf, der.children(buf, kparams[i])[0])] || 'unknown';
   }
-  const ep = der.children(buf, enc);
-  const c = pbeCiphers[der.oid(buf, ep[0])];
+  // The scheme's OID first: key wrap's parameters aren't DER.
+  const eo = der.read(buf, enc.start, enc.end);
+  const c = pbeCiphers[der.oid(buf, eo)];
   if (!c || prf === 'unknown') throw errUnsupported();
-  const iv = der.content(buf, ep[1]);
+  const iv = c[2] === 'wrap' || eo.end >= enc.end ? Buffer.alloc(0) : der.content(buf, der.read(buf, eo.end, enc.end));
   const key = Buffer.from(nx.pbkdf2(prf, passphrase, salt, iter, c[1]));
   const out = ciphers().run(c[0], key, iv, der.content(buf, data), false);
   if (!out) throw errBadDecrypt();
   return out;
 }
 
+// What OpenSSL says of a cipher PBES2 can't take.
+const errNoOid = () => osslError('0680006C', 'asn1 encoding routines', 'cipher has no object identifier',
+                                 'ERR_OSSL_ASN1_CIPHER_HAS_NO_OBJECT_IDENTIFIER');
+const errOpFailed = () => osslError('1C800066', 'Provider routines', 'cipher operation failed',
+                                    'ERR_OSSL_CIPHER_OPERATION_FAILED');
+const errInputLength = () => osslError('1C8000E6', 'Provider routines', 'invalid input length',
+                                       'ERR_OSSL_INVALID_INPUT_LENGTH');
+function pbeUnusable(ci) {
+  if (ci.mode === 'ccm' || ci.mode === 'xts') {
+    return osslError('0300006B', 'digital envelope routines', 'unsupported cipher', 'ERR_OSSL_EVP_UNSUPPORTED_CIPHER');
+  }
+  if (ci.mode === 'gcm') {
+    return osslError('0300007A', 'digital envelope routines', 'cipher parameter error',
+                     'ERR_OSSL_EVP_CIPHER_PARAMETER_ERROR');
+  }
+  if (ci.lname === 'des3-wrap') return errOpFailed();
+  if (/^des-ede3-cfb/.test(ci.lname)) {
+    return osslError('068000DE', 'asn1 encoding routines', 'illegal zero content', 'ERR_OSSL_ASN1_ILLEGAL_ZERO_CONTENT');
+  }
+  return errNoOid();
+}
+
 function encryptPkcs8(info, cipherName, passphrase) {
-  const c = Object.entries(pbeCiphers).find(([, v]) => v[0] === cipherName);
-  if (!c) throw ciphers().unknownCipher(cipherName);
+  const ci = ciphers().info(cipherName);
+  const oid = pbeByName[ci.lname];
+  if (!oid) throw pbeUnusable(ci);
+  const [name, keyLen, kind] = pbeCiphers[oid];
   const salt = Buffer.from(nx.randomBytes(16));
-  const iv = Buffer.from(nx.randomBytes(c[1][0].startsWith('des') ? 8 : 16));
+  const iv = kind === 'iv' ? Buffer.from(nx.randomBytes(name.startsWith('des') ? 8 : 16)) : Buffer.alloc(0);
   const iter = 2048;
-  const key = Buffer.from(nx.pbkdf2('sha256', passphrase, salt, iter, c[1][1]));
-  const data = ciphers().run(c[1][0], key, iv, info, true);
+  const key = Buffer.from(nx.pbkdf2('sha256', passphrase, salt, iter, keyLen));
+  const data = ciphers().run(name, key, iv, info, true);
+  if (!data) throw errInputLength();
   const kdf = der.seq(der.oidBytes(OID.pbkdf2),
                       der.seq(der.octets(salt), der.int(iter),
                               der.seq(der.oidBytes('1.2.840.113549.2.9'), der.nul())));
-  const enc = der.seq(der.oidBytes(c[0]), der.octets(iv));
+  const params = kind === 'wrap' ? Buffer.from('3f800000', 'hex') : der.octets(iv);
+  const enc = der.seq(der.oidBytes(oid), params);
   return der.seq(der.seq(der.oidBytes(OID.pbes2), der.seq(kdf, enc)), der.octets(data));
 }
 
@@ -509,10 +565,22 @@ function decryptLegacyPem(block, passphrase) {
   if (!info || !ivHex) throw errUnsupported();
   const iv = Buffer.from(ivHex.trim(), 'hex');
   const key = bytesToKey(passphrase, iv.subarray(0, 8), info.keyLength);
+  const ePem = 'error:04800065:PEM routines::bad decrypt';
+  // CCM and key wrap fail on the update (no tag, a lone update), GCM and
+  // OCB at the end, as OpenSSL's PEM reader runs them.
+  if (info.mode === 'ccm') throw Object.assign(errOpFailed(), { opensslErrorStack: [ePem, 'error:1C800066:Provider routines::cipher operation failed'] });
+  if (info.mode === 'wrap') {
+    throw Object.assign(errOpFailed(), {
+      opensslErrorStack: [ePem, 'error:030000BD:digital envelope routines::update error',
+                          'error:1C800066:Provider routines::cipher operation failed'],
+    });
+  }
   const out = ciphers().run(info.lname, key, iv, block.der, false);
   if (!out) {
-    throw osslError('1C800064', 'Provider routines', 'bad decrypt', 'ERR_OSSL_BAD_DECRYPT',
-                    ['error:04800065:PEM routines::bad decrypt', eBadDecrypt]);
+    if (info.mode === 'gcm' || info.mode === 'ocb') {
+      throw osslError('04800065', 'PEM routines', 'bad decrypt', 'ERR_OSSL_PEM_BAD_DECRYPT', [ePem]);
+    }
+    throw osslError('1C800064', 'Provider routines', 'bad decrypt', 'ERR_OSSL_BAD_DECRYPT', [ePem, eBadDecrypt]);
   }
   return out;
 }
@@ -520,12 +588,17 @@ function decryptLegacyPem(block, passphrase) {
 function encryptLegacyPem(label, body, cipherName, passphrase) {
   const info = ciphers().info(cipherName);
   if (!info) throw ciphers().unknownCipher(cipherName);
-  const iv = Buffer.from(nx.randomBytes(info.ivLength || 8));
+  if (!info.ivLength) {
+    throw osslError('04800071', 'PEM routines', 'unsupported cipher', 'ERR_OSSL_PEM_UNSUPPORTED_CIPHER');
+  }
+  if (info.whole && body.length % 16) throw errOpFailed();
+  const iv = Buffer.from(nx.randomBytes(info.ivLength));
   const key = bytesToKey(bytes(passphrase), iv.subarray(0, 8), info.keyLength);
   const data = ciphers().run(info.lname, key, iv, body, true);
+  if (!data) throw errInputLength();
   return der.pem(label, data, {
     'Proc-Type': '4,ENCRYPTED',
-    'DEK-Info': `${info.name.toUpperCase()},${iv.toString('hex').toUpperCase()}`,
+    'DEK-Info': `${info.sn},${iv.toString('hex').toUpperCase()}`,
   });
 }
 
@@ -539,26 +612,68 @@ function needPass(passphrase) {
   return bytes(passphrase);
 }
 
+let asn1trace;
+// A key that doesn't read: OpenSSL's decoders' errors, where the encoding
+// tells them.
+function errKeyRead(label, body) {
+  asn1trace ??= require('internal/crypto_asn1trace');
+  const stack = body && asn1trace.privateKeyStack(label, body);
+  if (!stack) return errUnsupported();
+  return osslError('1E08010C', 'DECODER routines', 'unsupported', 'ERR_OSSL_UNSUPPORTED', stack);
+}
+
+// Node's error for an OpenSSL error stack: its last entry, with the code
+// Node makes of it.
+const libPrefixes = { 'asn1 encoding routines': 'ASN1_', 'elliptic curve routines': 'EC_', 'digital envelope routines': 'EVP_',
+                      'rsa routines': 'RSA_', 'dsa routines': 'DSA_', 'Diffie-Hellman routines': 'DH_', 'PEM routines': 'PEM_',
+                      'PKCS12 routines': 'PKCS12_' };
+function stackError(stack) {
+  const [, hex, library, reason] = /^error:([0-9A-F]+):([^:]*):[^:]*:(.*)$/.exec(stack[stack.length - 1]);
+  const plain = /^reason\(\d+\)$/.test(reason) ? undefined : reason;
+  const e = osslError(hex, library, reason, plain && `ERR_OSSL_${libPrefixes[library] || ''}${plain.toUpperCase().replace(/ /g, '_')}`, stack);
+  e.reason = plain;
+  return e;
+}
+
+// OpenSSL turns down some keys our own readers would take: check first.
+function checkKeyRead(label, body) {
+  asn1trace ??= require('internal/crypto_asn1trace');
+  const stack = asn1trace.privateKeyStack(label, body);
+  if (stack) throw osslError('1E08010C', 'DECODER routines', 'unsupported', 'ERR_OSSL_UNSUPPORTED', stack);
+}
+
 function privateFromPemBlock(b, passphrase) {
   let body = b.der;
-  if (b.headers['Proc-Type'] && /ENCRYPTED/.test(b.headers['Proc-Type'])) {
+  // Headers, if any, are Proc-Type: 4,ENCRYPTED and then DEK-Info.
+  if (b.headerText && !/^Proc-Type:[ \t]*4,[ \t]*ENCRYPTED[ \t\r]*\nDEK-Info:/.test(b.headerText)) throw errUnsupported();
+  if (b.headerText) {
     if (passphrase === undefined || passphrase === null) throw errNoPassphrase(false);
     body = decryptLegacyPem(b, bytes(passphrase));
   }
   let d = null;
+  let read = b.label === 'ENCRYPTED PRIVATE KEY' ? null : body;
   try {
+    if (read) checkKeyRead(b.label, read);
     switch (b.label) {
       case 'PRIVATE KEY': d = readPkcs8(body); break;
-      case 'ENCRYPTED PRIVATE KEY': d = readPkcs8(decryptPkcs8(body, needPass(passphrase))); break;
+      case 'ENCRYPTED PRIVATE KEY': {
+        asn1trace ??= require('internal/crypto_asn1trace');
+        const stack = asn1trace.encryptedKeyStack(body);
+        if (stack) throw osslError('1E08010C', 'DECODER routines', 'unsupported', 'ERR_OSSL_UNSUPPORTED', stack);
+        read = decryptPkcs8(body, needPass(passphrase));
+        checkKeyRead(b.label, read);
+        d = readPkcs8(read);
+        break;
+      }
       case 'RSA PRIVATE KEY': d = readPrivateDer(body, kKeyEncodingPKCS1); break;
       case 'EC PRIVATE KEY': d = readPrivateDer(body, kKeyEncodingSEC1); break;
       case 'DSA PRIVATE KEY': d = readDsaPrivate(body); break;
     }
   } catch (e) {
-    if (e instanceof der.DerError) throw errUnsupported();
+    if (e instanceof der.DerError) throw errKeyRead(b.label, read);
     throw e;
   }
-  if (!d) throw errUnsupported();
+  if (!d) throw errKeyRead(b.label, read);
   return d;
 }
 
@@ -607,10 +722,21 @@ function parsePrivate(data, format, encType, passphrase) {
   // DER
   let body = buf;
   try {
-    if (encType === kKeyEncodingPKCS8 && isEncryptedPkcs8(body)) {
-      body = decryptPkcs8(body, needPass(passphrase));
+    if (!body.length) throw new Error('Failed to read private key');
+    asn1trace ??= require('internal/crypto_asn1trace');
+    if (encType === kKeyEncodingPKCS8 && asn1trace.looksEncrypted(body)) {
+      const stack = asn1trace.derEncryptedStack(body);
+      if (stack) throw stackError(stack);
+      const n = asn1trace.derLength(body);
+      body = decryptPkcs8(n === null ? body : body.subarray(0, n), needPass(passphrase));
+    } else {
+      const stack = asn1trace.derPrivateKeyStack(encType === kKeyEncodingPKCS8 ? 'pkcs8' : 'auto', body);
+      if (stack) throw stackError(stack);
+      // What follows the key is never read.
+      const n = asn1trace.derLength(body);
+      if (n !== null) body = body.subarray(0, n);
     }
-    const d = readPrivateDer(body, encType);
+    const d = encType === kKeyEncodingPKCS8 ? readPkcs8(body) : readAnyPrivateDer(body);
     if (!d) throw encType === kKeyEncodingPKCS8 ? errUnsupported() : errUnsupportedDer();
     return d;
   } catch (e) {

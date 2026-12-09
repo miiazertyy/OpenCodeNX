@@ -14,13 +14,11 @@
 #define MBEDTLS_THREADING_PTHREAD
 
 /* Ciphers and modes neither TLS nor node's crypto uses (crypto keeps XTS,
- * CCM, RIPEMD-160, SHA-3 and every curve; it does CFB, OFB and key wrap
- * itself). */
+ * CCM, ARIA, Camellia, RIPEMD-160, SHA-3 and every curve; it does CFB, OFB,
+ * OCB and key wrap itself). */
 #undef MBEDTLS_CIPHER_PADDING_ONE_AND_ZEROS
 #undef MBEDTLS_CIPHER_PADDING_ZEROS_AND_LEN
 #undef MBEDTLS_CIPHER_PADDING_ZEROS
-#undef MBEDTLS_CAMELLIA_C
-#undef MBEDTLS_ARIA_C
 #undef MBEDTLS_CMAC_C
 #undef MBEDTLS_NIST_KW_C
 #undef MBEDTLS_CIPHER_MODE_CFB

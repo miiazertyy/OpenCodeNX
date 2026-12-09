@@ -368,14 +368,15 @@ chat.
     gives what OpenSSL gives, byte for byte and error for error: every
     digest Node lists (SHA-3, SHAKE, BLAKE2, SM3 and SHA-512/256 too),
     HMAC, PBKDF2, HKDF and scrypt; AES (CBC, CTR, CFB, OFB, GCM, CCM,
-    XTS, key wrap), ChaCha20-Poly1305 and Triple DES; RSA (PKCS#1, OAEP,
+    OCB, XTS, key wrap), ARIA, Camellia, SM4, ChaCha20-Poly1305, Triple
+    DES and the CMS key wrap (every cipher `getCiphers()` lists); RSA (PKCS#1, OAEP,
     PSS, X9.31, keys of any size), ECDSA and ECDH on the NIST, Koblitz
     and Brainpool curves, Ed25519, X25519, X448, DSA and Diffie-Hellman
     with the MODP groups; keys read and written as PEM, DER, JWK, PKCS#1,
     PKCS#8 (encrypted too), SPKI and SEC1; `X509Certificate` (also from
     `tls` sockets), `Certificate` (SPKAC), primes, and Web Crypto
-    (`crypto.subtle`, `CryptoKey`). Ed448, AES-OCB, ARIA, Camellia, SM4
-    and the binary curves are not there. Web
+    (`crypto.subtle`, `CryptoKey`). Ed448 and the binary curves are not
+    there. Web
     streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
     `Duplex.toWeb()`), and `CompressionStream` runs on zlib. There is no
     Brotli, no `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and

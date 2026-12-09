@@ -162,23 +162,53 @@ function oidBytes(text) {
 
 // Each block in PEM text: its label, its headers (Proc-Type, DEK-Info) and
 // its bytes.
+// The PEM blocks in a text, read line by line as OpenSSL's PEM reader does
+// (crypto/pem/pem_lib.c): trailing white space goes, a BEGIN line may come
+// after anything, headers end at a blank line (a second is an error; after
+// one, only the last line may be short), and the END line must name the
+// block.
 function pemBlocks(text) {
   const out = [];
-  const re = /-----BEGIN ([^-\r\n]+)-----\r?\n([\s\S]*?)-----END \1-----/g;
-  let m;
-  while ((m = re.exec(text)) !== null) {
-    const lines = m[2].split(/\r?\n/);
-    const headers = {};
-    let i = 0;
-    if (lines.some((l) => l.includes(':'))) {
-      for (; i < lines.length && lines[i].includes(':'); i++) {
-        const c = lines[i].indexOf(':');
-        headers[lines[i].slice(0, c).trim()] = lines[i].slice(c + 1).trim();
+  if (text.startsWith('\xef\xbb\xbf')) text = text.slice(3);
+  const lines = text.split('\n').map((l) => l.replace(/[\x00-\x20]+$/, ''));
+  let i = 0;
+  while (i < lines.length) {
+    const m = /^-----BEGIN (.*)-----$/.exec(lines[i++]);
+    if (!m) continue;
+    const name = m[1];
+    let header = [], data = [], to = header, state = 0, end = false, ok = false;   // 0 maybe, 1 in, 2 after
+    for (; i < lines.length; i++) {
+      const line = lines[i];
+      if (state === 0 && line.includes(':')) state = 1;
+      if (line === '') {
+        if (state === 2) break;
+        state = 2;
+        to = data;
+        continue;
+      }
+      if (line.startsWith('-----END ')) {
+        const rest = line.slice(9);
+        ok = rest.startsWith(name) && rest.slice(name.length).startsWith('-----');
+        if (ok && state === 0) [header, data] = [data, header];
+        i++;
+        break;
+      }
+      if (end) break;
+      to.push(line);
+      if (state === 2) {
+        if (line.length > 64) break;
+        if (line.length < 64) end = true;
       }
     }
-    const b64 = lines.slice(i).join('').replace(/\s+/g, '');
-    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64)) continue;
-    out.push({ label: m[1], headers, der: Buffer.from(b64, 'base64') });
+    if (!ok) continue;
+    const headers = {};
+    for (const h of header) {
+      const c = h.indexOf(':');
+      if (c > 0) headers[h.slice(0, c).trim()] = h.slice(c + 1).trim();
+    }
+    const b64 = data.join('').replace(/[\t\n\r ]+/g, '');
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4) continue;
+    out.push({ label: name, headers, headerText: header.join('\n'), der: Buffer.from(b64, 'base64') });
   }
   return out;
 }

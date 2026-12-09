@@ -248,6 +248,11 @@ function digestOnce(info, data) {
 const invalidDigest = (name) => codeError(TypeError, name === undefined ? 'Invalid digest' : `Invalid digest: ${name}`,
                                           'ERR_CRYPTO_INVALID_DIGEST');
 
+// Node's handles are native objects: inspected, they show no fields.
+function hideFields(o) {
+  for (const k of Object.keys(o)) Object.defineProperty(o, k, { enumerable: false });
+}
+
 class Hash {
   constructor(algorithm, xofLen, algorithmId, cache) {
     if (algorithm instanceof Hash) {
@@ -265,6 +270,7 @@ class Hash {
                       'ERR_OSSL_EVP_NOT_XOF_OR_INVALID_LENGTH');
     }
     this._digest = null;
+    hideFields(this);
   }
 
   update(data, enc) {
@@ -281,6 +287,7 @@ class Hash {
 class Hmac {
   constructor() {
     this._h = null;
+    hideFields(this);
   }
 
   init(name, key) {
@@ -577,67 +584,111 @@ function timingSafeEqual(a, b) {
 // Mbed TLS's modes, as nx.cipherNew numbers them.
 const M = {
   ecb: 1, cbc: 2, cfb: 3, cfb8: 4, cfb1: 5, ofb: 6, ctr: 7, xts: 8, gcm: 9, ccm: 10, wrap: 11, wrappad: 12,
-  stream: 13, chachapoly: 14,
+  stream: 13, chachapoly: 14, ocb: 15, des3wrap: 16,
 };
 
 // Each cipher: OpenSSL's short name (lowercased), nid, block size, IV and
 // key lengths, its mode as getCipherInfo says it, and how we run it.
 const cipherTable = {};
-function addCipher(names, sn, nid, block, iv, key, mode, algo, m) {
-  const c = { name: sn, nid, block, iv, key, mode, algo, m, lname: names[0] };
+function addCipher(names, sn, nid, block, iv, key, mode, algo, m, extra) {
+  const c = { name: sn.toLowerCase(), sn, nid, block, iv, key, mode, algo, m, lname: names[0], ...extra };
   for (const n of names) cipherTable[n.toLowerCase()] = c;
-  cipherTable[sn.toLowerCase()] ??= c;
+  cipherTable[c.name] ??= c;
 }
 const aesNids = {
   128: { cbc: 419, ccm: 896, cfb: 421, cfb1: 650, cfb8: 653, ctr: 904, ecb: 418, gcm: 895, ofb: 420, xts: 913,
-         wrap: 788, wrappad: 897 },
+         wrap: 788, wrappad: 897, ocb: 958, sha1: 916, sha256: 948 },
   192: { cbc: 423, ccm: 899, cfb: 425, cfb1: 651, cfb8: 654, ctr: 905, ecb: 422, gcm: 898, ofb: 424, wrap: 789,
-         wrappad: 900 },
+         wrappad: 900, ocb: 959 },
   256: { cbc: 427, ccm: 902, cfb: 429, cfb1: 652, cfb8: 655, ctr: 906, ecb: 426, gcm: 901, ofb: 428, xts: 914,
-         wrap: 790, wrappad: 903 },
+         wrap: 790, wrappad: 903, ocb: 960, sha1: 918, sha256: 950 },
 };
 for (const bits of [128, 192, 256]) {
   const k = bits / 8, n = aesNids[bits];
-  const a = `aes-${bits}`;
-  addCipher([`${a}-cbc`, `aes${bits}`], `${a}-cbc`, n.cbc, 16, 16, k, 'cbc', 'aes', M.cbc);
-  addCipher([`${a}-ccm`, `id-aes${bits}-CCM`], `id-aes${bits}-ccm`, n.ccm, 1, 12, k, 'ccm', 'aes', M.ccm);
-  addCipher([`${a}-cfb`], `${a}-cfb`, n.cfb, 1, 16, k, 'cfb', 'aes', M.cfb);
-  addCipher([`${a}-cfb1`], `${a}-cfb1`, n.cfb1, 1, 16, k, 'cfb', 'aes', M.cfb1);
-  addCipher([`${a}-cfb8`], `${a}-cfb8`, n.cfb8, 1, 16, k, 'cfb', 'aes', M.cfb8);
-  addCipher([`${a}-ctr`], `${a}-ctr`, n.ctr, 1, 16, k, 'ctr', 'aes', M.ctr);
-  addCipher([`${a}-ecb`], `${a}-ecb`, n.ecb, 16, 0, k, 'ecb', 'aes', M.ecb);
-  addCipher([`${a}-gcm`, `id-aes${bits}-GCM`], `id-aes${bits}-gcm`, n.gcm, 1, 12, k, 'gcm', 'aes', M.gcm);
-  addCipher([`${a}-ofb`], `${a}-ofb`, n.ofb, 1, 16, k, 'ofb', 'aes', M.ofb);
-  if (n.xts) addCipher([`${a}-xts`], `${a}-xts`, n.xts, 1, 16, 2 * k, 'xts', 'aes', M.xts);
+  const a = `aes-${bits}`, A = a.toUpperCase();
+  addCipher([`${a}-cbc`, `aes${bits}`], `${A}-CBC`, n.cbc, 16, 16, k, 'cbc', 'aes', M.cbc);
+  addCipher([`${a}-ccm`, `id-aes${bits}-CCM`], `id-aes${bits}-CCM`, n.ccm, 1, 12, k, 'ccm', 'aes', M.ccm);
+  addCipher([`${a}-cfb`], `${A}-CFB`, n.cfb, 1, 16, k, 'cfb', 'aes', M.cfb);
+  addCipher([`${a}-cfb1`], `${A}-CFB1`, n.cfb1, 1, 16, k, 'cfb', 'aes', M.cfb1);
+  addCipher([`${a}-cfb8`], `${A}-CFB8`, n.cfb8, 1, 16, k, 'cfb', 'aes', M.cfb8);
+  addCipher([`${a}-ctr`], `${A}-CTR`, n.ctr, 1, 16, k, 'ctr', 'aes', M.ctr);
+  addCipher([`${a}-ecb`], `${A}-ECB`, n.ecb, 16, 0, k, 'ecb', 'aes', M.ecb);
+  addCipher([`${a}-gcm`, `id-aes${bits}-GCM`], `id-aes${bits}-GCM`, n.gcm, 1, 12, k, 'gcm', 'aes', M.gcm);
+  addCipher([`${a}-ocb`], `${A}-OCB`, n.ocb, 16, 12, k, 'ocb', 'aes', M.ocb);
+  addCipher([`${a}-ofb`], `${A}-OFB`, n.ofb, 1, 16, k, 'ofb', 'aes', M.ofb);
+  if (n.xts) addCipher([`${a}-xts`], `${A}-XTS`, n.xts, 1, 16, 2 * k, 'xts', 'aes', M.xts);
   addCipher([`id-aes${bits}-wrap`, `aes${bits}-wrap`], `id-aes${bits}-wrap`, n.wrap, 8, 8, k, 'wrap', 'aes', M.wrap);
   addCipher([`id-aes${bits}-wrap-pad`, `aes${bits}-wrap-pad`], `id-aes${bits}-wrap-pad`, n.wrappad, 8, 4, k, 'wrap',
             'aes', M.wrappad);
+  // The stitched AES-CBC with HMAC (for TLS records): on its own, plain
+  // CBC on whole blocks, without padding.
+  for (const [hmac, nid] of [['sha1', n.sha1], ['sha256', n.sha256]]) {
+    if (nid) addCipher([`${a}-cbc-hmac-${hmac}`], `${A}-CBC-HMAC-${hmac.toUpperCase()}`, nid, 16, 16, k, 'cbc', 'aes',
+                       M.cbc, { whole: true });
+  }
 }
-addCipher(['chacha20'], 'chacha20', 1019, 1, 16, 32, 'stream', 'chacha20', M.stream);
-addCipher(['chacha20-poly1305'], 'chacha20-poly1305', 1018, 1, 12, 32, 'stream', 'chacha20', M.chachapoly);
-addCipher(['des-ede', 'des-ede-ecb'], 'des-ede', 32, 8, 0, 16, 'ecb', 'des-ede', M.ecb);
-addCipher(['des-ede-cbc'], 'des-ede-cbc', 43, 8, 8, 16, 'cbc', 'des-ede', M.cbc);
-addCipher(['des-ede-cfb'], 'des-ede-cfb', 60, 1, 8, 16, 'cfb', 'des-ede', M.cfb);
-addCipher(['des-ede-ofb'], 'des-ede-ofb', 62, 1, 8, 16, 'ofb', 'des-ede', M.ofb);
-addCipher(['des-ede3', 'des-ede3-ecb'], 'des-ede3', 33, 8, 0, 24, 'ecb', 'des-ede3', M.ecb);
-addCipher(['des-ede3-cbc', 'des3'], 'des-ede3-cbc', 44, 8, 8, 24, 'cbc', 'des-ede3', M.cbc);
-addCipher(['des-ede3-cfb'], 'des-ede3-cfb', 61, 1, 8, 24, 'cfb', 'des-ede3', M.cfb);
-addCipher(['des-ede3-cfb1'], 'des-ede3-cfb1', 658, 1, 8, 24, 'cfb', 'des-ede3', M.cfb1);
-addCipher(['des-ede3-cfb8'], 'des-ede3-cfb8', 659, 1, 8, 24, 'cfb', 'des-ede3', M.cfb8);
-addCipher(['des-ede3-ofb'], 'des-ede3-ofb', 63, 1, 8, 24, 'ofb', 'des-ede3', M.ofb);
+// ARIA, Camellia and SM4: the same block modes on other block ciphers.
+const ariaNids = { 128: 1065, 192: 1070, 256: 1075 };
+const ariaAead = { 128: [1123, 1120], 192: [1124, 1121], 256: [1125, 1122] };
+const camelliaNids = {
+  128: { cbc: 751, cfb: 757, cfb1: 760, cfb8: 763, ctr: 963, ecb: 754, ofb: 766 },
+  192: { cbc: 752, cfb: 758, cfb1: 761, cfb8: 764, ctr: 967, ecb: 755, ofb: 767 },
+  256: { cbc: 753, cfb: 759, cfb1: 762, cfb8: 765, ctr: 971, ecb: 756, ofb: 768 },
+};
+function addBlockModes(algo, prefix, k, nids, modes) {
+  const P = prefix.toUpperCase();
+  for (const mode of modes) {
+    const block = mode === 'cbc' || mode === 'ecb' ? 16 : 1;
+    const names = [`${prefix}-${mode}`];
+    if (mode === 'cbc') names.push(prefix.replace(/-/g, ''));
+    const kind = mode.startsWith('cfb') ? 'cfb' : mode;
+    addCipher(names, `${P}-${mode.toUpperCase()}`, nids[mode], block, mode === 'ecb' ? 0 : 16, k, kind, algo, M[mode]);
+  }
+}
+for (const bits of [128, 192, 256]) {
+  const k = bits / 8, b = ariaNids[bits];
+  // ARIA's nids: ecb, cbc, cfb, ofb, ctr in a row, then cfb1 and cfb8 apart.
+  const an = { ecb: b, cbc: b + 1, cfb: b + 2, ofb: b + 3, ctr: b + 4,
+               cfb1: 1080 + (bits - 128) / 64, cfb8: 1083 + (bits - 128) / 64 };
+  addBlockModes('aria', `aria-${bits}`, k, an, ['cbc', 'cfb', 'cfb1', 'cfb8', 'ctr', 'ecb', 'ofb']);
+  addCipher([`aria-${bits}-gcm`], `ARIA-${bits}-GCM`, ariaAead[bits][0], 1, 12, k, 'gcm', 'aria', M.gcm);
+  addCipher([`aria-${bits}-ccm`], `ARIA-${bits}-CCM`, ariaAead[bits][1], 1, 12, k, 'ccm', 'aria', M.ccm);
+  addBlockModes('camellia', `camellia-${bits}`, k, camelliaNids[bits], ['cbc', 'cfb', 'cfb1', 'cfb8', 'ctr', 'ecb', 'ofb']);
+}
+addBlockModes('sm4', 'sm4', 16, { ecb: 1133, cbc: 1134, ofb: 1135, cfb: 1137, ctr: 1139 },
+              ['cbc', 'cfb', 'ctr', 'ecb', 'ofb']);
+cipherTable.sm4 = cipherTable['sm4-cbc'];
+addCipher(['chacha20'], 'ChaCha20', 1019, 1, 16, 32, 'stream', 'chacha20', M.stream);
+addCipher(['chacha20-poly1305'], 'ChaCha20-Poly1305', 1018, 1, 12, 32, 'stream', 'chacha20', M.chachapoly);
+addCipher(['des-ede', 'des-ede-ecb'], 'DES-EDE', 32, 8, 0, 16, 'ecb', 'des-ede', M.ecb);
+addCipher(['des-ede-cbc'], 'DES-EDE-CBC', 43, 8, 8, 16, 'cbc', 'des-ede', M.cbc);
+addCipher(['des-ede-cfb'], 'DES-EDE-CFB', 60, 1, 8, 16, 'cfb', 'des-ede', M.cfb);
+addCipher(['des-ede-ofb'], 'DES-EDE-OFB', 62, 1, 8, 16, 'ofb', 'des-ede', M.ofb);
+addCipher(['des-ede3', 'des-ede3-ecb'], 'DES-EDE3', 33, 8, 0, 24, 'ecb', 'des-ede3', M.ecb);
+addCipher(['des-ede3-cbc', 'des3'], 'DES-EDE3-CBC', 44, 8, 8, 24, 'cbc', 'des-ede3', M.cbc);
+addCipher(['des-ede3-cfb'], 'DES-EDE3-CFB', 61, 1, 8, 24, 'cfb', 'des-ede3', M.cfb);
+addCipher(['des-ede3-cfb1'], 'DES-EDE3-CFB1', 658, 1, 8, 24, 'cfb', 'des-ede3', M.cfb1);
+addCipher(['des-ede3-cfb8'], 'DES-EDE3-CFB8', 659, 1, 8, 24, 'cfb', 'des-ede3', M.cfb8);
+addCipher(['des-ede3-ofb'], 'DES-EDE3-OFB', 63, 1, 8, 24, 'ofb', 'des-ede3', M.ofb);
+addCipher(['des3-wrap', 'id-smime-alg-CMS3DESwrap'], 'id-smime-alg-CMS3DESwrap', 246, 8, 0, 24, 'wrap', 'des-ede3',
+          M.des3wrap);
 
-const cipherList = [
-  'aes-128-cbc', 'aes-128-ccm', 'aes-128-cfb', 'aes-128-cfb1', 'aes-128-cfb8', 'aes-128-ctr', 'aes-128-ecb',
-  'aes-128-gcm', 'aes-128-ofb', 'aes-128-xts', 'aes-192-cbc', 'aes-192-ccm', 'aes-192-cfb', 'aes-192-cfb1',
-  'aes-192-cfb8', 'aes-192-ctr', 'aes-192-ecb', 'aes-192-gcm', 'aes-192-ofb', 'aes-256-cbc', 'aes-256-ccm',
-  'aes-256-cfb', 'aes-256-cfb1', 'aes-256-cfb8', 'aes-256-ctr', 'aes-256-ecb', 'aes-256-gcm', 'aes-256-ofb',
-  'aes-256-xts', 'aes128', 'aes128-wrap', 'aes128-wrap-pad', 'aes192', 'aes192-wrap', 'aes192-wrap-pad', 'aes256',
-  'aes256-wrap', 'aes256-wrap-pad', 'chacha20', 'chacha20-poly1305', 'des-ede', 'des-ede-cbc', 'des-ede-cfb',
-  'des-ede-ecb', 'des-ede-ofb', 'des-ede3', 'des-ede3-cbc', 'des-ede3-cfb', 'des-ede3-cfb1', 'des-ede3-cfb8',
-  'des-ede3-ecb', 'des-ede3-ofb', 'des3', 'id-aes128-CCM', 'id-aes128-GCM', 'id-aes128-wrap', 'id-aes128-wrap-pad',
-  'id-aes192-CCM', 'id-aes192-GCM', 'id-aes192-wrap', 'id-aes192-wrap-pad', 'id-aes256-CCM', 'id-aes256-GCM',
-  'id-aes256-wrap', 'id-aes256-wrap-pad',
-];
+// getCiphers(), as Node 22 on OpenSSL 3 lists them.
+const cipherList = (() => {
+  const l = ['chacha20', 'chacha20-poly1305', 'des-ede', 'des-ede-cbc', 'des-ede-cfb', 'des-ede-ecb', 'des-ede-ofb',
+             'des-ede3', 'des-ede3-cbc', 'des-ede3-cfb', 'des-ede3-cfb1', 'des-ede3-cfb8', 'des-ede3-ecb', 'des-ede3-ofb',
+             'des3', 'des3-wrap', 'id-smime-alg-CMS3DESwrap', 'sm4', 'sm4-cbc', 'sm4-cfb', 'sm4-ctr', 'sm4-ecb',
+             'sm4-ofb'];
+  for (const bits of [128, 192, 256]) {
+    for (const m of ['cbc', 'ccm', 'cfb', 'cfb1', 'cfb8', 'ctr', 'ecb', 'gcm', 'ocb', 'ofb']) l.push(`aes-${bits}-${m}`);
+    if (bits !== 192) l.push(`aes-${bits}-xts`, `aes-${bits}-cbc-hmac-sha1`, `aes-${bits}-cbc-hmac-sha256`);
+    l.push(`aes${bits}`, `aes${bits}-wrap`, `aes${bits}-wrap-pad`, `id-aes${bits}-CCM`, `id-aes${bits}-GCM`,
+           `id-aes${bits}-wrap`, `id-aes${bits}-wrap-pad`, `aria${bits}`, `camellia${bits}`);
+    for (const m of ['cbc', 'ccm', 'cfb', 'cfb1', 'cfb8', 'ctr', 'ecb', 'gcm', 'ofb']) l.push(`aria-${bits}-${m}`);
+    for (const m of ['cbc', 'cfb', 'cfb1', 'cfb8', 'ctr', 'ecb', 'ofb']) l.push(`camellia-${bits}-${m}`);
+  }
+  return l.sort();
+})();
 
 // What OpenSSL knows by name but has only in its legacy provider: these
 // fail as "unsupported", not as unknown.
@@ -652,7 +703,7 @@ const unsupportedCipher = () => osslError('0308010C', 'digital envelope routines
                                           'ERR_OSSL_EVP_UNSUPPORTED');
 const invalidIv = () => codeError(TypeError, 'Invalid initialization vector', 'ERR_CRYPTO_INVALID_IV');
 const invalidTag = (msg) => codeError(TypeError, msg, 'ERR_CRYPTO_INVALID_AUTH_TAG');
-const isAead = (c) => c.mode === 'gcm' || c.mode === 'ccm' || c.m === M.chachapoly;
+const isAead = (c) => c.mode === 'gcm' || c.mode === 'ccm' || c.mode === 'ocb' || c.m === M.chachapoly;
 const validGcmTag = (n) => n === 4 || n === 8 || (n >= 12 && n <= 16);
 
 // The helpers keyobj.js uses for encrypted keys.
@@ -662,6 +713,7 @@ const cipherHelpers = {
     if (!c) return null;
     const h = nx.cipherNew(c.algo, c.m, encrypt, key, iv, -1);
     if (typeof h === 'number') return null;
+    if (c.whole) h.setPadding(false);
     const a = h.update(data);
     if (typeof a === 'number') return null;
     const b = h.final();
@@ -671,7 +723,8 @@ const cipherHelpers = {
   info(name) {
     const c = cipherByName(name);
     if (!c) return null;
-    return { name: c.lname, lname: c.lname, keyLength: c.key, ivLength: c.iv };
+    return { name: c.lname, lname: c.lname, sn: c.sn, keyLength: c.key, ivLength: c.iv, mode: c.mode, m: c.m,
+             whole: !!c.whole };
   },
   canonical(name) {
     const c = cipherByName(name);
@@ -691,6 +744,7 @@ class CipherBase {
     this._tagState = 0;   // 0 unknown, 1 known (decrypt), 2 passed
     this._pendingAuthFailed = false;
     this._maxMessage = Infinity;
+    hideFields(this);
   }
 
   init(cipher, key, authTagLength) {
@@ -708,6 +762,8 @@ class CipherBase {
     if (c.m === M.chachapoly && ivb.length !== 12) throw invalidIv();
     if (isAead(c)) {
       if (c.mode === 'ccm' && (ivb.length < 7 || ivb.length > 13)) throw invalidIv();
+      if (c.mode === 'ocb' && ivb.length > 15) throw invalidIv();
+      if (c.mode === 'gcm' && ivb.length > 128) throw invalidIv();
       if (c.mode === 'gcm') {
         if (authTagLength !== -1) {
           if (!validGcmTag(authTagLength)) throw invalidTag(`Invalid authentication tag length: ${authTagLength}`);
@@ -718,8 +774,9 @@ class CipherBase {
           if (c.m === M.chachapoly) authTagLength = 16;
           else throw invalidTag(`authTagLength required for ${name}`);
         }
+        // OCB takes a tag of no length here, and fails at the first update.
         const ok = c.mode === 'ccm' ? authTagLength >= 4 && authTagLength <= 16 && !(authTagLength & 1) :
-          authTagLength >= 1 && authTagLength <= 16;
+          authTagLength >= (c.mode === 'ocb' ? 0 : 1) && authTagLength <= 16;
         if (!ok) throw invalidTag(`Invalid authentication tag length: ${authTagLength}`);
         this._tagLen = authTagLength;
         if (c.mode === 'ccm') {
@@ -737,6 +794,7 @@ class CipherBase {
     const tagLen = this._tagLen === -1 ? 16 : this._tagLen;
     const h = nx.cipherNew(c.algo, c.m, this._encrypt, k, ivb, tagLen);
     if (typeof h === 'number') throw new Error('Failed to initialize cipher');
+    if (c.whole) h.setPadding(false);
     this._h = h;
     this._c = c;
   }
@@ -755,6 +813,7 @@ class CipherBase {
       throw codeError(RangeError, 'Invalid message length', 'ERR_CRYPTO_INVALID_MESSAGELEN');
     }
     if (!this._encrypt && isAead(this._c)) this._passTag();
+    if (this._c.whole && buf.length % 16) throw new Error('Trying to add data in unsupported state');
     const r = this._h.update(buf);
     if (typeof r === 'number') {
       if (!this._encrypt && this._c.mode === 'ccm' && r === -3) {
@@ -805,6 +864,7 @@ class CipherBase {
 
   setAutoPadding(on) {
     if (!this._h) return false;
+    if (this._c.whole) return true;
     return this._h.setPadding(!!on);
   }
 
@@ -863,7 +923,9 @@ function getCipherInfo(target, nameOrNid, keyLength, ivLength) {
     if (c.mode === 'ccm') {
       if (ivLength < 7 || ivLength > 13) return undefined;
     } else if (c.mode === 'gcm') {
-      if (ivLength < 1) return undefined;
+      if (ivLength < 1 || ivLength > 128) return undefined;
+    } else if (c.mode === 'ocb') {
+      if (ivLength < 1 || ivLength > 15) return undefined;
     } else if (ivLength !== c.iv) {
       return undefined;
     }
@@ -879,7 +941,7 @@ function getCipherInfo(target, nameOrNid, keyLength, ivLength) {
 }
 
 module.exports = {
-  constants, kCryptoJobAsync, kCryptoJobSync, parseEncoding, input, output, secretBytes, CryptoJob, later,
+  constants, kCryptoJobAsync, kCryptoJobSync, parseEncoding, input, output, secretBytes, CryptoJob, later, hideFields,
   digestInfo, digestOnce, newDigest, invalidDigest, hmacOnce, toBig, fromBig, isPrime, randomBig, cipherHelpers,
   cipherByName, Hash, Hmac, HashJob, oneShotDigest, PBKDF2Job, HKDFJob, ScryptJob, RandomBytesJob, RandomPrimeJob,
   CheckPrimeJob, SecretKeyGenJob, secureBuffer, timingSafeEqual, CipherBase, getCiphers, getCipherInfo,

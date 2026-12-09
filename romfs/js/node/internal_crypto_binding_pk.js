@@ -16,7 +16,7 @@ const {
   bnBytes, bytes, abOf, codeError, osslError, kKeyTypeSecret, kKeyTypePublic, kKeyTypePrivate, kKeyFormatJWK,
 } = keys;
 const { CryptoJob, kCryptoJobSync, digestInfo, digestOnce, newDigest, invalidDigest, hmacOnce, toBig, fromBig,
-        isPrime, randomBig, input, cipherHelpers, cipherByName, secretBytes } = b;
+        isPrime, randomBig, input, cipherHelpers, cipherByName, secretBytes, hideFields } = b;
 
 const RSA_PKCS1_PADDING = 1;
 const RSA_NO_PADDING = 3;
@@ -591,6 +591,7 @@ class SignBase {
   constructor() {
     this._info = null;
     this._d = null;
+    hideFields(this);
   }
 
   init(algorithm) {
@@ -763,7 +764,10 @@ class DiffieHellmanBase {
     this._g = g;
     this._x = null;
     this._y = null;
-    this.verifyError = dhCheck(p, g);
+    this._verifyError = dhCheck(p, g);
+    hideFields(this);
+    // Node's handle has it as a getter of its own.
+    Object.defineProperty(this, 'verifyError', { get() { return this._verifyError; }, enumerable: true });
   }
 
   generateKeys() {
@@ -834,7 +838,7 @@ class DiffieHellmanGroup extends DiffieHellmanBase {
     const p = modpPrime(name);
     if (!p) throw codeError(Error, 'Unknown DH group', 'ERR_CRYPTO_UNKNOWN_DH_GROUP');
     this._setup(toBig(p), 2n);
-    this.verifyError = 0;
+    this._verifyError = 0;
   }
 }
 
@@ -879,6 +883,7 @@ class ECDH {
     this._c = c;
     this._d = null;
     this._q = null;
+    hideFields(this);
   }
 
   generateKeys() {

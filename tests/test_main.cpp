@@ -2535,6 +2535,33 @@ TEST(nxsh_node_crypto) {
         console.log(out.join(" "))')~"),
              std::string("9a4ea772fafa27 0a585cc24d3c27 4dfc79f8e17f27 78812770013127 6fb3a52525fdf96a2a 397d4536d6ecc0b407 8e799e42e2e34d2dcd "
                          "Unsupported state or unable to authenticate data ERR_CRYPTO_INVALID_KEYLEN\n"));
+    // ARIA, Camellia, SM4, AES-OCB and the CMS key wrap; and OpenSSL's own
+    // error stacks for keys its ASN.1 decoder or key decoders turn down.
+    CHECK_EQ(sh(R"~(node -e '
+        const c = require("crypto"), key = Buffer.alloc(32, 3), iv = Buffer.alloc(16, 4), out = [];
+        for (const a of ["aria-256-gcm", "camellia-128-cbc", "sm4-ctr", "aes-128-cbc-hmac-sha256", "id-smime-alg-CMS3DESwrap"]) {
+          const i = c.getCipherInfo(a), k = key.subarray(0, i.keyLength), v = iv.subarray(0, i.ivLength || 0);
+          const e = c.createCipheriv(a, k, i.ivLength ? v : null), ct = Buffer.concat([e.update(Buffer.alloc(32, 5)), e.final()]);
+          out.push(a === "id-smime-alg-CMS3DESwrap" ? ct.length : ct.toString("hex").slice(0, 12)) }
+        const e = c.createCipheriv("aes-128-ocb", key.subarray(0, 16), iv.subarray(0, 12), { authTagLength: 12 }); e.setAAD(Buffer.from("a"));
+        out.push(Buffer.concat([e.update("hello ocb"), e.final()]).toString("hex") + e.getAuthTag().toString("hex").slice(0, 8), c.getCiphers().length)
+        const pem = (l, h) => `-----BEGIN ${l}-----\n${Buffer.from(h, "hex").toString("base64")}\n-----END ${l}-----\n`;
+        for (const [l, h] of [["EC PRIVATE KEY", "300b0201010401aaa00306012a"], ["PRIVATE KEY", "3010020100300506032b6570040404020000"], ["PRIVATE KEY", "3010020102300506032b6570040404020000"]]) {
+          try { c.createPrivateKey(pem(l, h)) } catch (err) { out.push(err.opensslErrorStack.map((s) => s.split(":")[1]).join("/")) } }
+        console.log(out.join(" "))')~"),
+             std::string("a7ccc9a26da6 c8c4907fb636 89a87c69c41d b0ea4ac0d25c 48 41281419ac73f54072ad85dd0c 134 "
+                         "0688010A/0688010A/068000A8/08080010/08000077/08000081/1E08010C 08000066/1E08010C 06800064/1E08010C\n"));
+    // EC keys on other curves through PEM and DER (DER of any type takes
+    // any key, as OpenSSL's decoders do), and DER keys that don't read.
+    CHECK_EQ(sh(R"~(node -e '
+        const c = require("crypto"), out = [];
+        for (const crv of ["secp256k1", "brainpoolP256r1", "prime256v1"]) { const k = c.generateKeyPairSync("ec", { namedCurve: crv }).privateKey;
+          out.push(c.createPrivateKey(k.export({ type: "pkcs8", format: "pem" })).equals(k) && c.createPrivateKey({ key: k.export({ type: "sec1", format: "der" }), format: "der", type: "pkcs1" }).equals(k)) }
+        for (const [h, type] of [["3003020000", "sec1"], ["3003020000", "pkcs8"], ["308105", "pkcs8"]]) {
+          try { c.createPrivateKey({ key: Buffer.from(h, "hex"), format: "der", type }) } catch (err) { out.push(err.code + ":" + err.opensslErrorStack.map((s) => s.split(":")[1]).join("/")) } }
+        console.log(out.join(" "))')~"),
+             std::string("true true true ERR_OSSL_UNSUPPORTED:0688010A/068000DE/0688010A/0688010A/06800066/0680007B/0688010A/068000DE/1E08010C "
+                         "ERR_OSSL_ASN1_ILLEGAL_ZERO_CONTENT:0688010A/068000DE ERR_OSSL_ASN1_NOT_ENOUGH_DATA:0680008E\n"));
     // Keys: Ed25519 and X25519 from fixed secrets, RSA of an odd size, PEM
     // encrypted with a passphrase, JWK, and OpenSSL's error for garbage.
     CHECK_EQ(sh(R"~(node -e '
