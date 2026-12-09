@@ -43,6 +43,9 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
   libgit2 would take for part of a relative path. `p_getcwd` drops it, and
   `p_realpath` resolves `.` and `..` itself (the SD card has no symbolic
   links).
+- `src/libgit2/stash.c` writes stash messages without the trailing newline
+  git doesn't write, so a stash's commits (and the ids `git stash` prints)
+  are the ones git makes.
 
 Each change is marked "OpenCodeNX". On the Switch, the C library's missing
 regcomp, pread, getuid and the like are in src/switch/posix_switch.cpp.

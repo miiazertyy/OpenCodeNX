@@ -66,7 +66,7 @@ static int append_commit_description(git_str *out, git_commit *commit)
 
 	git_str_putc(out, ' ');
 	git_str_puts(out, summary);
-	git_str_putc(out, '\n');
+	/* OpenCodeNX: no newline here, so stash commits are git's, byte for byte. */
 
 	return git_str_oom(out) ? -1 : 0;
 }
@@ -530,7 +530,7 @@ static int prepare_worktree_commit_message(git_str *out, const char *user_messag
 
 		git_str_puts(&buf, "On ");
 		git_str_put(&buf, git_str_cstr(out), colon - out->ptr);
-		git_str_printf(&buf, ": %s\n", user_message);
+		git_str_printf(&buf, ": %s", user_message); /* OpenCodeNX: no newline, as git */
 	}
 
 	if (git_str_oom(&buf)) {

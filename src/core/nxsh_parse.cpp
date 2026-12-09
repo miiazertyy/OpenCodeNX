@@ -1526,7 +1526,7 @@ struct Analyzer {
             if (argv.empty()) return;
             const std::string& c = argv[0];
             if (c == "cd" && argv.size() > 1) cwd = vfs::normalize(cwd, argv[1]);
-            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id", "sshpass", "git", "node", "qjs"};
+            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id", "sshpass", "node", "qjs"};
             for (auto* x : net)
                 if (c == x) a.network = true;
             if (c == "eval") {
@@ -1626,6 +1626,69 @@ struct Analyzer {
             } else if (c == "find") {
                 for (size_t i = 1; i < argv.size(); i++)
                     if (argv[i] == "-delete") add(cwd + "/*");
+            } else if (c == "git") {
+                // git [-C dir] [-c k=v] <command>: what it reads alone writes
+                // nothing; the rest changes the repository (its whole folder).
+                std::string dir = cwd, cmd;
+                size_t i = 1;
+                for (; i < argv.size(); i++) {
+                    const std::string& w = argv[i];
+                    if ((w == "-C" || w == "-c" || w == "--git-dir" || w == "--work-tree" || w == "--namespace") && i + 1 < argv.size()) {
+                        if (w == "-C") dir = vfs::normalize(dir, argv[i + 1]);
+                        i++;
+                    } else if (!w.empty() && w[0] == '-') {
+                    } else {
+                        cmd = w;
+                        break;
+                    }
+                }
+                static const char* netcmds[] = {"clone", "fetch", "pull", "push", "ls-remote", "remote", "submodule"};
+                for (auto* x : netcmds)
+                    if (cmd == x) a.network = true;
+                static const char* readonly[] = {"status", "log", "diff", "show", "rev-parse", "ls-files", "ls-tree", "ls-remote",
+                                                 "cat-file", "blame", "shortlog", "describe", "grep", "help", "version",
+                                                 "rev-list", "merge-base", "show-ref", "count-objects", "whatchanged",
+                                                 "name-rev", "for-each-ref", "check-ignore", "var", "diff-tree", "diff-files",
+                                                 "diff-index", "hash-object", "fsck", "verify-commit", "verify-tag", ""};
+                bool ro = false;
+                for (auto* x : readonly)
+                    if (cmd == x) ro = true;
+                if (cmd == "hash-object")
+                    for (auto& w : argv)
+                        if (w == "-w") ro = false;
+                if (!ro) {
+                    if (cmd == "clone") {
+                        auto ops = operands(i + 1);
+                        std::string target;
+                        if (ops.size() >= 2) target = ops[1];
+                        else if (!ops.empty()) {
+                            std::string u = ops[0];
+                            while (!u.empty() && u.back() == '/') u.pop_back();
+                            size_t sl = u.find_last_of("/:");
+                            target = sl == std::string::npos ? u : u.substr(sl + 1);
+                            if (target.size() > 4 && target.compare(target.size() - 4, 4, ".git") == 0) target.resize(target.size() - 4);
+                        }
+                        add(vfs::normalize(dir, target.empty() ? "." : target) + "/*");
+                    } else if (cmd == "init") {
+                        auto ops = operands(i + 1);
+                        add(vfs::normalize(dir, ops.empty() ? "." : ops[0]) + "/*");
+                    } else {
+                        bool global = false;
+                        for (auto& w : argv)
+                            if (w == "--global") global = true;
+                        if (cmd == "config" && global) add(vfs::home() + "/.gitconfig");
+                        // The repository's top folder: the nearest one holding .git.
+                        std::string top = dir;
+                        while (!vfs::exists(top == "/" ? "/.git" : top + "/.git")) {
+                            if (top == "/") {
+                                top = dir;
+                                break;
+                            }
+                            top = vfs::dirname(top);
+                        }
+                        if (!(cmd == "config" && global)) add((top == "/" ? "" : top) + "/*");
+                    }
+                }
             } else if (c == "ssh" || c == "ssh-copy-id" || c == "ssh-keyscan" || c == "scp" || c == "sftp" || c == "ssh-keygen") {
                 // known_hosts (ssh adds hosts it meets), keys, and what scp and
                 // sftp download.

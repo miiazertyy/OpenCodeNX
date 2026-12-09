@@ -431,6 +431,15 @@ chat.
     and `-H`. `ssh-keyscan`, `ssh-copy-id` and `sshpass` come with them.
     The console has no terminal to ask on, so a new host is added as with
     `accept-new`, and passwords come from `sshpass` or `SSH_ASKPASS`;
+  * `git` (git 2.43's commands and messages, on libgit2): `init`,
+    `status` (long, short, porcelain v1 and v2), `add`, `rm`, `mv`,
+    `commit` (`-a`, `--amend`, `--fixup`, `-C`, `--trailer`...), `log` and
+    `show` with git's formats, `diff` (with `--stat`, `--raw` and the
+    combined diffs git shows during a conflict), `branch`, `switch`,
+    `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`,
+    `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
+    `clean`, `describe`, `reflog`, `format-patch` and the plumbing
+    commands. Every file it changes can be undone with the session;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;

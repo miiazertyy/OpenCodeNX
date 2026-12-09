@@ -78,7 +78,7 @@ LIBGIT2   := src/third_party/libgit2
 GIT2_DIRS := git2:src/libgit2 git2s:src/libgit2/streams git2t:src/libgit2/transports \
              git2u:src/util git2x:src/util/unix git2a:src/util/allocators \
              git2h:src/util/hash git2d:src/util/hash/sha1dc xdiff:deps/xdiff llhttp:deps/llhttp
-GIT2_FLAGS = -w $(foreach d,src/libgit2 src/util,-iquote $(TOPDIR)/$(LIBGIT2)/$(d)) \
+GIT2_FLAGS = -w -Os $(foreach d,src/libgit2 src/util,-iquote $(TOPDIR)/$(LIBGIT2)/$(d)) \
              $(foreach d,deps/xdiff deps/llhttp,-I$(TOPDIR)/$(LIBGIT2)/$(d)) \
              -I$(TOPDIR)/$(LIBGIT2)/include -D_GNU_SOURCE -DSHA1DC_NO_STANDARD_INCLUDES=1 \
              -DSHA1DC_CUSTOM_INCLUDE_SHA1_C=\"git2_util.h\" -DSHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C=\"git2_util.h\"
@@ -90,6 +90,8 @@ endef
 git2_split = $(word $(2),$(subst :, ,$(1)))
 $(foreach e,$(GIT2_DIRS),$(eval $(call GIT2_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 GIT2_OBJS = $(foreach e,$(GIT2_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBGIT2)/$(call git2_split,$(e),2)/*.c)))))
+# git's commands are many and rarely hot: built for size, like libgit2.
+nxsh_git.o nxsh_git_log.o nxsh_git_work.o: CXXFLAGS += -Os
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx

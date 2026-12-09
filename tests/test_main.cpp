@@ -3947,6 +3947,87 @@ TEST(nxsh_ssh_known_hosts) {
     vfs::remove_tree("/skh");
 }
 
+TEST(nxsh_git_local) {
+    // Output byte for byte as git 2.43 prints it (commit ids too: fixed dates).
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nmkdir -p /gt; cd /gt\n";
+    CHECK_EQ(sh(pre + R"GIT(git init -q
+printf 'one\ntwo\nthree\n' > a.txt; git add a.txt; git commit -m base
+git checkout -q -b side; printf 'one\n2\nthree\n' > a.txt; git commit -qam digit
+git checkout -q master; printf 'one\nTWO\nthree\n' > a.txt; echo k > k.txt; git add k.txt; git commit -qam upper
+git merge side; echo rc=$?
+echo local >> k.txt
+git status --short; git diff; git diff --stat
+git checkout --theirs a.txt; git diff a.txt
+git merge --abort; git status --short
+git stash; git stash list; git stash pop -q; git status -s
+git log --oneline --all
+)GIT"), std::string(R"GIT([master (root-commit) 07b05bb] base
+ 1 file changed, 3 insertions(+)
+ create mode 100644 a.txt
+Auto-merging a.txt
+CONFLICT (content): Merge conflict in a.txt
+Automatic merge failed; fix conflicts and then commit the result.
+rc=1
+UU a.txt
+ M k.txt
+diff --cc a.txt
+index ddc897f,f04eb26..0000000
+--- a/a.txt
++++ b/a.txt
+@@@ -1,3 -1,3 +1,7 @@@
+  one
+++<<<<<<< HEAD
+ +TWO
+++=======
++ 2
+++>>>>>>> side
+  three
+diff --git a/k.txt b/k.txt
+index b68fde2..967c233 100644
+--- a/k.txt
++++ b/k.txt
+@@ -1 +1,2 @@
+ k
++local
+ a.txt | Unmerged
+ a.txt | 4 ++++
+ k.txt | 1 +
+ 2 files changed, 5 insertions(+)
+Updated 1 path from the index
+diff --cc a.txt
+index ddc897f,f04eb26..0000000
+--- a/a.txt
++++ b/a.txt
+ M k.txt
+Saved working directory and index state WIP on master: e5a5161 upper
+stash@{0}: WIP on master: e5a5161 upper
+ M k.txt
+e5a5161 upper
+57cdecf digit
+07b05bb base
+)GIT"));
+    // Permission checks: reading writes nothing; the rest writes the repository.
+    vfs::mkdirs("/gt/.git");
+    vfs::mkdirs("/gt/sub");
+    nxsh::Analysis a = nxsh::analyze("git status && git log --oneline | head && git -C /gt diff", "/gt/sub");
+    CHECK(a.write_paths.empty());
+    CHECK(!a.network);
+    a = nxsh::analyze("git commit -am x", "/gt/sub");
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/gt/*") != a.write_paths.end());
+    CHECK(!a.network);
+    a = nxsh::analyze("git clone https://example.org/me/proj.git", "/w");
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/w/proj/*") != a.write_paths.end());
+    CHECK(a.network);
+    a = nxsh::analyze("git config --global user.name me", "/");
+    CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/switch/OpenCodeNX/.gitconfig") != a.write_paths.end());
+    CHECK(nxsh::analyze("git push", "/gt").network);
+    vfs::remove_tree("/gt");
+    vfs::remove_file("/switch/OpenCodeNX/.gitconfig");
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",
