@@ -198,6 +198,8 @@ async function* globIterator(pattern, options) {
   for (const x of f.globSync(pattern, options)) yield x;
 }
 
+internal.fsPromisesFileHandle = FileHandle;   // for internal/fs/promises
+
 module.exports = {
   access: (p, mode) => later(f.accessSync, p, mode),
   copyFile: (src, dest, mode) => later(f.copyFileSync, src, dest, mode),

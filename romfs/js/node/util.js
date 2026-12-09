@@ -203,7 +203,7 @@ function inherits(ctor, superCtor) {
   Object.setPrototypeOf(ctor.prototype, superCtor.prototype);
 }
 
-const deprecationsWarned = new Set();
+const deprecationsWarned = internal.deprecationsWarned ??= new Set();   // shared with internal/util
 function deprecate(fn, msg, code) {
   internal.validateFunction(fn, 'fn');
   if (internal.process.noDeprecation) return fn;

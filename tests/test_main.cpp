@@ -2591,6 +2591,70 @@ srv.listen(0, "127.0.0.1", () => {
   });
 });')~"),
              std::string("200 GET /x?y=1\n"));
+    // http2 on nghttp2: streams, a big body each way, trailers, a push,
+    // a reset, a ping; then the compat API and the errors.
+    CHECK_EQ(sh("node -e '\n" R"~(const h2 = require("http2");
+const out = [];
+const srv = h2.createServer();
+srv.on("stream", (s, h) => {
+  if (h[":path"] === "/echo") { const c = []; s.on("data", (d) => c.push(d)); s.on("end", () => { const b = Buffer.concat(c); s.respond({ ":status": 200 }); s.end(b.length + ":" + b.subarray(0, 3)); }); return; }
+  if (h[":path"] === "/tr") { s.respond({ ":status": 200 }, { waitForTrailers: true }); s.on("wantTrailers", () => s.sendTrailers({ "x-t": "done" })); s.end("body"); return; }
+  if (h[":path"] === "/push") { s.pushStream({ ":path": "/p.css" }, (e, p) => { p.respond({ ":status": 200 }); p.end("css"); s.respond({ ":status": 200 }); s.end("main"); }); return; }
+  if (h[":path"] === "/rst") { s.on("error", (e) => out.push("srv " + e.code)); s.close(h2.constants.NGHTTP2_INTERNAL_ERROR); return; }
+  s.respond({ ":status": 201, "x-a": h["x-a"] }); s.end("hello " + h[":method"]);
+});
+srv.listen(0, async () => {
+  const c = h2.connect("http://127.0.0.1:" + srv.address().port);
+  const req = (h, body) => new Promise((ok) => {
+    const r = c.request(h); let b = "", hd, tr;
+    r.on("response", (x) => hd = x); r.on("trailers", (x) => tr = x);
+    r.on("data", (d) => b += d); r.on("error", (e) => out.push(e.code));
+    r.on("close", () => ok([hd && hd[":status"], hd && hd["x-a"], b, tr && tr["x-t"], r.rstCode]));
+    if (body) r.end(body); else r.end();
+  });
+  c.on("stream", (p, h) => { let b = ""; p.on("data", (d) => b += d); p.on("end", () => out.push("push " + h[":path"] + " " + b)); });
+  out.push(JSON.stringify(await req({ ":path": "/", "x-a": "1" })));
+  out.push(JSON.stringify(await req({ ":path": "/echo", ":method": "POST" }, Buffer.alloc(300000, "abc"))));
+  out.push(JSON.stringify(await req({ ":path": "/tr" })));
+  out.push(JSON.stringify(await req({ ":path": "/push" })));
+  out.push(JSON.stringify(await req({ ":path": "/rst" })));
+  c.ping(Buffer.from("12345678"), (e, ms, p) => {
+    out.push("ping " + p);
+    c.close(() => srv.close(() => console.log(out.join("\n"))));
+  });
+});)~" "'"),
+             std::string("[201,\"1\",\"hello GET\",null,0]\n"
+                         "[200,null,\"300000:abc\",null,0]\n"
+                         "[200,null,\"body\",\"done\",0]\n"
+                         "[200,null,\"main\",null,0]\n"
+                         "push /p.css css\n"
+                         "srv ERR_HTTP2_STREAM_ERROR\n"
+                         "ERR_HTTP2_STREAM_ERROR\n"
+                         "[null,null,\"\",null,2]\n"
+                         "ping 12345678\n"));
+    CHECK_EQ(sh("node -e '\n" R"~(const h2 = require("http2");
+const srv = h2.createServer((req, res) => {
+  res.setHeader("x-m", req.method); res.writeHead(202, { "content-type": "text/plain" });
+  res.end(req.url + " " + req.httpVersion + " " + req.headers["user-agent"]);
+});
+srv.listen(0, () => {
+  const c = h2.connect("http://localhost:" + srv.address().port, () => {
+    try { c.request({ ":path": "/", "connection": "x" }) } catch (e) { console.log(e.code) }
+    const r = c.request({ ":path": "/a?b", "user-agent": "t" });
+    r.setEncoding("utf8"); let b = "";
+    r.on("response", (h) => console.log(h[":status"], h["x-m"], h["content-type"]));
+    r.on("data", (d) => b += d);
+    r.on("end", () => {
+      console.log(b, c.state.streamCount === undefined, typeof c.remoteSettings.initialWindowSize, c.alpnProtocol, c.encrypted);
+      c.close(); srv.close();
+      h2.connect("http://127.0.0.1:1").on("error", (e) => console.log(e.code, e.syscall));
+    });
+  });
+});)~" "'"),
+             std::string("ERR_HTTP2_INVALID_CONNECTION_HEADERS\n"
+                         "202 GET text/plain\n"
+                         "/a?b 2.0 t true number h2c false\n"
+                         "ECONNREFUSED connect\n"));
     {
         // The NRO carries Node's library gzipped (the Makefile's romfs rule),
         // a module inflated when it is required.

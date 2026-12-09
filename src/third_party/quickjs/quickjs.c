@@ -12536,6 +12536,12 @@ void JS_SetUncatchableException(JSContext *ctx, BOOL flag)
     ctx->rt->current_exception_is_uncatchable = flag;
 }
 
+/* OpenCodeNX: whether the exception last thrown cannot be caught (process.exit). */
+BOOL JS_IsUncatchableException(JSContext *ctx)
+{
+    return ctx->rt->current_exception_is_uncatchable;
+}
+
 void JS_SetOpaque(JSValue obj, void *opaque)
 {
    JSObject *p;

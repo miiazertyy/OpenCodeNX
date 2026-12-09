@@ -356,9 +356,11 @@ chat.
     and `resolve*()` asking the network's DNS servers itself for every
     record type, over TCP when a reply is too big), `http` and `https`,
     and `tls` as a client, run on the console's sockets and its TLS.
-    `http2` packs and reads settings but
-    can't open sessions yet. There is no TLS server (the console's TLS is
-    a client only), no Brotli and no `Worker`: `worker_threads`, `cluster`,
+    `http2` runs on nghttp2: clients and servers over h2c (plain TCP or
+    any socket you give it), the compat API, trailers, server push,
+    `respondWithFile()`, ping, settings, `altsvc` and
+    `performServerHandshake()`, with Node's frames on the wire. There is no
+    TLS server yet (the console's TLS is a client only), so no h2 over TLS, no Brotli and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
@@ -520,6 +522,7 @@ touched.
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
+| [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
 | [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
 | [amaro](https://github.com/nodejs/amaro) and [swc](https://swc.rs) | `node`'s TypeScript type stripping follows amaro's strip-only mode and swc's fast strip: what is blanked and the errors (MIT License and Apache License 2.0, see `romfs/js/node/LICENSE`) |
 | [GNU sed](https://www.gnu.org/software/sed/) | `sed` is a port of its compile.c, execute.c and debug.c, and its regular expressions follow glibc's regcomp.c and regexec.c; the Unicode classes and case tables come from glibc's C.UTF-8 locale (GNU GPL v3, GNU LGPL v2.1+) |

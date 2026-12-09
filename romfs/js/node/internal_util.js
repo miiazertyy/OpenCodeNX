@@ -75,6 +75,24 @@ function spliceOne(list, index) {
 }
 
 function deprecate(fn, msg, code) { return require('util').deprecate(fn, msg, code); }
+// A function that warns, once, when `key` is in the options it is given.
+function deprecateProperty(key, msg, code, isPendingDeprecation) {
+  let warned = false;
+  return (options) => {
+    if (warned || !(key in options)) return;
+    if (isPendingDeprecation) {
+      const { getOptionValue } = require('internal/options');
+      if (!getOptionValue('--pending-deprecation') || getOptionValue('--no-deprecation')) return;
+    }
+    warned = true;
+    const codes = internal.deprecationsWarned ??= new Set();
+    if (code !== undefined) {
+      if (codes.has(code)) return;
+      codes.add(code);
+    }
+    process.emitWarning(msg, 'DeprecationWarning', code);
+  };
+}
 function promisify(fn) { return require('util').promisify(fn); }
 promisify.custom = Symbol.for('nodejs.util.promisify.custom');
 
@@ -165,6 +183,7 @@ module.exports = {
   lazyDOMException,
   spliceOne,
   deprecate,
+  deprecateProperty,
   promisify,
   isError: (e) => require('util/types').isNativeError(e) || e instanceof Error,
   join: (a, s) => a.join(s),

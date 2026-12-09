@@ -1065,6 +1065,21 @@ NATIVE(n_eval_script) {
     return JS_Eval(ctx, src.c_str(), src.size(), name.c_str(), JS_EVAL_TYPE_GLOBAL);
 }
 
+// runMicrotasks(): the promise jobs pending, now (Node's microtask
+// checkpoint at the end of a callback scope). A job that throws stops it,
+// its error thrown here.
+NATIVE(n_run_microtasks) {
+    JSRuntime* rt = JS_GetRuntime(ctx);
+    while (JS_IsJobPending(rt)) {
+        JSContext* c2 = nullptr;
+        if (JS_ExecutePendingJob(rt, &c2) < 0) {
+            JSValue e = JS_GetException(c2 ? c2 : ctx);
+            return JS_Throw(ctx, e);
+        }
+    }
+    return JS_UNDEFINED;
+}
+
 // ── vm: contexts of their own ──
 
 // A context is a realm of its own (its own Object, Array, globalThis), in
@@ -2771,7 +2786,7 @@ struct Native {
     int len;
 };
 const Native kNatives[] = {
-    {"write", n_write, 2},          {"stdin", n_stdin, 0},          {"isatty", n_isatty, 1},
+    {"runMicrotasks", n_run_microtasks, 0}, {"write", n_write, 2},          {"stdin", n_stdin, 0},          {"isatty", n_isatty, 1},
     {"cwd", n_cwd, 0},              {"chdir", n_chdir, 1},          {"env", n_env, 0},
     {"readFile", n_read_file, 1},   {"writeFile", n_write_file, 3}, {"stat", n_stat, 2},
     {"readdir", n_readdir, 1},      {"mkdir", n_mkdir, 2},          {"rm", n_rm, 4},
@@ -3006,6 +3021,8 @@ void event_loop(JsRun* r) {
 
 namespace oc::nxsh {
 
+void register_http2(JSContext* ctx, JSValue nx);  // nxsh_http2.cpp
+
 int c_js(Cmd& c) {
     JsRun* outer = g_run;
     Hooks* outer_hooks = g_hooks;
@@ -3051,6 +3068,7 @@ int c_js(Cmd& c) {
             JSValue fn = JS_Eval(ctx, boot.c_str(), boot.size(), "node:internal/bootstrap", JS_EVAL_TYPE_GLOBAL);
             JSValue nx = JS_NewObject(ctx);
             for (auto& n : kNatives) JS_SetPropertyStr(ctx, nx, n.name, JS_NewCFunction(ctx, n.fn, n.name, n.len));
+            register_http2(ctx, nx);
             JSValue argv = JS_NewArray(ctx);
             for (size_t i = 0; i < c.args.size(); i++)
                 JS_SetPropertyUint32(ctx, argv, (uint32_t)i, JS_NewStringLen(ctx, c.args[i].data(), c.args[i].size()));

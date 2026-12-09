@@ -550,8 +550,8 @@ internal.setFrame = setFrame;
 // async_hooks: the resource each callback belongs to (a Timeout, an
 // Immediate, a tick, an AsyncResource), the one that made it, and the hooks
 // createHook enabled, called for those resources.
-const kAsyncId = Symbol('asyncId');
-const kTriggerId = Symbol('triggerId');
+const kAsyncId = Symbol('async_id_symbol');
+const kTriggerId = Symbol('trigger_async_id_symbol');
 const topResource = {};
 const asyncNow = { id: 1, trigger: 0, resource: topResource };   // 1: the main script
 const asyncHooks = [];
@@ -710,6 +710,7 @@ function drainTicks() {
   }
 }
 internal.drainTicks = drainTicks;
+internal.hasTicks = () => ticks.length > 0;
 // From a promise job: a tick that throws is an uncaught exception, handled
 // in its own frame (a domain's), and the queue goes on if it was handled.
 function drainTicksJob() {

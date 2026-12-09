@@ -38,8 +38,15 @@ set_source_files_properties(${QJS_SOURCES} PROPERTIES
   COMPILE_OPTIONS "-w"
   COMPILE_DEFINITIONS "NDEBUG;_GNU_SOURCE;CONFIG_VERSION=\"2026-06-04\"")
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} src/platform/platform_host.cpp)
-target_include_directories(occore PUBLIC src src/core)
+# nghttp2, for node's http2 (src/core/nxsh_http2.cpp), as Node builds it.
+file(GLOB NGHTTP2_SOURCES CONFIGURE_DEPENDS src/third_party/nghttp2/*.c)
+set_source_files_properties(${NGHTTP2_SOURCES} PROPERTIES
+  COMPILE_OPTIONS "-w"
+  COMPILE_DEFINITIONS "BUILDING_NGHTTP2;NGHTTP2_STATICLIB;HAVE_CONFIG_H;_U_=")
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes)
+target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB)
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)

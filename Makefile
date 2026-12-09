@@ -21,9 +21,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET      := OpenCodeNX
 BUILD       := build_switch
-SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua src/third_party/quickjs
+SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua src/third_party/quickjs src/third_party/nghttp2
 DATA        := build_switch_data
-INCLUDES    := src src/core
+INCLUDES    := src src/core src/third_party/nghttp2/includes
 ROMFS       := romfs
 
 APP_TITLE   := OpenCodeNX
@@ -42,7 +42,7 @@ OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
 
 CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
-CFLAGS   += $(INCLUDE) -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
+CFLAGS   += $(INCLUDE) -DNGHTTP2_STATICLIB -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
 CXXFLAGS := $(CFLAGS) -std=gnu++20 -fexceptions -frtti -Wno-psabi
 ASFLAGS  := -g $(ARCH)
 # The One True AWK, as written (src/third_party/awk).
@@ -51,6 +51,8 @@ awk_%.o: CFLAGS += -Wno-char-subscripts
 # abort() the app when the runtime is freed.
 QJS_FLAGS := -w -DNDEBUG -D_GNU_SOURCE -DCONFIG_VERSION=\"2026-06-04\"
 quickjs.o libregexp.o libunicode.o cutils.o dtoa.o: CFLAGS += $(QJS_FLAGS)
+# nghttp2 (src/third_party/nghttp2), for node's http2, as Node builds it.
+nghttp2_%.o sfparse.o: CFLAGS += -w -DBUILDING_NGHTTP2 -DHAVE_CONFIG_H -D_U_=
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
