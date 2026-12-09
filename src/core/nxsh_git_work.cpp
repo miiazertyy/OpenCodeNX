@@ -3404,7 +3404,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
     G<git_index> after;
     git_repository_index(after.out(), repo);
     bool conflicted = after && git_index_has_conflicts(after.get());
-    if (!quiet) c.out += report;
+    c.out += report;   // even with -q, as git does
     if (conflicted) {
         std::string m = msg + "\n# Conflicts:\n";
         std::set<std::string> seen;

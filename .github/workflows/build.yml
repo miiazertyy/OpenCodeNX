@@ -77,10 +77,12 @@ jobs:
       # in romfs/js (about 2 MB of JavaScript, gzipped into the NRO by the
       # Makefile's romfs rule). Raised from 17.5 MB for SSH: libssh2 with
       # ssh, scp, sftp and ssh-keygen (about 0.5 MB). Raised from 18 MB for
-      # git: libgit2 with llhttp (about 0.4 MB) and the git commands.
+      # git: libgit2 with llhttp (about 0.4 MB) and the git commands. Raised
+      # from 19 MB for the rest of git: log --graph, colors, rebase, archive
+      # and submodules.
       - name: Check the size
         env:
-          MAX_BYTES: 19000000
+          MAX_BYTES: 19500000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"

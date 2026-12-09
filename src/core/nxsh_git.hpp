@@ -138,6 +138,7 @@ struct LogOpts {
     bool show_merge_diff = false;    // -m / --first-parent / --cc: patches for merges
     bool first_parent = false;
     bool graph = false;
+    int order = 0;                   // 0 by date, 1 --topo-order, 2 --date-order, 3 --author-date-order
     bool show_signature = false;
     int context = 3;
     bool find_renames = true;
@@ -146,6 +147,9 @@ struct LogOpts {
     uint32_t ws = 0;                 // GIT_DIFF_IGNORE_WHITESPACE* flags
     std::vector<std::string> paths;  // repository-relative pathspecs
     bool reflog = false;             // -g
+    bool show_source = false;        // --source: the ref each commit was reached from
+    bool show_parents = false;       // --parents
+    bool date_given = false;         // --date was on the command line
 };
 
 struct Git {
@@ -181,6 +185,7 @@ struct Git {
     std::string cfg_str(const std::string& key, const std::string& def = "");
     bool cfg_bool(const std::string& key, bool def);
     int64_t cfg_int(const std::string& key, int64_t def);
+    std::vector<std::string> cfg_multi(const std::string& key);   // every value of a multi-valued key
 
     // Paths.
     std::string gp(const std::string& vpath) const;      // as libgit2 is given it
@@ -240,7 +245,14 @@ struct Git {
     int raw_worktree = 0;
     git_index* raw_index = nullptr;
     bool decor_loaded = false;
-    std::string decoration(const git_oid* id, int full, bool paren = true);
+    // --decorate-refs, --decorate-refs-exclude and --clear-decorations.
+    std::vector<std::string> decor_include, decor_exclude;
+    bool decor_clear = false;
+    std::string decoration(const git_oid* id, int full, bool paren = true, int use_color = -1);
+    // For the commit being printed: its --source name and its parents.
+    std::string cur_source;
+    std::string format_die;   // a --pretty format git refuses: the fatal message
+    std::vector<git_oid> cur_parents;
 
     // Status helpers.
     bool tracking(const std::string& branch, std::string& upstream, size_t& ahead, size_t& behind, bool& gone);
@@ -284,6 +296,7 @@ struct Git {
     int cmd_grep(std::vector<std::string> a);
     int cmd_count_objects(std::vector<std::string> a);
     int cmd_write_tree(std::vector<std::string> a);
+    int cmd_commit_tree(std::vector<std::string> a);
     int cmd_merge_base(std::vector<std::string> a);
     int cmd_check_ignore(std::vector<std::string> a);
     int cmd_archive(std::vector<std::string> a);

@@ -434,8 +434,9 @@ chat.
   * `git` (git 2.43's commands and messages, on libgit2): `init`,
     `status` (long, short, porcelain v1 and v2), `add`, `rm`, `mv`,
     `commit` (`-a`, `--amend`, `--fixup`, `-C`, `--trailer`...), `log` and
-    `show` with git's formats, `diff` (with `--stat`, `--raw` and the
-    combined diffs git shows during a conflict), `branch`, `switch`,
+    `show` with git's formats (`--graph` too, and `--color` like git's),
+    `diff` (with `--stat`, `--raw`, `--color` and the combined diffs git
+    shows during a conflict), `branch`, `switch`,
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`,
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
     `clean`, `describe`, `reflog`, `format-patch` and the plumbing

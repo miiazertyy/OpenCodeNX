@@ -9,7 +9,9 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <sstream>
 #include <string>
+#include <strings.h>
 #include <vector>
 
 #include "nxsh_cmd.hpp"
@@ -359,7 +361,12 @@ std::string Git::stat_text(const std::vector<FileStat>& fs, int width) const {
             char nb[16];
             snprintf(nb, sizeof nb, "%*s", number_width, "Bin");
             out += nb;
-            if (f.old_size || f.new_size) out += " " + std::to_string(f.old_size) + " -> " + std::to_string(f.new_size) + " bytes";
+            if (f.old_size || f.new_size) {
+                if (color)
+                    out += " \033[31m" + std::to_string(f.old_size) + "\033[m -> \033[32m" + std::to_string(f.new_size) + "\033[m bytes";
+                else
+                    out += " " + std::to_string(f.old_size) + " -> " + std::to_string(f.new_size) + " bytes";
+            }
             out += "\n";
             continue;
         }
@@ -380,7 +387,13 @@ std::string Git::stat_text(const std::vector<FileStat>& fs, int width) const {
         char nb[32];
         snprintf(nb, sizeof nb, "%*zu", number_width, f.added + f.deleted);
         out += " " + pre + name + std::string(pad, ' ') + " | " + nb + (f.added + f.deleted ? " " : "");
-        out += std::string(add, '+') + std::string(del, '-') + "\n";
+        if (color) {
+            if (add) out += "\033[32m" + std::string(add, '+') + "\033[m";
+            if (del) out += "\033[31m" + std::string(del, '-') + "\033[m";
+            out += "\n";
+        } else {
+            out += std::string(add, '+') + std::string(del, '-') + "\n";
+        }
     }
     (void)files;
     return out + shortstat_text(fs);
@@ -506,14 +519,218 @@ static int print_line(const git_diff_delta*, const git_diff_hunk*, const git_dif
     case GIT_DIFF_LINE_ADD_EOFNL:
     case GIT_DIFF_LINE_DEL_EOFNL: {
         std::string c(l->content, l->content_len);
-        if (!c.empty() && c[0] == '\n') c.erase(0, 1);
+        if (!c.empty() && c[0] == '\n' && !s.empty() && s.back() == '\n') c.erase(0, 1);
         s += c;
+        break;
+    }
+    case GIT_DIFF_LINE_FILE_HDR: {
+        // git puts a tab after a "---"/"+++" name that has a space in it.
+        std::string h(l->content, l->content_len);
+        size_t p = 0;
+        while (p < h.size()) {
+            size_t nl = h.find('\n', p);
+            size_t e = nl == std::string::npos ? h.size() : nl;
+            std::string ln = h.substr(p, e - p);
+            s += ln;
+            if ((starts(ln, "--- ") || starts(ln, "+++ ")) && ln.find(' ', 4) != std::string::npos) s += "\t";
+            if (nl != std::string::npos) s += "\n";
+            p = e + 1;
+        }
         break;
     }
     default:
         s.append(l->content, l->content_len);
     }
     return 0;
+}
+
+// ── colored patches ──
+
+namespace {
+
+bool ws_blank(const char* p, size_t n) {
+    for (size_t i = 0; i < n; i++)
+        if (!isspace((unsigned char)p[i])) return false;
+    return true;
+}
+
+// git's count of blank lines at the end of a file (it never counts the
+// first line).
+int trailing_blank(const std::string& t) {
+    if (t.empty()) return 0;
+    long ptr = (long)t.size() - 1;
+    if (t[ptr] == '\n') ptr--;
+    int cnt = 0;
+    while (0 < ptr) {
+        long eol = ptr;
+        while (eol >= 0 && t[eol] != '\n') eol--;
+        if (!ws_blank(t.data() + eol + 1, (size_t)(ptr - eol))) break;
+        cnt++;
+        ptr = eol - 1;
+    }
+    return cnt;
+}
+
+int count_lines(const std::string& t) {
+    if (t.empty()) return 0;
+    int n = 0;
+    for (char ch : t) n += ch == '\n';
+    return t.back() == '\n' ? n : n + 1;
+}
+
+const char* const kMeta = "\033[1m";
+const char* const kFrag = "\033[36m";
+const char* const kOld = "\033[31m";
+const char* const kNew = "\033[32m";
+const char* const kWs = "\033[41m";
+const char* const kReset = "\033[m";
+
+// An added line's text with git's whitespace errors (blank at end of line,
+// spaces before a tab in the indent) on a red background.
+void ws_emit(std::string& o, const std::string& line) {
+    size_t len = line.size();
+    bool nl = len && line[len - 1] == '\n';
+    if (nl) len--;
+    size_t trail = len;
+    while (trail > 0 && isspace((unsigned char)line[trail - 1])) trail--;
+    size_t written = 0, i = 0;
+    for (; i < trail; i++) {
+        if (line[i] == ' ') continue;
+        if (line[i] != '\t') break;
+        if (written < i) {
+            o += kWs;
+            o.append(line, written, i - written);
+            o += kReset;
+            o += '\t';
+        } else {
+            o.append(line, written, i - written + 1);
+        }
+        written = i + 1;
+    }
+    if (trail > written) {
+        o += kNew;
+        o.append(line, written, trail - written);
+        o += kReset;
+    }
+    if (trail != len) {
+        o += kWs;
+        o.append(line, trail, len - trail);
+        o += kReset;
+    }
+    if (nl) o += '\n';
+}
+
+}   // namespace
+
+// One file's patch in git's colors. pre/post give the two sides' contents,
+// asked for only when an added blank line could be a blank line at the end
+// of the file.
+static std::string color_patch(const std::string& p, const std::function<bool(std::string&, std::string&)>& sides) {
+    std::string o;
+    bool in_hunk = false, sides_done = false;
+    long eof_pre = 0, eof_post = 0, lno_pre = 0, lno_post = 0;
+    size_t pos = 0;
+    static const char* meta_words[] = {"diff --git ", "old mode ", "new mode ", "deleted file mode ", "new file mode ",
+                                       "similarity index ", "dissimilarity index ", "rename from ", "rename to ",
+                                       "copy from ", "copy to ", "index ", "--- ", "+++ "};
+    while (pos < p.size()) {
+        size_t nl = p.find('\n', pos);
+        size_t end = nl == std::string::npos ? p.size() : nl + 1;
+        std::string line = p.substr(pos, end - pos);
+        pos = end;
+        std::string body = line;
+        bool has_nl = !body.empty() && body.back() == '\n';
+        if (has_nl) body.pop_back();
+        if (starts(line, "diff --git ")) in_hunk = false;
+        if (starts(line, "@@")) {
+            in_hunk = true;
+            size_t close = body.find("@@", 2);
+            if (close == std::string::npos) {
+                o += line;
+                continue;
+            }
+            // Where the hunk starts on each side, as git counts.
+            size_t m = body.find('-'), pl = body.find('+', m == std::string::npos ? 0 : m);
+            lno_pre = m == std::string::npos ? 0 : strtol(body.c_str() + m + 1, nullptr, 10);
+            lno_post = pl == std::string::npos ? 0 : strtol(body.c_str() + pl + 1, nullptr, 10);
+            close += 2;
+            o += kFrag + body.substr(0, close) + kReset;
+            size_t f = close;
+            while (f < body.size() && (body[f] == ' ' || body[f] == '\t')) f++;
+            if (f != close) o += body.substr(close, f - close) + kReset;
+            if (f < body.size()) o += body.substr(f) + kReset;
+            if (has_nl) o += "\n";
+            continue;
+        }
+        if (!in_hunk) {
+            bool meta = false;
+            for (const char* w : meta_words) meta = meta || starts(line, w);
+            if (!meta) {
+                o += line;
+                continue;
+            }
+            // The tab after a name with spaces in "--- a/x y" is outside.
+            std::string tail;
+            if ((starts(body, "--- ") || starts(body, "+++ ")) && !body.empty() && body.back() == '\t') {
+                body.pop_back();
+                tail = "\t";
+            }
+            o += kMeta + body + kReset + tail + (has_nl ? "\n" : "");
+            continue;
+        }
+        char c0 = line.empty() ? 0 : line[0];
+        std::string text = line.substr(c0 ? 1 : 0);
+        if (c0 == '+') {
+            lno_post++;
+            bool blank_eof = false;
+            if (ws_blank(text.data(), text.size())) {
+                if (!sides_done) {
+                    sides_done = true;
+                    std::string a, b;
+                    if (sides(a, b)) {
+                        int l1 = trailing_blank(a), l2 = trailing_blank(b);
+                        if (l2 > l1) {
+                            eof_pre = count_lines(a) - l1 + 1;
+                            eof_post = count_lines(b) - l2 + 1;
+                        }
+                    }
+                }
+                blank_eof = eof_pre && eof_post && eof_pre <= lno_pre && eof_post <= lno_post;
+            }
+            if (blank_eof) {
+                std::string t = text;
+                bool tn = !t.empty() && t.back() == '\n';
+                if (tn) t.pop_back();
+                o += std::string(kWs) + "+" + t + kReset + (tn ? "\n" : "");
+            } else {
+                o += std::string(kNew) + "+" + kReset;
+                ws_emit(o, text);
+            }
+        } else if (c0 == '-' || c0 == ' ' || c0 == '\\') {
+            if (c0 == '-') lno_pre++;
+            if (c0 == ' ') lno_pre++, lno_post++;
+            std::string t = text;
+            bool tn = !t.empty() && t.back() == '\n';
+            if (tn) t.pop_back();
+            o += (c0 == '-' ? std::string(kOld) : std::string()) + c0 + t + kReset + (tn ? "\n" : "");
+        } else {
+            o += line;
+        }
+    }
+    return o;
+}
+
+// A file's contents for a side of a diff: the blob, else the work tree's.
+static bool side_text(Git& g, const git_diff_file& f, std::string& out) {
+    out.clear();
+    if (!(f.flags & GIT_DIFF_FLAG_EXISTS) && git_oid_is_zero(&f.id)) return true;
+    G<git_blob> b;
+    if (!git_oid_is_zero(&f.id) && git_blob_lookup(b.out(), g.repo, &f.id) == 0) {
+        out.assign((const char*)git_blob_rawcontent(b.get()), (size_t)git_blob_rawsize(b.get()));
+        return true;
+    }
+    if (g.workdir.empty() || !f.path) return false;
+    return vfs::read_file((g.workdir == "/" ? "" : g.workdir) + "/" + f.path, out);
 }
 
 std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um) {
@@ -528,7 +745,15 @@ std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um) {
         unmerged_upto(dl->new_file.path ? dl->new_file.path : dl->old_file.path);
         G<git_patch> p;
         if (git_patch_from_diff(p.out(), d, i) < 0 || !p) continue;
-        git_patch_print(p.get(), print_line, &out);
+        if (!color) {
+            git_patch_print(p.get(), print_line, &out);
+            continue;
+        }
+        std::string one;
+        git_patch_print(p.get(), print_line, &one);
+        out += color_patch(one, [&](std::string& a, std::string& b) {
+            return side_text(*this, dl->old_file, a) && side_text(*this, dl->new_file, b);
+        });
     }
     unmerged_upto(nullptr);
     return out;
@@ -584,6 +809,47 @@ std::map<std::string, std::vector<std::string>> Git::decorations(int full) {
         if (git_reference_peel(o.out(), r, GIT_OBJECT_COMMIT) == 0) refs.push_back({n, hex(git_object_id(o.get()))});
         git_reference_free(r);
     }
+    // git's decoration filter: patterns get "refs/" in front (but HEAD),
+    // lose a trailing "/", and match as globs, or else as a prefix that
+    // ends at a "/".
+    struct Pat {
+        std::string s;
+        bool glob;
+    };
+    auto norm = [](const std::string& p) {
+        Pat r;
+        r.s = (starts(p, "refs/") || p == "HEAD" ? "" : "refs/") + p;
+        if (!r.s.empty() && r.s.back() == '/') r.s.pop_back();
+        r.glob = p.find_first_of("*?[\\") != std::string::npos;
+        return r;
+    };
+    auto match = [](const Pat& p, const std::string& n) {
+        if (p.glob) return fnmatch_case(p.s, n, false, 0);
+        return n.compare(0, p.s.size(), p.s) == 0 && (n.size() == p.s.size() || n[p.s.size()] == '/');
+    };
+    std::vector<Pat> inc, exc, cfg_exc;
+    for (auto& p : decor_include) inc.push_back(norm(p));
+    for (auto& p : decor_exclude) exc.push_back(norm(p));
+    for (auto& p : cfg_multi("log.excludeDecoration")) cfg_exc.push_back(norm(p));
+    bool use_default = !decor_clear && cfg_str("log.initialDecorationSet") != "all";
+    if (use_default && inc.empty() && exc.empty() && cfg_exc.empty())
+        for (const char* d : {"HEAD", "refs/heads/", "refs/tags/", "refs/remotes/", "refs/stash", "refs/replace/"})
+            inc.push_back(norm(d));
+    auto wanted = [&](const std::string& n) {
+        for (auto& p : exc)
+            if (match(p, n)) return false;
+        if (!inc.empty()) {
+            for (auto& p : inc)
+                if (match(p, n)) return true;
+            return false;
+        }
+        for (auto& p : cfg_exc)
+            if (match(p, n)) return false;
+        return true;
+    };
+    refs.erase(std::remove_if(refs.begin(), refs.end(), [&](const std::pair<std::string, std::string>& r) {
+                   return !wanted(r.first) || starts(r.first, "refs/replace/");
+               }), refs.end());
     std::sort(refs.begin(), refs.end());
     std::reverse(refs.begin(), refs.end());
     std::string headref;
@@ -593,7 +859,7 @@ std::map<std::string, std::vector<std::string>> Git::decorations(int full) {
         if (git_reference_type(h.get()) == GIT_REFERENCE_SYMBOLIC) headref = git_reference_symbolic_target(h.get());
         else detached = true;
     }
-    G<git_object> ho(rev("HEAD", GIT_OBJECT_COMMIT));
+    G<git_object> ho(wanted("HEAD") ? rev("HEAD", GIT_OBJECT_COMMIT) : nullptr);
     std::string head_id = ho ? hex(git_object_id(ho.get())) : "";
     auto shortname = [&](const std::string& n) -> std::string {
         if (full == 2) return starts(n, "refs/tags/") ? "tag: " + n : n;
@@ -602,27 +868,34 @@ std::map<std::string, std::vector<std::string>> Git::decorations(int full) {
         if (starts(n, "refs/tags/")) return "tag: " + n.substr(10);
         return n;
     };
+    // Each name starts with its kind, for the colors: H HEAD, P "HEAD ->
+    // branch", L branch, R remote-tracking, T tag, S stash, O other.
+    auto kind = [](const std::string& n) {
+        return starts(n, "refs/heads/") ? 'L' : starts(n, "refs/remotes/") ? 'R' : starts(n, "refs/tags/") ? 'T'
+               : n == "refs/stash" ? 'S' : 'O';
+    };
     if (!head_id.empty()) {
-        if (detached) m[head_id].push_back("HEAD");
+        if (detached) m[head_id].push_back("HHEAD");
         else if (!headref.empty()) {
             bool at = false;
             for (auto& p : refs)
                 if (p.first == headref && p.second == head_id) at = true;
-            m[head_id].push_back(at ? "HEAD -> " + shortname(headref) : "HEAD");
+            m[head_id].push_back(at ? "PHEAD -> " + shortname(headref) : "HHEAD");
         }
     }
     for (auto& p : refs) {
         if (p.first == headref && p.second == head_id && !detached) continue;
         if (p.first == "refs/stash" && full != 2) {
-            m[p.second].push_back("refs/stash");
+            m[p.second].push_back("Srefs/stash");
             continue;
         }
-        m[p.second].push_back(shortname(p.first));
+        m[p.second].push_back(kind(p.first) + shortname(p.first));
     }
     return m;
 }
 
-std::string Git::decoration(const git_oid* id, int full, bool paren) {
+std::string Git::decoration(const git_oid* id, int full, bool paren, int use_color) {
+    bool colored = use_color < 0 ? color : use_color != 0;
     if (!decor_loaded) {
         decor_cache = decorations(full);
         decor_loaded = true;
@@ -630,11 +903,139 @@ std::string Git::decoration(const git_oid* id, int full, bool paren) {
     auto it = decor_cache.find(hex(id));
     if (it == decor_cache.end()) return "";
     std::string s;
-    for (auto& n : it->second) s += (s.empty() ? "" : ", ") + n;
-    return paren ? " (" + s + ")" : s;
+    if (!colored) {
+        for (auto& n : it->second) s += (s.empty() ? "" : ", ") + n.substr(1);
+        return paren ? " (" + s + ")" : s;
+    }
+    // git's colors: the punctuation as the commit line, each name by kind.
+    const char* commit_c = "\033[33m";
+    const char* reset = "\033[m";
+    auto kind_color = [](char k) {
+        switch (k) {
+        case 'L': return "\033[1;32m";
+        case 'R': return "\033[1;31m";
+        case 'T': return "\033[1;33m";
+        case 'S': return "\033[1;35m";
+        case 'H': case 'P': return "\033[1;36m";
+        }
+        return "\033[m";
+    };
+    const char* prefix = paren ? " (" : "";
+    for (auto& n : it->second) {
+        s += std::string(commit_c) + prefix + reset + kind_color(n[0]);
+        std::string name = n.substr(1);
+        if (n[0] == 'P') {
+            s += "HEAD" + std::string(reset) + commit_c + " -> " + reset + kind_color('L') + name.substr(8);
+        } else if (n[0] == 'T' && starts(name, "tag: ")) {
+            s += "tag: " + std::string(reset) + kind_color('T') + name.substr(5);
+        } else {
+            s += name;
+        }
+        s += reset;
+        prefix = ", ";
+    }
+    return s + commit_c + (paren ? ")" : "") + reset;
 }
 
 // ── commits ──
+
+// A color as git's config and %C(...) take it: [reset] [fg [bg]] [attr]...,
+// into its escape sequence. False when a word is not one.
+static bool parse_color_spec(const std::string& spec, std::string& out) {
+    struct Col {
+        int type = 0;   // 0 none, 1 normal, 2 ansi, 3 256, 4 rgb
+        int v = 0, r = 0, g = 0, b = 0;
+    };
+    auto ieq = [](const std::string& a, const char* b) { return strcasecmp(a.c_str(), b) == 0; };
+    auto color_word = [&](const std::string& w, Col& c) -> bool {
+        static const char* names[] = {"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"};
+        if (ieq(w, "normal")) { c.type = 1; return true; }
+        if (w.size() == 7 && w[0] == '#' && w.find_first_not_of("0123456789abcdefABCDEF", 1) == std::string::npos) {
+            c.type = 4;
+            c.r = (int)strtol(w.substr(1, 2).c_str(), nullptr, 16);
+            c.g = (int)strtol(w.substr(3, 2).c_str(), nullptr, 16);
+            c.b = (int)strtol(w.substr(5, 2).c_str(), nullptr, 16);
+            return true;
+        }
+        for (int i = 0; i < 8; i++)
+            if (ieq(w, names[i])) { c.type = 2; c.v = 30 + i; return true; }
+        if (w.size() > 6 && strncasecmp(w.c_str(), "bright", 6) == 0)
+            for (int i = 0; i < 8; i++)
+                if (ieq(w.substr(6), names[i])) { c.type = 2; c.v = 90 + i; return true; }
+        if (ieq(w, "default")) { c.type = 2; c.v = 39; return true; }
+        char* end = nullptr;
+        long n = strtol(w.c_str(), &end, 10);
+        if (!w.empty() && end && !*end) {
+            if (n == -1) { c.type = 0; return true; }
+            if (n < 0 || n > 255) return false;
+            if (n < 8) { c.type = 2; c.v = 30 + (int)n; }
+            else if (n < 16) { c.type = 2; c.v = 90 + (int)n - 8; }
+            else { c.type = 3; c.v = (int)n; }
+            return true;
+        }
+        return false;
+    };
+    auto attr_word = [](std::string w) -> int {
+        static const struct { const char* n; int v, neg; } attrs[] = {
+            {"bold", 1, 22}, {"dim", 2, 22}, {"italic", 3, 23}, {"ul", 4, 24},
+            {"blink", 5, 25}, {"reverse", 7, 27}, {"strike", 9, 29}};
+        bool neg = false;
+        if (starts(w, "no")) {
+            w = w.substr(2);
+            if (starts(w, "-")) w = w.substr(1);
+            neg = true;
+        }
+        for (auto& a : attrs)
+            if (w == a.n) return neg ? a.neg : a.v;
+        return -1;
+    };
+    bool reset = false, fg_set = false, bg_set = false;
+    unsigned attr = 0;
+    Col fg, bg;
+    std::istringstream in(spec);
+    std::string w;
+    while (in >> w) {
+        if (ieq(w, "reset")) { reset = true; continue; }
+        Col c;
+        if (color_word(w, c)) {
+            if (!fg_set) { fg = c; fg_set = c.type != 0; continue; }
+            if (!bg_set) { bg = c; bg_set = c.type != 0; continue; }
+            return false;
+        }
+        int a = attr_word(w);
+        if (a < 0) return false;
+        attr |= 1u << a;
+    }
+    out.clear();
+    if (!reset && !attr && !fg_set && !bg_set) return true;
+    auto put = [](const Col& c, bool back) -> std::string {
+        int off = back ? 10 : 0;
+        switch (c.type) {
+        case 2: return std::to_string(c.v + off);
+        case 3: return std::to_string(38 + off) + ";5;" + std::to_string(c.v);
+        case 4: return std::to_string(38 + off) + ";2;" + std::to_string(c.r) + ";" + std::to_string(c.g) + ";" + std::to_string(c.b);
+        }
+        return "";
+    };
+    out = "\033[";
+    int sep = reset ? 1 : 0;
+    for (int i = 0; attr; i++) {
+        if (!(attr & (1u << i))) continue;
+        attr &= ~(1u << i);
+        if (sep++) out += ";";
+        out += std::to_string(i);
+    }
+    if (fg_set) {
+        if (sep++) out += ";";
+        out += put(fg, false);
+    }
+    if (bg_set) {
+        if (sep++) out += ";";
+        out += put(bg, true);
+    }
+    out += "m";
+    return true;
+}
 
 std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::string& fmt) {
     const git_oid* id = git_commit_id(cm);
@@ -648,6 +1049,7 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
     int pad_w = 0;
     char pad_kind = 0;
     std::string trunc;
+    bool auto_color = false;   // after %C(auto)
     auto person = [&](const git_signature* s, char what) -> std::string {
         switch (what) {
         case 'n': case 'N': return s->name;
@@ -687,8 +1089,8 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
         switch (ch) {
         case '%': v = "%"; break;
         case 'n': v = "\n"; break;
-        case 'H': v = hex(id); break;
-        case 'h': v = abbrev(id, lo.abbrev); break;
+        case 'H': v = auto_color ? "\033[33m" + hex(id) + "\033[m" : hex(id); break;
+        case 'h': v = auto_color ? "\033[33m" + abbrev(id, lo.abbrev) + "\033[m" : abbrev(id, lo.abbrev); break;
         case 'T': v = hex(git_commit_tree_id(cm)); break;
         case 't': v = abbrev(git_commit_tree_id(cm), lo.abbrev); break;
         case 'P':
@@ -721,8 +1123,8 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
             v += "\n";
             break;
         }
-        case 'd': v = decoration(id, lo.decorate == 2 ? 2 : 1); break;
-        case 'D': v = decoration(id, lo.decorate == 2 ? 2 : 1, false); break;
+        case 'd': v = decoration(id, lo.decorate == 2 ? 2 : 1, true, auto_color); break;
+        case 'D': v = decoration(id, lo.decorate == 2 ? 2 : 1, false, auto_color); break;
         case 'e': case 'N': case 'm': case 'G': break;
         case 'x':
             if (i + 2 < fmt.size() + 1 && i + 2 <= fmt.size()) {
@@ -732,37 +1134,45 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
             }
             break;
         case 'C': {
-            // %Cred %Cgreen %Cblue %Creset %C(...)
-            static const std::pair<const char*, const char*> named[] = {
-                {"reset", "\033[m"}, {"red", "\033[31m"}, {"green", "\033[32m"}, {"blue", "\033[34m"}};
+            // %C(auto), %C(...), %Cred %Cgreen %Cblue %Creset; any other %C
+            // is printed as it is.
+            if (fmt.compare(i + 1, 6, "(auto)") == 0) {
+                auto_color = color;
+                if (auto_color && !out.empty()) v = "\033[m";
+                i += 6;
+                break;
+            }
             if (i + 1 < fmt.size() && fmt[i + 1] == '(') {
                 size_t close = fmt.find(')', i);
-                std::string spec = close == std::string::npos ? "" : fmt.substr(i + 2, close - i - 2);
-                i = close == std::string::npos ? fmt.size() : close;
-                bool always = starts(spec, "always,");
-                if (always) spec = spec.substr(7);
+                if (close == std::string::npos) { known = false; break; }
+                std::string spec = fmt.substr(i + 2, close - i - 2);
+                i = close;
+                bool want = color;
                 if (starts(spec, "auto,")) spec = spec.substr(5);
-                if (color || always) {
-                    std::string code;
-                    for (auto& w : split(spec, ' ', false)) {
-                        static const char* cols[] = {"black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"};
-                        for (int k = 0; k < 8; k++)
-                            if (w == cols[k]) code += (code.empty() ? "" : ";") + std::to_string(30 + k);
-                        if (w == "bold") code += (code.empty() ? "" : ";") + std::string("1");
-                        if (w == "dim") code += (code.empty() ? "" : ";") + std::string("2");
-                        if (w == "ul") code += (code.empty() ? "" : ";") + std::string("4");
-                        if (w == "reset") code = "";
+                else if (starts(spec, "always,")) spec = spec.substr(7), want = true;
+                auto_color = false;
+                if (!want) break;
+                if (!parse_color_spec(spec, v)) {
+                    if (format_die.empty()) {
+                        c.err += "error: invalid color value: " + spec + "\n";
+                        format_die = "unable to parse --pretty format";
                     }
-                    v = "\033[" + code + "m";
+                    return "";
                 }
-            } else {
-                for (auto& nm : named)
-                    if (fmt.compare(i + 1, strlen(nm.first), nm.first) == 0) {
-                        i += strlen(nm.first);
-                        if (color) v = nm.second;
-                        break;
-                    }
+                break;
             }
+            static const std::pair<const char*, const char*> named[] = {
+                {"red", "\033[31m"}, {"green", "\033[32m"}, {"blue", "\033[34m"}, {"reset", "\033[m"}};
+            bool got = false;
+            for (auto& nm : named)
+                if (fmt.compare(i + 1, strlen(nm.first), nm.first) == 0) {
+                    i += strlen(nm.first);
+                    if (color) v = nm.second;
+                    got = true;
+                    break;
+                }
+            if (!got) known = false;
+            else auto_color = false;
             break;
         }
         case 'g': {
@@ -848,8 +1258,24 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
     std::string subject, body;
     split_message(msg, subject, body);
     const std::string& p = lo.pretty;
-    if (p == "oneline") return idt + decor + " " + subject + "\n";
-    if (p == "reference") return abbrev(id, lo.abbrev) + " (" + subject + ", " + date(co->when, "short") + ")\n";
+    // git's header line: the hash (and --parents) in the commit color, then
+    // --source's ref after a tab, then the decorations.
+    auto header = [&](const char* word) {
+        std::string h = color ? "\033[33m" : "";
+        h += word + idt;
+        if (lo.show_parents)
+            for (auto& pid : cur_parents) h += " " + (lo.abbrev_commit ? abbrev(&pid, lo.abbrev) : hex(&pid));
+        if (color) h += "\033[m";
+        if (lo.show_source && !cur_source.empty()) h += "\t" + cur_source;
+        return h + decor;
+    };
+    if (p == "oneline") return header("") + " " + subject + "\n";
+    if (p == "reference") {
+        // A user format, "%C(auto)%h (%s, %ad)", with short dates unless --date.
+        LogOpts r = lo;
+        if (!lo.date_given) r.date = "short";
+        return format_commit(cm, r, "%C(auto)%h (%s, %ad)") + "\n";
+    }
     if (p == "format") return format_commit(cm, lo, lo.format);
     std::string out;
     if (p == "email") {
@@ -861,7 +1287,7 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
         return out;
     }
     if (p == "raw") {
-        out += "commit " + hex(id) + decor + "\n";
+        out += header("commit ") + "\n";
         out += "tree " + hex(git_commit_tree_id(cm)) + "\n";
         for (unsigned k = 0; k < git_commit_parentcount(cm); k++) out += "parent " + hex(git_commit_parent_id(cm, k)) + "\n";
         char b[64];
@@ -875,7 +1301,7 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
         out += "\n" + indent_message(msg);
         return out;
     }
-    out += "commit " + idt + decor + "\n";
+    out += header("commit ") + "\n";
     if (git_commit_parentcount(cm) > 1) {
         out += "Merge:";
         for (unsigned k = 0; k < git_commit_parentcount(cm); k++) out += " " + abbrev(git_commit_parent_id(cm, k), lo.abbrev);
@@ -964,12 +1390,21 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (s == "--no-abbrev-commit" || s == "--no-abbrev") { lo.abbrev_commit = false; lo.abbrev = 40; }
         else if (starts(s, "--abbrev=")) lo.abbrev = std::max(4, atoi(s.c_str() + 9));
         else if (s == "--abbrev") lo.abbrev = 7;
-        else if (starts(s, "--date=")) lo.date = s.substr(7);
-        else if (s == "--relative-date") lo.date = "relative";
+        else if (starts(s, "--date=")) lo.date = s.substr(7), lo.date_given = true;
+        else if (s == "--relative-date") lo.date = "relative", lo.date_given = true;
         else if (s == "--decorate" || s == "--decorate=short") lo.decorate = 1;
         else if (s == "--decorate=full") lo.decorate = 2;
         else if (s == "--decorate=auto") lo.decorate = g.c.tty && g.c.sh->opt.terminal ? 1 : 0;
         else if (s == "--no-decorate" || s == "--decorate=no") lo.decorate = 0;
+        else if (s == "--source") lo.show_source = true;
+        else if (s == "--parents") lo.show_parents = true;
+        else if (starts(s, "--decorate-refs=")) g.decor_include.push_back(s.substr(16));
+        else if (starts(s, "--decorate-refs-exclude=")) g.decor_exclude.push_back(s.substr(24));
+        else if (s == "--clear-decorations") {
+            g.decor_include.clear();
+            g.decor_exclude.clear();
+            g.decor_clear = true;
+        }
         else if (s == "--graph") lo.graph = true;
         else if (s == "--color" || s == "--color=always") g.color = true;
         else if (s == "--no-color" || s == "--color=never" || s == "--color=auto") g.color = false;
@@ -988,7 +1423,10 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (s == "--tags") rv.tags = true;
         else if (s == "--remotes") rv.remotes = true;
         else if (s == "--reverse") reverse = true;
-        else if (s == "--topo-order" || s == "--date-order" || s == "--author-date-order") topo = s == "--topo-order";
+        else if (s == "--topo-order" || s == "--date-order" || s == "--author-date-order") {
+            topo = s == "--topo-order";
+            lo.order = s == "--topo-order" ? 1 : s == "--date-order" ? 2 : 3;
+        }
         else if (s == "--no-merges") fl.no_merges = true;
         else if (s == "--merges") fl.merges = true;
         else if (starts(s, "--min-parents=")) fl.min_parents = atoi(s.c_str() + 14);
@@ -1012,7 +1450,7 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
             int64_t t;
             if (parse_date(v, (int64_t)time(nullptr), false, t)) fl.until = t;
         } else if (s == "-g" || s == "--walk-reflogs") lo.reflog = true;
-        else if (s == "--follow" || s == "--source" || s == "--use-mailmap" || s == "--no-use-mailmap" ||
+        else if (s == "--follow" || s == "--use-mailmap" || s == "--no-use-mailmap" ||
                  s == "--mailmap" || s == "--no-mailmap" || s == "--show-signature" || s == "--no-walk" ||
                  s == "--do-walk" || s == "--full-history" || s == "--simplify-merges" || s == "--sparse" ||
                  s == "--left-right" || s == "--boundary" || s == "--no-expand-tabs" || s == "--expand-tabs" ||
@@ -1023,7 +1461,7 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
                  s == "--quiet" || s == "-q" || s == "--exit-code" || s == "--ancestry-path" || s == "--minimal" ||
                  s == "--patience" || s == "--histogram" || starts(s, "--diff-algorithm") ||
                  starts(s, "--diff-merges") || s == "--no-standard-notes" || starts(s, "--notes=") ||
-                 s == "--clear-decorations" || starts(s, "--decorate-refs") || starts(s, "--diff-filter") ||
+                 starts(s, "--diff-filter") ||
                  s == "-r" || s == "-t" || s == "--root" || s == "--no-min-parents" || s == "--no-max-parents" ||
                  starts(s, "--encoding") || s == "--log-size" || s == "--indent-heuristic") {
             extra.push_back(s);
@@ -1112,10 +1550,397 @@ static bool sig_match(const std::vector<Regex>& res, const git_signature* s) {
     return false;
 }
 
+// git's --graph: the branch lines left of each commit. Drawn with git's
+// rules: a column per line of history, merges laid out to the side their
+// first parent is on, lines that move left collapsing one step per row.
+class Graph {
+  public:
+    explicit Graph(bool color) : color_(color) {}
+
+    void update(const git_oid& commit, const std::vector<git_oid>& parents) {
+        commit_ = commit;
+        parents_ = parents;
+        prev_commit_index_ = commit_index_;
+        update_columns();
+        expansion_row_ = 0;
+        // A commit whose lines were never all printed: "..." first.
+        if (state_ != PADDING) state_ = SKIP;
+        else if (needs_pre_commit_line()) state_ = PRE_COMMIT;
+        else state_ = COMMIT;
+        started_ = true;
+    }
+
+    // One line of the graph, padded to its width; true for the commit's line.
+    bool next_line(std::string& out) {
+        Line l;
+        bool shown = false;
+        if (!started_) return false;
+        switch (state_) {
+        case PADDING: padding_row(l); break;
+        case SKIP: skip_line(l); break;
+        case PRE_COMMIT: pre_commit_line(l); break;
+        case COMMIT: commit_line(l); shown = true; break;
+        case POST_MERGE: post_merge_line(l); break;
+        case COLLAPSING: collapsing_line(l); break;
+        }
+        if (l.width < width_) l.chars(' ', width_ - l.width);
+        out += l.s;
+        return shown;
+    }
+
+    // What goes left of a line that isn't part of the commit's own: the
+    // rest of its lines, then plain branch lines (before the commit's line:
+    // the columns it stands among).
+    std::string padding() {
+        std::string s;
+        if (state_ != COMMIT) {
+            next_line(s);
+            return s;
+        }
+        Line l;
+        for (int i = 0; i < num_cols_; i++) {
+            column(l, cols_[i], '|');
+            if (git_oid_equal(&cols_[i].id, &commit_) && num_parents() > 2) l.chars(' ', (num_parents() - 2) * 2);
+            else l.ch(' ');
+        }
+        if (l.width < width_) l.chars(' ', width_ - l.width);
+        prev_state_ = PADDING;
+        return l.s;
+    }
+
+    bool finished() const { return state_ == PADDING; }
+
+  private:
+    enum State { PADDING, SKIP, PRE_COMMIT, COMMIT, POST_MERGE, COLLAPSING };
+    struct Col {
+        git_oid id;
+        int color;
+    };
+    struct Line {
+        std::string s;
+        int width = 0;
+        void ch(char c) {
+            s += c;
+            width++;
+        }
+        void chars(char c, int n) {
+            s.append((size_t)n, c);
+            width += n;
+        }
+    };
+    static constexpr int kColors = 12;
+
+    bool color_;
+    bool started_ = false;
+    git_oid commit_{};
+    std::vector<git_oid> parents_;
+    int width_ = 0, expansion_row_ = 0;
+    State state_ = PADDING, prev_state_ = PADDING;
+    int commit_index_ = 0, prev_commit_index_ = 0, merge_layout_ = 0, edges_added_ = 0, prev_edges_added_ = 0;
+    std::vector<Col> cols_, new_cols_;
+    int num_cols_ = 0, num_new_ = 0;
+    std::vector<int> mapping_, old_mapping_;
+    int mapping_size_ = 0;
+    int default_color_ = kColors - 1;
+
+    int num_parents() const { return (int)parents_.size(); }
+
+    void column(Line& l, const Col& c, char ch) {
+        static const char* codes[kColors] = {"\033[31m",   "\033[32m",   "\033[33m",   "\033[34m",
+                                             "\033[35m",   "\033[36m",   "\033[1;31m", "\033[1;32m",
+                                             "\033[1;33m", "\033[1;34m", "\033[1;35m", "\033[1;36m"};
+        if (c.color < kColors) l.s += codes[c.color];
+        l.ch(ch);
+        if (c.color < kColors) l.s += "\033[m";
+    }
+
+    int current_color() const { return color_ ? default_color_ : kColors; }
+    void increment_color() { default_color_ = (default_color_ + 1) % kColors; }
+
+    int find_commit_color(const git_oid& id) const {
+        for (int i = 0; i < num_cols_; i++)
+            if (git_oid_equal(&cols_[i].id, &id)) return cols_[i].color;
+        return current_color();
+    }
+
+    int find_new_column(const git_oid& id) const {
+        for (int i = 0; i < num_new_; i++)
+            if (git_oid_equal(&new_cols_[i].id, &id)) return i;
+        return -1;
+    }
+
+    void insert_into_new_columns(const git_oid& id, int idx) {
+        int i = find_new_column(id);
+        int mapping_idx;
+        if (i < 0) {
+            i = num_new_++;
+            new_cols_[i] = Col{id, find_commit_color(id)};
+        }
+        if (num_parents() > 1 && idx > -1 && merge_layout_ == -1) {
+            // The merge's first parent: its line leans the way that parent's
+            // column is.
+            int dist = idx - i;
+            int shift = dist > 1 ? 2 * dist - 3 : 1;
+            merge_layout_ = dist > 0 ? 0 : 1;
+            edges_added_ = num_parents() + merge_layout_ - 2;
+            mapping_idx = width_ + (merge_layout_ - 1) * shift;
+            width_ += 2 * merge_layout_;
+        } else if (edges_added_ > 0 && width_ >= 2 && i == mapping_[width_ - 2]) {
+            // Found in the last column a merge added to: the two edges join.
+            mapping_idx = width_ - 2;
+            edges_added_ = -1;
+        } else {
+            mapping_idx = width_;
+            width_ += 2;
+        }
+        mapping_[mapping_idx] = i;
+    }
+
+    void update_columns() {
+        std::swap(cols_, new_cols_);
+        num_cols_ = num_new_;
+        num_new_ = 0;
+        int max_new = num_cols_ + num_parents();
+        if ((int)new_cols_.size() < max_new) new_cols_.resize(max_new);
+        if ((int)cols_.size() < max_new) cols_.resize(max_new);
+        mapping_size_ = 2 * max_new;
+        if ((int)mapping_.size() < mapping_size_) mapping_.resize(mapping_size_);
+        if ((int)old_mapping_.size() < mapping_size_) old_mapping_.resize(mapping_size_);
+        for (int i = 0; i < mapping_size_; i++) mapping_[i] = -1;
+        width_ = 0;
+        prev_edges_added_ = edges_added_;
+        edges_added_ = 0;
+        bool seen_this = false, in_columns = true;
+        for (int i = 0; i <= num_cols_; i++) {
+            git_oid col_commit;
+            if (i == num_cols_) {
+                if (seen_this) break;
+                in_columns = false;
+                col_commit = commit_;
+            } else {
+                col_commit = cols_[i].id;
+            }
+            if (git_oid_equal(&col_commit, &commit_)) {
+                seen_this = true;
+                commit_index_ = i;
+                merge_layout_ = -1;
+                for (auto& p : parents_) {
+                    // A merge, or a new line with no child shown: a new color.
+                    if (num_parents() > 1 || !in_columns) increment_color();
+                    insert_into_new_columns(p, i);
+                }
+                // The commit itself takes two places, parents or not.
+                if (num_parents() == 0) width_ += 2;
+            } else {
+                insert_into_new_columns(col_commit, -1);
+            }
+        }
+        while (mapping_size_ > 1 && mapping_[mapping_size_ - 1] < 0) mapping_size_--;
+    }
+
+    void set_state(State s) {
+        prev_state_ = state_;
+        state_ = s;
+    }
+
+    int num_dashed_parents() const { return num_parents() + merge_layout_ - 3; }
+    int num_expansion_rows() const { return num_dashed_parents() * 2; }
+
+    bool needs_pre_commit_line() const {
+        return num_parents() >= 3 && commit_index_ < num_cols_ - 1 && expansion_row_ < num_expansion_rows();
+    }
+
+    bool mapping_correct() const {
+        for (int i = 0; i < mapping_size_; i++) {
+            int t = mapping_[i];
+            if (t >= 0 && t != i / 2) return false;
+        }
+        return true;
+    }
+
+    void padding_row(Line& l) {
+        for (int i = 0; i < num_new_; i++) {
+            column(l, new_cols_[i], '|');
+            l.ch(' ');
+        }
+    }
+
+    void skip_line(Line& l) {
+        l.chars('.', 3);
+        set_state(needs_pre_commit_line() ? PRE_COMMIT : COMMIT);
+    }
+
+    void pre_commit_line(Line& l) {
+        // Room around an octopus merge: two rows per parent past the second.
+        bool seen_this = false;
+        for (int i = 0; i < num_cols_; i++) {
+            const Col& col = cols_[i];
+            if (git_oid_equal(&col.id, &commit_)) {
+                seen_this = true;
+                column(l, col, '|');
+                l.chars(' ', expansion_row_);
+            } else if (seen_this && expansion_row_ == 0) {
+                if (prev_state_ == POST_MERGE && prev_commit_index_ < i) column(l, col, '\\');
+                else column(l, col, '|');
+            } else if (seen_this && expansion_row_ > 0) {
+                column(l, col, '\\');
+            } else {
+                column(l, col, '|');
+            }
+            l.ch(' ');
+        }
+        expansion_row_++;
+        if (!needs_pre_commit_line()) set_state(COMMIT);
+    }
+
+    void octopus_dashes(Line& l) {
+        int dashed = num_dashed_parents();
+        for (int i = 0; i < dashed; i++) {
+            int j = mapping_[(commit_index_ + i + 2) * 2];
+            // With no column mapped there, git's dash has no color.
+            static const Col plain{git_oid{}, kColors};
+            const Col& col = j < 0 ? plain : new_cols_[j];
+            column(l, col, '-');
+            column(l, col, i == dashed - 1 ? '.' : '-');
+        }
+    }
+
+    void commit_line(Line& l) {
+        bool seen_this = false;
+        for (int i = 0; i <= num_cols_; i++) {
+            git_oid col_commit;
+            if (i == num_cols_) {
+                if (seen_this) break;
+                col_commit = commit_;
+            } else {
+                col_commit = cols_[i].id;
+            }
+            if (git_oid_equal(&col_commit, &commit_)) {
+                seen_this = true;
+                l.ch('*');
+                if (num_parents() > 2) octopus_dashes(l);
+            } else if (seen_this && edges_added_ > 1) {
+                column(l, cols_[i], '\\');
+            } else if (seen_this && edges_added_ == 1) {
+                if (prev_state_ == POST_MERGE && prev_edges_added_ > 0 && prev_commit_index_ < i)
+                    column(l, cols_[i], '\\');
+                else
+                    column(l, cols_[i], '|');
+            } else if (prev_state_ == COLLAPSING && 2 * i + 1 < (int)old_mapping_.size() &&
+                       old_mapping_[2 * i + 1] == i && mapping_[2 * i] < i) {
+                column(l, cols_[i], '/');
+            } else {
+                column(l, cols_[i], '|');
+            }
+            l.ch(' ');
+        }
+        if (num_parents() > 1) set_state(POST_MERGE);
+        else if (mapping_correct()) set_state(PADDING);
+        else set_state(COLLAPSING);
+    }
+
+    void post_merge_line(Line& l) {
+        static const char merge_chars[] = {'/', '|', '\\'};
+        bool seen_this = false;
+        const Col* parent_col = nullptr;
+        for (int i = 0; i <= num_cols_; i++) {
+            git_oid col_commit;
+            if (i == num_cols_) {
+                if (seen_this) break;
+                col_commit = commit_;
+            } else {
+                col_commit = cols_[i].id;
+            }
+            if (git_oid_equal(&col_commit, &commit_)) {
+                // The edges to each parent's column.
+                int idx = merge_layout_;
+                seen_this = true;
+                for (int j = 0; j < num_parents(); j++) {
+                    int par = find_new_column(parents_[j]);
+                    column(l, new_cols_[par], merge_chars[idx]);
+                    if (idx == 2) {
+                        if (edges_added_ > 0 || j < num_parents() - 1) l.ch(' ');
+                    } else {
+                        idx++;
+                    }
+                }
+                if (edges_added_ == 0) l.ch(' ');
+            } else if (seen_this) {
+                column(l, cols_[i], edges_added_ > 0 ? '\\' : '|');
+                l.ch(' ');
+            } else {
+                column(l, cols_[i], '|');
+                if (merge_layout_ != 0 || i != commit_index_ - 1) {
+                    if (parent_col) column(l, *parent_col, '_');
+                    else l.ch(' ');
+                }
+            }
+            if (i < num_cols_ && git_oid_equal(&col_commit, &parents_[0])) parent_col = &cols_[i];
+        }
+        if (mapping_correct()) set_state(PADDING);
+        else set_state(COLLAPSING);
+    }
+
+    void collapsing_line(Line& l) {
+        bool used_horizontal = false;
+        int horizontal_edge = -1, horizontal_edge_target = -1;
+        std::swap(mapping_, old_mapping_);
+        for (int i = 0; i < mapping_size_; i++) mapping_[i] = -1;
+        for (int i = 0; i < mapping_size_; i++) {
+            int target = old_mapping_[i];
+            if (target < 0) continue;
+            if (target * 2 == i) {
+                mapping_[i] = target;   // already in place
+            } else if (mapping_[i - 1] < 0) {
+                // Nothing to the left: one step left.
+                mapping_[i - 1] = target;
+                if (horizontal_edge == -1) {
+                    horizontal_edge = i;
+                    horizontal_edge_target = target;
+                    for (int j = target * 2 + 3; j < i - 2; j += 2) mapping_[j] = target;
+                }
+            } else if (mapping_[i - 1] == target) {
+                // Joins the line to its left: the same parent.
+            } else {
+                // Crosses the line to its left.
+                mapping_[i - 2] = target;
+                if (horizontal_edge == -1) {
+                    horizontal_edge_target = target;
+                    horizontal_edge = i - 1;
+                    for (int j = target * 2 + 3; j < i - 2; j += 2) mapping_[j] = target;
+                }
+            }
+        }
+        for (int i = 0; i < mapping_size_; i++) old_mapping_[i] = mapping_[i];
+        if (mapping_[mapping_size_ - 1] < 0) mapping_size_--;
+        for (int i = 0; i < mapping_size_; i++) {
+            int target = mapping_[i];
+            if (target < 0) {
+                l.ch(' ');
+            } else if (target * 2 == i) {
+                column(l, new_cols_[target], '|');
+            } else if (target == horizontal_edge_target && i != horizontal_edge - 1) {
+                // All but the first segment of a horizontal line end here.
+                if (i != target * 2 + 3) mapping_[i] = -1;
+                used_horizontal = true;
+                column(l, new_cols_[target], '_');
+            } else {
+                if (used_horizontal && i < horizontal_edge) mapping_[i] = -1;
+                column(l, new_cols_[target], '/');
+            }
+        }
+        if (mapping_correct()) set_state(PADDING);
+    }
+};
+
 // Walks the commits the revisions name, in log's order, calling f for each
 // that passes the filters (f returns false to stop).
 static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long max_count, long skip, bool reverse,
-                        bool topo, const std::function<bool(git_commit*)>& f, bool no_walk = false) {
+                        bool topo, const std::function<bool(git_commit*)>& f, bool no_walk = false,
+                        std::vector<git_oid>* graph_parents = nullptr,
+                        std::map<std::string, std::string>* sources = nullptr,
+                        std::vector<git_oid>* shown_parents = nullptr) {
+    int order = lo.order ? lo.order : topo ? 1 : 0;
     G<git_revwalk> w;
     if (git_revwalk_new(w.out(), g.repo) < 0) return g.gfail();
     git_revwalk_sorting(w.get(), GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
@@ -1133,12 +1958,18 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
             if (git_reference_peel(o.out(), r, GIT_OBJECT_COMMIT) == 0) got.push_back({git_reference_name(r), *git_object_id(o.get())});
         }
         std::sort(got.begin(), got.end(), [](auto& x, auto& y) { return x.first < y.first; });
-        for (auto& p : got) tips.push_back(p.second);
+        for (auto& p : got) {
+            tips.push_back(p.second);
+            if (sources) sources->emplace(g.hex(&p.second), p.first);
+        }
     };
-    if (rv.all) {
-        G<git_object> h(g.rev("HEAD", GIT_OBJECT_COMMIT));
-        if (h) tips.push_back(*git_object_id(h.get()));
+    if (rv.all) {   // every ref, then HEAD, as git takes them
         add_glob("refs/*");
+        G<git_object> h(g.rev("HEAD", GIT_OBJECT_COMMIT));
+        if (h) {
+            tips.push_back(*git_object_id(h.get()));
+            if (sources) sources->emplace(g.hex(git_object_id(h.get())), "HEAD");
+        }
     }
     if (rv.branches) add_glob("refs/heads/*");
     if (rv.tags) add_glob("refs/tags/*");
@@ -1149,6 +1980,7 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
         if (!o) return g.fatal("bad revision '" + r + "'");
         if (no_walk) singles.push_back(*git_object_id(o.get()));
         else tips.push_back(*git_object_id(o.get()));
+        if (sources) sources->emplace(g.hex(git_object_id(o.get())), r);
     }
     for (auto& t : tips) git_revwalk_push(w.get(), &t);
     bool hidden = false;
@@ -1163,7 +1995,7 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
     // order they were reached. With hidden commits, only what libgit2's walk
     // finds is shown.
     std::set<std::string> allowed;
-    if (hidden && !topo) {
+    if (hidden) {
         git_oid id;
         while (git_revwalk_next(&id, w.get()) == 0) allowed.insert(g.hex(&id));
     }
@@ -1181,18 +2013,54 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
         heap.push_back({(int64_t)git_commit_time(cm.get()), seq++, id});
         std::push_heap(heap.begin(), heap.end(), qcmp);
     };
-    if (!topo)
-        for (auto& t : tips) qpush(t);
+    for (auto& t : tips) qpush(t);
+    // The parents the walk goes on to. With paths, a merge that is the same
+    // as one of its parents there goes on to that parent only (git's history
+    // simplification): the other sides aren't walked from it.
+    std::map<std::string, std::vector<git_oid>> walk_par;
+    LogOpts path_lo = lo;
+    auto parent_ids = [&](const git_oid& id) -> std::vector<git_oid> {
+        std::string h = g.hex(&id);
+        auto it = walk_par.find(h);
+        if (it != walk_par.end()) return it->second;
+        std::vector<git_oid> ps;
+        G<git_commit> cm;
+        if (git_commit_lookup(cm.out(), g.repo, &id) == 0) {
+            unsigned np = git_commit_parentcount(cm.get());
+            for (unsigned k = 0; k < np && (k == 0 || !lo.first_parent); k++) ps.push_back(*git_commit_parent_id(cm.get(), k));
+            if (!lo.paths.empty() && ps.size() > 1) {
+                G<git_tree> t;
+                git_commit_tree(t.out(), cm.get());
+                for (size_t k = 0; k < ps.size(); k++) {
+                    if (hidden && !allowed.count(g.hex(&ps[k]))) continue;   // only parents that count
+                    G<git_commit> pc;
+                    G<git_tree> pt;
+                    if (git_commit_lookup(pc.out(), g.repo, &ps[k]) < 0 || git_commit_tree(pt.out(), pc.get()) < 0) continue;
+                    G<git_diff> d(g.diff_trees(pt.get(), t.get(), path_lo, false));
+                    if (d && git_diff_num_deltas(d.get()) == 0) {
+                        ps = {ps[k]};
+                        break;
+                    }
+                }
+            }
+        }
+        walk_par[h] = ps;
+        return ps;
+    };
     auto next_id = [&](git_oid& out) -> bool {
-        if (topo) return git_revwalk_next(&out, w.get()) == 0;
         if (heap.empty()) return false;
         std::pop_heap(heap.begin(), heap.end(), qcmp);
         out = heap.back().id;
         heap.pop_back();
-        G<git_commit> cm;
-        if (git_commit_lookup(cm.out(), g.repo, &out) == 0) {
-            unsigned np = git_commit_parentcount(cm.get());
-            for (unsigned k = 0; k < np && (k == 0 || !lo.first_parent); k++) qpush(*git_commit_parent_id(cm.get(), k));
+        // --source: a parent is reached from the first child taken.
+        const std::string* from = nullptr;
+        if (sources) {
+            auto it = sources->find(g.hex(&out));
+            if (it != sources->end()) from = &it->second;
+        }
+        for (auto& p : parent_ids(out)) {
+            if (from) sources->emplace(g.hex(&p), *from);
+            qpush(p);
         }
         return true;
     };
@@ -1252,15 +2120,148 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
     };
     std::vector<git_oid> ids;
     long shown = 0, skipped = 0;
+    // --topo-order and --date-order (and --graph): every commit first, in
+    // date order, then git's sort: none before all its children, a stack
+    // (or the newest first) of those ready.
+    std::vector<git_oid> sorted;
+    std::set<std::string> listed;
+    std::map<std::string, bool> passed;
+    if (order && !no_walk) {
+        std::vector<git_oid> orig;
+        git_oid id;
+        while (next_id(id)) {
+            if (!g.c.alive()) return 0;
+            orig.push_back(id);
+        }
+        std::map<std::string, int> indeg;
+        std::map<std::string, std::vector<git_oid>> pmap;
+        for (auto& c : orig) indeg[g.hex(&c)] = 1;
+        for (auto& c : orig) {
+            std::string h = g.hex(&c);
+            listed.insert(h);
+            pmap[h] = parent_ids(c);
+            for (auto& p : pmap[h]) {
+                auto it = indeg.find(g.hex(&p));
+                if (it != indeg.end() && it->second) it->second++;
+            }
+        }
+        struct QE {
+            git_oid id;
+            int64_t t;
+            uint64_t n;
+        };
+        std::vector<QE> q;
+        uint64_t qn = 0;
+        auto when = [&](const git_oid& x) -> int64_t {
+            G<git_commit> cm;
+            if (git_commit_lookup(cm.out(), g.repo, &x) < 0) return 0;
+            if (order == 3) return (int64_t)git_commit_author(cm.get())->when.time;
+            return (int64_t)git_commit_time(cm.get());
+        };
+        auto put = [&](const git_oid& x) { q.push_back({x, order >= 2 ? when(x) : 0, qn++}); };
+        auto get = [&](git_oid& x) -> bool {
+            if (q.empty()) return false;
+            size_t best = q.size() - 1;
+            if (order >= 2)
+                for (size_t k = 0; k < q.size(); k++)
+                    if (q[k].t > q[best].t || (q[k].t == q[best].t && q[k].n < q[best].n)) best = k;
+            x = q[best].id;
+            q.erase(q.begin() + (long)best);
+            return true;
+        };
+        for (auto& c : orig)
+            if (indeg[g.hex(&c)] == 1) put(c);
+        if (order == 1) std::reverse(q.begin(), q.end());
+        git_oid c;
+        while (get(c)) {
+            std::string h = g.hex(&c);
+            for (auto& p : pmap[h]) {
+                auto it = indeg.find(g.hex(&p));
+                if (it == indeg.end() || !it->second) continue;
+                if (--it->second == 1) put(p);
+            }
+            indeg[h] = 0;
+            sorted.push_back(c);
+        }
+    }
+    auto passes = [&](const git_oid& id) -> bool {
+        std::string h = g.hex(&id);
+        auto it = passed.find(h);
+        if (it != passed.end()) return it->second;
+        G<git_commit> cm;
+        bool ok = git_commit_lookup(cm.out(), g.repo, &id) == 0 && pass(cm.get());
+        passed[h] = ok;
+        return ok;
+    };
+    // The parents --graph draws lines to: those shown, past commits left
+    // out only for not touching the paths.
+    auto interesting_parents = [&](const git_oid& id) {
+        std::vector<git_oid> out;
+        for (git_oid p : parent_ids(id)) {
+            for (int hops = 0; hops < 100000; hops++) {
+                if (!listed.count(g.hex(&p))) break;
+                if (passes(p)) {
+                    bool dup = false;
+                    for (auto& o : out) dup = dup || git_oid_equal(&o, &p);
+                    if (!dup) out.push_back(p);
+                    break;
+                }
+                if (lo.paths.empty()) break;   // left out by a filter: no line
+                // Left out for not touching the paths: on to the parent it
+                // is the same as.
+                std::vector<git_oid> pp = parent_ids(p);
+                if (pp.size() != 1) break;
+                p = pp[0];
+            }
+        }
+        return out;
+    };
+    // The parents --parents prints: all of them; with paths, past those
+    // that don't touch them (git's parent rewriting).
+    auto rewritten_parents = [&](const git_oid& id) {
+        std::vector<git_oid> out;
+        G<git_commit> cm;
+        if (git_commit_lookup(cm.out(), g.repo, &id) < 0) return out;
+        std::vector<git_oid> ps;
+        if (lo.paths.empty()) {
+            for (unsigned k = 0; k < git_commit_parentcount(cm.get()); k++) ps.push_back(*git_commit_parent_id(cm.get(), k));
+            return ps;
+        }
+        for (git_oid p : parent_ids(id)) {
+            bool keep = true;
+            for (int hops = 0; hops < 100000; hops++) {
+                if (hidden && !allowed.count(g.hex(&p))) break;
+                G<git_commit> pc;
+                if (git_commit_lookup(pc.out(), g.repo, &p) < 0 || touches(pc.get())) break;
+                std::vector<git_oid> pp = parent_ids(p);
+                if (pp.empty()) {
+                    keep = false;
+                    break;
+                }
+                p = pp[0];
+            }
+            bool dup = false;
+            for (auto& o : out) dup = dup || git_oid_equal(&o, &p);
+            if (keep && !dup) out.push_back(p);
+        }
+        return out;
+    };
+    size_t si = 0;
+    auto next_listed = [&](git_oid& out) -> bool {
+        if (!order) return next_id(out);
+        if (si >= sorted.size()) return false;
+        out = sorted[si++];
+        return true;
+    };
     if (no_walk) {
         ids = singles;
     } else {
         git_oid id;
-        while (next_id(id)) {
+        while (next_listed(id)) {
             if (!g.c.alive()) break;
             G<git_commit> cm;
             if (git_commit_lookup(cm.out(), g.repo, &id) < 0) continue;
-            if (!pass(cm.get())) continue;
+            if (order ? !passes(id) : !pass(cm.get())) continue;
             if (skipped < skip) {
                 skipped++;
                 continue;
@@ -1268,6 +2269,8 @@ static int walk_commits(Git& g, Revs& rv, Filters& fl, const LogOpts& lo, long m
             if (max_count >= 0 && shown >= max_count) break;
             shown++;
             ids.push_back(id);
+            if (graph_parents) *graph_parents = interesting_parents(id);
+            if (shown_parents) *shown_parents = rewritten_parents(id);
             if (!reverse) {
                 if (!f(cm.get())) return 0;
                 ids.clear();
@@ -1333,44 +2336,92 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
     bool oneline = lo.pretty == "oneline" || lo.pretty == "reference";
     bool fmt = lo.pretty == "format";
 
+    if (lo.graph && reverse) return fatal("options '--reverse' and '--graph' cannot be used together");
+    if (lo.graph && !lo.order) lo.order = 1;   // --graph implies --topo-order
+    // Between a commit's message and its diff: "---" when both a stat and a
+    // patch follow, else a blank line.
+    const char* diff_sep = lo.patch && lo.stat ? "---\n" : "\n";
+    Graph graph(color);
+    std::vector<git_oid> gparents, sparents;
+    std::map<std::string, std::string> sources;
+    bool prev_missing_nl = false;
     auto emit_commit = [&](git_commit* cm) -> bool {
+        if (lo.show_source) {
+            auto it = sources.find(hex(git_commit_id(cm)));
+            cur_source = it == sources.end() ? "" : it->second;
+        }
+        if (lo.show_parents) cur_parents = sparents;
         std::string head = pretty_commit(cm, lo);
+        if (!format_die.empty()) return false;
         std::string diff;
         if (has_diff) {
             G<git_diff> d(commit_diff(*this, cm, lo));
             if (d) diff = diff_output(d.get(), lo);
         }
         std::string block;
-        if (fmt) {
+        if (lo.graph) {
+            // As git's log-tree prints it: the graph's lines up to the
+            // commit's, the message with the graph before each line, the
+            // rest of the commit's lines, then the diff with plain lines.
+            graph.update(*git_commit_id(cm), gparents);
+            bool use_term = oneline || (fmt && lo.tformat);
+            std::string msg = head;
+            if (oneline && !msg.empty() && msg.back() == '\n') msg.pop_back();
+            if (!first && !use_term) {
+                if (!prev_missing_nl) block += graph.padding();
+                block += "\n";
+            }
+            while (!graph.next_line(block)) block += "\n";
+            size_t p = 0;
+            while (p < msg.size()) {
+                size_t nl = msg.find('\n', p);
+                if (nl == std::string::npos) {
+                    block += msg.substr(p);
+                    break;
+                }
+                block += msg.substr(p, nl + 1 - p);
+                p = nl + 1;
+                if (p < msg.size()) graph.next_line(block);
+            }
+            bool nl_term = !msg.empty() && msg.back() == '\n';
+            if (!graph.finished()) {
+                if (!nl_term) block += "\n";
+                for (;;) {
+                    graph.next_line(block);
+                    if (graph.finished()) break;
+                    block += "\n";
+                }
+                if (nl_term) block += "\n";
+            }
+            prev_missing_nl = !nl_term;
+            if (use_term) {
+                if (!prev_missing_nl) block += graph.padding();
+                block += "\n";
+            }
+            if (!diff.empty()) {
+                if (!oneline && !(fmt && lo.format.empty())) block += graph.padding() + diff_sep;
+                size_t q = 0;
+                while (q < diff.size()) {
+                    size_t nl = diff.find('\n', q);
+                    if (nl == std::string::npos) nl = diff.size() - 1;
+                    block += graph.padding() + diff.substr(q, nl + 1 - q);
+                    q = nl + 1;
+                }
+            }
+        } else if (fmt) {
             if (!lo.tformat && !first) block += "\n";
             block += head;
             if (lo.tformat) block += "\n";
             if (!diff.empty()) {
                 if (!lo.tformat) block += "\n";
-                block += (lo.format.empty() ? "" : "\n") + diff;
+                block += (lo.format.empty() ? "" : diff_sep) + diff;
             }
         } else if (oneline) {
             block += head + diff;
         } else {
             if (!first) block += "\n";
             block += head;
-            if (!diff.empty()) block += "\n" + diff;
-        }
-        if (lo.graph) {
-            // Linear history: "* " on a commit's first line, "| " on the rest.
-            std::string gb;
-            std::vector<std::string> ls = split(block, '\n');
-            if (!ls.empty() && ls.back().empty()) ls.pop_back();
-            bool firstline = true;
-            for (auto& l : ls) {
-                if (firstline && l.empty() && !first) {
-                    gb += "|\n";
-                    continue;
-                }
-                gb += (firstline ? "* " : "| ") + l + "\n";
-                firstline = false;
-            }
-            block = gb;
+            if (!diff.empty()) block += diff_sep + diff;
         }
         out += block;
         first = false;
@@ -1440,7 +2491,7 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
             if (t == GIT_OBJECT_TAG) {
                 git_tag* tg = (git_tag*)o.get();
                 if (!first) out += "\n";
-                out += "tag " + std::string(git_tag_name(tg)) + "\n";
+                out += (color ? "\033[33mtag " + std::string(git_tag_name(tg)) + "\033[m" : "tag " + std::string(git_tag_name(tg))) + "\n";
                 if (const git_signature* ts = git_tag_tagger(tg))
                     out += "Tagger: " + std::string(ts->name) + " <" + ts->email + ">\nDate:   " + date(ts->when, lo.date) + "\n";
                 std::string m = git_tag_message(tg) ? git_tag_message(tg) : "";
@@ -1458,10 +2509,19 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
                 emit_commit((git_commit*)target.get());
                 continue;
             }
-            if (t == GIT_OBJECT_COMMIT) emit_commit((git_commit*)o.get());
+            if (t == GIT_OBJECT_COMMIT) {
+                if (lo.show_parents) {
+                    sparents.clear();
+                    git_commit* sc = (git_commit*)o.get();
+                    for (unsigned k = 0; k < git_commit_parentcount(sc); k++) sparents.push_back(*git_commit_parent_id(sc, k));
+                }
+                if (lo.show_source) sources[hex(git_object_id(o.get()))] = spec;
+                emit_commit((git_commit*)o.get());
+            }
+            if (!format_die.empty()) break;
         }
-        if (rv.all || rv.branches || rv.tags) {}
         c.out += out;
+        if (!format_die.empty()) return fatal(format_die);
         return 0;
     }
 
@@ -1472,9 +2532,10 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
         }
         rv.push.push_back("HEAD");
     }
-    rc = walk_commits(*this, rv, fl, lo, max_count, skip, reverse, topo, emit_commit);
-    if (fmt && !lo.tformat && !first) {}
+    rc = walk_commits(*this, rv, fl, lo, max_count, skip, reverse, topo, emit_commit, false, lo.graph ? &gparents : nullptr,
+                      lo.show_source ? &sources : nullptr, lo.show_parents ? &sparents : nullptr);
     c.out += out;
+    if (!format_die.empty()) return fatal(format_die);
     return rc;
 }
 
@@ -1839,12 +2900,15 @@ static std::string combined_diff(Git& g, git_index* idx, const std::string& path
         plno[k][cnt + 1] = pp;
     }
     bool show_hunks = !deleted && make_hunks(s, cnt, context);
-    // The header.
-    std::string out = "diff --cc " + g.quote(path) + "\n";
+    // The header, each line in the meta color when colored.
+    std::string meta = g.color ? "\033[1m" : "", reset = g.color ? "\033[m" : "";
+    std::string c_frag = g.color ? "\033[36m" : "", c_old = g.color ? "\033[31m" : "", c_new = g.color ? "\033[32m" : "";
+    std::string out = meta + "diff --cc " + g.quote(path) + reset + "\n";
     std::string zero(7, '0');
-    out += "index " + g.abbrev(&side[0]->id) + "," + g.abbrev(&side[1]->id) + ".." + zero + "\n";
+    out += meta + "index " + g.abbrev(&side[0]->id) + "," + g.abbrev(&side[1]->id) + ".." + zero + reset + "\n";
     char m[32];
     if (mode_differs) {
+        out += meta;
         if (deleted) out += "deleted file ";
         out += "mode ";
         for (int k = 0; k < 2; k++) {
@@ -1855,10 +2919,10 @@ static std::string combined_diff(Git& g, git_index* idx, const std::string& path
             snprintf(m, sizeof m, "..%06o", mode);
             out += m;
         }
-        out += "\n";
+        out += reset + "\n";
     }
-    out += "--- " + g.quote("a/" + path) + "\n";
-    out += deleted ? "+++ /dev/null\n" : "+++ " + g.quote("b/" + path) + "\n";
+    out += meta + "--- " + g.quote("a/" + path) + reset + "\n";
+    out += meta + (deleted ? "+++ /dev/null" : "+++ " + g.quote("b/" + path)) + reset + "\n";
     if (!show_hunks) return out;
     // The hunks (git's dump_sline).
     size_t lno = 0;
@@ -1883,7 +2947,7 @@ static std::string combined_diff(Git& g, git_index* idx, const std::string& path
                 if (!(s[j].flag & kAll)) null_context++;
             rlines -= null_context;
         }
-        out += "@@@";
+        out += c_frag + "@@@";
         for (int k = 0; k < 2; k++)
             out += " -" + std::to_string(plno[k][lno]) + "," + std::to_string(plno[k][hunk_end] - plno[k][lno] - null_context);
         out += " +" + std::to_string(lno + 1) + "," + std::to_string(rlines) + " @@@";
@@ -1893,20 +2957,22 @@ static std::string combined_diff(Git& g, git_index* idx, const std::string& path
             size_t end = 0;
             for (size_t i = 0; i < 40 && i < hc.size(); i++)
                 if (!isspace((unsigned char)hc[i])) end = i;
-            if (end) out += " " + hc.substr(0, end);
+            if (end) out += reset + " " + reset + hc.substr(0, end);
         }
-        out += "\n";
+        out += reset + "\n";
         while (lno < hunk_end) {
             SLine& sl = s[lno++];
             if (!(sl.flag & kNoPreDelete))
                 for (auto& l : sl.lost) {
+                    out += c_old;
                     for (int k = 0; k < 2; k++) out += (l.map & (1u << k)) ? '-' : ' ';
-                    out += l.text + "\n";
+                    out += l.text + reset + "\n";
                 }
             if (cnt < lno) break;
             if (!(sl.flag & kAll) && !context) continue;
+            if (sl.flag & kAll) out += c_new;
             for (int k = 0; k < 2; k++) out += (sl.flag & (1u << k)) ? '+' : ' ';
-            out += R[lno - 1] + "\n";
+            out += R[lno - 1] + reset + "\n";
         }
     }
     return out;

@@ -391,6 +391,20 @@ int64_t Git::cfg_int(const std::string& key, int64_t def) {
     return v;
 }
 
+std::vector<std::string> Git::cfg_multi(const std::string& key) {
+    std::vector<std::string> out;
+    G<git_config> s = cfg_snapshot();
+    if (!s) return out;
+    git_config_get_multivar_foreach(
+        s.get(), key.c_str(), nullptr,
+        [](const git_config_entry* e, void* p) {
+            ((std::vector<std::string>*)p)->push_back(e->value ? e->value : "");
+            return 0;
+        },
+        &out);
+    return out;
+}
+
 std::string Git::read_git_file(const std::string& name) const {
     std::string d;
     if (!vfs::read_file(gitdir + "/" + name, d)) return "";
@@ -1772,6 +1786,68 @@ int Git::cmd_write_tree(std::vector<std::string>) {
     return 0;
 }
 
+// git commit-tree <tree> [-p <parent>]... [-m <message>]... [-F <file>]...:
+// a commit object from a tree; the message from stdin when none is given.
+int Git::cmd_commit_tree(std::vector<std::string> a) {
+    if (!open(false)) return 128;
+    std::string tree_arg, msg;
+    bool have_msg = false;
+    std::vector<git_oid> parents;
+    for (size_t i = 0; i < a.size(); i++) {
+        std::string v;
+        auto add_msg = [&](const std::string& m) {
+            if (!msg.empty()) msg += "\n";
+            msg += m;
+            if (msg.empty() || msg.back() != '\n') msg += "\n";
+            have_msg = true;
+        };
+        if (take_value(a, i, "-p", "", v)) {
+            G<git_object> o(rev(v, GIT_OBJECT_COMMIT));
+            if (!o) return fatal("not a valid object name " + v);
+            bool dup = false;
+            for (auto& p : parents) dup = dup || git_oid_equal(&p, git_object_id(o.get()));
+            if (dup) error("duplicate parent " + hex(git_object_id(o.get())) + " ignored");
+            else parents.push_back(*git_object_id(o.get()));
+        } else if (take_value(a, i, "-m", "", v)) {
+            add_msg(v);
+        } else if (take_value(a, i, "-F", "", v)) {
+            std::string text;
+            if (v == "-") text = *c.in;
+            else if (!vfs::read_file(vfs::normalize(cwd, v), text)) return fatal("could not read log file '" + v + "'");
+            add_msg(text);
+        } else if (a[i] == "-S" || starts(a[i], "--gpg-sign") || a[i] == "--no-gpg-sign") {
+        } else if (!a[i].empty() && a[i][0] == '-') {
+            c.err += "usage: git commit-tree <tree> [(-p <parent>)...]\n";
+            return 129;
+        } else if (tree_arg.empty()) {
+            tree_arg = a[i];
+        } else {
+            return fatal("must give exactly one tree");
+        }
+    }
+    if (tree_arg.empty()) {
+        c.err += "usage: git commit-tree <tree> [(-p <parent>)...]\n";
+        return 129;
+    }
+    G<git_object> t(rev(tree_arg, GIT_OBJECT_TREE));
+    if (!t) return fatal("not a valid object name " + tree_arg);
+    if (!have_msg) msg = *c.in;
+    G<git_signature> author, committer;
+    if (!signature(false, author) || !signature(true, committer)) return 128;
+    std::vector<G<git_commit>> pc(parents.size());
+    std::vector<const git_commit*> pp;
+    for (size_t k = 0; k < parents.size(); k++) {
+        if (git_commit_lookup(pc[k].out(), repo, &parents[k]) < 0) return gfail();
+        pp.push_back(pc[k].get());
+    }
+    git_oid id;
+    if (git_commit_create(&id, repo, nullptr, author.get(), committer.get(), nullptr, msg.c_str(), (git_tree*)t.get(),
+                          pp.size(), pp.data()) < 0)
+        return gfail();
+    c.out += hex(&id) + "\n";
+    return 0;
+}
+
 int Git::cmd_merge_base(std::vector<std::string> a) {
     if (!open(false)) return 128;
     bool is_anc = false, all = false;
@@ -1931,6 +2007,69 @@ static const char* kHelp =
     "OpenCodeNX's git runs on libgit2: no hooks, no editor (give messages with -m),\n"
     "no pager.\n";
 
+// git's parse-options takes short options bundled: "-qb x" is "-q -b x",
+// "-mfoo" is "-m foo". Each command's short options, without and with a
+// value; a bundle with any other letter is left as it is.
+static void expand_bundles(const std::string& sub, std::vector<std::string>& a) {
+    static const struct {
+        const char* cmd;
+        const char* flags;
+        const char* vals;
+    } table[] = {
+        {"checkout", "qfmlpt", "bB"}, {"switch", "qfmdt", "cC"}, {"branch", "adDfmMcCrlqvt", "u"},
+        {"tag", "adflsv", "mFu"}, {"add", "AfnuvN", ""}, {"rm", "rfnq", ""}, {"mv", "fnkv", ""},
+        {"clean", "dfnxXqi", "e"}, {"stash", "kpuaq", "m"}, {"merge", "qvn", "msFX"},
+        {"cherry-pick", "nexs", "m"}, {"revert", "nes", "m"}, {"push", "fuqvnd", "o"},
+        {"pull", "qvr", "sX"}, {"fetch", "qvfpPta", "j"}, {"clone", "qvnls", "bocuj"},
+        {"shortlog", "nsec", ""}, {"status", "sbvz", ""}, {"ls-files", "cdmoiskutvz", "xX"},
+        {"rebase", "iqvfkn", "xsX"}, {"restore", "qpWS", "s"}, {"reset", "qp", ""},
+        {"describe", "", ""}, {"remote", "v", ""}, {"worktree", "fq", "b"},
+    };
+    const char *flags = nullptr, *vals = nullptr;
+    for (auto& t : table)
+        if (sub == t.cmd) flags = t.flags, vals = t.vals;
+    if (!flags) return;
+    std::vector<std::string> out;
+    bool value_next = false;
+    for (size_t i = 0; i < a.size(); i++) {
+        const std::string& s = a[i];
+        if (s == "--") {
+            out.insert(out.end(), a.begin() + (long)i, a.end());
+            break;
+        }
+        if (value_next || s.size() < 3 || s[0] != '-' || s[1] == '-') {
+            value_next = false;
+            out.push_back(s);
+            // A lone value option takes the next word, whatever it is.
+            value_next = s.size() == 2 && s[0] == '-' && strchr(vals, s[1]);
+            continue;
+        }
+        std::vector<std::string> parts;
+        bool ok = true, takes = false;
+        for (size_t k = 1; k < s.size(); k++) {
+            char ch = s[k];
+            if (strchr(vals, ch)) {
+                parts.push_back(std::string("-") + ch);
+                if (k + 1 < s.size()) parts.push_back(s.substr(k + 1));
+                else takes = true;
+                break;
+            }
+            if (!strchr(flags, ch)) {
+                ok = false;
+                break;
+            }
+            parts.push_back(std::string("-") + ch);
+        }
+        if (!ok) {
+            out.push_back(s);
+            continue;
+        }
+        out.insert(out.end(), parts.begin(), parts.end());
+        value_next = takes;
+    }
+    a = out;
+}
+
 int Git::run() {
     std::vector<std::string> a(c.args.begin() + 1, c.args.end());
     size_t i = 0;
@@ -1998,7 +2137,7 @@ int Git::run() {
         "switch", "restore", "reset", "tag", "config", "rev-parse", "ls-files", "ls-tree", "cat-file", "stash",
         "merge", "clean", "blame", "annotate", "cherry-pick", "revert", "describe", "rev-list", "reflog",
         "show-ref", "symbolic-ref", "update-ref", "hash-object", "shortlog", "apply", "grep", "count-objects",
-        "write-tree", "merge-base", "check-ignore", "version", "help", "whatchanged", "format-patch",
+        "write-tree", "commit-tree", "merge-base", "check-ignore", "version", "help", "whatchanged", "format-patch",
         "clone", "fetch", "pull", "push", "remote", "ls-remote", "rebase", "submodule", "archive", "gc",
         "prune", "fsck", "maintenance", "worktree", "bisect", "notes", "am", "send-email", "lfs", "credential"};
     // Aliases (alias.<name>) that run another git command.
@@ -2029,6 +2168,7 @@ int Git::run() {
         c.out += "usage: git " + sub + " [<options>]\n(see `git help`; options follow git 2.43's)\n";
         return 129;
     }
+    expand_bundles(sub, args);
     if (sub == "init") return cmd_init(args);
     if (sub == "status") return cmd_status(args);
     if (sub == "add" || sub == "stage") return cmd_add(args);
@@ -2067,6 +2207,7 @@ int Git::run() {
     if (sub == "grep") return cmd_grep(args);
     if (sub == "count-objects") return cmd_count_objects(args);
     if (sub == "write-tree") return cmd_write_tree(args);
+    if (sub == "commit-tree") return cmd_commit_tree(args);
     if (sub == "merge-base") return cmd_merge_base(args);
     if (sub == "check-ignore") return cmd_check_ignore(args);
     if (sub == "format-patch") return cmd_format_patch(args);

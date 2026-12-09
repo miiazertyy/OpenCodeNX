@@ -4080,6 +4080,64 @@ origin	/gw/hub.git (push)
     vfs::remove_file("/switch/OpenCodeNX/.gitconfig");
 }
 
+TEST(nxsh_git_graph) {
+    // log --graph (an octopus merge), colors, --parents/--source: as git
+    // 2.43 prints them ("^[" stands for ESC; "$" ends each line, to keep
+    // the spaces before it).
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(*-.   7adf892 (HEAD -> master, tag: v1) octo$
+|\ \  $
+* \ \   110a2b0 Merge branch 'b'$
+|\ \ \  $
+| | |/  $
+| |/|   $
+| * | 378d6b8 (b) b1$
+* | |   a9a919a Merge branch 'a'$
+|\ \ \  $
+| |/ /  $
+|/| |   $
+| * | c72a86b (a) a1$
+| |/  $
+* / 8342fc8 m1$
+|/  $
+* ab284a4 base$
+*^[[33m-^[[m^[[33m.^[[m   ^[[33m7adf892^[[m^[[33m (^[[m^[[1;36mHEAD^[[m^[[33m -> ^[[m^[[1;32mmaster^[[m^[[33m, ^[[m^[[1;33mtag: ^[[m^[[1;33mv1^[[m^[[33m)^[[m octo$
+^[[31m|^[[m^[[32m\^[[m ^[[33m\^[[m  $
+* ^[[32m\^[[m ^[[33m\^[[m   ^[[33m110a2b0^[[m Merge branch 'b'$
+^[[34m|^[[m^[[33m\^[[m ^[[32m\^[[m ^[[33m\^[[m  $
+^[[34m|^[[m ^[[33m|^[[m ^[[32m|^[[m^[[33m/^[[m  $
+^[[34m|^[[m ^[[33m|^[[m^[[33m/^[[m^[[32m|^[[m   $
+^[[34m|^[[m * ^[[32m|^[[m ^[[33m378d6b8^[[m^[[33m (^[[m^[[1;32mb^[[m^[[33m)^[[m b1$
+ f1 | 3 ^[[32m++^[[m^[[31m-^[[m$
+ 1 file changed, 2 insertions(+), 1 deletion(-)$
+$
+^[[1mdiff --git a/f1 b/f1^[[m$
+^[[1mindex df967b9..2adf5b3 100644^[[m$
+^[[1m--- a/f1^[[m$
+^[[1m+++ b/f1^[[m$
+^[[36m@@ -1 +1,2 @@^[[m$
+^[[31m-base^[[m$
+^[[32m+^[[m^[[32mx^[[m^[[41m ^[[m$
+^[[32m+^[[m	^[[32my^[[m$
+c72a86b ab284a4	a a1$
+ab284a4	a base$
+)GIT";
+    for (size_t p; (p = want.find("^[")) != std::string::npos;) want.replace(p, 2, "\033");
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); echo "$1" > "f$n"; git add -A; git commit -q -m "$1"; }
+git init -q r; cd r; c base; git checkout -q -b a; c a1; git checkout -q master; c m1
+git checkout -q -b b; c b1; git checkout -q master; git merge -q --no-edit a; git merge -q --no-edit b
+C=$(git commit-tree HEAD^{tree} -p HEAD -p a~1 -p b -m octo); git reset -q --hard $C; git tag v1
+git log --graph --oneline --decorate --all
+git log --graph --color --format='%C(auto)%h%d %s' -3
+printf 'x \n\ty\n' > f1; git diff --color --stat --patch
+git log --oneline --parents --source -2 a
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",
