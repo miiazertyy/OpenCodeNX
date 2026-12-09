@@ -1207,6 +1207,11 @@ function defineGlobal(name, value, enumerable = false) {
   Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable });
 }
 
+// QuickJS's own globals that V8 (Node 22) has not: its InternalError (the
+// errors it throws keep their class) and Float16Array.
+delete globalThis.InternalError;
+delete globalThis.Float16Array;
+
 defineGlobal('global', globalThis, true);
 defineGlobal('process', process);
 defineGlobal('setTimeout', setTimeout, true);
@@ -1236,12 +1241,17 @@ for (const n of ['fetch', 'Headers', 'Request', 'Response', 'FormData']) {
 lazyGlobal('performance', () => loadBuiltin('perf_hooks').performance, true);
 lazyGlobal('crypto', () => loadBuiltin('crypto').webcrypto, true);
 for (const n of ['Crypto', 'CryptoKey', 'SubtleCrypto']) lazyGlobal(n, () => loadBuiltin('crypto')._webClasses[n]);
-lazyGlobal('navigator', () => ({
-  hardwareConcurrency: nx.sysinfo().cpus, language: 'en-US', languages: ['en-US'], platform: 'linux',
-  userAgent: `Node.js/${VERSION.slice(1, VERSION.indexOf('.'))}`,
-}), true);
+lazyGlobal('navigator', () => loadBuiltin('internal_navigator').navigator, true);
+lazyGlobal('Navigator', () => loadBuiltin('internal_navigator').Navigator);
+for (const n of ['Performance', 'PerformanceEntry', 'PerformanceMark', 'PerformanceMeasure', 'PerformanceObserver',
+  'PerformanceObserverEntryList', 'PerformanceResourceTiming']) {
+  lazyGlobal(n, () => loadBuiltin('perf_hooks')[n]);
+}
 for (const n of ['ReadableStream', 'WritableStream', 'TransformStream', 'TextEncoderStream', 'TextDecoderStream',
-  'ReadableStreamDefaultReader', 'WritableStreamDefaultWriter', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy']) {
+  'ReadableStreamDefaultReader', 'WritableStreamDefaultWriter', 'ByteLengthQueuingStrategy', 'CountQueuingStrategy',
+  'ReadableStreamBYOBReader', 'ReadableStreamBYOBRequest', 'ReadableByteStreamController',
+  'ReadableStreamDefaultController', 'TransformStreamDefaultController', 'WritableStreamDefaultController',
+  'CompressionStream', 'DecompressionStream']) {
   lazyGlobal(n, () => loadBuiltin('stream_web')[n]);
 }
 for (const n of ['MessageChannel', 'MessagePort', 'BroadcastChannel', 'MessageEvent']) {

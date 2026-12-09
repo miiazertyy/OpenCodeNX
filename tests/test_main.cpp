@@ -2724,6 +2724,29 @@ const once = (srv, fn) => new Promise((done) => srv.listen(0, () => fn(srv.addre
                          "name cli ERR_TLS_CERT_ALTNAME_INVALID\n"
                          "name srv ECONNRESET\n"
                          "resumed true\n"));
+    // Node streams to web streams and back (stream's toWeb()/fromWeb()),
+    // CompressionStream on zlib, and the web globals Node 22 has.
+    CHECK_EQ(sh("node -e '\n" R"~(const { Readable, Writable, Duplex, PassThrough } = require("stream");
+(async () => {
+  const out = [];
+  const rs = Readable.toWeb(Readable.from(["a", "b"]));
+  for await (const c of rs) out.push(String(c));
+  const r2 = Readable.fromWeb(new ReadableStream({ start(c) { c.enqueue("x"); c.close(); } }), { encoding: "utf8" });
+  for await (const c of r2) out.push(c);
+  const got = [];
+  const w = Writable.toWeb(new Writable({ write(c, e, cb) { got.push(String(c)); cb(); } })).getWriter();
+  await w.write("p"); await w.close(); out.push(got.join());
+  const { readable, writable } = Duplex.toWeb(new PassThrough());
+  const ww = writable.getWriter(); ww.write(new TextEncoder().encode("dup")); ww.close();
+  for await (const c of readable) out.push(Buffer.from(c).toString());
+  const gz = await new Response(new Blob(["zip me"]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
+  out.push(require("zlib").gunzipSync(Buffer.from(gz)).toString());
+  out.push(await new Response(new Blob([gz]).stream().pipeThrough(new DecompressionStream("gzip"))).text());
+  out.push(navigator instanceof Navigator, performance instanceof Performance, typeof ReadableByteStreamController,
+    typeof InternalError, typeof Float16Array);
+  console.log(out.join(" "));
+})();)~" "'"),
+             std::string("a b x p dup zip me zip me true true function undefined undefined\n"));
     {
         // The NRO carries Node's library gzipped (the Makefile's romfs rule),
         // a module inflated when it is required.

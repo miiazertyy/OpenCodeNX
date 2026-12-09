@@ -363,8 +363,11 @@ chat.
     clients and servers over TLS (h2, `createSecureServer`) or h2c (plain
     TCP or any socket you give it), the compat API, trailers, server push,
     `respondWithFile()`, ping, settings, `altsvc` and
-    `performServerHandshake()`, with Node's frames on the wire. There is no
-    Brotli, no PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
+    `performServerHandshake()`, with Node's frames on the wire. Web
+    streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
+    `Duplex.toWeb()`), and `CompressionStream` runs on zlib. There is no
+    Brotli, no `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and
+    no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
