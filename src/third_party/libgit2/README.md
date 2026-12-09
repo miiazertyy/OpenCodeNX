@@ -46,6 +46,13 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
 - `src/libgit2/stash.c` writes stash messages without the trailing newline
   git doesn't write, so a stash's commits (and the ids `git stash` prints)
   are the ones git makes.
+- `src/libgit2/transports/local.c` pushes to repositories with a work tree
+  too; `git push` (src/core/nxsh_git_remote.cpp) applies the remote's
+  `receive.denyCurrentBranch` first, as git's receive-pack does.
+- `src/libgit2/transports/smart.h`, `smart_pkt.c` and `smart_protocol.c`
+  ask the server for the `no-progress` and `quiet` capabilities when
+  `git_oc_no_progress` is set (no one watches the output), so the remote
+  sends no progress text, as git's fetch and push off a terminal do.
 
 Each change is marked "OpenCodeNX". On the Switch, the C library's missing
 regcomp, pread, getuid and the like are in src/switch/posix_switch.cpp.

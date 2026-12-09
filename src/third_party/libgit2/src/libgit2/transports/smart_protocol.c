@@ -255,6 +255,19 @@ int git_smart__detect_caps(
 			continue;
 		}
 
+		/* OpenCodeNX */
+		if (!git__prefixcmp(ptr, "no-progress")) {
+			caps->common = caps->no_progress = 1;
+			ptr += strlen("no-progress");
+			continue;
+		}
+
+		if (!git__prefixcmp(ptr, "quiet")) {
+			caps->common = caps->quiet = 1;
+			ptr += strlen("quiet");
+			continue;
+		}
+
 		/* We don't know this capability, so skip it */
 		ptr = strchr(ptr, ' ');
 	}
@@ -792,7 +805,7 @@ done:
 	return error;
 }
 
-static int gen_pktline(git_str *buf, git_push *push)
+static int gen_pktline(git_str *buf, git_push *push, int quiet)
 {
 	push_spec *spec;
 	char *option;
@@ -814,6 +827,9 @@ static int gen_pktline(git_str *buf, git_push *push)
 				len += strlen(GIT_CAP_PUSH_OPTIONS) + 1;
 
 			len += strlen(GIT_CAP_SIDE_BAND_64K) + 1;
+
+			if (quiet)   /* OpenCodeNX */
+				len += strlen(" quiet");
 		}
 
 		old_id_len = git_oid_hexsize(git_oid_type(&spec->roid));
@@ -845,6 +861,8 @@ static int gen_pktline(git_str *buf, git_push *push)
 			}
 			git_str_putc(buf, ' ');
 			git_str_printf(buf, GIT_CAP_SIDE_BAND_64K);
+			if (quiet)   /* OpenCodeNX */
+				git_str_puts(buf, " quiet");
 		}
 
 		git_str_putc(buf, '\n');
@@ -1235,7 +1253,7 @@ int git_smart__push(git_transport *transport, git_push *push)
 		goto done;
 
 	if ((error = git_smart__get_push_stream(t, &packbuilder_payload.stream)) < 0 ||
-		(error = gen_pktline(&pktline, push)) < 0 ||
+		(error = gen_pktline(&pktline, push, git_oc_no_progress && t->caps.quiet)) < 0 ||
 		(error = packbuilder_payload.stream->write(packbuilder_payload.stream, git_str_cstr(&pktline), git_str_len(&pktline))) < 0)
 		goto done;
 

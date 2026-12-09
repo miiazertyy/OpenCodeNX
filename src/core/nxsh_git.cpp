@@ -1954,6 +1954,13 @@ int Git::run() {
             }
             std::string kv = a[++i];
             if (kv.find('=') == std::string::npos) kv += "=true";
+            // git's names: the section and the key in lower case, a
+            // subsection as typed ("push.autoSetupRemote" is push.autosetupremote).
+            size_t eq = kv.find('='), d1 = kv.find('.'), d2 = kv.rfind('.', eq);
+            if (d1 != std::string::npos && d1 < eq) {
+                for (size_t k = 0; k < d1; k++) kv[k] = (char)tolower((unsigned char)kv[k]);
+                for (size_t k = d2 + 1; k < eq; k++) kv[k] = (char)tolower((unsigned char)kv[k]);
+            }
             overrides.push_back(kv);
         } else if (take_value(a, i, "", "--git-dir", v)) {
             git_dir_opt = v;
@@ -2063,6 +2070,12 @@ int Git::run() {
     if (sub == "merge-base") return cmd_merge_base(args);
     if (sub == "check-ignore") return cmd_check_ignore(args);
     if (sub == "format-patch") return cmd_format_patch(args);
+    if (sub == "clone") return cmd_clone(args);
+    if (sub == "fetch") return cmd_fetch(args);
+    if (sub == "pull") return cmd_pull(args);
+    if (sub == "push") return cmd_push(args);
+    if (sub == "remote") return cmd_remote(args);
+    if (sub == "ls-remote") return cmd_ls_remote(args);
     if (sub == "gc" || sub == "prune" || sub == "maintenance") return 0;   // nothing to tidy: loose objects are fine
     if (known.count(sub)) return fatal("'git " + sub + "' is not available in OpenCodeNX's git yet");
     c.err += "git: '" + sub + "' is not a git command. See 'git --help'.\n";
@@ -2080,8 +2093,8 @@ int c_git(Cmd& c) {
 void git_builtins(std::map<std::string, Builtin>& m) { m["git"] = c_git; }
 
 void git_help(std::map<std::string, std::string>& h) {
-    h["git"] = "git <command> — Git on libgit2: init, status, add, commit, log, diff, show, branch, switch, merge, "
-               "stash, tag, reset, restore, blame, grep, cherry-pick, revert...";
+    h["git"] = "git <command> — Git on libgit2: init, clone, status, add, commit, log, diff, show, branch, switch, "
+               "merge, fetch, pull, push, remote, stash, tag, reset, restore, blame, grep, cherry-pick, revert...";
 }
 
 }   // namespace oc::nxsh

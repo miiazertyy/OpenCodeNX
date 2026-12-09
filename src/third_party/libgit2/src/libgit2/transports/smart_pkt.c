@@ -694,6 +694,8 @@ int git_pkt_buffer_flush(git_str *buf)
 	return git_str_put(buf, PKT_FLUSH_STR, CONST_STRLEN(PKT_FLUSH_STR));
 }
 
+int git_oc_no_progress = 0;   /* OpenCodeNX: see smart.h */
+
 static int buffer_want_with_caps(
 	const git_remote_head *head,
 	transport_smart_caps *caps,
@@ -730,6 +732,11 @@ static int buffer_want_with_caps(
 
 	if (caps->shallow)
 		git_str_puts(&str, GIT_CAP_SHALLOW " ");
+
+	/* OpenCodeNX: no progress from the server when nobody sees it, as git
+	   asks when its stderr is not a terminal. */
+	if (git_oc_no_progress && caps->no_progress)
+		git_str_puts(&str, "no-progress ");
 
 	if (git_str_oom(&str))
 		return -1;

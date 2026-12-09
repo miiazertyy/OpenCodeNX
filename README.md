@@ -439,7 +439,13 @@ chat.
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`,
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
     `clean`, `describe`, `reflog`, `format-patch` and the plumbing
-    commands. Every file it changes can be undone with the session;
+    commands, and the other repositories: `clone` (`--depth`, `--bare`,
+    `--mirror`, `-b`, `--single-branch`), `fetch` (`--prune`, `--tags`,
+    `--all`), `pull` (merge or fast-forward), `push` (`-u`, `--tags`,
+    `--force-with-lease`, `--delete`, `--porcelain`), `remote` and
+    `ls-remote`, over HTTPS, SSH (with the `ssh` command's keys and
+    `GIT_SSH_COMMAND`) or local paths, with stored credentials from
+    `~/.git-credentials`. Every file it changes can be undone with the session;
   * checksums: `md5sum`, `sha1sum`, `sha256sum`, `sha512sum` (with `-c`),
     `cksum`;
   * archives: `tar` (create, extract, list, append, update, `--delete`;

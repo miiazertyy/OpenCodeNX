@@ -148,10 +148,16 @@ typedef struct transport_smart_caps {
 	             want_tip_sha1:1,
 	             want_reachable_sha1:1,
 	             shallow:1,
-	             push_options:1;
+	             push_options:1,
+	             no_progress:1,   /* OpenCodeNX */
+	             quiet:1;         /* OpenCodeNX */
 	char *object_format;
 	char *agent;
 } transport_smart_caps;
+
+/* OpenCodeNX: nonzero when nobody sees progress (stderr is not a
+   terminal): fetches ask for no-progress and pushes for quiet, as git does. */
+extern int git_oc_no_progress;
 
 typedef int (*packetsize_cb)(size_t received, void *payload);
 

@@ -4028,6 +4028,58 @@ e5a5161 upper
     vfs::remove_file("/switch/OpenCodeNX/.gitconfig");
 }
 
+TEST(nxsh_git_remote) {
+    // Two clones of a bare repository: output as git 2.43 prints it (the
+    // merge's id differs from git's only because git's message names its
+    // own folder).
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nmkdir -p /gw; cd /gw\n";
+    CHECK_EQ(sh(pre + R"GIT(git init -q --bare hub.git; git clone -q hub.git a; cd a; echo 1 > f; git add f; git commit -q -m one; git push -u origin master
+cd ..; git clone hub.git b; cd a; echo 2 >> f; git commit -q -am two; git tag v1; git push --tags; git push; cd ../b
+echo b > g; git add g; git commit -q -m bside; git push; echo "rc=$?"
+git fetch; git status -sb; git pull --no-rebase -q; git cat-file -p HEAD; git push; git ls-remote --heads origin; git remote -v
+)GIT"), std::string(R"GIT(warning: You appear to have cloned an empty repository.
+To /gw/hub.git
+ * [new branch]      master -> master
+branch 'master' set up to track 'origin/master'.
+Cloning into 'b'...
+done.
+To /gw/hub.git
+ * [new tag]         v1 -> v1
+To /gw/hub.git
+   3d102fb..239ad92  master -> master
+To /gw/hub.git
+ ! [rejected]        master -> master (fetch first)
+error: failed to push some refs to '/gw/hub.git'
+hint: Updates were rejected because the remote contains work that you do not
+hint: have locally. This is usually caused by another repository pushing to
+hint: the same ref. If you want to integrate the remote changes, use
+hint: 'git pull' before pushing again.
+hint: See the 'Note about fast-forwards' in 'git push --help' for details.
+rc=1
+From /gw/hub
+   3d102fb..239ad92  master     -> origin/master
+ * [new tag]         v1         -> v1
+## master...origin/master [ahead 1, behind 1]
+tree 42270757d6de1d4c5353cc64e58b520c80627585
+parent f53c2ba665a193ee9292cc55adda9d0b11177ddc
+parent 239ad92f0d2a6cb201d405c377d5976dfafdcd45
+author Ada Lovelace <ada@example.com> 1796115600 +0100
+committer Ada Lovelace <ada@example.com> 1796115600 +0100
+
+Merge branch 'master' of /gw/hub
+To /gw/hub.git
+   239ad92..2cd10ce  master -> master
+2cd10cea8cbc79f16581cfb015b7b040750c36e8	refs/heads/master
+origin	/gw/hub.git (fetch)
+origin	/gw/hub.git (push)
+)GIT"));
+    vfs::remove_tree("/gw");
+    vfs::remove_file("/switch/OpenCodeNX/.gitconfig");
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",

@@ -288,6 +288,16 @@ struct Git {
     int cmd_check_ignore(std::vector<std::string> a);
     int cmd_archive(std::vector<std::string> a);
     int cmd_format_patch(std::vector<std::string> a);
+    // Other repositories (nxsh_git_remote.cpp).
+    int cmd_clone(std::vector<std::string> a);
+    int cmd_fetch(std::vector<std::string> a);
+    int cmd_pull(std::vector<std::string> a);
+    int cmd_push(std::vector<std::string> a);
+    int cmd_remote(std::vector<std::string> a);
+    int cmd_ls_remote(std::vector<std::string> a);
+    // git pull's merge: the reflog action ("pull"), the message ("Merge
+    // branch 'x' of <url>") and the name in conflict markers (the commit).
+    std::string merge_action, merge_msg, merge_label;
 
     // Shared by checkout and switch.
     struct SwitchOpts {

@@ -1800,6 +1800,22 @@ static const char* kDetachAdvice =
 // Checks a tree out over the work tree and index, git's way: refuses to
 // lose local changes unless forced. Prints git's refusal; false then.
 static bool checkout_to(Git& g, git_object* tree_ish, bool force, const char* what) {
+    if (!force) {
+        // git's refresh_cache names each unmerged path (on stdout), then
+        // merge_working_tree refuses.
+        G<git_index> idx;
+        if (git_repository_index(idx.out(), g.repo) == 0 && git_index_has_conflicts(idx.get())) {
+            std::string last;
+            for (size_t i = 0, n = git_index_entrycount(idx.get()); i < n; i++) {
+                const git_index_entry* e = git_index_get_byindex(idx.get(), i);
+                if (!e || git_index_entry_stage(e) == 0 || last == e->path) continue;
+                last = e->path;
+                g.c.out += last + ": needs merge\n";
+            }
+            g.c.err += "error: you need to resolve your current index first\n";
+            return false;
+        }
+    }
     git_checkout_options o = GIT_CHECKOUT_OPTIONS_INIT;
     o.checkout_strategy = force ? GIT_CHECKOUT_FORCE : GIT_CHECKOUT_SAFE;
     CoCtx x{&g};
@@ -3267,6 +3283,9 @@ int Git::cmd_merge(std::vector<std::string> a) {
     }
     if (heads.size() > 1) return fatal("OpenCodeNX's git merges one branch at a time: merge them one after another");
     const std::string& name = heads[0];
+    // git pull merges the commit it fetched, and says where it came from.
+    const std::string label = merge_label.empty() ? name : merge_label;
+    const std::string action = merge_action.empty() ? "merge " + name : merge_action;
     G<git_annotated_commit> ac;
     if (git_annotated_commit_from_revspec(ac.out(), repo, name.c_str()) < 0) {
         c.err += "merge: " + name + " - not something we can merge\n";
@@ -3280,6 +3299,9 @@ int Git::cmd_merge(std::vector<std::string> a) {
         msg = join(msgs, "\n\n");
     } else if (!file.empty()) {
         if (!c.read_input(file == "-" ? "-" : vfs::normalize(cwd, file), msg)) return fatal("could not read file '" + file + "'");
+    } else if (!merge_msg.empty()) {
+        msg = merge_msg;
+        if (!cur.empty() && cur != "master" && cur != "main") msg += " into " + cur;
     } else {
         G<git_reference> ref;
         std::string kind = "commit";
@@ -3342,7 +3364,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
             return 0;
         }
         write_orig_head(*this, our_id);
-        if (!move_head(*this, their_id, "merge " + name + ": Fast-forward")) return gfail();
+        if (!move_head(*this, their_id, action + ": Fast-forward")) return gfail();
         print_stat(our_id, their_id);
         return 0;
     }
@@ -3359,7 +3381,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
     git_checkout_options co = GIT_CHECKOUT_OPTIONS_INIT;
     co.checkout_strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS;
     co.our_label = "HEAD";
-    co.their_label = name.c_str();
+    co.their_label = label.c_str();
     CoCtx x{this};
     co_setup(co, x);
     c.before_write(gitdir + "/index");
@@ -3378,7 +3400,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
         return gfail();
     }
     write_orig_head(*this, our_id);
-    std::string report = merge_report(*this, have_base ? &base : nullptr, our_id, their_id, name);
+    std::string report = merge_report(*this, have_base ? &base : nullptr, our_id, their_id, label);
     G<git_index> after;
     git_repository_index(after.out(), repo);
     bool conflicted = after && git_index_has_conflicts(after.get());
@@ -3417,7 +3439,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
     git_oid id;
     if (git_commit_create(&id, repo, nullptr, au.get(), cm.get(), nullptr, msg.c_str(), tree.get(), 2, parents) < 0)
         return gfail();
-    if (!move_head(*this, &id, "merge " + name + ": Merge made by the 'ort' strategy.")) return gfail();
+    if (!move_head(*this, &id, action + ": Merge made by the 'ort' strategy.")) return gfail();
     finish_merge_state();
     if (!quiet) c.out += "Merge made by the 'ort' strategy.\n";
     print_stat(our_id, &id);
