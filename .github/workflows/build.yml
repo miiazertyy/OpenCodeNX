@@ -75,10 +75,11 @@ jobs:
       # the rest of 6.1b (patch, bc, dc, nc, a web server), and from 15 MB
       # for `node`: the QuickJS engine (about 1 MB) and Node's library
       # in romfs/js (about 2 MB of JavaScript, gzipped into the NRO by the
-      # Makefile's romfs rule).
+      # Makefile's romfs rule). Raised from 17.5 MB for SSH: libssh2 with
+      # ssh, scp, sftp and ssh-keygen (about 0.5 MB).
       - name: Check the size
         env:
-          MAX_BYTES: 17500000
+          MAX_BYTES: 18000000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"

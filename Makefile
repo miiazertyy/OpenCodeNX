@@ -21,9 +21,9 @@ include $(DEVKITPRO)/libnx/switch_rules
 #---------------------------------------------------------------------------------
 TARGET      := OpenCodeNX
 BUILD       := build_switch
-SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua src/third_party/quickjs src/third_party/nghttp2 src/third_party/mbedtls/library
+SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua src/third_party/quickjs src/third_party/nghttp2 src/third_party/mbedtls/library src/third_party/tweetnacl
 DATA        := build_switch_data
-INCLUDES    := src src/core src/third_party/nghttp2/includes
+INCLUDES    := src src/core src/third_party/nghttp2/includes src/third_party/libssh2/include
 ROMFS       := romfs
 
 APP_TITLE   := OpenCodeNX
@@ -40,8 +40,10 @@ ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 # nothing uses (--gc-sections), and link-time optimisation across files.
 OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
 
-# Mbed TLS's headers come before the portlibs' (which have an older one).
+# Our Mbed TLS and libssh2 headers come before the portlibs' (which have an
+# older Mbed TLS and libssh2 1.10).
 CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) -I$(TOPDIR)/src/third_party/mbedtls/include \
+            -I$(TOPDIR)/src/third_party/libssh2/include \
             -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\" \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
 CFLAGS   += $(INCLUDE) -DNGHTTP2_STATICLIB -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
@@ -58,6 +60,16 @@ nghttp2_%.o sfparse.o: CFLAGS += -w -DBUILDING_NGHTTP2 -DHAVE_CONFIG_H -D_U_=
 # Mbed TLS (src/third_party/mbedtls), for node's tls, as it is written.
 MBEDTLS_OBJS := $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/mbedtls/library/*.c)))
 $(MBEDTLS_OBJS): CFLAGS += -w
+# TweetNaCl (src/third_party/tweetnacl), libssh2's Ed25519, with Mbed TLS's
+# randomness (src/third_party/libssh2/src/mbedtls_oc.c).
+tweetnacl.o: CFLAGS += -w -Drandombytes=oc_nacl_randombytes
+# libssh2 (src/third_party/libssh2), for ssh, scp and sftp, on this Mbed TLS.
+# Its objects get an ssh2_ prefix: five of its files have the name of one of
+# the app's (agent, session) or Mbed TLS's (pem, poly1305, version).
+LIBSSH2_DIR := src/third_party/libssh2/src
+ssh2_%.o: $(TOPDIR)/$(LIBSSH2_DIR)/%.c
+	$(SILENTMSG) $(notdir $<)
+	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/ssh2_$*.d $(CFLAGS) -w -DHAVE_CONFIG_H -c $< -o $@ $(ERROR_FILTER)
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
@@ -80,7 +92,8 @@ BINFILES  := webui.bin
 export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
-export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o)
+export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c))))
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 

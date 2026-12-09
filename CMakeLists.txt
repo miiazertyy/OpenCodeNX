@@ -49,8 +49,15 @@ set_source_files_properties(${NGHTTP2_SOURCES} PROPERTIES
 file(GLOB MBEDTLS_SOURCES CONFIGURE_DEPENDS src/third_party/mbedtls/library/*.c)
 set_source_files_properties(${MBEDTLS_SOURCES} PROPERTIES COMPILE_OPTIONS "-w")
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} src/platform/platform_host.cpp)
-target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include)
+# libssh2, for ssh, scp and sftp (src/core/nxsh_ssh.cpp), on this Mbed TLS,
+# with TweetNaCl for Ed25519 (src/third_party/libssh2/src/mbedtls_oc.c).
+file(GLOB LIBSSH2_SOURCES CONFIGURE_DEPENDS src/third_party/libssh2/src/*.c)
+set_source_files_properties(${LIBSSH2_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" COMPILE_DEFINITIONS "HAVE_CONFIG_H")
+set(TWEETNACL_SOURCES src/third_party/tweetnacl/tweetnacl.c)
+set_source_files_properties(${TWEETNACL_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" COMPILE_DEFINITIONS "randombytes=oc_nacl_randombytes")
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include)
 target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
