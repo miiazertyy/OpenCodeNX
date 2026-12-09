@@ -33,6 +33,7 @@
 #include "../platform/platform.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_tls.hpp"
 #include "vfs.hpp"
 
 #ifndef MSG_NOSIGNAL
@@ -647,6 +648,28 @@ std::string numeric_host(const struct sockaddr* sa, socklen_t len) {
     return host;
 }
 
+// str(OSError) for a file Python could not open: "[Errno 2] No such file or
+// directory: 'name'".
+std::string os_error(const std::string& name, const std::string& why) {
+    static const struct {
+        const char* text;
+        int no;
+    } kErrnos[] = {{"No such file or directory", 2}, {"Permission denied", 13}, {"Is a directory", 21},
+                   {"Not a directory", 20}, {"Input/output error", 5}};
+    for (auto& e : kErrnos)
+        if (why == e.text) return "[Errno " + std::to_string(e.no) + "] " + why + ": " + py_repr(name);
+    return why + ": " + py_repr(name);
+}
+
+// str.strip(): the whitespace at both ends.
+std::string py_strip(const std::string& s) {
+    auto ws = [](unsigned char ch) { return ch == ' ' || (ch >= 0x09 && ch <= 0x0d) || (ch >= 0x1c && ch <= 0x1f); };
+    size_t b = 0, e = s.size();
+    while (b < e && ws((unsigned char)s[b])) b++;
+    while (e > b && ws((unsigned char)s[e - 1])) e--;
+    return s.substr(b, e - b);
+}
+
 void set_nonblock(int fd) {
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl != -1) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
@@ -672,6 +695,7 @@ private:
         FILE* file = nullptr;   // the rest of a file being sent
         bool close_after = false;
         bool dead = false;
+        std::unique_ptr<tls::ServerConn> tls;   // HTTPS: the connection's TLS
     };
     // One request, as BaseHTTPRequestHandler keeps it.
     struct Req {
@@ -696,6 +720,8 @@ private:
     bool cgi_ = false;
     bool has_bind_ = false, has_cert_ = false, has_key_ = false, has_pw_ = false;
     std::string bind_, dir_ = ".", protocol_ = "HTTP/1.0";
+    std::string cert_, key_, pwfile_, password_;
+    std::shared_ptr<tls::ServerContext> tls_;
     long long port_ = 8000;
 
     int parse(const std::vector<std::string>& args);
@@ -704,6 +730,7 @@ private:
         return 2;
     }
     int listen_on();
+    int load_tls();
     void accept_all();
     void read_some(Conn& k);
     void write_some(Conn& k);
@@ -711,6 +738,8 @@ private:
     void drop(Conn& k) {
         if (k.file) fclose(k.file);
         k.file = nullptr;
+        if (k.tls) k.tls->close_notify();
+        k.tls.reset();
         if (k.fd >= 0) {
             shutdown(k.fd, SHUT_WR);
             close(k.fd);
@@ -779,9 +808,9 @@ int Serve::parse(const std::vector<std::string>& args) {
         if (lg == "--bind") bind_ = v, has_bind_ = true;
         else if (lg == "--directory") dir_ = v;
         else if (lg == "--protocol") protocol_ = v;
-        else if (lg == "--tls-cert") has_cert_ = true;
-        else if (lg == "--tls-key") has_key_ = true;
-        else if (lg == "--tls-password-file") has_pw_ = true;
+        else if (lg == "--tls-cert") cert_ = v, has_cert_ = !v.empty();   // "" is no file, as `if args.tls_cert:` reads it
+        else if (lg == "--tls-key") key_ = v, has_key_ = !v.empty();
+        else if (lg == "--tls-password-file") pwfile_ = v, has_pw_ = !v.empty();
     };
     std::vector<std::string> extras;
     bool dashdash = false, have_port = false;
@@ -896,6 +925,14 @@ int Serve::parse(const std::vector<std::string>& args) {
     }
     if (!has_cert_ && has_key_) return arg_error("--tls-key requires --tls-cert to be set");
     if (has_pw_ && !has_cert_) return arg_error("--tls-password-file requires --tls-cert to be set");
+    if (has_pw_) {
+        std::string why;
+        std::string path = c_.path(pwfile_);
+        if (vfs::is_dir(path)) why = "Is a directory";
+        if (!why.empty() || !vfs::read_file(path, password_, 1u << 20, &why))
+            return arg_error("Failed to read TLS password file: " + os_error(pwfile_, why));
+        password_ = py_strip(password_);
+    }
     return -1;
 }
 
@@ -954,6 +991,10 @@ int Serve::listen_on() {
         return 1;
     }
     set_nonblock(lfd_);
+    if (has_cert_) {   // after the socket, as HTTPSServer.server_activate() makes its context
+        int rc = load_tls();
+        if (rc >= 0) return rc;
+    }
     struct sockaddr_storage me;
     socklen_t melen = sizeof me;
     std::string host = "0.0.0.0";
@@ -966,13 +1007,43 @@ int Serve::listen_on() {
     std::string url_host = host.find(':') != std::string::npos ? "[" + host + "]" : host;
     std::string p = std::to_string(port);
     std::string& out = live_out(c_);
-    out += "Serving HTTP on " + host + " port " + p + " (http://" + url_host + ":" + p + "/) ...\n";
+    const char* proto = tls_ ? "HTTPS" : "HTTP";
+    const char* scheme = tls_ ? "https" : "http";
+    out += std::string("Serving ") + proto + " on " + host + " port " + p + " (" + scheme + "://" + url_host + ":" + p +
+           "/) ...\n";
 #ifdef __SWITCH__
     // 0.0.0.0 is every address the console has; this is the one to type.
     std::string ip = platform::local_ip();
-    if (!ip.empty() && host == "0.0.0.0") out += "On this network: http://" + ip + ":" + p + "/\n";
+    if (!ip.empty() && host == "0.0.0.0") out += std::string("On this network: ") + scheme + "://" + ip + ":" + p + "/\n";
 #endif
     live_out(c_);
+    return -1;
+}
+
+// The certificate chain and its key, as load_cert_chain() takes them: the key
+// from the chain's own file when there is no --tls-key.
+int Serve::load_tls() {
+    auto read = [&](const std::string& name, std::string& into) {
+        std::string why, path = c_.path(name);
+        if (vfs::is_dir(path)) why = "Is a directory";
+        else if (vfs::read_file(path, into, 16u << 20, &why)) return true;
+        live_err(c_, "serve: " + os_error(name, why) + "\n");
+        return false;
+    };
+    std::string chain, key;
+    if (!read(cert_, chain)) return 1;
+    if (!has_key_) key = chain;
+    else if (!read(key_, key)) return 1;
+    std::string err;
+    tls_ = tls::ServerContext::load(chain, key, has_pw_ ? &password_ : nullptr, {"http/1.1"}, err);
+    if (!tls_) {
+        // "cert: ..." or "key: ...": which file it is about.
+        bool about_key = err.compare(0, 5, "key: ") == 0;
+        std::string what = err.substr(err.find(": ") + 2);
+        if (err.compare(0, 5, "tls: ") == 0) live_err(c_, "serve: " + what + "\n");
+        else live_err(c_, "serve: " + (about_key && has_key_ ? key_ : cert_) + ": " + what + "\n");
+        return 1;
+    }
     return -1;
 }
 
@@ -986,13 +1057,16 @@ void Serve::accept_all() {
         auto k = std::make_unique<Conn>();
         k->fd = fd;
         k->addr = numeric_host((struct sockaddr*)&ss, len);
+        if (tls_) k->tls.reset(new tls::ServerConn(tls_, fd));
         conns_.push_back(std::move(k));
     }
 }
 
 void Serve::read_some(Conn& k) {
     while (k.in.size() < kMaxIn) {
-        ssize_t n = recv(k.fd, rbuf_.data(), rbuf_.size(), 0);
+        // TLS: a failed handshake drops the connection without a word, as
+        // socketserver drops one whose accept() raised.
+        ssize_t n = k.tls ? k.tls->read(rbuf_.data(), rbuf_.size()) : recv(k.fd, rbuf_.data(), rbuf_.size(), 0);
         if (n > 0) {
             k.in.append(rbuf_.data(), (size_t)n);
             continue;
@@ -1019,7 +1093,8 @@ void Serve::write_some(Conn& k) {
                 return;
             }
         }
-        ssize_t n = send(k.fd, k.out.data() + k.sent, k.out.size() - k.sent, MSG_NOSIGNAL);
+        ssize_t n = k.tls ? k.tls->write(k.out.data() + k.sent, k.out.size() - k.sent)
+                          : send(k.fd, k.out.data() + k.sent, k.out.size() - k.sent, MSG_NOSIGNAL);
         if (n > 0) {
             k.sent += (size_t)n;
             continue;
@@ -1099,9 +1174,12 @@ void Serve::send_error(Conn& k, Req& r, int code, const std::string& message, co
     std::string body;
     if (code >= 200 && code != 204 && code != 205 && code != 304) {
         std::string m = utf8(html_escape(msg)), e = utf8(html_escape(exp));
-        std::vector<char> b(strlen(kErrorPage) + m.size() + e.size() + 64);
-        int n = snprintf(b.data(), b.size(), kErrorPage, code, m.c_str(), code, e.c_str());
-        body.assign(b.data(), (size_t)std::max(0, std::min(n, (int)b.size() - 1)));
+        int n = snprintf(nullptr, 0, kErrorPage, code, m.c_str(), code, e.c_str());
+        if (n > 0) {
+            body.resize((size_t)n + 1);
+            snprintf(&body[0], body.size(), kErrorPage, code, m.c_str(), code, e.c_str());
+            body.resize((size_t)n);
+        }
         send_header(k, r, "Content-Type", "text/html;charset=utf-8");
         send_header(k, r, "Content-Length", std::to_string(body.size()));
     }
@@ -1428,10 +1506,6 @@ void Serve::list_directory(Conn& k, Req& r, const std::string& vpath) {
 int Serve::main(const std::vector<std::string>& args) {
     int rc = parse(args);
     if (rc >= 0) return rc;
-    if (has_cert_) {
-        live_err(c_, "serve: HTTPS (--tls-cert) is not supported here; serve over plain HTTP\n");
-        return 1;
-    }
     if (cgi_) {
         live_err(c_, "serve: --cgi: CGI scripts can't run here (they need a process of their own)\n");
         return 1;
@@ -1444,23 +1518,29 @@ int Serve::main(const std::vector<std::string>& args) {
         if (!c_.alive()) break;
         pfd.clear();
         pfd.push_back({lfd_, (short)(conns_.size() < kMaxConns ? POLLIN : 0), 0});
+        bool tls_ready = false;   // clear text that TLS has read already
         for (auto& k : conns_) {
             short ev = 0;
             if (!k->eof && !k->close_after && k->in.size() < kMaxIn) ev |= POLLIN;
             if (k->sent < k->out.size()) ev |= POLLOUT;
+            if (k->tls && k->tls->wants_write()) ev |= POLLOUT;
+            if (k->tls && k->in.size() < kMaxIn && k->tls->pending()) tls_ready = true;
             pfd.push_back({k->fd, ev, 0});
         }
-        int n = poll(pfd.data(), (nfds_t)pfd.size(), 100);
+        int n = poll(pfd.data(), (nfds_t)pfd.size(), tls_ready ? 0 : 100);
         if (n < 0 && errno != EINTR) {
             live_err(c_, std::string("serve: poll: ") + strerror(errno) + "\n");
             return 1;
         }
         size_t existing = conns_.size();
-        for (size_t i = 0; n > 0 && i < existing; i++) {
+        for (size_t i = 0; (n > 0 || tls_ready) && i < existing; i++) {
             Conn& k = *conns_[i];
             short re = pfd[i + 1].revents;
-            if (re & (POLLIN | POLLHUP | POLLERR)) read_some(k);
-            if (re) service(k);
+            // TLS reads on either readiness: the handshake (or a ticket) may
+            // have been waiting to send.
+            bool tls_more = k.tls && k.in.size() < kMaxIn && k.tls->pending();
+            if ((re & (POLLIN | POLLHUP | POLLERR)) || (k.tls && re) || tls_more) read_some(k);
+            if (re || tls_more) service(k);
         }
         if (n > 0 && (pfd[0].revents & POLLIN)) accept_all();
         // A new connection may already have its request waiting.

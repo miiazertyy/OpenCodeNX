@@ -3548,8 +3548,9 @@ TEST(nxsh_serve) {
     CHECK_EQ(run("serve --cgi=1; echo $?"), usage + "serve: error: argument --cgi: ignored explicit argument '1'\n2\n");
     CHECK_EQ(run("serve --tls-key k; echo $?"), usage + "serve: error: --tls-key requires --tls-cert to be set\n2\n");
     CHECK_EQ(run("serve -h x | sed -n '1p;5p'"), usage.substr(0, usage.find('\n') + 1) + "positional arguments:\n");
-    CHECK_EQ(run("serve --tls-cert c; echo $?"),
-             std::string("serve: HTTPS (--tls-cert) is not supported here; serve over plain HTTP\n1\n"));
+    CHECK_EQ(run("serve --tls-cert c; echo $?"), std::string("serve: [Errno 2] No such file or directory: 'c'\n1\n"));
+    CHECK_EQ(run("serve --tls-cert c --tls-password-file p; echo $?"),
+             usage + "serve: error: Failed to read TLS password file: [Errno 2] No such file or directory: 'p'\n2\n");
     CHECK_EQ(run("serve 70000; echo $?"), std::string("serve: port must be 0-65535.\n1\n"));
     // A round trip on loopback; after kill the server says nothing more.
     CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt; serve -b 127.0.0.1 -d /srv 39191 > /srv.log 2> /srv.err &"
@@ -3557,6 +3558,37 @@ TEST(nxsh_serve) {
                  " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
              std::string("hi\nServing HTTP on 127.0.0.1 port 39191 (http://127.0.0.1:39191/) ...\n"
                          "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.0\" 200 -\n"));
+    // HTTPS on Mbed TLS (--tls-cert): node's https as the client, ALPN's
+    // http/1.1, and plain HTTP on the port dropped without a word.
+    const std::string key =
+        "-----BEGIN PRIVATE KEY-----\n"
+        "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpt+JtDDmTRrz6txg\n"
+        "D2h6t3pwO9AkLVz8iukTgFLQMpChRANCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+\n"
+        "W2/VvLuJnxGXQc5op240yUGYMh5jtb5EoUYtL+CBnpWrvMA5fDEghCSb\n"
+        "-----END PRIVATE KEY-----\n";
+    const std::string cert =
+        "-----BEGIN CERTIFICATE-----\n"
+        "MIIBmzCCAUGgAwIBAgIUCEu88S7pqPu/BhUB+pa/RMzBYLAwCgYIKoZIzj0EAwIw\n"
+        "FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIwOTA1MDY1N1oYDzIxMjYxMTE1\n"
+        "MDUwNjU3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO\n"
+        "PQMBBwNCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+W2/VvLuJnxGXQc5op240yUGY\n"
+        "Mh5jtb5EoUYtL+CBnpWrvMA5fDEghCSbo28wbTAdBgNVHQ4EFgQUA6AO5aXivNtN\n"
+        "G1qVNzt6nWXYH9AwHwYDVR0jBBgwFoAUA6AO5aXivNtNG1qVNzt6nWXYH9AwDwYD\n"
+        "VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI\n"
+        "zj0EAwIDSAAwRQIgUUXuIOejiFve+PlEw4pUVnKtzp7IPFwy9wvzDRfVkF0CIQCF\n"
+        "zUCok8YvMVIrJ5uYA0I9WGZ6bZt+D5hXR6ydDoqSfw==\n"
+        "-----END CERTIFICATE-----\n";
+    CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt && cat > /srv/k.pem <<'E'\n" + key + "E\ncat > /srv/c.pem <<'E'\n" +
+                 cert + "E\n"
+                 "serve -b 127.0.0.1 -d /srv --tls-cert /srv/c.pem --tls-key /srv/k.pem 39193 > /srv.log 2> /srv.err &"
+                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 39193; echo \"plain: $?\";"
+                 " node -e 'require(\"https\").get({port: 39193, host: \"127.0.0.1\", servername: \"localhost\","
+                 " ca: require(\"fs\").readFileSync(\"/srv/c.pem\"), path: \"/f.txt\", ALPNProtocols: [\"h2\", \"http/1.1\"]},"
+                 " (r) => r.on(\"data\", (d) => console.log(r.statusCode, r.socket.alpnProtocol, String(d).trim())))';"
+                 " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
+             std::string("plain: 0\n200 http/1.1 hi\n"
+                         "Serving HTTPS on 127.0.0.1 port 39193 (https://127.0.0.1:39193/) ...\n"
+                         "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.1\" 200 -\n"));
 }
 
 TEST(nxsh_tcping_watch) {

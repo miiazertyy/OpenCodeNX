@@ -388,8 +388,9 @@ chat.
     `python3 -m http.server` does: folder listings, `index.html`, the
     MIME type of each file, `HEAD`, `If-Modified-Since`, keep-alive with
     `-p HTTP/1.1`, its error pages and its log, with `-b`, `-d` and a
-    port; on the console it also prints the address to open from a phone
-    or PC;
+    port, and HTTPS with `--tls-cert`, `--tls-key` and
+    `--tls-password-file` (Python 3.14's options, on Mbed TLS); on the
+    console it also prints the address to open from a phone or PC;
   * `ping` (iputils): echo requests with iputils' reply lines and
     statistics, `-c`, `-i`, `-W`, `-w`, `-s`, `-t`, `-p`, `-q`, `-D`, `-O`
     and `-4`/`-6`. Where ICMP isn't allowed (the console, a locked-down

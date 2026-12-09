@@ -19,12 +19,16 @@
 //                       ciphers, a session to resume.
 // nx.tlsCiphers()       the cipher suites this build has, as IANA numbers.
 // nx.tlsStrerror(code)  Mbed TLS's words for an error code.
+//
+// The end of the file is a server on a socket for builtins (nxsh_tls.hpp):
+// `serve --tls-cert`.
 
 #include <ctime>
 
 #include "mbedtls/ctr_drbg.h"
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
+#include "mbedtls/net_sockets.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/platform_time.h"
 #include "mbedtls/ssl.h"
@@ -35,6 +39,10 @@
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
 
+#include <sys/socket.h>
+
+#include <cerrno>
+#include <climits>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -43,6 +51,7 @@
 
 #include "../platform/platform.hpp"
 #include "../third_party/quickjs/quickjs.h"
+#include "nxsh_tls.hpp"
 
 extern "C" {
 int oc_tls_hs_resumed(mbedtls_ssl_context* ssl);
@@ -962,5 +971,216 @@ void register_tls(JSContext* ctx, JSValue nx) {
     JS_SetPropertyStr(ctx, nx, "tlsCiphers", JS_NewCFunction(ctx, n_tls_ciphers, "tlsCiphers", 0));
     JS_SetPropertyStr(ctx, nx, "tlsStrerror", JS_NewCFunction(ctx, n_tls_strerror, "tlsStrerror", 1));
 }
+
+// ── a server on a socket, for builtins ──
+
+namespace {
+
+// The socket under a connection; the last send that the socket refused.
+struct FdBio {
+    int fd = -1;
+    bool want_write = false;
+};
+
+int fd_send(void* p, const unsigned char* buf, size_t len) {
+    FdBio* b = (FdBio*)p;
+    ssize_t n = ::send(b->fd, buf, len, MSG_NOSIGNAL);
+    if (n >= 0) return (int)n;
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+        b->want_write = true;
+        return MBEDTLS_ERR_SSL_WANT_WRITE;
+    }
+    return MBEDTLS_ERR_NET_SEND_FAILED;
+}
+
+int fd_recv(void* p, unsigned char* buf, size_t len) {
+    FdBio* b = (FdBio*)p;
+    ssize_t n = ::recv(b->fd, buf, len, 0);
+    if (n >= 0) return (int)n;   // 0: the end, which Mbed TLS reports as such
+    if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) return MBEDTLS_ERR_SSL_WANT_READ;
+    return MBEDTLS_ERR_NET_RECV_FAILED;
+}
+
+}  // namespace
+
+namespace tls {
+
+struct ServerContext::Impl {
+    std::shared_ptr<Ctx> ctx;   // the chain and its key, the tickets, the session cache
+    std::vector<std::string> alpn_names;
+    std::vector<const char*> alpn;
+    mbedtls_ssl_config conf;
+    Impl() { mbedtls_ssl_config_init(&conf); }
+    ~Impl() { mbedtls_ssl_config_free(&conf); }
+};
+
+ServerContext::~ServerContext() = default;
+
+std::shared_ptr<ServerContext> ServerContext::load(const std::string& chain, const std::string& key,
+                                                   const std::string* password, const std::vector<std::string>& alpn,
+                                                   std::string& err) {
+    if (!global_init()) {
+        err = "no randomness for TLS";
+        return nullptr;
+    }
+    auto sc = std::make_shared<ServerContext>();
+    sc->impl = std::make_unique<Impl>();
+    Impl& im = *sc->impl;
+    im.ctx = std::make_shared<Ctx>();
+    auto ck = std::make_unique<CertKey>();
+    if (parse_certs(&ck->crt, chain) != 0 || !ck->crt.raw.p) {
+        err = "cert: no certificate in it";
+        return nullptr;
+    }
+    // The key, from the chain's file when it has no file of its own.
+    std::string z = key;
+    if (is_pem(z)) z.push_back('\0');
+    int r = mbedtls_pk_parse_key(&ck->pk, (const unsigned char*)z.data(), z.size(),
+                                 password ? (const unsigned char*)password->data() : nullptr,
+                                 password ? password->size() : 0, rng, nullptr);
+    if (r == MBEDTLS_ERR_PK_PASSWORD_REQUIRED) {
+        err = "key: the key is encrypted, and there is no password for it";
+        return nullptr;
+    }
+    if (r == MBEDTLS_ERR_PK_PASSWORD_MISMATCH) {
+        err = "key: bad decrypt (wrong password?)";
+        return nullptr;
+    }
+    if (r != 0) {
+        err = "key: no private key in it";
+        return nullptr;
+    }
+    if (mbedtls_pk_check_pair(&ck->crt.pk, &ck->pk, rng, nullptr) != 0) {
+        err = "key: key values mismatch";
+        return nullptr;
+    }
+    ck->has_crt = ck->has_key = true;
+    im.ctx->certs.push_back(std::move(ck));
+    CertKey& e = *im.ctx->certs.back();
+
+    mbedtls_ssl_config* conf = &im.conf;
+    r = mbedtls_ssl_config_defaults(conf, MBEDTLS_SSL_IS_SERVER, MBEDTLS_SSL_TRANSPORT_STREAM,
+                                    MBEDTLS_SSL_PRESET_DEFAULT);
+    if (r == 0) {
+        mbedtls_ssl_conf_rng(conf, rng, nullptr);
+        mbedtls_ssl_conf_min_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_2);
+        mbedtls_ssl_conf_max_tls_version(conf, MBEDTLS_SSL_VERSION_TLS1_3);
+        mbedtls_ssl_conf_tls13_key_exchange_modes(
+            conf, MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL | MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_PSK_EPHEMERAL);
+        mbedtls_ssl_conf_authmode(conf, MBEDTLS_SSL_VERIFY_NONE);
+        r = mbedtls_ssl_conf_own_cert(conf, &e.crt, &e.pk);
+    }
+    if (r == 0 && !alpn.empty()) {
+        im.alpn_names = alpn;
+        for (auto& s : im.alpn_names) im.alpn.push_back(s.c_str());
+        im.alpn.push_back(nullptr);
+        r = mbedtls_ssl_conf_alpn_protocols(conf, im.alpn.data());
+    }
+    if (r != 0) {
+        char buf[160];
+        mbedtls_strerror(r, buf, sizeof buf);
+        err = std::string("tls: ") + buf;
+        return nullptr;
+    }
+    if (im.ctx->server_state()) {
+        mbedtls_ssl_conf_session_tickets_cb(conf, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, &im.ctx->ticket);
+        mbedtls_ssl_conf_session_cache(conf, &im.ctx->cache, mbedtls_ssl_cache_get, mbedtls_ssl_cache_set);
+    }
+    mbedtls_ssl_conf_new_session_tickets(conf, 2);   // OpenSSL's two
+    return sc;
+}
+
+struct ServerConn::Impl {
+    std::shared_ptr<ServerContext> ctx;
+    mbedtls_ssl_context ssl;
+    FdBio bio;
+    bool failed = false, eof = false, want_write = false;
+    size_t pending_write = 0;   // the length of a write the socket took only part of
+    Impl() { mbedtls_ssl_init(&ssl); }
+    ~Impl() { mbedtls_ssl_free(&ssl); }
+
+    // What a call that gave no bytes means, as recv() and send() say it.
+    ssize_t result(int r) {
+        want_write = r == MBEDTLS_ERR_SSL_WANT_WRITE;
+        if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            errno = EAGAIN;
+            return -1;
+        }
+        if (r == 0 || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == MBEDTLS_ERR_SSL_CONN_EOF) {
+            eof = true;
+            return 0;
+        }
+        failed = true;
+        errno = r == MBEDTLS_ERR_NET_SEND_FAILED || r == MBEDTLS_ERR_NET_RECV_FAILED ? ECONNRESET : EPROTO;
+        return -1;
+    }
+};
+
+ServerConn::ServerConn(std::shared_ptr<ServerContext> ctx, int fd) : impl_(new Impl) {
+    impl_->ctx = std::move(ctx);
+    impl_->bio.fd = fd;
+    if (!impl_->ctx || mbedtls_ssl_setup(&impl_->ssl, &impl_->ctx->impl->conf) != 0) impl_->failed = true;
+    else mbedtls_ssl_set_bio(&impl_->ssl, &impl_->bio, fd_send, fd_recv, nullptr);
+}
+
+ServerConn::~ServerConn() = default;
+
+ssize_t ServerConn::read(void* buf, size_t n) {
+    Impl& m = *impl_;
+    if (m.failed) {
+        errno = EPROTO;
+        return -1;
+    }
+    if (m.eof) return 0;
+    m.bio.want_write = false;
+    size_t len = n < (size_t)INT_MAX ? n : (size_t)INT_MAX;
+    int r = mbedtls_ssl_read(&m.ssl, (unsigned char*)buf, len);
+    // A post-handshake message is first only noted (as in conn_read).
+    for (int tries = 0; r == MBEDTLS_ERR_SSL_WANT_READ && oc_tls_post_hs_pending(&m.ssl) && tries < 4; tries++)
+        r = mbedtls_ssl_read(&m.ssl, (unsigned char*)buf, len);
+    if (r > 0) {
+        m.want_write = false;
+        return r;
+    }
+    return m.result(r);
+}
+
+ssize_t ServerConn::write(const void* buf, size_t n) {
+    Impl& m = *impl_;
+    if (m.failed) {
+        errno = EPROTO;
+        return -1;
+    }
+    // A record at a time; after "wait", the same length again, as Mbed TLS
+    // wants (it sends what it has already sealed and says it took that much).
+    size_t len = n < 16384 ? n : 16384;
+    if (m.pending_write && m.pending_write <= len) len = m.pending_write;
+    m.bio.want_write = false;
+    int r = mbedtls_ssl_write(&m.ssl, (const unsigned char*)buf, len);
+    if (r > 0) {
+        m.pending_write = 0;
+        m.want_write = false;
+        return r;
+    }
+    if (r == MBEDTLS_ERR_SSL_WANT_WRITE && mbedtls_ssl_is_handshake_over(&m.ssl)) m.pending_write = len;
+    return m.result(r);
+}
+
+bool ServerConn::handshake_done() const { return mbedtls_ssl_is_handshake_over(&impl_->ssl) != 0; }
+
+bool ServerConn::wants_write() const { return impl_->want_write; }
+
+bool ServerConn::pending() const {
+    if (impl_->failed || impl_->eof) return false;
+    return mbedtls_ssl_get_bytes_avail(&impl_->ssl) > 0 || mbedtls_ssl_check_pending(&impl_->ssl) != 0;
+}
+
+void ServerConn::close_notify() {
+    Impl& m = *impl_;
+    if (m.failed || !handshake_done()) return;
+    mbedtls_ssl_close_notify(&m.ssl);   // as much as the socket takes now
+}
+
+}  // namespace tls
 
 }  // namespace oc::nxsh
