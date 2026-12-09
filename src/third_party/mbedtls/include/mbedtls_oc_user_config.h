@@ -1,8 +1,9 @@
 /* OpenCodeNX's changes to Mbed TLS's default configuration (read at the end
  * of mbedtls/mbedtls_config.h through MBEDTLS_USER_CONFIG_FILE): what node's
  * tls needs (TLS 1.2 and 1.3, both sides, ALPN, SNI, tickets, the usual
- * curves, RSA and ECDSA certificates), nothing for DTLS or files, and the
- * app's own randomness (src/core/nxsh_tls.cpp: mbedtls_hardware_poll). */
+ * curves, RSA and ECDSA certificates) and its crypto (ciphers, keys,
+ * signatures, key generation), nothing for DTLS or files, and the app's own
+ * randomness (src/core/nxsh_tls.cpp: mbedtls_hardware_poll). */
 
 /* Randomness: the console's (csrng) or the host's, never a file. */
 #define MBEDTLS_NO_PLATFORM_ENTROPY
@@ -12,31 +13,19 @@
 #define MBEDTLS_THREADING_C
 #define MBEDTLS_THREADING_PTHREAD
 
-/* Ciphers and modes nothing in TLS uses. */
-#undef MBEDTLS_CIPHER_MODE_CFB
-#undef MBEDTLS_CIPHER_MODE_OFB
-#undef MBEDTLS_CIPHER_MODE_XTS
+/* Ciphers and modes neither TLS nor node's crypto uses (crypto keeps XTS,
+ * CCM, RIPEMD-160, SHA-3 and every curve; it does CFB, OFB and key wrap
+ * itself). */
 #undef MBEDTLS_CIPHER_PADDING_ONE_AND_ZEROS
 #undef MBEDTLS_CIPHER_PADDING_ZEROS_AND_LEN
 #undef MBEDTLS_CIPHER_PADDING_ZEROS
 #undef MBEDTLS_CAMELLIA_C
 #undef MBEDTLS_ARIA_C
-#undef MBEDTLS_CCM_C
 #undef MBEDTLS_CMAC_C
 #undef MBEDTLS_NIST_KW_C
-#undef MBEDTLS_RIPEMD160_C
-#undef MBEDTLS_SHA3_C
+#undef MBEDTLS_CIPHER_MODE_CFB
+#undef MBEDTLS_CIPHER_MODE_OFB
 #undef MBEDTLS_PADLOCK_C
-
-/* Curves: those OpenSSL offers by default. */
-#undef MBEDTLS_ECP_DP_SECP192R1_ENABLED
-#undef MBEDTLS_ECP_DP_SECP224R1_ENABLED
-#undef MBEDTLS_ECP_DP_SECP192K1_ENABLED
-#undef MBEDTLS_ECP_DP_SECP224K1_ENABLED
-#undef MBEDTLS_ECP_DP_SECP256K1_ENABLED
-#undef MBEDTLS_ECP_DP_BP256R1_ENABLED
-#undef MBEDTLS_ECP_DP_BP384R1_ENABLED
-#undef MBEDTLS_ECP_DP_BP512R1_ENABLED
 
 /* Key exchanges: certificates only (no PSK, no static ECDH). */
 #undef MBEDTLS_KEY_EXCHANGE_PSK_ENABLED
@@ -66,7 +55,8 @@
 #undef MBEDTLS_PSA_CRYPTO_STORAGE_C
 #undef MBEDTLS_PSA_ITS_FILE_C
 
-/* Writing certificates and requests, LMS, PKCS#7, key generation. */
+/* Writing certificates and requests, LMS, PKCS#7 (crypto's keys are
+ * generated, and written by src/core/nxsh_crypto.cpp and crypto's JS). */
 #undef MBEDTLS_X509_CSR_PARSE_C
 #undef MBEDTLS_X509_CREATE_C
 #undef MBEDTLS_X509_CRT_WRITE_C
@@ -74,7 +64,6 @@
 #undef MBEDTLS_PEM_WRITE_C
 #undef MBEDTLS_PKCS7_C
 #undef MBEDTLS_LMS_C
-#undef MBEDTLS_GENPRIME
 #undef MBEDTLS_PK_RSA_ALT_SUPPORT
 
 /* Diagnostics and self tests. */

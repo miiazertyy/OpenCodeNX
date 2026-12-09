@@ -12,7 +12,8 @@ assertCrypto();
 
 const { setImmediate } = require('timers');
 const assert = require('internal/assert');
-const crypto = require('crypto');
+let cryptoModule;
+const crypto = { createHash: (...a) => (cryptoModule ??= require('crypto')).createHash(...a) };
 const EE = require('events');
 const net = require('net');
 const tls = require('tls');
@@ -63,11 +64,12 @@ const {
   validateString,
   validateUint32,
 } = require('internal/validators');
-// No X509Certificate objects here (crypto.X509Certificate is unavailable);
-// the handle never gives the certificate it would wrap.
-class InternalX509Certificate {
-  constructor() { throw require('internal/tls_binding').unavailable('X509Certificate'); }
-}
+// Loaded when first used: node:crypto is a large module to read in.
+let x509;
+const InternalX509Certificate = function(handle) {
+  x509 ??= require('internal/crypto/x509');
+  return new x509.InternalX509Certificate(handle);
+};
 const traceTls = getOptionValue('--trace-tls');
 const tlsKeylog = getOptionValue('--tls-keylog');
 const { appendFile } = require('fs');

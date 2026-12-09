@@ -28,6 +28,11 @@ const defaults = {
     'ECDHE-RSA-AES256-SHA384:DHE-RSA-AES256-SHA384:ECDHE-RSA-AES256-SHA256:DHE-RSA-AES256-SHA256:' +
     'HIGH:!aNULL:!eNULL:!EXPORT:!DES:!RC4:!MD5:!PSK:!SRP:!CAMELLIA',
   '--trace-tls': false,
+  '--force-fips': false,
+  '--enable-fips': false,
+  '--secure-heap': 0,
+  '--secure-heap-min': 2,
+  '--no-experimental-global-webcrypto': false,
   '--use-env-proxy': false,
   '--use-system-ca': false,
   '--tls-keylog': '',

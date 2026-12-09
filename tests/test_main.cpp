@@ -2507,6 +2507,72 @@ TEST(nxsh_expr_regex) {
     CHECK_EQ(sh("expr foo.c : '\\(.*\\)\\.c'"), std::string("foo\n"));
 }
 
+// node's crypto, on Mbed TLS and JavaScript: each value is host Node 22's.
+TEST(nxsh_node_crypto) {
+    CHECK_EQ(sh(R"~(node -e '
+        const c = require("crypto"), h = (a, d) => c.createHash(a).update(d).digest("hex").slice(0, 16);
+        console.log(h("sha256", "abc"), h("sha3-256", "abc"), h("ripemd160", "abc"), h("blake2b512", "abc"), h("sm3", "abc"),
+          h("sha512-256", "abc"), c.createHash("shake256", { outputLength: 100 }).update("x").digest("hex").slice(0, 16))
+        console.log(c.createHmac("sha512", "key").update("abc").digest("hex").slice(0, 16),
+          c.pbkdf2Sync("pw", "salt", 1000, 32, "sha256").toString("hex").slice(0, 16),
+          Buffer.from(c.hkdfSync("sha256", "key", "salt", "info", 42)).toString("hex").slice(0, 16),
+          c.scryptSync("pw", "salt", 32, { N: 1024 }).toString("hex").slice(0, 16), c.getHashes().length)')~"),
+             std::string("ba7816bf8f01cfea 3a985da74fe225b2 8eb208f7e05d987a ba80a53f981c4d0d 66c7f0f462eeedd9 53048e2681941ef9 c851121abe809597\n"
+                         "3926a207c8c42b0c 0a38253555ce37f5 9ca0d662557439e3 9f1f8695838e682c 52\n"));
+    // Ciphers: block modes, AEADs with their tags, and Node's errors.
+    CHECK_EQ(sh(R"~(node -e '
+        const c = require("crypto"), key = Buffer.alloc(32, 1), iv = Buffer.alloc(16, 2), out = [];
+        for (const a of ["aes-256-cbc", "aes-256-cfb8", "des-ede3-cbc", "chacha20"]) {
+          const i = c.getCipherInfo(a), k = key.subarray(0, i.keyLength), v = iv.subarray(0, i.ivLength);
+          const e = c.createCipheriv(a, k, v), ct = Buffer.concat([e.update("hello world, this is a test"), e.final()]);
+          const d = c.createDecipheriv(a, k, v); out.push(ct.toString("hex").slice(0, 12) + (Buffer.concat([d.update(ct), d.final()]) + "").length) }
+        for (const a of ["aes-256-gcm", "aes-128-ccm", "chacha20-poly1305"]) {
+          const k = key.subarray(0, c.getCipherInfo(a).keyLength), v = iv.subarray(0, 12), o = { authTagLength: 16 };
+          const e = c.createCipheriv(a, k, v, o); e.setAAD(Buffer.from("aad"), { plaintextLength: 5 });
+          const ct = Buffer.concat([e.update("hello"), e.final()]); out.push(ct.toString("hex") + e.getAuthTag().toString("hex").slice(0, 8)) }
+        try { const d = c.createDecipheriv("aes-128-gcm", key.subarray(0, 16), iv.subarray(0, 12)); d.setAuthTag(Buffer.alloc(16)); d.update("x"); d.final() } catch (e) { out.push(e.message) }
+        try { c.createCipheriv("aes-128-cbc", key, iv) } catch (e) { out.push(e.code) }
+        console.log(out.join(" "))')~"),
+             std::string("9a4ea772fafa27 0a585cc24d3c27 4dfc79f8e17f27 78812770013127 6fb3a52525fdf96a2a 397d4536d6ecc0b407 8e799e42e2e34d2dcd "
+                         "Unsupported state or unable to authenticate data ERR_CRYPTO_INVALID_KEYLEN\n"));
+    // Keys: Ed25519 and X25519 from fixed secrets, RSA of an odd size, PEM
+    // encrypted with a passphrase, JWK, and OpenSSL's error for garbage.
+    CHECK_EQ(sh(R"~(node -e '
+        const c = require("crypto"), jwk = (crv, n) => c.createPrivateKey({ key: { kty: "OKP", crv, d: Buffer.alloc(32, n).toString("base64url"), x: "" }, format: "jwk" });
+        const ed = jwk("Ed25519", 5), a = jwk("X25519", 1), b = jwk("X25519", 2);
+        console.log(c.sign(null, Buffer.from("abc"), ed).toString("hex").slice(0, 16), c.createPublicKey(ed).export({ format: "jwk" }).x,
+          c.diffieHellman({ privateKey: a, publicKey: c.createPublicKey(b) }).toString("hex").slice(0, 16))
+        const { privateKey, publicKey } = c.generateKeyPairSync("rsa", { modulusLength: 777 });
+        const pem = privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "pw" });
+        const back = c.createPrivateKey({ key: pem, passphrase: "pw" }), s = c.sign("sha256", Buffer.from("m"), back);
+        console.log(privateKey.asymmetricKeyDetails.modulusLength, back.equals(privateKey), c.verify("sha256", Buffer.from("m"), publicKey, s),
+          c.privateDecrypt(privateKey, c.publicEncrypt(publicKey, Buffer.from("hi"))) + "", pem.split("\n")[0])
+        const e = c.createECDH("prime256v1"); e.setPrivateKey(Buffer.alloc(32, 9));
+        console.log(e.getPublicKey("hex", "compressed").slice(0, 16), c.createHash("sha256").update(c.getDiffieHellman("modp2").getPrime()).digest("hex").slice(0, 16))
+        try { c.createPrivateKey("garbage") } catch (err) { console.log(err.message, err.code) }')~"),
+             std::string("6a2d7f916ccfb723 bnoc3Smwt4_ROvTFWY_v9O8qlxZuPKby5Pv8zYBQW_E 2ed76ab549b1e73c\n"
+                         "777 true true hi -----BEGIN ENCRYPTED PRIVATE KEY-----\n"
+                         "027135fa4fd93a09 3f35a3f5f6c4376a\n"
+                         "error:1E08010C:DECODER routines::unsupported ERR_OSSL_UNSUPPORTED\n"));
+    // X509Certificate, and Web Crypto.
+    CHECK_EQ(sh(R"~(node -e '
+        const x = new (require("crypto").X509Certificate)("-----BEGIN CERTIFICATE-----\nMIIC1zCCAn2gAwIBAgIUIaeuPL9pf1nqhqKHRWKe1KYBlY4wCgYIKoZIzj0EAwIw\ncjELMAkGA1UEBhMCRlIxDDAKBgNVBAgMA0lsZTERMA8GA1UECgwIT3JnLCBJbmMx\nCjAIBgNVBAsMAUExCjAIBgNVBAsMAUIxFDASBgNVBAMMC2V4YW1wbGUuY29tMRQw\nEgYJKoZIhvcNAQkBFgVhQGIuYzAeFw0yNjEyMDkwNjAxMTZaFw0yNzAxMDgwNjAx\nMTZaMHIxCzAJBgNVBAYTAkZSMQwwCgYDVQQIDANJbGUxETAPBgNVBAoMCE9yZywg\nSW5jMQowCAYDVQQLDAFBMQowCAYDVQQLDAFCMRQwEgYDVQQDDAtleGFtcGxlLmNv\nbTEUMBIGCSqGSIb3DQEJARYFYUBiLmMwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC\nAAR76U/zts4RZB+WHgbh1S8C3zdSTrTcRSHQ9kHdj+WJc89tfKuPsPrwC556nLDu\nXXyvnlKjSvp05JaboXNgOvpXo4HwMIHtMB0GA1UdDgQWBBQ47c0ABVvVSf356ypL\n9KJmrHf3tzAfBgNVHSMEGDAWgBQ47c0ABVvVSf356ypL9KJmrHf3tzAPBgNVHRMB\nAf8EBTADAQH/MDcGA1UdEQQwMC6CC2V4YW1wbGUuY29tgggqLmV4Lm9yZ4cECgAA\nAYEFeEB5LnqGCGh0dHA6Ly91MB0GA1UdJQQWMBQGCCsGAQUFBwMBBggrBgEFBQcD\nAjBCBggrBgEFBQcBAQQ2MDQwGQYIKwYBBQUHMAGGDWh0dHA6Ly9vY3NwLngwFwYI\nKwYBBQUHMAKGC2h0dHA6Ly9jYS54MAoGCCqGSM49BAMCA0gAMEUCIQDLUfrFOcFL\n4Sc6xghQMfw+WrLsOYTyCo9mLbrVy4HV0wIgDA8hUBVGy3XWmqRuG5+XeHKIjLNq\nlsGUjJbPqHOl1ms=\n-----END CERTIFICATE-----\n");
+        console.log(JSON.stringify(x.subject), x.fingerprint256.slice(0, 20), x.subjectAltName, x.checkHost("a.ex.org"), x.checkIP("10.0.0.1"), x.verify(x.publicKey))')~"),
+             std::string("\"C=FR\\nST=Ile\\nO=Org\\\\, Inc\\nOU=A\\nOU=B\\nCN=example.com\\nemailAddress=a@b.c\" E2:4E:E2:4A:9D:E9:F3 "
+                         "DNS:example.com, DNS:*.ex.org, IP Address:10.0.0.1, email:x@y.z, URI:http://u *.ex.org 10.0.0.1 true\n"));
+    CHECK_EQ(sh(R"~(node -e '
+        const { subtle } = crypto, data = new TextEncoder().encode("hello webcrypto"), hx = (b) => Buffer.from(b).toString("hex");
+        (async () => {
+          const k = await subtle.importKey("raw", new Uint8Array(32).fill(7), "AES-GCM", true, ["encrypt", "decrypt"]);
+          const ct = await subtle.encrypt({ name: "AES-GCM", iv: new Uint8Array(12).fill(2), additionalData: data, tagLength: 96 }, k, data);
+          const p = await subtle.generateKey({ name: "ECDSA", namedCurve: "P-384" }, true, ["sign", "verify"]);
+          const s = await subtle.sign({ name: "ECDSA", hash: "SHA-256" }, p.privateKey, data);
+          console.log(hx(await subtle.digest("SHA-256", data)).slice(0, 16), hx(ct).slice(0, 16), await subtle.verify({ name: "ECDSA", hash: "SHA-256" }, p.publicKey, s, data),
+            s.byteLength, (await subtle.exportKey("jwk", p.privateKey)).crv)
+        })()')~"),
+             std::string("627f136ef4dea4c7 72d1856b34cbc242 true 96 P-384\n"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

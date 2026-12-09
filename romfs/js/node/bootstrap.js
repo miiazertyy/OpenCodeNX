@@ -1239,8 +1239,10 @@ for (const n of ['fetch', 'Headers', 'Request', 'Response', 'FormData']) {
   lazyGlobal(n, () => loadBuiltin('internal_fetch')[n], n === 'fetch');
 }
 lazyGlobal('performance', () => loadBuiltin('perf_hooks').performance, true);
-lazyGlobal('crypto', () => loadBuiltin('crypto').webcrypto, true);
-for (const n of ['Crypto', 'CryptoKey', 'SubtleCrypto']) lazyGlobal(n, () => loadBuiltin('crypto')._webClasses[n]);
+lazyGlobal('crypto', () => loadBuiltin('internal_crypto_webcrypto').crypto, true);
+lazyGlobal('Crypto', () => loadBuiltin('internal_crypto_webcrypto').Crypto);
+lazyGlobal('CryptoKey', () => loadBuiltin('internal_crypto_keys').CryptoKey);
+lazyGlobal('SubtleCrypto', () => loadBuiltin('internal_crypto_webcrypto').SubtleCrypto);
 lazyGlobal('navigator', () => loadBuiltin('internal_navigator').navigator, true);
 lazyGlobal('Navigator', () => loadBuiltin('internal_navigator').Navigator);
 for (const n of ['Performance', 'PerformanceEntry', 'PerformanceMark', 'PerformanceMeasure', 'PerformanceObserver',

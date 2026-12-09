@@ -93,6 +93,30 @@ function deprecateProperty(key, msg, code, isPendingDeprecation) {
     process.emitWarning(msg, 'DeprecationWarning', code);
   };
 }
+// Node's: a function that emits one deprecation (or experimental) warning,
+// the first time it is called and shouldEmitWarning() agrees.
+function getDeprecationWarningEmitter(code, msg, deprecated, useEmitSync, shouldEmitWarning = () => true) {
+  let warned = false;
+  return function() {
+    if (warned || !shouldEmitWarning()) return;
+    warned = true;
+    if (code === 'ExperimentalWarning') {
+      process.emitWarning(msg, code, deprecated);
+    } else if (code !== undefined) {
+      const codes = internal.deprecationsWarned ??= new Set();
+      if (!codes.has(code)) {
+        codes.add(code);
+        process.emitWarning(msg, 'DeprecationWarning', code, deprecated);
+      }
+    } else {
+      process.emitWarning(msg, 'DeprecationWarning', deprecated);
+    }
+  };
+}
+function isPendingDeprecation() {
+  const { getOptionValue } = require('internal/options');
+  return getOptionValue('--pending-deprecation') && !getOptionValue('--no-deprecation');
+}
 function promisify(fn) { return require('util').promisify(fn); }
 promisify.custom = Symbol.for('nodejs.util.promisify.custom');
 
@@ -184,6 +208,8 @@ module.exports = {
   spliceOne,
   deprecate,
   deprecateProperty,
+  getDeprecationWarningEmitter,
+  isPendingDeprecation,
   promisify,
   isError: (e) => require('util/types').isNativeError(e) || e instanceof Error,
   join: (a, s) => a.join(s),

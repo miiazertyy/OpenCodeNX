@@ -10,6 +10,12 @@
 
 namespace oc::nxsh::tls {
 
+// The process's random generator (Mbed TLS's CTR-DRBG on the console's
+// entropy), seeded on first use: ready() false if it can't be. random() has
+// Mbed TLS's f_rng signature.
+bool ready();
+int random(void* unused, unsigned char* out, size_t len);
+
 // A certificate chain and its key, as Python's
 // ssl.create_default_context(Purpose.CLIENT_AUTH) with load_cert_chain():
 // TLS 1.2 and 1.3, no client certificates asked for.

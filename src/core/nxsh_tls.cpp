@@ -1005,6 +1005,10 @@ int fd_recv(void* p, unsigned char* buf, size_t len) {
 
 namespace tls {
 
+bool ready() { return global_init(); }
+
+int random(void* p, unsigned char* out, size_t len) { return rng(p, out, len); }
+
 struct ServerContext::Impl {
     std::shared_ptr<Ctx> ctx;   // the chain and its key, the tickets, the session cache
     std::vector<std::string> alpn_names;

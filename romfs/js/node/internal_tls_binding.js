@@ -1217,8 +1217,23 @@ class TLSWrap {
     const der = ctx._native.getCertificate();
     return der ? certs.chainToLegacy([der], false, findRoot) : null;
   }
-  getPeerX509Certificate() { return undefined; }
-  getX509Certificate() { return undefined; }
+  // X509Certificate handles: the peer's with its chain behind it (each
+  // one's issuer the next), and ours.
+  getPeerX509Certificate() {
+    if (this._destroyed) return undefined;
+    const chain = this._chain();
+    if (!chain.length) return undefined;
+    const { parseX509 } = require('internal/crypto_binding');
+    const handles = chain.map((der) => parseX509(der));
+    for (let i = 0; i + 1 < handles.length; i++) handles[i]._issuer = handles[i + 1];
+    return handles[0];
+  }
+  getX509Certificate() {
+    if (this._destroyed) return undefined;
+    const ctx = this._sniContext && this._sniContext._hasCert ? this._sniContext : this._context;
+    const der = ctx._native.getCertificate();
+    return der ? require('internal/crypto_binding').parseX509(der) : undefined;
+  }
 
   getProtocol() {
     if (this._destroyed || !this._established) return null;

@@ -336,8 +336,8 @@ chat.
     the shell, a run that loops for ever stops at the time limit, and one
     can't take more than 256 MB;
   * `node`: Node.js 22's own library (`fs`, `path`, `events`, streams,
-    `buffer`, `util`, `assert`, `readline`, `url`, `crypto`'s hashes, HMAC,
-    random numbers and key derivation, `zlib` with gzip, deflate and zstd,
+    `buffer`, `util`, `assert`, `readline`, `url`, `zlib` with gzip,
+    deflate and zstd,
     `child_process` through the shell, `fetch`, `vm` with contexts of
     their own and timeouts, `v8`'s serializer byte for byte,
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
@@ -363,7 +363,19 @@ chat.
     clients and servers over TLS (h2, `createSecureServer`) or h2c (plain
     TCP or any socket you give it), the compat API, trailers, server push,
     `respondWithFile()`, ping, settings, `altsvc` and
-    `performServerHandshake()`, with Node's frames on the wire. Web
+    `performServerHandshake()`, with Node's frames on the wire.
+    `crypto` is Node's own, on Mbed TLS with the rest in JavaScript, and
+    gives what OpenSSL gives, byte for byte and error for error: every
+    digest Node lists (SHA-3, SHAKE, BLAKE2, SM3 and SHA-512/256 too),
+    HMAC, PBKDF2, HKDF and scrypt; AES (CBC, CTR, CFB, OFB, GCM, CCM,
+    XTS, key wrap), ChaCha20-Poly1305 and Triple DES; RSA (PKCS#1, OAEP,
+    PSS, X9.31, keys of any size), ECDSA and ECDH on the NIST, Koblitz
+    and Brainpool curves, Ed25519, X25519, X448, DSA and Diffie-Hellman
+    with the MODP groups; keys read and written as PEM, DER, JWK, PKCS#1,
+    PKCS#8 (encrypted too), SPKI and SEC1; `X509Certificate` (also from
+    `tls` sockets), `Certificate` (SPKAC), primes, and Web Crypto
+    (`crypto.subtle`, `CryptoKey`). Ed448, AES-OCB, ARIA, Camellia, SM4
+    and the binary curves are not there. Web
     streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
     `Duplex.toWeb()`), and `CompressionStream` runs on zlib. There is no
     Brotli, no `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and

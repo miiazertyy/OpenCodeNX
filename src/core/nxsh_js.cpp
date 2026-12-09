@@ -2670,6 +2670,7 @@ namespace oc::nxsh {
 
 void register_http2(JSContext* ctx, JSValue nx);  // nxsh_http2.cpp
 void register_tls(JSContext* ctx, JSValue nx);    // nxsh_tls.cpp
+void register_crypto(JSContext* ctx, JSValue nx); // nxsh_crypto.cpp
 
 int c_js(Cmd& c) {
     JsRun* outer = g_run;
@@ -2717,7 +2718,8 @@ int c_js(Cmd& c) {
             JSValue nx = JS_NewObject(ctx);
             for (auto& n : kNatives) JS_SetPropertyStr(ctx, nx, n.name, JS_NewCFunction(ctx, n.fn, n.name, n.len));
             register_http2(ctx, nx);
-    register_tls(ctx, nx);
+            register_tls(ctx, nx);
+            register_crypto(ctx, nx);
             JSValue argv = JS_NewArray(ctx);
             for (size_t i = 0; i < c.args.size(); i++)
                 JS_SetPropertyUint32(ctx, argv, (uint32_t)i, JS_NewStringLen(ctx, c.args[i].data(), c.args[i].size()));

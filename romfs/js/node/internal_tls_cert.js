@@ -101,15 +101,18 @@ const shortNames = {
   '1.3.6.1.4.1.311.60.2.1.3': 'jurisdictionC',
 };
 
+// One AttributeTypeAndValue: [key, value].
+function nameEntriesOfAtv(buf, atv) {
+  const [type, value] = children(buf, atv);
+  const oid = oidText(buf, type);
+  return [shortNames[oid] || oid, stringOf(buf, value)];
+}
+
 // [[key, value], ...] in order.
 function nameEntries(buf, el) {
   const out = [];
   for (const set of children(buf, el)) {
-    for (const atv of children(buf, set)) {
-      const [type, value] = children(buf, atv);
-      const oid = oidText(buf, type);
-      out.push([shortNames[oid] || oid, stringOf(buf, value)]);
-    }
+    for (const atv of children(buf, set)) out.push(nameEntriesOfAtv(buf, atv));
   }
   return out;
 }
@@ -272,7 +275,12 @@ function parse(der) {
     const value = parts[parts.length - 1];        // the OCTET STRING
     const inner = tlv(buf, value.start);
     if (oid === '2.5.29.17') {
-      r.altNames = children(buf, inner).map((g) => generalName(buf, g));
+      const names = children(buf, inner);
+      r.altNames = names.map((g) => generalName(buf, g));
+      r.altNamesRaw = names.map((g) => {
+        const b = buf.subarray(g.start, g.end);
+        return { tag: g.tag, value: g.tag === 0x87 ? Buffer.from(b) : b.toString('latin1') };
+      });
     } else if (oid === '1.3.6.1.5.5.7.1.1') {
       r.infoAccess = children(buf, inner).map((ad) => {
         const [m, loc] = children(buf, ad);
@@ -392,4 +400,5 @@ function chainToLegacy(ders, detailed, findRoot) {
 
 module.exports = {
   parse, toLegacy, pemCerts, derToPem, chainToLegacy, sameBytes, timeMs, timeText, isCA, fingerprint,
+  nameEntriesOfAtv,
 };
