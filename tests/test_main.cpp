@@ -445,7 +445,8 @@ TEST(nxsh_scripts) {
     CHECK_EQ(sh("cd /t && ./s.sh x | tr a-z A-Z"), std::string("HI X (1)\n"));
     vfs::write_file("/t/env.sh", "FOO=bar\n");
     CHECK_EQ(sh(". /t/env.sh; echo $FOO"), std::string("bar\n"));
-    CHECK(sh("git status").find("archive/refs/heads") != std::string::npos);
+    CHECK(sh("python3 x.py").find("Use node (JavaScript) or lua") != std::string::npos);
+    CHECK(sh("git --version").find("libgit2 1.9.7") != std::string::npos);
     CHECK(sh("rm -r /").find("--no-preserve-root") != std::string::npos);
     vfs::remove_tree("/t");
 }

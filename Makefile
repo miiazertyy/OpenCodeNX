@@ -23,7 +23,7 @@ TARGET      := OpenCodeNX
 BUILD       := build_switch
 SOURCES     := src/core src/core/tools src/server src/ui src/switch src/third_party/awk src/third_party/lua src/third_party/quickjs src/third_party/nghttp2 src/third_party/mbedtls/library src/third_party/tweetnacl
 DATA        := build_switch_data
-INCLUDES    := src src/core src/third_party/nghttp2/includes src/third_party/libssh2/include
+INCLUDES    := src src/core src/third_party/nghttp2/includes src/third_party/libssh2/include src/third_party/libgit2/include
 ROMFS       := romfs
 
 APP_TITLE   := OpenCodeNX
@@ -70,6 +70,26 @@ LIBSSH2_DIR := src/third_party/libssh2/src
 ssh2_%.o: $(TOPDIR)/$(LIBSSH2_DIR)/%.c
 	$(SILENTMSG) $(notdir $<)
 	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/ssh2_$*.d $(CFLAGS) -w -DHAVE_CONFIG_H -c $< -o $@ $(ERROR_FILTER)
+# libgit2 (src/third_party/libgit2), for git, on this Mbed TLS and libssh2,
+# with llhttp. Each of its folders gets a prefix of its own (their files share
+# names with each other's and the app's), and its folders come first for its
+# own quote includes (it has a config.h, as nghttp2 does).
+LIBGIT2   := src/third_party/libgit2
+GIT2_DIRS := git2:src/libgit2 git2s:src/libgit2/streams git2t:src/libgit2/transports \
+             git2u:src/util git2x:src/util/unix git2a:src/util/allocators \
+             git2h:src/util/hash git2d:src/util/hash/sha1dc xdiff:deps/xdiff llhttp:deps/llhttp
+GIT2_FLAGS = -w $(foreach d,src/libgit2 src/util,-iquote $(TOPDIR)/$(LIBGIT2)/$(d)) \
+             $(foreach d,deps/xdiff deps/llhttp,-I$(TOPDIR)/$(LIBGIT2)/$(d)) \
+             -I$(TOPDIR)/$(LIBGIT2)/include -D_GNU_SOURCE -DSHA1DC_NO_STANDARD_INCLUDES=1 \
+             -DSHA1DC_CUSTOM_INCLUDE_SHA1_C=\"git2_util.h\" -DSHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C=\"git2_util.h\"
+define GIT2_RULE
+$(1)_%.o: $$(TOPDIR)/$$(LIBGIT2)/$(2)/%.c
+	$$(SILENTMSG) $$(notdir $$<)
+	$$(SILENTCMD)$$(CC) -MMD -MP -MF $$(DEPSDIR)/$(1)_$$*.d $$(CFLAGS) $$(GIT2_FLAGS) -c $$< -o $$@ $$(ERROR_FILTER)
+endef
+git2_split = $(word $(2),$(subst :, ,$(1)))
+$(foreach e,$(GIT2_DIRS),$(eval $(call GIT2_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
+GIT2_OBJS = $(foreach e,$(GIT2_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBGIT2)/$(call git2_split,$(e),2)/*.c)))))
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
@@ -93,7 +113,7 @@ export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
 export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
-                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c))))
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS)
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 

@@ -56,8 +56,25 @@ set_source_files_properties(${LIBSSH2_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" C
 set(TWEETNACL_SOURCES src/third_party/tweetnacl/tweetnacl.c)
 set_source_files_properties(${TWEETNACL_SOURCES} PROPERTIES COMPILE_OPTIONS "-w" COMPILE_DEFINITIONS "randombytes=oc_nacl_randombytes")
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} src/platform/platform_host.cpp)
-target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include)
+# libgit2, for git (src/core/nxsh_git.cpp), on this Mbed TLS and libssh2,
+# with llhttp. Built on its own so its headers (config.h, util.h ...) stay
+# its own; its objects go into occore.
+set(LIBGIT2_DIR src/third_party/libgit2)
+file(GLOB LIBGIT2_SOURCES CONFIGURE_DEPENDS
+  ${LIBGIT2_DIR}/src/libgit2/*.c ${LIBGIT2_DIR}/src/libgit2/streams/*.c ${LIBGIT2_DIR}/src/libgit2/transports/*.c
+  ${LIBGIT2_DIR}/src/util/*.c ${LIBGIT2_DIR}/src/util/unix/*.c ${LIBGIT2_DIR}/src/util/allocators/*.c
+  ${LIBGIT2_DIR}/src/util/hash/*.c ${LIBGIT2_DIR}/src/util/hash/sha1dc/*.c
+  ${LIBGIT2_DIR}/deps/xdiff/*.c ${LIBGIT2_DIR}/deps/llhttp/*.c)
+add_library(git2 OBJECT ${LIBGIT2_SOURCES})
+target_include_directories(git2 PRIVATE ${LIBGIT2_DIR}/include ${LIBGIT2_DIR}/src/libgit2 ${LIBGIT2_DIR}/src/util
+  ${LIBGIT2_DIR}/deps/xdiff ${LIBGIT2_DIR}/deps/llhttp src/third_party/mbedtls/include src/third_party/libssh2/include)
+target_compile_definitions(git2 PRIVATE _GNU_SOURCE SHA1DC_NO_STANDARD_INCLUDES=1
+  SHA1DC_CUSTOM_INCLUDE_SHA1_C="git2_util.h" SHA1DC_CUSTOM_INCLUDE_UBC_CHECK_C="git2_util.h"
+  "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
+target_compile_options(git2 PRIVATE -w)
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include ${LIBGIT2_DIR}/include)
 target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")

@@ -61,9 +61,6 @@ static const int kMaxFuncDepth = 100;
 
 // What to do instead when a command is not built in.
 static std::string not_found_hint(const std::string& cmd) {
-    if (cmd == "git")
-        return "To get a repository's files: curl -L -o repo.zip https://github.com/OWNER/REPO/archive/refs/heads/BRANCH.zip "
-               "&& unzip repo.zip (or the github_install tool for releases).";
     if (cmd == "python" || cmd == "python3" || cmd == "perl" || cmd == "ruby")
         return "Use node (JavaScript) or lua for scripts, or write the logic as a shell script and run it with bash FILE.";
     if (cmd == "apt" || cmd == "apt-get" || cmd == "pip" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
