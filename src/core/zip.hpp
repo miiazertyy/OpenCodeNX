@@ -22,6 +22,8 @@ struct Entry {
     int64_t mtime = 0;         // from the "UT" extra field (UTC), or 0
     uint32_t attrs = 0;        // external attributes (Unix mode << 16)
     uint16_t made_by = 0;
+    uint16_t internal = 0;     // internal attributes (bit 0: text)
+    uint16_t extra_len = 0;    // central extra field length
 };
 
 class Reader {

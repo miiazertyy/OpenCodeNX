@@ -81,7 +81,7 @@ struct NewEntry {
 
 struct Central {
     std::string name;
-    uint16_t made_by = 3 << 8 | 30, need = 20, flags = 0, method = 8, dtime = 0, ddate = 0;
+    uint16_t made_by = 3 << 8 | 30, need = 20, flags = 0, method = 8, dtime = 0, ddate = 0, internal = 0;
     uint32_t crc = 0, attrs = 0;
     uint64_t csize = 0, usize = 0, offset = 0;
     int64_t mtime = 0;
@@ -109,7 +109,7 @@ std::string central_record(const Central& e) {
     put16(r, (uint16_t)extra.size());
     put16(r, 0);
     put16(r, 0);
-    put16(r, 0);
+    put16(r, e.internal);
     put32(r, e.attrs);
     put32(r, e.offset >= 0xFFFFFFFFull ? 0xFFFFFFFF : (uint32_t)e.offset);
     return r + e.name + extra;
@@ -167,6 +167,19 @@ void collect(ZipJob& j, const std::string& arg, std::vector<NewEntry>& out, std:
 }
 
 // Writes a new entry at the file's current end; returns its central record.
+// Text when the data has none of the control bytes 0-6, 14-25, 28-31 and at
+// least one of tab, newline, CR or a byte from 32 up (what deflate's file
+// type check decides from its first block).
+bool looks_like_text(const char* p, size_t n) {
+    bool white = false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char ch = (unsigned char)p[i];
+        if (ch < 32 && ((0xf3ffc07fUL >> ch) & 1)) return false;
+        if (ch >= 32 || ch == 9 || ch == 10 || ch == 13) white = true;
+    }
+    return white;
+}
+
 bool write_entry(ZipJob& j, FILE* out, const NewEntry& e, Central& cen, std::string& err) {
     Cmd& c = *j.c;
     uint64_t start = (uint64_t)ftello(out);
@@ -201,6 +214,7 @@ bool write_entry(ZipJob& j, FILE* out, const NewEntry& e, Central& cen, std::str
     uint32_t crc = 0;
     uint64_t usize = 0, csize = 0;
     uint16_t method = 0, flags = 0;
+    bool text = false;   // zip marks deflated text files (Info-ZIP's set_file_type)
     if (!e.is_dir) {
         FILE* in = fopen(vfs::real(e.vpath).c_str(), "rb");
         if (!in) { err = "could not open " + e.name + ": " + vfs::errno_string(); return false; }
@@ -213,6 +227,7 @@ bool write_entry(ZipJob& j, FILE* out, const NewEntry& e, Central& cen, std::str
             for (;;) {
                 if (!c.alive()) { ok = false; err = "interrupted"; break; }
                 size_t n = fread(buf.data(), 1, buf.size(), in);
+                if (usize == 0) text = looks_like_text(buf.data(), n);
                 crc = crc32_update(crc, buf.data(), n);
                 usize += n;
                 zs.next_in = (Bytef*)buf.data();
@@ -274,6 +289,7 @@ bool write_entry(ZipJob& j, FILE* out, const NewEntry& e, Central& cen, std::str
     fseeko(out, (off_t)end, SEEK_SET);
     cen.method = method;
     cen.flags = flags;
+    cen.internal = text ? 1 : 0;
     cen.crc = crc;
     cen.csize = csize;
     cen.usize = usize;
@@ -490,6 +506,7 @@ int c_zip(Cmd& c) {
         cen.csize = en.compressed;
         cen.usize = en.size;
         cen.attrs = en.attrs;
+        cen.internal = en.internal;
         cen.mtime = en.mtime;
         cen.need = en.method == 0 ? 10 : 20;
         cen.offset = (uint64_t)ftello(out);
@@ -681,16 +698,36 @@ int c_unzip(Cmd& c) {
         for (auto& en : r.entries()) {
             if (!selected(en)) continue;
             unsigned mode = en.attrs >> 16;
-            std::string perms = (en.made_by >> 8) == 3 && mode ? "" : (en.is_dir ? "drwxr-xr-x" : "-rw-r--r--");
-            if (perms.empty()) {
+            unsigned host = en.made_by >> 8;
+            std::string perms = host == 3 && mode ? "" : (en.is_dir ? "drwxr-xr-x" : "-rw-r--r--");
+            unsigned dos = en.attrs & 0xff;
+            if (host != 3 && (host != 0 || (mode & 0700) != (0400u | (!(dos & 1) << 7) | ((dos & 0x10) << 2)))) {
+                // zipinfo shows MS-DOS attributes: read-only, archive, hidden, system.
+                perms = ".r.-...     ";
+                perms[2] = dos & 0x01 ? '-' : 'w';
+                perms[5] = dos & 0x02 ? 'h' : '-';
+                perms[6] = dos & 0x04 ? 's' : '-';
+                perms[4] = dos & 0x20 ? 'a' : '-';
+                perms[0] = dos & 0x10 ? 'd' : '-';
+                if (dos & 0x10) perms[3] = 'x';
+                if (dos & 0x08) perms[0] = 'V';
+                else if (size_t dot = en.name.rfind('.'); dot != std::string::npos) {
+                    std::string ext = to_lower(en.name.substr(dot + 1, 3));
+                    if (ext == "com" || ext == "exe" || ext == "btm" || ext == "cmd" || ext == "bat") perms[3] = 'x';
+                }
+                perms.resize(10);
+            } else if (perms.empty()) {
                 perms = (mode & 0170000) == 0040000 ? "d" : (mode & 0170000) == 0120000 ? "l" : "-";
                 const char* rwx = "rwxrwxrwx";
                 for (int i = 0; i < 9; i++) perms.push_back(mode & (0400u >> i) ? rwx[i] : '-');
             }
+            char xatt0 = en.internal & 1 ? 't' : 'b';
+            if (en.flags & 1) xatt0 = (char)toupper((unsigned char)xatt0);
+            char xatt1 = en.flags & 8 ? (en.extra_len ? 'X' : 'l') : (en.extra_len ? 'x' : '-');
             const char* meth = en.method == 0 ? "stor" : en.method == 8 ? ((en.flags & 6) == 2 ? "defX" : (en.flags & 6) == 4 ? "defF" : (en.flags & 6) == 6 ? "defS" : "defN")
                                : en.method == 12 ? "bzp2" : en.method == 14 ? "lzma" : en.method == 93 ? "zstd" : en.method == 95 ? "xz  " : "u###";
-            snprintf(b, sizeof b, "%s  %d.%d %s %8llu %cx %s %s %s\n", perms.c_str(), (en.made_by & 0xff) / 10, (en.made_by & 0xff) % 10,
-                     (en.made_by >> 8) == 3 ? "unx" : (en.made_by >> 8) == 0 ? "fat" : "ntf", (unsigned long long)en.size, en.is_dir ? 'b' : 't', meth,
+            snprintf(b, sizeof b, "%s  %d.%d %s %8llu %c%c %s %s %s\n", perms.c_str(), (en.made_by & 0xff) / 10, (en.made_by & 0xff) % 10,
+                     (en.made_by >> 8) == 3 ? "unx" : (en.made_by >> 8) == 0 ? "fat" : "ntf", (unsigned long long)en.size, xatt0, xatt1, meth,
                      dos_str(en.dos_time, en.dos_date, false).c_str(), en.name.c_str());
             c.out += b;
             tu += en.size;

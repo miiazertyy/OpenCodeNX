@@ -4161,6 +4161,78 @@ echo dirty > f2; git rebase --autostash -f HEAD~1; cat f2; git reflog -4
 )GIT"), want);
 }
 
+TEST(nxsh_git_archive) {
+    // git archive as git 2.43 writes it: tar, tgz and zip byte for byte
+    // (hashes), prefixes, pathspecs, export-subst and export-ignore, extra
+    // files, tar.umask, --mtime and errors; and add --chmod ("$" ends a line).
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(100755 587be6b4c3f93f93c489c0111bba5596147a26cb 0	d/e/c$
+835fa3337c6b214b$
+12fff24e8ccf1dcd$
+97d21be0828e63f6$
+12fff24e8ccf1dcd$
+drwxrwxr-x root/root         0 2026-12-01 09:00 p/$
+drwxrwxr-x root/root         0 2026-12-01 09:00 p/d/$
+-rw-rw-r-- root/root         5 2026-12-01 09:00 p/d/b$
+drwxrwxr-x root/root         0 2026-12-01 09:00 p/d/e/$
+-rwxrwxr-x root/root         2 2026-12-01 09:00 p/d/e/c$
+a$
+big$
+d/$
+d/b$
+d/e/$
+d/e/c$
+Archive:  ../o.zip$
+Zip file size: 1188 bytes, number of entries: 6$
+-rw----     0.0 fat        3 tx stor 26-Dec-01 09:00 a$
+-rw----     0.0 fat     1092 tx defN 26-Dec-01 09:00 big$
+drwx---     0.0 fat        0 bx stor 26-Dec-01 09:00 d/$
+-rw----     0.0 fat        5 bx stor 26-Dec-01 09:00 d/b$
+drwx---     0.0 fat        0 bx stor 26-Dec-01 09:00 d/e/$
+-rwxr-xr-x  2.3 unx        2 tx stor 26-Dec-01 09:00 d/e/c$
+6 files, 1102 bytes uncompressed, 526 bytes compressed:  52.3%$
+.gitattributes$
+a$
+d/$
+d/b$
+d/e/$
+d/e/c$
+subst$
+35466adc872710b96d1cf64319a17693048d2a42 attrs$
+drwxrwxr-x root/root         0 2026-12-01 09:00 q/$
+-rw-rw-r-- root/root         3 2026-12-01 09:00 q/a$
+-rw-rw-r-- root/root         5 2026-12-01 09:00 v.txt$
+fatal: pathspec 'nope' did not match any files$
+rc=128$
+fatal: Unknown archive format 'x'$
+rc=128$
+fatal: Argument not supported for format 'tar': -7$
+rc=128$
+drwxr-xr-x root/root         0 2001-09-09 01:46 d/$
+-rw-r--r-- root/root         5 2001-09-09 01:46 d/b$
+drwxr-xr-x root/root         0 2001-09-09 01:46 d/e/$
+-rw-r--r-- root/root         2 2001-09-09 01:46 d/e/c$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(git init -q r; cd r; mkdir -p d/e; echo hi > a; printf "bin\0x" > d/b; echo x > d/e/c; seq 1 300 > big
+git add .; git add --chmod=+x d/e/c; git ls-files -s d/e/c; git commit -qm m
+h() { sha256sum | cut -c1-16; }
+git archive HEAD | h; git archive --format=zip HEAD | h; git archive --format=tgz HEAD | h; git archive --format=zip -9 HEAD | h
+git archive --prefix=p/ HEAD d | tar tvf -; git archive HEAD^{tree} | tar tf -
+git archive -o ../o.zip HEAD; unzip -Z ../o.zip
+echo '$Format:%H %s$' > subst; printf 'subst export-subst\nbig export-ignore\n' > .gitattributes; git add .; git commit -qm attrs
+git archive HEAD | tar tf -; git archive HEAD subst | tar xOf - subst
+git archive --add-virtual-file=v.txt:hello --prefix=q/ HEAD a | tar tvf -
+git archive HEAD nope; echo rc=$?; git archive --format=x HEAD; echo rc=$?; git archive -7 HEAD; echo rc=$?
+git -c tar.umask=022 archive --mtime=@1000000000 HEAD d | tar tvf -
+)GIT"), want);
+}
+
 TEST(nxsh_git_graph) {
     // log --graph (an octopus merge), colors, --parents/--source: as git
     // 2.43 prints them ("^[" stands for ESC; "$" ends each line, to keep

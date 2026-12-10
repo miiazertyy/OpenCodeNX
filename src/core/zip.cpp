@@ -93,6 +93,8 @@ bool Reader::open(const std::string& vpath, std::string* err) {
         en.size = rd32(&cd[p + 24]);
         uint16_t nlen = rd16(&cd[p + 28]), xlen = rd16(&cd[p + 30]), clen = rd16(&cd[p + 32]);
         en.local_offset = rd32(&cd[p + 42]);
+        en.internal = rd16(&cd[p + 36]);
+        en.extra_len = xlen;
         if (p + 46 + nlen + xlen + clen > cd.size()) return fail(err, "corrupt central directory");
         en.name.assign((const char*)&cd[p + 46], nlen);
         // ZIP64 extra field.

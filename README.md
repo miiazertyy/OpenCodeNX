@@ -432,7 +432,7 @@ chat.
     The console has no terminal to ask on, so a new host is added as with
     `accept-new`, and passwords come from `sshpass` or `SSH_ASKPASS`;
   * `git` (git 2.43's commands and messages, on libgit2): `init`,
-    `status` (long, short, porcelain v1 and v2), `add`, `rm`, `mv`,
+    `status` (long, short, porcelain v1 and v2), `add` (`--chmod` too), `rm`, `mv`,
     `commit` (`-a`, `--amend`, `--fixup`, `-C`, `--trailer`..., and the
     message in `$GIT_EDITOR` when none is given, as git asks for it), `log` and
     `show` with git's formats (`--graph` too, and `--color` like git's),
@@ -443,7 +443,9 @@ chat.
     `--onto`, `--root`, `-x`, `--autostash`, `--autosquash`, fork points,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
-    `clean`, `describe`, `reflog`, `format-patch` and the plumbing
+    `clean`, `describe`, `reflog`, `format-patch`, `archive` (tar, tar.gz
+    and zip, the same bytes as git's, with `export-subst` and
+    `export-ignore`) and the plumbing
     commands, and the other repositories: `clone` (`--depth`, `--bare`,
     `--mirror`, `-b`, `--single-branch`), `fetch` (`--prune`, `--tags`,
     `--all`), `pull` (merge, fast-forward or `--rebase`), `push` (`-u`, `--tags`,

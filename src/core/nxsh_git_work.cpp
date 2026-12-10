@@ -647,6 +647,8 @@ static bool pathspec_matches(Git& g, git_index* idx, const std::string& r) {
 
 int Git::cmd_add(std::vector<std::string> a) {
     bool all = false, update = false, force = false, dry = false, verbose = false, no_all = false, intent = false;
+    std::string chmod_arg;
+    bool has_chmod = false, chmod_failed = false;
     std::vector<std::string> paths;
     bool dashdash = false;
     for (size_t i = 0; i < a.size(); i++) {
@@ -663,8 +665,10 @@ int Git::cmd_add(std::vector<std::string> a) {
         else if (s == "-n" || s == "--dry-run") dry = true;
         else if (s == "-v" || s == "--verbose") verbose = true;
         else if (s == "-N" || s == "--intent-to-add") intent = true;
+        else if (starts(s, "--chmod=")) chmod_arg = s.substr(8);
+        else if (s == "--chmod" && i + 1 < a.size()) chmod_arg = a[++i];
         else if (s == "--ignore-errors" || s == "--ignore-missing" || s == "--refresh" || s == "--renormalize" ||
-                 starts(s, "--chmod=") || s == "--sparse")
+                 s == "--sparse")
             ;
         else if (s == "-p" || s == "--patch" || s == "-i" || s == "--interactive" || s == "-e" || s == "--edit")
             return fatal("'git add " + s + "' asks questions on a terminal, which OpenCodeNX's git can't: add whole files, "
@@ -678,6 +682,10 @@ int Git::cmd_add(std::vector<std::string> a) {
             return 129;
         }
     }
+    for (const std::string& s : a)
+        if (starts(s, "--chmod")) has_chmod = true;
+    if (has_chmod && (chmod_arg.size() != 2 || (chmod_arg[0] != '+' && chmod_arg[0] != '-') || chmod_arg[1] != 'x'))
+        return fatal("--chmod param '" + chmod_arg + "' must be either -x or +x");
     if (!open()) return 128;
     if (paths.empty() && !all && !update) {
         c.err += "Nothing specified, nothing added.\n";
@@ -727,6 +735,27 @@ int Git::cmd_add(std::vector<std::string> a) {
             if (!no_all && git_index_update_all(idx.get(), &arr, add_cb, &x) < 0) return gfail();
         }
         rethrow();
+        if (has_chmod) {
+            // Like git's chmod_pathspec: flip the executable bit of every regular file the paths match.
+            G<git_pathspec> ps;
+            if (git_pathspec_new(ps.out(), &arr) < 0) return gfail();
+            std::vector<std::string> bad;
+            for (size_t k = 0; k < git_index_entrycount(idx.get()); k++) {
+                const git_index_entry* e = git_index_get_byindex(idx.get(), k);
+                if (!e || !git_pathspec_matches_path(ps.get(), 0, e->path)) continue;
+                if ((e->mode & 0170000) != 0100000) {
+                    bad.push_back(e->path);
+                    continue;
+                }
+                if (dry) continue;
+                git_index_entry ne = *e;
+                ne.mode = chmod_arg[0] == '+' ? GIT_FILEMODE_BLOB_EXECUTABLE : GIT_FILEMODE_BLOB;
+                if (ne.mode == e->mode) continue;
+                if (git_index_add(idx.get(), &ne) < 0) return gfail();
+            }
+            for (auto& b : bad) c.err += std::string("error: cannot chmod ") + chmod_arg[0] + "x '" + b + "'\n";
+            if (!bad.empty()) chmod_failed = true;
+        }
         if (!dry && git_index_write(idx.get()) < 0) return gfail();
     }
     if (!ignored_paths.empty()) {
@@ -736,7 +765,7 @@ int Git::cmd_add(std::vector<std::string> a) {
              "\"git config advice.addIgnoredFile false\"");
         return 1;
     }
-    return 0;
+    return chmod_failed ? 1 : 0;
 }
 
 int Git::cmd_rm(std::vector<std::string> a) {
