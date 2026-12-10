@@ -164,12 +164,20 @@ int git_zstream_get_output(void *out, size_t *out_len, git_zstream *zstream)
 	return 0;
 }
 
-static int zstream_buf(git_str *out, const void *in, size_t in_len, git_zstream_t type)
+static int zstream_buf(git_str *out, const void *in, size_t in_len, git_zstream_t type, int level)
 {
 	git_zstream zs = GIT_ZSTREAM_INIT;
 	int error = 0;
 
-	if ((error = git_zstream_init(&zs, type)) < 0)
+	/* OpenCodeNX: a deflate level of the caller's choosing. */
+	if (type == GIT_ZSTREAM_DEFLATE && level != Z_DEFAULT_COMPRESSION) {
+		zs.type = type;
+		zs.zerr = deflateInit(&zs.z, level);
+		error = zstream_seterr(&zs);
+	} else {
+		error = git_zstream_init(&zs, type);
+	}
+	if (error < 0)
 		return error;
 
 	if ((error = git_zstream_set_input(&zs, in, in_len)) < 0)
@@ -201,10 +209,16 @@ done:
 
 int git_zstream_deflatebuf(git_str *out, const void *in, size_t in_len)
 {
-	return zstream_buf(out, in, in_len, GIT_ZSTREAM_DEFLATE);
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_DEFLATE, Z_DEFAULT_COMPRESSION);
+}
+
+/* OpenCodeNX: git deflates binary patches at zlib's fastest level. */
+int git_zstream_deflatebuf_fast(git_str *out, const void *in, size_t in_len)
+{
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_DEFLATE, Z_BEST_SPEED);
 }
 
 int git_zstream_inflatebuf(git_str *out, const void *in, size_t in_len)
 {
-	return zstream_buf(out, in, in_len, GIT_ZSTREAM_INFLATE);
+	return zstream_buf(out, in, in_len, GIT_ZSTREAM_INFLATE, Z_DEFAULT_COMPRESSION);
 }

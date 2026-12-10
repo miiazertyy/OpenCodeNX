@@ -287,7 +287,8 @@ static int create_binary(
 	if (!git__is_ulong(a_datalen) || !git__is_ulong(b_datalen))
 		return GIT_EBUFS;
 
-	if ((error = git_zstream_deflatebuf(&deflate, b_data, b_datalen)) < 0)
+	/* OpenCodeNX: at git's level for binary patches. */
+	if ((error = git_zstream_deflatebuf_fast(&deflate, b_data, b_datalen)) < 0)
 		goto done;
 
 	/* The git_delta function accepts unsigned long only */
@@ -305,7 +306,7 @@ static int create_binary(
 			deflate.size);
 
 		if (error == 0) {
-			error = git_zstream_deflatebuf(
+			error = git_zstream_deflatebuf_fast(
 				&delta, delta_data, delta_data_len);
 
 			git__free(delta_data);

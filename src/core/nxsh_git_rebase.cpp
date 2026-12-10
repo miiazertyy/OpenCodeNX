@@ -2245,6 +2245,8 @@ std::string state_ab(Git& g, const std::string& hexid) {
 
 }   // namespace
 
+bool commit_patch_id(Git& g, git_commit* cm, std::string& out) { return patch_id(g, cm, out); }
+
 namespace {
 
 const char kRebaseUsage[] =

@@ -60,6 +60,10 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
   as the target has it (git's two-way merge keeps an index entry that
   matches the new tree), so `git checkout` refuses only the paths git does.
 
+- `src/util/zstream.c` and `src/libgit2/patch_generate.c` deflate binary
+  patches at zlib's fastest level, as git does, so `git diff --binary` and
+  `git format-patch` print the bytes git prints.
+
 Each change is marked "OpenCodeNX". On the Switch, the C library's missing
 regcomp, pread, getuid and the like are in src/switch/posix_switch.cpp.
 

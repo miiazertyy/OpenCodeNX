@@ -455,7 +455,10 @@ chat.
     `--autostash`, `--autosquash`, fork points,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
-    `clean`, `describe`, `reflog`, `format-patch`, `archive` (tar, tar.gz
+    `clean`, `describe`, `reflog`, `format-patch` (the same mails as git's:
+    non-ASCII names and subjects encoded, cover letters with their
+    shortlog and diffstat, `--thread`, `--base`, `-v`, `--rfc`, signoffs,
+    binary patches), `archive` (tar, tar.gz
     and zip, the same bytes as git's, with `export-subst` and
     `export-ignore`), `submodule` (`add`, `status`, `init`, `update` with
     `--remote`, `--merge`, `--rebase` and `--recursive`, `deinit`, `sync`,

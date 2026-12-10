@@ -225,4 +225,7 @@ void notes_display_setup(Git& g, LogOpts& lo, bool log_default);
 // raw (for %N): the notes' text alone.
 std::string notes_display(Git& g, const git_oid* id, const LogOpts& lo, bool raw);
 
+// The patch id of a commit's change (nxsh_git_rebase.cpp).
+bool commit_patch_id(Git& g, git_commit* cm, std::string& out);
+
 }   // namespace oc::nxsh::git

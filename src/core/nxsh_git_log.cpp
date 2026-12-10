@@ -4108,99 +4108,550 @@ int Git::cmd_grep(std::vector<std::string> a) {
     return matched_any ? 0 : 1;
 }
 
+// ── format-patch ──
+
+namespace {
+
+// Word-wraps text at `width` columns, the way git lays out mail headers and
+// shortlog lines. A negative ind1 says the first line already holds that many
+// columns; a positive one starts it with that many spaces. Later lines start
+// with ind2 spaces. Lines break at whitespace only: a long word stays whole.
+std::string wrap_words(const std::string& t, int width, int ind1, int ind2) {
+    std::string out;
+    int col = ind1 < 0 ? -ind1 : ind1, pad = ind1 < 0 ? 0 : ind1;
+    const size_t none = std::string::npos;
+    size_t bol = 0, ws = none, i = 0;
+    for (;;) {
+        char ch = i < t.size() ? t[i] : '\0';
+        if (ch && !isspace((unsigned char)ch)) {
+            size_t j = i + 1;
+            while (j < t.size() && ((unsigned char)t[j] & 0xc0) == 0x80) j++;
+            col += std::max(0, oc::utf8_width(std::string_view(t).substr(i, j - i)));
+            i = j;
+            continue;
+        }
+        if (col <= width || ws == none) {
+            if (!ch && i == bol) return out;
+            if (ws == none) out.append((size_t)pad, ' ');
+            size_t from = ws == none ? bol : ws;
+            out.append(t, from, i - from);
+            if (!ch) return out;
+            ws = i;
+            if (ch == '\t') col |= 7;
+            col++;
+            i++;
+        } else {
+            out += '\n';
+            i = bol = ws + 1;
+            ws = none;
+            col = pad = ind2;
+        }
+    }
+}
+
+// Mail headers want ASCII: anything else, a newline or "=?" is Q-encoded.
+bool needs_q(const std::string& s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char u = (unsigned char)s[i];
+        if (u >= 0x80 || u == '\n' || (u == '=' && i + 1 < s.size() && s[i + 1] == '?')) return true;
+    }
+    return false;
+}
+
+// RFC 2047 Q-encoding in words of at most 76 columns, `col` of them already
+// used on the first line. A name in an address ("phrase") keeps fewer
+// characters as they are. A UTF-8 character is never split between words.
+std::string q_encode(const std::string& s, size_t col, bool phrase) {
+    static const char hx[] = "0123456789ABCDEF";
+    const std::string open = "=?UTF-8?q?";
+    std::string out = open;
+    col += open.size();
+    for (size_t i = 0; i < s.size();) {
+        unsigned char u = (unsigned char)s[i];
+        size_t n = u < 0xc0 ? 1 : u < 0xe0 ? 2 : u < 0xf0 ? 3 : 4;
+        for (size_t k = 1; k < n; k++)
+            if (i + k >= s.size() || ((unsigned char)s[i + k] & 0xc0) != 0x80) { n = 1; break; }
+        bool keep = n == 1 && u < 0x80 && isprint(u) && !isspace(u) && u != '=' && u != '?' && u != '_' &&
+                    (!phrase || isalnum(u) || strchr("!*+-/", u));
+        size_t len = keep ? 1 : 3 * n;
+        if (col + len + 2 > 76) {
+            out += "?=\n " + open;
+            col = open.size() + 1;
+        }
+        for (size_t k = 0; k < n; k++) {
+            unsigned char b = (unsigned char)s[i + k];
+            if (keep) out += (char)b;
+            else out += {'=', hx[b >> 4], hx[b & 15]};
+        }
+        col += len;
+        i += n;
+    }
+    return out + "?=";
+}
+
+size_t last_line_len(const std::string& s) {
+    size_t nl = s.rfind('\n');
+    return nl == std::string::npos ? s.size() : s.size() - nl - 1;
+}
+
+// "From: Name <mail>": the name Q-encoded when it is not ASCII, quoted when it
+// has RFC 822 specials, wrapped at 78 columns.
+std::string mail_from(const std::string& name, const std::string& mail) {
+    std::string out = "From: ";
+    size_t max = 78;
+    if (needs_q(name)) {
+        out += q_encode(name, out.size(), true);
+        max = 76;
+    } else if (name.find_first_of("()<>@,;:\\\".[]") != std::string::npos) {
+        std::string q = "\"";
+        for (char ch : name) {
+            if (ch == '"' || ch == '\\') q += '\\';
+            q += ch;
+        }
+        out += wrap_words(q + "\"", 78, -6, 1);
+    } else {
+        out += wrap_words(name, 78, -6, 1);
+    }
+    if (max < last_line_len(out) + 3 + mail.size()) out += '\n';
+    return out + " <" + mail + ">\n";
+}
+
+bool blank_line(const std::string& l) {
+    for (char ch : l)
+        if (!isspace((unsigned char)ch)) return false;
+    return true;
+}
+
+// A commit message as a mail has it: the title (its first paragraph on one
+// line) and the body lines, with trailing whitespace and blank lines gone.
+void mail_parts(const std::string& msg, std::string& title, std::vector<std::string>& body) {
+    std::vector<std::string> lines = split(msg, '\n');
+    if (!lines.empty() && lines.back().empty()) lines.pop_back();
+    auto rtrim = [](std::string l) {
+        while (!l.empty() && isspace((unsigned char)l.back())) l.pop_back();
+        return l;
+    };
+    size_t i = 0;
+    while (i < lines.size() && blank_line(lines[i])) i++;
+    for (bool first = true; i < lines.size() && !blank_line(lines[i]); i++, first = false)
+        title += (first ? "" : " ") + rtrim(lines[i]);
+    while (i < lines.size() && blank_line(lines[i])) i++;
+    for (; i < lines.size(); i++) body.push_back(rtrim(lines[i]));
+    while (!body.empty() && body.back().empty()) body.pop_back();
+}
+
+bool has_8bit(const std::string& s) {
+    for (unsigned char ch : s)
+        if (ch >= 0x80) return true;
+    return false;
+}
+
+// "Name <mail>" from --from.
+bool split_ident(const std::string& s, std::string& name, std::string& mail) {
+    size_t lt = s.find('<'), gt = s.rfind('>');
+    if (lt == std::string::npos || gt == std::string::npos || gt < lt) return false;
+    name = trim(s.substr(0, lt));
+    mail = s.substr(lt + 1, gt - lt - 1);
+    return true;
+}
+
+}   // namespace
+
 int Git::cmd_format_patch(std::vector<std::string> a) {
     if (!open(false)) return 128;
-    std::string outdir, since;
-    bool to_stdout = false, numbered_files = false, no_stat = false;
+    std::string outdir = cfg_str("format.outputDirectory"), suffix = cfg_str("format.suffix", ".patch");
+    std::string subject_prefix = cfg_str("format.subjectPrefix", "PATCH"), reroll, base, from, in_reply_to;
+    std::string sig_str = cfg_str("format.signature", "2.43.0"), sig_file = cfg_str("format.signatureFile");
+    std::vector<std::string> revs, headers, to = cfg_multi("format.to"), cc = cfg_multi("format.cc");
+    for (auto& h : cfg_multi("format.headers")) {
+        std::string t = h;
+        while (!t.empty() && t.back() == '\n') t.pop_back();
+        if (!t.empty()) headers.push_back(t);
+    }
+    bool to_stdout = false, numbered_files = false, show_stat = true, keep_subject = false, quiet = false, rfc = false;
+    bool signoff = cfg_bool("format.signOff", false), cover = cfg_bool("format.coverLetter", false), root = false;
+    bool zero_commit = false, from_given = false, subject_prefix_given = false;
+    int numbered = -1;   // -1: when there is more than one patch
+    int thread = 0;      // 1 shallow, 2 deep
     long count = -1;
     int start_number = 1;
-    std::string subject_prefix = "PATCH";
-    LogOpts nlo;   // --notes
+    {
+        std::string n = cfg_str("format.numbered");
+        if (n == "true") numbered = 1;
+        else if (n == "false") numbered = 0;
+        std::string t = cfg_str("format.thread");
+        if (t == "deep") thread = 2;
+        else if (t == "shallow" || t == "true") thread = 1;
+        std::string f = cfg_str("format.from");
+        if (!f.empty() && f != "false") {
+            from_given = true;
+            if (f != "true") from = f;
+        }
+    }
+    LogOpts lo, nlo;   // the diff; --notes
+    lo.binary = true;
+    bool dashdash = false;
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
         std::string v;
-        if (s == "--notes" || s == "--no-notes" || starts(s, "--notes=")) notes_option(nlo, s);
+        if (dashdash) lo.paths.push_back(s);
+        else if (s == "--") dashdash = true;
+        else if (s == "--notes" || s == "--no-notes" || starts(s, "--notes=")) notes_option(nlo, s);
         else if (take_value(a, i, "-o", "--output-directory", v)) outdir = v;
         else if (s == "--stdout") to_stdout = true;
         else if (s == "--numbered-files") numbered_files = true;
-        else if (s == "--no-stat" || s == "-p") no_stat = true;
+        else if (s == "--no-stat" || s == "-p") show_stat = false;
+        else if (s == "--stat" || starts(s, "--stat=") || starts(s, "--stat-")) show_stat = true;
         else if (take_value(a, i, "", "--start-number", v)) start_number = atoi(v.c_str());
-        else if (take_value(a, i, "", "--subject-prefix", v)) subject_prefix = v;
-        else if (s == "-n" || s == "--numbered" || s == "-N" || s == "--no-numbered" || s == "-k" || s == "--signoff" || s == "-s") {}
+        else if (take_value(a, i, "", "--suffix", v)) suffix = v;
+        else if (take_value(a, i, "", "--subject-prefix", v)) { subject_prefix = v; subject_prefix_given = true; }
+        else if (s == "--rfc") rfc = true;
+        else if (take_value(a, i, "-v", "--reroll-count", v)) reroll = v;
+        else if (s == "-n" || s == "--numbered") numbered = 1;
+        else if (s == "-N" || s == "--no-numbered") numbered = 0;
+        else if (s == "-k" || s == "--keep-subject") keep_subject = true;
+        else if (s == "-s" || s == "--signoff") signoff = true;
+        else if (s == "--no-signoff") signoff = false;
+        else if (s == "-q" || s == "--quiet") quiet = true;
+        else if (s == "--cover-letter") cover = true;
+        else if (s == "--no-cover-letter") cover = false;
+        else if (starts(s, "--cover-from-description")) {}
+        else if (take_value(a, i, "", "--signature", v)) sig_str = v;
+        else if (s == "--no-signature") sig_str.clear();
+        else if (take_value(a, i, "", "--signature-file", v)) sig_file = v;
+        else if (s == "--zero-commit") zero_commit = true;
+        else if (s == "--from") { from_given = true; from.clear(); }
+        else if (starts(s, "--from=")) { from_given = true; from = s.substr(7); }
+        else if (s == "--no-from") { from_given = false; from.clear(); }
+        else if (take_value(a, i, "", "--add-header", v)) headers.push_back(v);
+        else if (s == "--no-add-header") headers.clear();
+        else if (take_value(a, i, "", "--to", v)) to.push_back(v);
+        else if (s == "--no-to") to.clear();
+        else if (take_value(a, i, "", "--cc", v)) cc.push_back(v);
+        else if (s == "--no-cc") cc.clear();
+        else if (take_value(a, i, "", "--in-reply-to", v)) in_reply_to = v;
+        else if (s == "--thread" || s == "--thread=shallow") thread = 1;
+        else if (s == "--thread=deep") thread = 2;
+        else if (s == "--no-thread") thread = 0;
+        else if (take_value(a, i, "", "--base", v)) base = v;
+        else if (s == "--no-base") base.clear();
+        else if (s == "--root") root = true;
+        else if (s == "--binary") lo.binary = true;
+        else if (s == "--no-binary") lo.binary = false;
+        else if (s == "--full-index") lo.full_index = true;
+        else if (take_value(a, i, "-U", "--unified", v)) lo.context = atoi(v.c_str());
+        else if (s == "-M" || starts(s, "-M") || starts(s, "--find-renames")) lo.find_renames = true;
+        else if (s == "--no-renames") lo.find_renames = false;
+        else if (s == "-w" || s == "--ignore-all-space") lo.ws |= GIT_DIFF_IGNORE_WHITESPACE;
+        else if (s == "-b" || s == "--ignore-space-change") lo.ws |= GIT_DIFF_IGNORE_WHITESPACE_CHANGE;
         else if (s.size() > 1 && s[0] == '-' && isdigit((unsigned char)s[1])) count = atol(s.c_str() + 1);
-        else if (!s.empty() && s[0] != '-') since = s;
+        else if (s == "--ignore-if-in-upstream" || s == "--minimal" || s == "--patience" || s == "--histogram" ||
+                 s == "--no-prefix" || starts(s, "--cover-") || s == "--progress" || s == "--no-progress") {}
+        else if (!s.empty() && s[0] != '-') revs.push_back(s);
+        else return fatal("unrecognized argument: " + s);
     }
+    if (keep_subject && numbered == 1) return fatal("options '-n' and '-k' cannot be used together");
+    if (keep_subject && (rfc || subject_prefix_given)) return fatal("options '--subject-prefix/--rfc' and '-k' cannot be used together");
+    if (to_stdout && !outdir.empty() && std::find(a.begin(), a.end(), "--stdout") != a.end() &&
+        (std::find(a.begin(), a.end(), "-o") != a.end() || std::any_of(a.begin(), a.end(), [](const std::string& s) { return starts(s, "--output-directory"); })))
+        return fatal("options '--stdout' and '--output-directory' cannot be used together");
+    if (!sig_file.empty()) {
+        std::string t;
+        if (!c.read_input(vfs::normalize(cwd, sig_file), t)) return fatal("unable to read signature file '" + sig_file + "'");
+        sig_str = t;
+    }
+
+    // Which commits, and the one before them (the cover letter's diffstat).
     Revs rv;
+    std::string origin;
     if (count >= 0) {
-        rv.push.push_back(since.empty() ? "HEAD" : since);
-    } else if (since.find("..") != std::string::npos) {
-        size_t dots = since.find("..");
-        rv.hide.push_back(since.substr(0, dots));
-        std::string r = since.substr(dots + 2);
-        rv.push.push_back(r.empty() ? "HEAD" : r);
-    } else if (!since.empty()) {
-        rv.hide.push_back(since);
+        if (revs.empty()) revs.push_back("HEAD");
+        for (auto& r : revs) rv.push.push_back(r);
+    } else if (revs.size() == 1 && revs[0].find("..") == std::string::npos && revs[0][0] != '^') {
+        if (root) {
+            rv.push.push_back(revs[0]);
+        } else {
+            rv.hide.push_back(revs[0]);
+            rv.push.push_back("HEAD");
+            origin = revs[0];
+        }
+    } else if (revs.empty()) {
+        std::string up, br = head_name();
+        size_t ahead = 0, behind = 0;
+        bool gone = false;
+        if (br.empty() || !tracking(br, up, ahead, behind, gone) || up.empty()) return 0;
+        rv.hide.push_back(up);
         rv.push.push_back("HEAD");
+        origin = up;
     } else {
-        return 0;
+        int hidden = 0;
+        for (auto& r : revs) {
+            size_t dots = r.find("..");
+            if (dots != std::string::npos) {
+                std::string l = r.substr(0, dots), rr = r.substr(dots + 2);
+                if (!rr.empty() && rr[0] == '.') rr = rr.substr(1);
+                rv.hide.push_back(l.empty() ? "HEAD" : l);
+                rv.push.push_back(rr.empty() ? "HEAD" : rr);
+                origin = l.empty() ? "HEAD" : l;
+                hidden++;
+            } else if (r[0] == '^') {
+                rv.hide.push_back(r.substr(1));
+                origin = r.substr(1);
+                hidden++;
+            } else {
+                rv.push.push_back(r);
+            }
+        }
+        if (hidden != 1) origin.clear();
+    }
+    for (auto& r : rv.push) {
+        G<git_object> o(rev(r, GIT_OBJECT_COMMIT));
+        if (!o) return fatal("ambiguous argument '" + r + "': unknown revision or path not in the working tree.\n"
+                             "Use '--' to separate paths from revisions, like this:\n"
+                             "'git <command> [<revision>...] -- [<file>...]'");
     }
     Filters fl;
-    LogOpts lo;
+    fl.no_merges = true;
+    LogOpts wl;
     notes_display_setup(*this, nlo, false);
     std::vector<git_oid> ids;
-    walk_commits(*this, rv, fl, lo, count, 0, false, false, [&](git_commit* cm) {
-        if (git_commit_parentcount(cm) <= 1) ids.push_back(*git_commit_id(cm));
+    walk_commits(*this, rv, fl, wl, count, 0, false, false, [&](git_commit* cm) {
+        ids.push_back(*git_commit_id(cm));
         return true;
     });
     std::reverse(ids.begin(), ids.end());
-    std::string listing, all;
-    size_t total = ids.size();
-    for (size_t k = 0; k < total; k++) {
-        G<git_commit> cm;
-        git_commit_lookup(cm.out(), repo, &ids[k]);
-        const git_signature* au = git_commit_author(cm.get());
-        std::string subject, body;
-        split_message(git_commit_message(cm.get()) ? git_commit_message(cm.get()) : "", subject, body);
-        std::string num = total > 1 ? " " + std::to_string(k + start_number) + "/" + std::to_string(total) : "";
-        std::string p = "From " + hex(&ids[k]) + " Mon Sep 17 00:00:00 2001\n";
-        p += "From: " + std::string(au->name) + " <" + au->email + ">\n";
-        p += "Date: " + date(au->when, "rfc") + "\n";
-        p += "Subject: [" + subject_prefix + num + "] " + subject + "\n\n";
-        if (!body.empty()) p += body + "\n";
-        p += "---\n";
-        std::string notes = notes_display(*this, &ids[k], nlo, false);
-        if (!notes.empty()) p += notes + "\n";
-        G<git_diff> d(commit_diff(*this, cm.get(), lo));
-        if (d) {
+    if (ids.empty()) return 0;
+    std::vector<G<git_commit>> list(ids.size());
+    for (size_t k = 0; k < ids.size(); k++) git_commit_lookup(list[k].out(), repo, &ids[k]);
+    if (count >= 0 && git_commit_parentcount(list[0].get()) > 0) {
+        G<git_commit> p;
+        git_commit_parent(p.out(), list[0].get(), 0);
+        origin = hex(git_commit_id(p.get()));
+    }
+
+    // --base: the commit the series applies to, and the patches between it
+    // and the series.
+    std::string base_text;
+    if (!base.empty()) {
+        G<git_commit> bc;
+        if (base == "auto") {
+            std::string up, br = head_name();
+            size_t ahead = 0, behind = 0;
+            bool gone = false;
+            git_oid mb;
+            G<git_commit> uc;
+            if (br.empty() || !tracking(br, up, ahead, behind, gone) || up.empty() || !commit_of(up, uc, false))
+                return fatal("failed to get upstream, if you want to record base commit automatically,\n"
+                             "please use git branch --set-upstream-to to track a remote branch.\n"
+                             "Or you could specify base commit by --base=<base-commit-id> manually");
+            if (git_merge_base(&mb, repo, git_commit_id(uc.get()), &ids.back()) < 0 || git_commit_lookup(bc.out(), repo, &mb) < 0)
+                return fatal("could not find exact merge base");
+        } else if (!commit_of(base, bc, false)) {
+            return fatal("unknown commit " + base);
+        }
+        const git_oid* b = git_commit_id(bc.get());
+        for (auto& id : ids)
+            if (git_oid_equal(&id, b)) return fatal("base commit shouldn't be in revision list");
+        for (auto& cm : list) {
+            if (git_commit_parentcount(cm.get()) == 0) return fatal("base commit should be the ancestor of revision list");
+            const git_oid* p = git_commit_parent_id(cm.get(), 0);
+            if (!git_oid_equal(p, b) && git_graph_descendant_of(repo, p, b) != 1)
+                return fatal("base commit should be the ancestor of revision list");
+        }
+        base_text = "\nbase-commit: " + hex(b) + "\n";
+        // Commits between the base and the series: their patch ids.
+        G<git_revwalk> w;
+        git_revwalk_new(w.out(), repo);
+        git_revwalk_sorting(w.get(), GIT_SORT_TOPOLOGICAL | GIT_SORT_TIME);
+        git_revwalk_push(w.get(), git_commit_parent_id(list[0].get(), 0));
+        git_revwalk_hide(w.get(), b);
+        git_oid id;
+        while (git_revwalk_next(&id, w.get()) == 0) {
+            G<git_commit> pc;
+            std::string pid;
+            if (git_commit_lookup(pc.out(), repo, &id) == 0 && git_commit_parentcount(pc.get()) <= 1 &&
+                commit_patch_id(*this, pc.get(), pid))
+                base_text += "prerequisite-patch-id: " + pid + "\n";
+        }
+    }
+
+    G<git_signature> me;
+    bool have_me = signature(true, me);
+    std::string from_name, from_mail;
+    if (from_given) {
+        if (from.empty()) {
+            if (!have_me) return 128;
+            from_name = me->name;
+            from_mail = me->email;
+        } else if (!split_ident(from, from_name, from_mail)) {
+            return fatal("invalid ident line: " + from);
+        }
+    }
+
+    size_t total = ids.size() + (size_t)start_number - 1;
+    bool numbering = numbered == 1 || (numbered == -1 && (ids.size() > 1 || cover));
+    auto prefix_for = [&](const std::string& nr) {
+        if (keep_subject) return std::string();
+        std::string in = subject_prefix;
+        if (rfc) in = in.empty() ? "RFC" : "RFC " + in;
+        if (!reroll.empty()) in += (in.empty() ? "v" : " v") + reroll;
+        if (numbering) in += (in.empty() ? "" : " ") + nr + "/" + std::to_string(total);
+        return in.empty() ? std::string() : "[" + in + "] ";
+    };
+    std::string extra;   // --add-header, --to and --cc
+    for (auto& h : headers) extra += h + "\n";
+    auto list_header = [&](const char* name, const std::vector<std::string>& v) {
+        for (size_t k = 0; k < v.size(); k++)
+            extra += (k ? "    " : std::string(name) + ": ") + v[k] + (k + 1 < v.size() ? "," : "") + "\n";
+    };
+    list_header("To", to);
+    list_header("Cc", cc);
+    const char* mime = "MIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\n";
+    std::string sig_text;
+    if (!sig_str.empty()) sig_text = "-- \n" + sig_str + (sig_str.back() == '\n' ? "" : "\n") + "\n";
+
+    // Threads: Message-ID, In-Reply-To and References.
+    std::vector<std::string> refs;
+    if (!in_reply_to.empty()) {
+        std::string r = trim(in_reply_to);
+        if (r[0] != '<') r = "<" + r;
+        if (r.back() != '>') r += ">";
+        refs.push_back(r);
+    }
+    std::string prev_id;
+    int emitted = 0;
+    std::string stamp = std::to_string((long long)time(nullptr)), my_mail = have_me ? me->email : "";
+    auto thread_headers = [&](const std::string& id_base) {
+        std::string h;
+        if (thread) {
+            if (!prev_id.empty()) {
+                bool skip = thread == 1 && !refs.empty() && (!cover || emitted > 1);
+                if (!skip) refs.push_back(prev_id);
+            }
+            prev_id = "<" + id_base + "." + stamp + ".git." + my_mail + ">";
+            h += "Message-ID: " + prev_id + "\n";
+        }
+        if (!refs.empty()) {
+            h += "In-Reply-To: " + refs.back() + "\nReferences: ";
+            for (size_t k = 0; k < refs.size(); k++) h += (k ? "\n\t" : "") + refs[k];
+            h += "\n";
+        }
+        emitted++;
+        return h;
+    };
+
+    std::vector<std::pair<std::string, std::string>> files;   // name, text
+    auto file_name = [&](size_t nr, const std::string& title) {
+        if (numbered_files) return std::to_string(nr);
+        std::string n;
+        if (!reroll.empty()) n = sanitize_subject("v" + reroll) + "-";
+        char nb[16];
+        snprintf(nb, sizeof nb, "%04zu-", nr);
+        n += nb + sanitize_subject(title);
+        size_t max = 64 - (suffix.size() + 1);
+        if (n.size() > max) n.resize(max);
+        return n + suffix;
+    };
+
+    if (cover) {
+        const git_oid* head = &ids.back();
+        std::string p = "From " + hex(head) + " Mon Sep 17 00:00:00 2001\n" + thread_headers("cover");
+        if (!have_me) return 128;
+        p += mail_from(me->name, me->email) + "Date: " + date(me->when, "rfc") + "\n";
+        p += "Subject: " + prefix_for("0") + "*** SUBJECT HERE ***\n";
+        bool eight = false;
+        for (auto& cm : list)
+            if (has_8bit(git_commit_raw_header(cm.get())) || has_8bit(git_commit_message(cm.get()))) eight = true;
+        if (eight) p += mime;
+        p += extra + "\n*** BLURB HERE ***\n\n";
+        std::map<std::string, std::vector<std::string>> by_author;
+        for (auto& cm : list) {
+            std::string title;
+            std::vector<std::string> body;
+            mail_parts(git_commit_message(cm.get()), title, body);
+            by_author[git_commit_author(cm.get())->name].push_back(title);
+        }
+        for (auto& kv : by_author) {
+            p += kv.first + " (" + std::to_string(kv.second.size()) + "):\n";
+            for (auto& t : kv.second) p += wrap_words(t, 72, 2, 4) + "\n";
+            p += "\n";
+        }
+        G<git_commit> oc;
+        if (!origin.empty() && commit_of(origin, oc, false)) {
+            G<git_tree> ta, tb;
+            git_commit_tree(ta.out(), oc.get());
+            git_commit_tree(tb.out(), list.back().get());
+            G<git_diff> d(diff_trees(ta.get(), tb.get(), lo, true));
             std::vector<FileStat> fs;
-            stats(d.get(), fs);
-            if (!no_stat) p += stat_text(fs, 72) + summary_text(fs) + "\n";
+            if (d) stats(d.get(), fs);
+            p += stat_text(fs, 72) + summary_text(fs) + "\n";
+        }
+        p += base_text + sig_text;
+        files.push_back({file_name(0, "cover-letter"), p});
+    }
+
+    for (size_t k = 0; k < list.size(); k++) {
+        git_commit* cm = list[k].get();
+        const git_signature* au = git_commit_author(cm);
+        const char* raw = git_commit_message(cm) ? git_commit_message(cm) : "";
+        std::string title;
+        std::vector<std::string> body;
+        mail_parts(raw, title, body);
+        if (signoff && have_me) {
+            std::string sob = std::string("Signed-off-by: ") + me->name + " <" + me->email + ">";
+            std::string msg = title + "\n";
+            if (!body.empty()) msg += "\n" + join(body, "\n") + "\n";
+            std::string block = format_trailers(msg, TrailerFormat{});
+            bool there = false;
+            for (auto& l : split(block, '\n'))
+                if (l == sob) there = true;
+            if (!there) {
+                if (block.empty()) body.push_back("");
+                body.push_back(sob);
+            }
+            if (body.size() > 1 && body[0].empty()) body.erase(body.begin());
+        }
+        std::string in_body;
+        bool other = from_given && (from_name != au->name || from_mail != au->email);
+        if (other) in_body = std::string("From: ") + au->name + " <" + au->email + ">\n\n";
+        std::string p = "From " + (zero_commit ? std::string(40, '0') : hex(&ids[k])) + " Mon Sep 17 00:00:00 2001\n";
+        p += thread_headers(hex(&ids[k]));
+        p += other ? mail_from(from_name, from_mail) : mail_from(au->name, au->email);
+        p += "Date: " + date(au->when, "rfc") + "\n";
+        std::string subj = "Subject: " + prefix_for(std::to_string(k + start_number));
+        subj += needs_q(title) ? q_encode(title, subj.size(), false) : wrap_words(title, 78, -(int)subj.size(), 1);
+        p += subj + "\n";
+        if (has_8bit(raw) || has_8bit(in_body)) p += mime;
+        p += extra + "\n" + in_body;
+        for (auto& l : body) p += l + "\n";
+        G<git_diff> d(commit_diff(*this, cm, lo));
+        std::vector<FileStat> fs;
+        if (d) stats(d.get(), fs);
+        if (!fs.empty()) {
+            p += show_stat ? "---\n" : "\n";
+            std::string notes = notes_display(*this, &ids[k], nlo, false);
+            if (!notes.empty()) p += notes + "\n";
+            if (show_stat) p += stat_text(fs, 72) + summary_text(fs) + "\n";
             p += patch_text(d.get());
         }
-        p += "-- \n2.43.0\n\n";
-        if (to_stdout) {
-            all += p;
-            continue;
-        }
-        std::string slug;
-        for (char x : subject) {
-            if (isalnum((unsigned char)x) || x == '.' || x == '_') slug += x;
-            else if (slug.empty() || slug.back() != '-') slug += '-';
-        }
-        while (!slug.empty() && (slug.back() == '-' || slug.back() == '.')) slug.pop_back();
-        if (slug.size() > 52) slug = slug.substr(0, 52);
-        while (!slug.empty() && (slug.back() == '-' || slug.back() == '.')) slug.pop_back();
-        char nb[16];
-        snprintf(nb, sizeof nb, "%04zu", k + start_number);
-        std::string name = numbered_files ? std::to_string(k + start_number) : std::string(nb) + "-" + slug + ".patch";
-        std::string dir = outdir.empty() ? cwd : vfs::normalize(cwd, outdir);
-        std::string path = vfs::join(dir, name);
-        c.before_write(path);
-        vfs::mkdirs(dir);
-        vfs::write_file(path, p);
-        listing += (outdir.empty() ? name : vfs::join(outdir, name)) + "\n";
+        if (k + 1 == list.size() && !cover) p += base_text;
+        p += sig_text;
+        files.push_back({file_name(k + (size_t)start_number, title), p});
     }
-    c.out += to_stdout ? all : listing;
+
+    if (to_stdout) {
+        // A blank line between patches (none after the cover letter).
+        for (size_t k = 0; k < files.size(); k++) c.out += (k > (cover ? 1u : 0u) ? "\n" : "") + files[k].second;
+        return 0;
+    }
+    std::string dir = outdir.empty() ? cwd : vfs::normalize(cwd, outdir);
+    if (!outdir.empty()) vfs::mkdirs(dir);
+    for (auto& f : files) {
+        std::string path = vfs::join(dir, f.first);
+        c.before_write(path);
+        if (!vfs::write_file(path, f.second)) return fatal("could not open '" + (outdir.empty() ? f.first : outdir + "/" + f.first) + "' for writing: No such file or directory");
+        if (!quiet) c.out += (outdir.empty() ? f.first : (outdir.back() == '/' ? outdir : outdir + "/") + f.first) + "\n";
+    }
     return 0;
 }
 
