@@ -437,7 +437,11 @@ chat.
     message in `$GIT_EDITOR` when none is given, as git asks for it), `log` and
     `show` with git's formats (`--graph` too, and `--color` like git's),
     `diff` (with `--stat`, `--raw`, `--color` and the combined diffs git
-    shows during a conflict), `branch`, `switch`,
+    shows during a conflict), `branch` and `tag` (with `--sort` and `--format`),
+    `for-each-ref` (every format atom, `version:` sorting, `%(if)` and
+    `%(align)`, the quoting options and the filters), `worktree` (`add`,
+    `list`, `lock`, `unlock`, `move`, `remove`, `prune`, `repair`; and the
+    other work trees' branches in `branch`, `checkout` and `branch -d`), `switch`,
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`
     (several branches at once too, with git's octopus strategy),
     `rebase` (`-i` with every todo command, `-r`/`--rebase-merges` that

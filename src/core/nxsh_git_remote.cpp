@@ -228,7 +228,7 @@ bool set_ref(Git& g, const std::string& name, const git_oid& id, const std::stri
 bool del_ref(Git& g, const std::string& name) {
     g.c.before_write(g.gitdir + "/" + name);
     g.c.before_write(g.gitdir + "/logs/" + name);
-    if (vfs::exists(g.gitdir + "/packed-refs")) g.c.before_write(g.gitdir + "/packed-refs");
+    if (vfs::exists(g.commondir + "/packed-refs")) g.c.before_write(g.commondir + "/packed-refs");
     G<git_reference> r;
     if (git_reference_lookup(r.out(), g.repo, name.c_str()) < 0) return true;
     return git_reference_delete(r.get()) == 0;
@@ -1601,7 +1601,7 @@ int Git::cmd_remote(std::vector<std::string> a) {
         return 2;
     };
     auto write_cfg = [&]() {
-        c.before_write(gitdir + "/config");
+        c.before_write(commondir + "/config");
         return local_cfg(*this, repo);
     };
     if (sub.empty()) {
@@ -1695,9 +1695,9 @@ int Git::cmd_remote(std::vector<std::string> a) {
         for (auto& [name, sym] : all_refs(repo))
             if (starts(name, "refs/remotes/" + pos[0] + "/")) {
                 c.before_write(gitdir + "/" + name);
-                c.before_write(gitdir + "/refs/remotes/" + pos[1] + name.substr(13 + pos[0].size()));
+                c.before_write(commondir + "/refs/remotes/" + pos[1] + name.substr(13 + pos[0].size()));
             }
-        if (vfs::exists(gitdir + "/packed-refs")) c.before_write(gitdir + "/packed-refs");
+        if (vfs::exists(commondir + "/packed-refs")) c.before_write(commondir + "/packed-refs");
         StrArray problems;
         if (git_remote_rename(&problems.a, repo, pos[0].c_str(), pos[1].c_str()) < 0) return gfail();
         for (size_t k = 0; k < problems.a.count; k++)
@@ -1714,7 +1714,7 @@ int Git::cmd_remote(std::vector<std::string> a) {
         write_cfg();
         for (auto& [name, sym] : all_refs(repo))
             if (starts(name, "refs/remotes/" + args[0] + "/")) c.before_write(gitdir + "/" + name);
-        if (vfs::exists(gitdir + "/packed-refs")) c.before_write(gitdir + "/packed-refs");
+        if (vfs::exists(commondir + "/packed-refs")) c.before_write(commondir + "/packed-refs");
         if (git_remote_delete(repo, args[0].c_str()) < 0) return gfail();
         return 0;
     }
@@ -2396,6 +2396,30 @@ bool dir_empty(const std::string& v) {
 
 }   // namespace
 
+// A new repository's packed-refs, as git clone writes it: sorted, with the
+// commit each annotated tag peels to.
+static void write_packed_refs(Git& g, std::vector<std::pair<std::string, git_oid>> refs) {
+    if (refs.empty()) return;
+    std::sort(refs.begin(), refs.end(), [](const std::pair<std::string, git_oid>& a,
+                                           const std::pair<std::string, git_oid>& b) { return a.first < b.first; });
+    std::string out = "# pack-refs with: peeled fully-peeled sorted \n";
+    for (auto& r : refs) {
+        out += g.hex(&r.second) + " " + r.first + "\n";
+        G<git_object> o, peeled;
+        if (git_object_lookup(o.out(), g.repo, &r.second, GIT_OBJECT_ANY) == 0 && git_object_type(o.get()) == GIT_OBJECT_TAG &&
+            git_object_peel(peeled.out(), o.get(), GIT_OBJECT_ANY) == 0) {
+            git_object* p = peeled.get();
+            G<git_object> deeper;
+            while (git_object_type(p) == GIT_OBJECT_TAG && git_tag_target(deeper.out(), (git_tag*)p) == 0) {
+                peeled = std::move(deeper);
+                p = peeled.get();
+            }
+            out += "^" + g.hex(git_object_id(p)) + "\n";
+        }
+    }
+    vfs::write_file(g.commondir + "/packed-refs", out);
+}
+
 int Git::cmd_clone(std::vector<std::string> a) {
     static const char* usage = "usage: git clone [<options>] [--] <repo> [<dir>]\n\n";
     bool quiet = false, bare = false, mirror = false, no_checkout = false, single = false, no_single = false,
@@ -2511,6 +2535,7 @@ int Git::cmd_clone(std::vector<std::string> a) {
         return rc;
     }
     gitdir = bare ? dest : !sep_dir.empty() ? sep_dir : vfs::join(dest, ".git");
+    commondir = gitdir;
     workdir = bare ? "" : dest;
     prefix.clear();
     if (!vfs::exists(gitdir + "/branches")) vfs::mkdirs(gitdir + "/branches");
@@ -2597,14 +2622,16 @@ int Git::cmd_clone(std::vector<std::string> a) {
     }
     std::string msg = "clone: from " + stored;
     std::vector<git_oid> tips;
+    // Like git, the refs a clone fetched go straight into packed-refs (no reflogs).
+    std::vector<std::pair<std::string, git_oid>> fetched;
     for (auto& h : L.heads) {
         if (std::find(srcs.begin(), srcs.end(), h.name) == srcs.end()) continue;
         tips.push_back(h.id);
         std::string to = h.name;
         if (!mirror && !bare && starts(h.name, "refs/heads/")) to = "refs/remotes/" + origin + "/" + h.name.substr(11);
-        G<git_reference> r;
-        git_reference_create(r.out(), repo, to.c_str(), &h.id, 1, msg.c_str());
+        fetched.push_back({to, h.id});
     }
+    write_packed_refs(*this, fetched);
     if (local && depth > 0) shallow_local(*this, tips, depth);
     // A single branch: the tags its history has.
     if (single && !no_tags && !mirror) {
@@ -3360,7 +3387,7 @@ int Git::cmd_push(std::vector<std::string> a) {
                 continue;
             }
             G<git_config> cfg = local_cfg(*this, repo);
-            c.before_write(gitdir + "/config");
+            c.before_write(commondir + "/config");
             git_config_set_string(cfg.get(), ("branch." + b + ".remote").c_str(), L.name.c_str());
             git_config_set_string(cfg.get(), ("branch." + b + ".merge").c_str(), u.dst.c_str());
             if (verbosity >= 0) c.out += "branch '" + b + "' set up to track '" + L.name + "/" + u.dst.substr(11) + "'.\n";

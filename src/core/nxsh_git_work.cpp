@@ -1643,89 +1643,12 @@ static bool valid_branch(const std::string& name) {
     return git_branch_name_is_valid(&ok, name.c_str()) == 0 && ok;
 }
 
-static std::string branch_format(Git& g, const std::string& fmt, const std::string& refname, const git_oid* id, bool is_head) {
-    std::string o;
-    for (size_t i = 0; i < fmt.size(); i++) {
-        if (fmt[i] == '%' && i + 1 < fmt.size() && fmt[i + 1] == '%') {
-            o += '%';
-            i++;
-            continue;
-        }
-        if (fmt.compare(i, 2, "%(") != 0) {
-            o += fmt[i];
-            continue;
-        }
-        size_t end = fmt.find(')', i);
-        if (end == std::string::npos) {
-            o += fmt.substr(i);
-            break;
-        }
-        std::string f = fmt.substr(i + 2, end - i - 2);
-        i = end;
-        std::string shortname = refname;
-        for (const char* p : {"refs/heads/", "refs/tags/", "refs/remotes/"})
-            if (starts(shortname, p)) {
-                shortname = shortname.substr(strlen(p));
-                break;
-            }
-        G<git_commit> cm;
-        auto commit = [&]() -> git_commit* {
-            if (!cm && id) {
-                G<git_object> o2;
-                if (git_object_lookup(o2.out(), g.repo, id, GIT_OBJECT_ANY) == 0) {
-                    G<git_object> pe;
-                    if (git_object_peel(pe.out(), o2.get(), GIT_OBJECT_COMMIT) == 0) cm = G<git_commit>((git_commit*)pe.release());
-                }
-            }
-            return cm.get();
-        };
-        if (f == "refname") o += refname;
-        else if (f == "refname:short" || f == "refname:lstrip=2") o += shortname;
-        else if (f == "objectname") o += id ? g.hex(id) : "";
-        else if (f == "objectname:short") o += id ? g.abbrev(id) : "";
-        else if (f == "HEAD") o += is_head ? "*" : " ";
-        else if (f == "upstream" || f == "upstream:short" || f == "upstream:track" || f == "upstream:trackshort") {
-            std::string up;
-            size_t ah, bh;
-            bool gone;
-            if (starts(refname, "refs/heads/") && g.tracking(shortname, up, ah, bh, gone)) {
-                if (f == "upstream") o += "refs/remotes/" + up;
-                else if (f == "upstream:short") o += up;
-                else if (f == "upstream:track") {
-                    if (gone) o += "[gone]";
-                    else if (ah && bh) o += "[ahead " + std::to_string(ah) + ", behind " + std::to_string(bh) + "]";
-                    else if (ah) o += "[ahead " + std::to_string(ah) + "]";
-                    else if (bh) o += "[behind " + std::to_string(bh) + "]";
-                } else {
-                    o += gone ? "" : ah && bh ? "<>" : ah ? ">" : bh ? "<" : "=";
-                }
-            }
-        } else if (f == "subject" || f == "contents:subject") {
-            if (commit()) o += subject_of(git_commit_message(commit()));
-        } else if (f == "authorname") {
-            if (commit()) o += git_commit_author(commit())->name;
-        } else if (f == "authoremail") {
-            if (commit()) o += std::string("<") + git_commit_author(commit())->email + ">";
-        } else if (starts(f, "committerdate") || starts(f, "authordate") || starts(f, "creatordate")) {
-            if (commit()) {
-                std::string mode = "default";
-                size_t colon = f.find(':');
-                if (colon != std::string::npos) mode = f.substr(colon + 1);
-                o += g.date(starts(f, "authordate") ? git_commit_author(commit())->when : git_commit_committer(commit())->when, mode);
-            }
-        } else {
-            g.fatal("unknown field name: " + f);
-            return "\x01";
-        }
-    }
-    return o;
-}
-
 int Git::cmd_branch(std::vector<std::string> a) {
     enum { LIST, CREATE, DELETE, MOVE, COPY, SHOW_CURRENT, SET_UP, UNSET_UP } mode = LIST;
     bool force = false, remotes = false, all = false, quiet = false, list_flag = false;
     int verbose = 0;
-    std::string upstream, format, contains, merged, no_merged, sort, track;
+    std::string upstream, format, contains, merged, no_merged, track;
+    std::vector<std::string> sorts;
     bool merged_set = false, no_merged_set = false, contains_set = false;
     std::vector<std::string> args;
     for (size_t i = 0; i < a.size(); i++) {
@@ -1752,7 +1675,8 @@ int Git::cmd_branch(std::vector<std::string> a) {
         else if (s == "--unset-upstream") mode = UNSET_UP;
         else if (take_value(a, i, "-u", "--set-upstream-to", v)) mode = SET_UP, upstream = v;
         else if (take_value(a, i, "", "--format", v)) format = v;
-        else if (take_value(a, i, "", "--sort", v)) sort = v;
+        else if (take_value(a, i, "", "--sort", v)) sorts.push_back(v);
+        else if (s == "--no-sort") sorts.clear();
         else if (s == "--merged") merged_set = true;
         else if (starts(s, "--merged=")) merged_set = true, merged = s.substr(9);
         else if (s == "--no-merged") no_merged_set = true;
@@ -1811,8 +1735,11 @@ int Git::cmd_branch(std::vector<std::string> a) {
         G<git_reference> existing;
         bool exists = git_branch_lookup(existing.out(), repo, name.c_str(), GIT_BRANCH_LOCAL) == 0;
         if (exists && !force) return fatal("a branch named '" + name + "' already exists");
-        if (exists && name == cur) return fatal("cannot force update the branch '" + name + "' used by worktree at '" + workdir + "'");
-        c.before_write(gitdir + "/refs/heads/" + name);
+        if (exists) {
+            std::string at = worktree_using(*this, "refs/heads/" + name, false);
+            if (!at.empty()) return fatal("cannot force update the branch '" + name + "' used by worktree at '" + at + "'");
+        }
+        c.before_write(commondir + "/refs/heads/" + name);
         G<git_reference> out;
         // git names the current branch when no start point is given.
         std::string from = args.size() > 1 ? start : cur.empty() ? std::string("HEAD") : cur;
@@ -1845,10 +1772,13 @@ int Git::cmd_branch(std::vector<std::string> a) {
                 rc = 1;
                 continue;
             }
-            if (!remotes && name == cur) {
-                c.err += "error: cannot delete branch '" + name + "' used by worktree at '" + workdir + "'\n";
-                rc = 1;
-                continue;
+            if (!remotes) {
+                std::string at = worktree_using(*this, "refs/heads/" + name, false);
+                if (!at.empty()) {
+                    c.err += "error: cannot delete branch '" + name + "' used by worktree at '" + at + "'\n";
+                    rc = 1;
+                    continue;
+                }
             }
             const git_oid* tip = git_reference_target(ref.get());
             if (!force && !remotes) {
@@ -1892,14 +1822,17 @@ int Git::cmd_branch(std::vector<std::string> a) {
         else if (args.size() == 2) from = args[0], to = args[1];
         else return fatal("too many arguments for a rename operation");
         if (from.empty()) return fatal("cannot rename the current branch while not on any");
-        if (!valid_branch(to)) return fatal("'" + to + "' is not a valid branch name");
         G<git_reference> ref;
         bool exists = git_branch_lookup(ref.out(), repo, from.c_str(), GIT_BRANCH_LOCAL) == 0;
-        if (!exists && !(from == cur && unborn())) return error("refname refs/heads/" + from + " not found\n" + "fatal: Branch rename failed", 128);
+        // Some work tree's HEAD names it (born or not).
+        bool is_head = from == cur || !worktree_using(*this, "refs/heads/" + from, false).empty();
+        if ((mode == COPY || !is_head) && !exists)
+            return fatal(is_head ? "no commit on branch '" + from + "' yet" : "no branch named '" + from + "'");
+        if (!valid_branch(to)) return fatal("'" + to + "' is not a valid branch name");
         G<git_reference> other;
         if (from != to && git_branch_lookup(other.out(), repo, to.c_str(), GIT_BRANCH_LOCAL) == 0 && !force)
             return fatal("a branch named '" + to + "' already exists");
-        c.before_write(gitdir + "/refs/heads/" + to);
+        c.before_write(commondir + "/refs/heads/" + to);
         if (!exists) {
             // An unborn branch: only HEAD changes.
             c.before_write(gitdir + "/HEAD");
@@ -1910,7 +1843,7 @@ int Git::cmd_branch(std::vector<std::string> a) {
         }
         G<git_reference> out;
         if (mode == MOVE) {
-            c.before_write(gitdir + "/refs/heads/" + from);
+            c.before_write(commondir + "/refs/heads/" + from);
             std::string msg = "Branch: renamed refs/heads/" + from + " to refs/heads/" + to;
             if (git_branch_move(out.out(), ref.get(), to.c_str(), force) < 0) return gfail();
             (void)msg;
@@ -1941,7 +1874,7 @@ int Git::cmd_branch(std::vector<std::string> a) {
         return 0;
     }
     // Listing.
-    struct Row { std::string name, refname, symtarget; git_oid id{}; bool head = false, detached = false, remote = false; };
+    struct Row { std::string name, refname, symtarget, symfull; git_oid id{}; bool head = false, detached = false, remote = false; };
     std::vector<Row> rows;
     G<git_commit> hc;
     bool born = head_commit(hc);
@@ -1973,6 +1906,7 @@ int Git::cmd_branch(std::vector<std::string> a) {
             r.name = r.remote ? r.refname.substr(13) : r.refname.substr(11);
             if (git_reference_type(ref) == GIT_REFERENCE_SYMBOLIC) {
                 std::string tg = git_reference_symbolic_target(ref);
+                r.symfull = tg;
                 r.symtarget = starts(tg, "refs/remotes/") ? tg.substr(13) : tg;
                 G<git_reference> res;
                 if (git_reference_resolve(res.out(), ref) == 0) git_oid_cpy(&r.id, git_reference_target(res.get()));
@@ -2020,19 +1954,62 @@ int Git::cmd_branch(std::vector<std::string> a) {
         if (contains_set && !reach(r.id, cid)) continue;
         shown.push_back(r);
     }
-    if (!format.empty()) {
-        for (auto& r : shown) {
-            std::string line = branch_format(*this, format, r.detached ? "HEAD" : r.refname, &r.id, r.head);
-            if (line == "\x01") return 128;
-            c.out += line + "\n";
+    // --sort (or branch.sort) and --format: git's ref formats.
+    if (sorts.empty()) sorts = cfg_multi("branch.sort");
+    if (!format.empty() || !sorts.empty()) {
+        RefFormat fmt;
+        std::vector<SortKey> keys;
+        if (sorts.empty()) sorts.push_back("refname");
+        for (auto it = sorts.rbegin(); it != sorts.rend(); ++it) {
+            SortKey k;
+            if (int rc = parse_sort_key(*this, fmt, *it, k)) return rc;
+            keys.push_back(k);
         }
-        return 0;
+        if (int rc = fmt.parse(*this, format.empty() ? "%(refname)" : format, 0, false, false))
+            return rc == 129 ? fatal("unable to parse format string") : rc;
+        std::vector<RefItem> items;
+        for (auto& r : shown) {
+            RefItem it;
+            it.name = r.detached ? "HEAD" : r.refname;
+            it.kind = r.detached ? 5 : r.remote ? 2 : 1;
+            it.desc = r.name;
+            it.symref = r.symfull;
+            it.id = r.id;
+            items.push_back(it);
+        }
+        RefContext ctx(*this);
+        std::string die;
+        if (!sort_refs(ctx, fmt, keys, false, items, die)) return fatal(die);
+        if (!format.empty()) {
+            std::string out;
+            for (auto& it : items) {
+                std::string line;
+                if (!format_ref(ctx, fmt, it, line, die)) {
+                    c.out += out;
+                    return fatal(die);
+                }
+                out += line + "\n";
+            }
+            c.out += out;
+            return 0;
+        }
+        std::vector<Row> sorted;
+        for (auto& it : items)
+            for (auto& r : shown)
+                if ((r.detached ? std::string("HEAD") : r.refname) == it.name) sorted.push_back(r);
+        shown.swap(sorted);
     }
     size_t width = 0;
     for (auto& r : shown) width = std::max(width, (r.remote && all ? r.name.size() + 8 : r.name.size()));
+    // Branches checked out in another work tree: "+ ", and with -vv its path.
+    std::map<std::string, std::string> wt_at;
+    for (auto& w : list_worktrees(*this))
+        if (!w.bare && !w.detached && !w.branch.empty() && !wt_at.count(w.branch)) wt_at[w.branch] = w.path;
     for (auto& r : shown) {
         std::string nm = r.remote && all ? "remotes/" + r.name : r.name;
-        std::string line = std::string(r.head ? "* " : "  ");
+        std::string at;
+        if (!r.remote && !r.detached && wt_at.count(r.refname)) at = wt_at[r.refname];
+        std::string line = std::string(r.head ? "* " : !at.empty() ? "+ " : "  ");
         if (!r.symtarget.empty()) {
             line += nm + " -> " + r.symtarget;
             c.out += line + "\n";
@@ -2043,6 +2020,7 @@ int Git::cmd_branch(std::vector<std::string> a) {
             continue;
         }
         line += nm + std::string(width - nm.size(), ' ') + " " + abbrev(&r.id) + " ";
+        if (verbose >= 2 && !r.head && !at.empty()) line += "(" + at + ") ";
         if (!r.remote && !r.detached) {
             std::string up;
             size_t ah, bh;
@@ -2213,7 +2191,7 @@ int Git::switch_branch(const SwitchOpts& so) {
         }
         target = G<git_commit>((git_commit*)o);
         if (!checkout_to(*this, (git_object*)target.get(), so.force, "checkout")) return 1;
-        c.before_write(gitdir + "/refs/heads/" + so.name);
+        c.before_write(commondir + "/refs/heads/" + so.name);
         G<git_reference> ref;
         std::string msg = exists ? "branch: Reset to " + start : "branch: Created from " + start;
         if (git_reference_create(ref.out(), repo, ("refs/heads/" + so.name).c_str(), git_commit_id(target.get()), 1, msg.c_str()) < 0)
@@ -2248,6 +2226,10 @@ int Git::switch_branch(const SwitchOpts& so) {
     } else {
         G<git_reference> ref;
         if (git_branch_lookup(ref.out(), repo, so.name.c_str(), GIT_BRANCH_LOCAL) < 0) return fatal("invalid reference: " + so.typed);
+        if (!so.ignore_other && so.name != old_branch) {
+            std::string at = worktree_using(*this, "refs/heads/" + so.name, true);
+            if (!at.empty()) return fatal("'" + so.name + "' is already used by worktree at '" + at + "'");
+        }
         G<git_object> o;
         if (git_reference_peel(o.out(), ref.get(), GIT_OBJECT_COMMIT) < 0) return gfail();
         target = G<git_commit>((git_commit*)o.release());
@@ -2564,8 +2546,9 @@ int Git::cmd_checkout(std::vector<std::string> a, bool is_switch) {
             return fatal("'git checkout -p' asks questions on a terminal, which OpenCodeNX's git can't");
         else if (starts(s, "--conflict") || s == "--progress" || s == "--no-progress" || s == "--overlay" ||
                  s == "--no-overlay" || starts(s, "--recurse-submodules") || s == "--no-recurse-submodules" ||
-                 s == "--ignore-other-worktrees" || s == "--ignore-skip-worktree-bits" || s == "-l")
+                 s == "--ignore-skip-worktree-bits" || s == "-l")
             ;
+        else if (s == "--ignore-other-worktrees") so.ignore_other = true;
         else {
             c.err += "error: unknown option `" + s.substr(s.find_first_not_of('-')) + "'\n";
             return 129;
@@ -2965,7 +2948,7 @@ int Git::cmd_reset(std::vector<std::string> a) {
     {
         G<git_reference> h;
         if (git_reference_lookup(h.out(), repo, "HEAD") == 0 && git_reference_type(h.get()) == GIT_REFERENCE_SYMBOLIC)
-            c.before_write(gitdir + "/" + git_reference_symbolic_target(h.get()));
+            c.before_write(commondir + "/" + git_reference_symbolic_target(h.get()));
         else
             c.before_write(gitdir + "/HEAD");
     }
@@ -2991,36 +2974,12 @@ int Git::cmd_reset(std::vector<std::string> a) {
 
 // ── tags ──
 
-static int versioncmp(const std::string& a, const std::string& b) {
-    size_t i = 0, j = 0;
-    while (i < a.size() && j < b.size()) {
-        if (isdigit((unsigned char)a[i]) && isdigit((unsigned char)b[j])) {
-            size_t i2 = i, j2 = j;
-            while (i2 < a.size() && isdigit((unsigned char)a[i2])) i2++;
-            while (j2 < b.size() && isdigit((unsigned char)b[j2])) j2++;
-            std::string x = a.substr(i, i2 - i), y = b.substr(j, j2 - j);
-            x.erase(0, std::min(x.find_first_not_of('0'), x.size() - 1));
-            y.erase(0, std::min(y.find_first_not_of('0'), y.size() - 1));
-            if (x.size() != y.size()) return x.size() < y.size() ? -1 : 1;
-            if (x != y) return x < y ? -1 : 1;
-            i = i2;
-            j = j2;
-        } else {
-            if (a[i] != b[j]) return (unsigned char)a[i] < (unsigned char)b[j] ? -1 : 1;
-            i++;
-            j++;
-        }
-    }
-    if (i < a.size()) return 1;
-    if (j < b.size()) return -1;
-    return 0;
-}
-
 int Git::cmd_tag(std::vector<std::string> a) {
     bool del = false, list = false, force = false, annotate = false, verify = false;
     int lines = -1;
     std::vector<std::string> msgs, args;
-    std::string file, contains, points_at, sort, format;
+    std::string file, contains, points_at, format;
+    std::vector<std::string> sorts;
     bool contains_set = false, points_set = false, merged_set = false;
     std::string merged;
     for (size_t i = 0; i < a.size(); i++) {
@@ -3041,7 +3000,8 @@ int Git::cmd_tag(std::vector<std::string> a) {
         else if (s.size() > 2 && starts(s, "-n") && isdigit((unsigned char)s[2])) lines = atoi(s.c_str() + 2);
         else if (take_value(a, i, "-m", "--message", v)) msgs.push_back(v), annotate = true;
         else if (take_value(a, i, "-F", "--file", v)) file = v, annotate = true;
-        else if (take_value(a, i, "", "--sort", v)) sort = v;
+        else if (take_value(a, i, "", "--sort", v)) sorts.push_back(v);
+        else if (s == "--no-sort") sorts.clear();
         else if (take_value(a, i, "", "--format", v)) format = v;
         else if (s == "--contains") contains_set = true;
         else if (starts(s, "--contains=")) contains_set = true, contains = s.substr(11);
@@ -3087,7 +3047,7 @@ int Git::cmd_tag(std::vector<std::string> a) {
                 continue;
             }
             std::string was = abbrev(git_reference_target(ref.get()));
-            c.before_write(gitdir + "/refs/tags/" + name);
+            c.before_write(commondir + "/refs/tags/" + name);
             if (git_reference_delete(ref.get()) < 0) {
                 gfail();
                 rc = 1;
@@ -3114,7 +3074,7 @@ int Git::cmd_tag(std::vector<std::string> a) {
         bool exists = git_reference_lookup(ex.out(), repo, ("refs/tags/" + name).c_str()) == 0;
         if (exists && !force) return fatal("tag '" + name + "' already exists");
         std::string was = exists ? abbrev(git_reference_target(ex.get())) : "";
-        c.before_write(gitdir + "/refs/tags/" + name);
+        c.before_write(commondir + "/refs/tags/" + name);
         git_oid id;
         if (annotate) {
             std::string msg;
@@ -3128,6 +3088,10 @@ int Git::cmd_tag(std::vector<std::string> a) {
             msg = clean_message(msg, false);
             G<git_signature> tagger;
             if (!signature(true, tagger)) return 128;
+            if (git_object_type(obj.get()) == GIT_OBJECT_TAG && cfg_bool("advice.nestedTag", true))
+                hint("You have created a nested tag. The object referred to by your new tag is\n"
+                     "already a tag. If you meant to tag the object that it points to, use:\n\n\tgit tag -f " +
+                     name + " " + target + "^{}\nDisable this message with \"git config advice.nestedTag false\"");
             if (git_tag_create(&id, repo, name.c_str(), obj.get(), tagger.get(), msg.c_str(), force) < 0) return gfail();
         } else {
             if (git_tag_create_lightweight(&id, repo, name.c_str(), obj.get(), force) < 0) return gfail();
@@ -3181,59 +3145,41 @@ int Git::cmd_tag(std::vector<std::string> a) {
         }
         kept.push_back(n);
     }
-    // --sort
-    bool rev_order = starts(sort, "-");
-    std::string key = rev_order ? sort.substr(1) : sort;
-    if (key == "version:refname" || key == "v:refname") {
-        std::sort(kept.begin(), kept.end(), [](const std::string& x, const std::string& y) { return versioncmp(x, y) < 0; });
-    } else if (key == "creatordate" || key == "taggerdate" || key == "committerdate") {
-        auto when = [&](const std::string& n) -> int64_t {
-            G<git_object> o;
-            if (git_revparse_single(o.out(), repo, ("refs/tags/" + n).c_str()) < 0) return 0;
-            if (git_object_type(o.get()) == GIT_OBJECT_TAG) {
-                const git_signature* t = git_tag_tagger((git_tag*)o.get());
-                if (t) return t->when.time;
-            }
-            G<git_object> cm;
-            if (git_object_peel(cm.out(), o.get(), GIT_OBJECT_COMMIT) < 0) return 0;
-            return git_commit_committer((git_commit*)cm.get())->when.time;
-        };
-        std::stable_sort(kept.begin(), kept.end(), [&](const std::string& x, const std::string& y) { return when(x) < when(y); });
-    } else {
-        std::sort(kept.begin(), kept.end());
+    // --sort (or tag.sort), then the format: -n's lines, or the name.
+    if (sorts.empty()) sorts = cfg_multi("tag.sort");
+    if (sorts.empty()) sorts.push_back("refname");
+    RefFormat fmt;
+    std::vector<SortKey> keys;
+    for (auto it = sorts.rbegin(); it != sorts.rend(); ++it) {
+        SortKey k;
+        if (int rc = parse_sort_key(*this, fmt, *it, k)) return rc;
+        keys.push_back(k);
     }
-    if (rev_order) std::reverse(kept.begin(), kept.end());
+    if (format.empty())
+        format = lines > 0 ? "%(align:15)%(refname:lstrip=2)%(end) %(contents:lines=" + std::to_string(lines) + ")"
+                           : "%(refname:lstrip=2)";
+    if (int rc = fmt.parse(*this, format, 0, false, false)) return rc == 129 ? fatal("unable to parse format string") : rc;
+    std::vector<RefItem> items;
     for (auto& n : kept) {
-        if (!format.empty()) {
-            git_oid id;
-            git_reference_name_to_id(&id, repo, ("refs/tags/" + n).c_str());
-            std::string line = branch_format(*this, format, "refs/tags/" + n, &id, false);
-            if (line == "\x01") return 128;
-            c.out += line + "\n";
-            continue;
-        }
-        if (lines < 0) {
-            c.out += n + "\n";
-            continue;
-        }
-        char pad[32];
-        snprintf(pad, sizeof pad, "%-15s ", n.c_str());
-        std::string msg;
-        G<git_object> o;
-        if (git_revparse_single(o.out(), repo, ("refs/tags/" + n).c_str()) == 0) {
-            if (git_object_type(o.get()) == GIT_OBJECT_TAG) msg = git_tag_message((git_tag*)o.get());
-            else if (git_object_type(o.get()) == GIT_OBJECT_COMMIT) msg = git_commit_message((git_commit*)o.get());
-        }
-        std::vector<std::string> ls = split(msg, '\n');
-        while (!ls.empty() && ls.back().empty()) ls.pop_back();
-        std::string out = std::string(n.size() > 15 ? n + " " : pad);
-        if (ls.empty()) {
-            c.out += out + "\n";
-            continue;
-        }
-        for (int k = 0; k < lines && k < (int)ls.size(); k++) out += (k ? "\n    " : "") + ls[k];
-        c.out += out + "\n";
+        RefItem it;
+        it.name = "refs/tags/" + n;
+        it.kind = 3;
+        if (git_reference_name_to_id(&it.id, repo, it.name.c_str()) < 0) continue;
+        items.push_back(it);
     }
+    RefContext ctx(*this);
+    std::string die;
+    if (!sort_refs(ctx, fmt, keys, false, items, die)) return fatal(die);
+    std::string out;
+    for (auto& it : items) {
+        std::string line;
+        if (!format_ref(ctx, fmt, it, line, die)) {
+            c.out += out;
+            return fatal(die);
+        }
+        out += line + "\n";
+    }
+    c.out += out;
     return 0;
 }
 
@@ -3285,7 +3231,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
     }
     if (sub == "clear") {
         if (!rows.empty()) {
-            c.before_write(gitdir + "/refs/stash");
+            c.before_write(commondir + "/refs/stash");
             git_reference_remove(repo, "refs/stash");
         }
         return 0;
@@ -3370,7 +3316,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
             }
             if (sub == "apply") return 0;
         }
-        c.before_write(gitdir + "/refs/stash");
+        c.before_write(commondir + "/refs/stash");
         if (git_stash_drop(repo, (size_t)n) < 0) return gfail();
         if (!quiet) c.out += "Dropped " + label + " (" + hex(&rows[n].id) + ")\n";
         return 0;
@@ -3431,7 +3377,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
                                  "Did you forget to 'git add'?");
             }
         }
-        c.out += "No local changes to save\n";
+        if (!quiet) c.out += "No local changes to save\n";
         return 0;
     }
     G<git_index> idx;
@@ -3444,7 +3390,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
     }
     // The files the stash puts back as in HEAD (or removes).
     c.before_write(gitdir + "/index");
-    c.before_write(gitdir + "/refs/stash");
+    c.before_write(commondir + "/refs/stash");
     auto vpath = [&](const std::string& r) { return workdir == "/" ? "/" + r : workdir + "/" + r; };
     for (auto& e : sd.tracked) c.before_write(vpath(e.path));
     for (auto& e : sd.untracked) c.before_write(vpath(e.path));
@@ -3459,7 +3405,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
     git_oid id;
     int rc = git_stash_save_with_opts(&id, repo, &so);
     if (rc == GIT_ENOTFOUND) {
-        c.out += "No local changes to save\n";
+        if (!quiet) c.out += "No local changes to save\n";
         return 0;
     }
     if (rc < 0) return gfail();

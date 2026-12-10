@@ -164,7 +164,8 @@ struct Git {
     git_repository* repo = nullptr;
     std::string cwd;        // virtual, after -C
     std::string workdir;    // virtual work tree, "" when bare
-    std::string gitdir;     // virtual .git
+    std::string gitdir;     // virtual .git (a linked work tree's own .git/worktrees/<name>)
+    std::string commondir;  // virtual .git that holds refs, objects and config
     std::string prefix;     // cwd within the work tree: "" or "sub/dir/"
     std::vector<std::string> overrides;   // -c name=value
     std::string git_dir_opt, work_tree_opt;
@@ -311,6 +312,8 @@ struct Git {
     int cmd_archive(std::vector<std::string> a);
     int cmd_submodule(std::vector<std::string> a);
     int cmd_format_patch(std::vector<std::string> a);
+    int cmd_for_each_ref(std::vector<std::string> a);   // nxsh_git_refs.cpp
+    int cmd_worktree(std::vector<std::string> a);       // nxsh_git_worktree.cpp
     // Other repositories (nxsh_git_remote.cpp).
     int cmd_clone(std::vector<std::string> a);
     int cmd_fetch(std::vector<std::string> a);
@@ -331,6 +334,7 @@ struct Git {
         std::string start;       // -b/-c: where the new branch starts ("" = HEAD)
         bool create = false, force_create = false, orphan = false;
         bool force = false, detach = false, force_detach = false, quiet = false, track = false;
+        bool ignore_other = false;   // --ignore-other-worktrees
     };
     int switch_branch(const SwitchOpts& o);
     int finish_merge_state();   // removes MERGE_HEAD and friends

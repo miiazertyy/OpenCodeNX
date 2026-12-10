@@ -2,6 +2,8 @@
 // commits, merges, the editor). Not part of the git command's interface.
 #pragma once
 
+#include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -94,5 +96,110 @@ std::string submodule_gitfile(Git& g, const std::string& path);
 bool gitmodules_set_path(Git& g, const std::string& from, const std::string& to);
 // Writes the work tree's .git file and the git dir's core.worktree.
 bool connect_submodule(Git& g, const std::string& path, const std::string& gitdir);
+
+// ── ref formats (nxsh_git_refs.cpp): git for-each-ref, branch and tag lists ──
+
+// git's color words ("bold red", "#ff0000", "reset") as an escape sequence.
+bool parse_color_spec(const std::string& spec, std::string& out);
+// glibc's strverscmp, git's version sort ("v1.2" < "v1.10"), with
+// versionsort.suffix's prerelease suffixes when given.
+int version_compare(const std::string& a, const std::string& b, const std::vector<std::string>* suffixes = nullptr);
+// %(trailers) and its options, for a message from its subject on.
+struct TrailerFormat {
+    bool only = false, unfold = false, key_only = false, value_only = false;
+    bool filter = false, has_sep = false, has_kvsep = false;
+    std::vector<std::string> keys;
+    std::string sep, kvsep;
+};
+std::string format_trailers(const std::string& msg, const TrailerFormat& o);
+// git's %f: "Fix the thing" -> "Fix-the-thing".
+std::string sanitize_subject(const std::string& s);
+
+// The work trees of the repository: the main one first, then the linked ones by name.
+struct WorktreeInfo {
+    std::string name, path, gitdir;   // name "" for the main work tree; paths virtual
+    std::string branch;               // refs/heads/x when a branch is checked out
+    git_oid head{};
+    bool has_head = false, detached = false, bare = false, locked = false, prunable = false;
+    std::string lock_reason, prune_reason;
+};
+// A date as git's approxidate reads it: "2.weeks.ago" is "2 weeks ago".
+bool approxidate(const std::string& s, int64_t& out);
+
+// Every work tree, the main one first; all: also linked ones git can't list
+// (no gitdir file), as git worktree prune sees them.
+std::vector<WorktreeInfo> list_worktrees(Git& g, bool all = false);
+// The work tree whose HEAD (or rebase) has ref checked out: its path, or "".
+std::string worktree_using(Git& g, const std::string& ref, bool skip_self);
+// refs/heads/x as "x", unless that is ambiguous (git's shorten_unambiguous_ref).
+std::string short_ref_name(Git& g, const std::string& ref);
+
+// A ref as the formats see it, with its values once they are worked out.
+struct RefItem {
+    std::string name, symref;   // symref: what a symbolic ref points at
+    git_oid id{};
+    int kind = 0;               // 1 branch, 2 remote-tracking branch, 3 tag, 4 other, 5 git branch's detached HEAD
+    std::string desc;           // kind 5: "(HEAD detached at 83c5103)", what %(refname) shows
+    bool packed = false;
+    bool filled = false;
+    std::vector<std::string> vals;
+    std::vector<uint64_t> nums;
+};
+// Which refs: patterns (a prefix up to a slash, or a wildmatch glob), and the commit filters.
+struct RefFilter {
+    std::vector<std::string> patterns, excludes;
+    bool icase = false;
+    std::vector<git_oid> points_at, merged, no_merged, contains, no_contains;
+};
+bool list_refs(Git& g, const RefFilter& f, std::vector<RefItem>& out);
+
+class RefFormat {
+public:
+    struct Impl;
+    Impl* p;
+    RefFormat();
+    ~RefFormat();
+    RefFormat(const RefFormat&) = delete;
+    RefFormat& operator=(const RefFormat&) = delete;
+    // 0, or git's exit code with its message printed (129: a malformed
+    // format, after which the command prints its usage).
+    int parse(Git& g, const std::string& fmt, int quote, bool color_on, bool reject_rest);
+    int add_atom(Git& g, const std::string& text, int& idx);   // a --sort key's atom
+    bool numeric(int idx) const;
+};
+struct SortKey {
+    int atom = 0;
+    bool reverse = false, version = false;
+};
+// "-version:refname" and the like, into the format's atoms; 0 or git's exit code.
+int parse_sort_key(Git& g, RefFormat& fmt, const std::string& spec, SortKey& k);
+
+// What the formats look up once for all refs.
+struct RefContext {
+    Git& g;
+    explicit RefContext(Git& gi) : g(gi) {}
+    bool color = false;
+    int quote = 0;   // 1 shell, 2 perl, 4 python, 8 tcl
+    std::string head;
+    bool head_read = false;
+    std::map<std::string, std::string> wt;   // branch -> the work tree it is checked out in
+    bool wt_read = false;
+    struct MM {
+        std::string new_name, new_email, old_name, old_email;
+    };
+    std::vector<MM> mailmap;
+    bool mm_read = false;
+    struct Pack {
+        std::string path;
+        uint64_t size = 0;
+        std::vector<std::pair<uint64_t, git_oid>> by_off;
+    };
+    std::vector<Pack> packs;
+    bool packs_read = false;
+};
+// Sorted by the keys (the first is the main one), then by name; false with git's message.
+bool sort_refs(RefContext& x, const RefFormat& fmt, const std::vector<SortKey>& keys, bool icase,
+               std::vector<RefItem>& items, std::string& die);
+bool format_ref(RefContext& x, const RefFormat& fmt, RefItem& it, std::string& out, std::string& die);
 
 }   // namespace oc::nxsh::git

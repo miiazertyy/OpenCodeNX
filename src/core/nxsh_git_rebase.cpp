@@ -478,7 +478,7 @@ void apply_autostash(Git& g, const std::string& hexid, bool attempt = true) {
     if (hexid.empty()) return;
     git_oid id;
     if (git_oid_fromstr(&id, hexid.c_str()) < 0) return;
-    g.c.before_write(g.gitdir + "/refs/stash");
+    g.c.before_write(g.commondir + "/refs/stash");
     git_reference_ensure_log(g.repo, "refs/stash");
     G<git_reference> ref;
     if (git_reference_create(ref.out(), g.repo, "refs/stash", &id, 1, "autostash") < 0) {

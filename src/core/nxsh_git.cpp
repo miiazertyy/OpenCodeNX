@@ -321,6 +321,8 @@ bool Git::open(bool need_worktree) {
     }
     if (!wt.empty()) git_repository_set_workdir(repo, gp(vfs::normalize(cwd, wt)).c_str(), 0);
     gitdir = strip_slash(vp(git_repository_path(repo)));
+    const char* cdir = git_repository_commondir(repo);
+    commondir = cdir ? strip_slash(vp(cdir)) : gitdir;
     const char* w = git_repository_workdir(repo);
     workdir = w ? strip_slash(vp(w)) : "";
     prefix.clear();
@@ -806,8 +808,18 @@ int Git::cmd_rev_parse(std::vector<std::string> a) {
             out += workdir + "\n";
         } else if (s == "--git-dir") {
             out += (!workdir.empty() && cwd == workdir && gitdir == workdir + "/.git") ? ".git\n" : gitdir + "\n";
-        } else if (s == "--absolute-git-dir" || s == "--git-common-dir") {
+        } else if (s == "--absolute-git-dir") {
             out += gitdir + "\n";
+        } else if (s == "--git-common-dir") {
+            // git: relative to cwd in the main work tree, absolute from a linked one.
+            if (commondir == gitdir && !workdir.empty() && gitdir == workdir + "/.git") {
+                std::string up;
+                for (char ch : prefix)
+                    if (ch == '/') up += "../";
+                out += up + ".git\n";
+            } else {
+                out += commondir + "\n";
+            }
         } else if (s == "--is-inside-work-tree") {
             bool in = !workdir.empty() && (cwd == workdir || starts(cwd, (workdir + "/").c_str())) &&
                       !(cwd == gitdir || starts(cwd, (gitdir + "/").c_str()));
@@ -1009,7 +1021,7 @@ int Git::cmd_config(std::vector<std::string> a) {
         if (git_config_open_ondisk(cfg.out(), gp(target_file).c_str()) < 0) return gfail();
     } else if (scope == "local" || (writing && repo)) {
         G<git_config> all(config());
-        target_file = gitdir + "/config";
+        target_file = commondir + "/config";
         if (writing) c.before_write(target_file);
         if (!all || git_config_open_level(cfg.out(), all.get(), GIT_CONFIG_LEVEL_LOCAL) < 0) return gfail();
     } else {
@@ -1204,7 +1216,7 @@ int Git::cmd_config(std::vector<std::string> a) {
     if (action == "remove-section" || action == "rename-section") {
         if (args.empty()) return 2;
         // Rewrites the file's text: [section] or [section "sub"] blocks.
-        std::string path = target_file.empty() ? (repo ? gitdir + "/config" : vfs::home() + "/.gitconfig") : target_file;
+        std::string path = target_file.empty() ? (repo ? commondir + "/config" : vfs::home() + "/.gitconfig") : target_file;
         std::string text;
         vfs::read_file(path, text);
         std::string name = args[0];
@@ -1922,7 +1934,7 @@ int Git::cmd_count_objects(std::vector<std::string> a) {
     bool verbose = std::find(a.begin(), a.end(), "-v") != a.end();
     size_t count = 0, packs = 0, in_pack = 0;
     uint64_t bytes = 0, pack_bytes = 0;
-    std::string objdir = gitdir + "/objects";
+    std::string objdir = commondir + "/objects";
     std::vector<vfs::Entry> ents;
     vfs::list_dir(objdir, ents);
     for (auto& e : ents) {
@@ -2023,7 +2035,7 @@ static void expand_bundles(const std::string& sub, std::vector<std::string>& a) 
         {"pull", "qvr", "sX"}, {"fetch", "qvfpPta", "j"}, {"clone", "qvnls", "bocuj"},
         {"shortlog", "nsec", ""}, {"status", "sbvz", ""}, {"ls-files", "cdmoiskutvz", "xX"},
         {"rebase", "iqvfkn", "xsX"}, {"restore", "qpWS", "s"}, {"reset", "qp", ""},
-        {"describe", "", ""}, {"remote", "v", ""}, {"worktree", "fq", "b"},
+        {"describe", "", ""}, {"remote", "v", ""},
     };
     const char *flags = nullptr, *vals = nullptr;
     for (auto& t : table)
@@ -2138,7 +2150,7 @@ int Git::run() {
         "merge", "clean", "blame", "annotate", "cherry-pick", "revert", "describe", "rev-list", "reflog",
         "show-ref", "symbolic-ref", "update-ref", "hash-object", "shortlog", "apply", "grep", "count-objects",
         "write-tree", "commit-tree", "merge-base", "check-ignore", "version", "help", "whatchanged", "format-patch",
-        "clone", "fetch", "pull", "push", "remote", "ls-remote", "rebase", "submodule", "archive", "gc",
+        "clone", "fetch", "pull", "push", "remote", "ls-remote", "rebase", "submodule", "archive", "gc", "for-each-ref",
         "prune", "fsck", "maintenance", "worktree", "bisect", "notes", "am", "send-email", "lfs", "credential"};
     // Aliases (alias.<name>) that run another git command.
     for (int depth = 0; depth < 8 && !known.count(sub); depth++) {
@@ -2164,7 +2176,8 @@ int Git::run() {
         c.out += kHelp;
         return 0;
     }
-    if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive" && sub != "submodule") {
+    if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive" && sub != "submodule" &&
+        sub != "for-each-ref" && sub != "worktree") {
         c.out += "usage: git " + sub + " [<options>]\n(see `git help`; options follow git 2.43's)\n";
         return 129;
     }
@@ -2214,6 +2227,8 @@ int Git::run() {
     if (sub == "merge-base") return cmd_merge_base(args);
     if (sub == "check-ignore") return cmd_check_ignore(args);
     if (sub == "format-patch") return cmd_format_patch(args);
+    if (sub == "for-each-ref") return cmd_for_each_ref(args);
+    if (sub == "worktree") return cmd_worktree(args);
     if (sub == "clone") return cmd_clone(args);
     if (sub == "fetch") return cmd_fetch(args);
     if (sub == "pull") return cmd_pull(args);

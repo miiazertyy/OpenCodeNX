@@ -415,8 +415,8 @@ int c_rm(Cmd& c) {
             continue;
         }
         vfs::Stat st = vfs::stat(p);
-        if (!st.exists) { if (!force) { c.fail(f + ": No such file or directory"); status = 1; } continue; }
-        if (st.is_dir && !rec) { c.fail(f + ": Is a directory (use -r)"); status = 1; continue; }
+        if (!st.exists) { if (!force) { c.fail("cannot remove '" + f + "': No such file or directory"); status = 1; } continue; }
+        if (st.is_dir && !rec) { c.fail("cannot remove '" + f + "': Is a directory"); status = 1; continue; }
         c.before_write(p);
         std::string e;
         if (!vfs::remove_tree(p, &e)) { c.fail(f + ": " + e); status = 1; }
@@ -435,8 +435,8 @@ int c_cp_mv(Cmd& c, bool move) {
     for (size_t i = 0; i + 1 < o.ops.size(); i++) {
         std::string src = c.path(o.ops[i]);
         vfs::Stat st = vfs::stat(src);
-        if (!st.exists) { c.fail(o.ops[i] + ": No such file or directory"); status = 1; continue; }
-        if (st.is_dir && !rec) { c.fail(o.ops[i] + ": Is a directory (use -r)"); status = 1; continue; }
+        if (!st.exists) { c.fail("cannot stat '" + o.ops[i] + "': No such file or directory"); status = 1; continue; }
+        if (st.is_dir && !rec) { c.fail("-r not specified; omitting directory '" + o.ops[i] + "'"); status = 1; continue; }
         std::string target = dest_dir ? vfs::join(dest, vfs::basename(src)) : dest;
         if (target == src) { c.fail("'" + o.ops[i] + "' and '" + o.ops.back() + "' are the same file"); status = 1; continue; }
         if (starts_with(target + "/", src + "/") && st.is_dir) { c.fail("cannot copy a directory into itself"); status = 1; continue; }

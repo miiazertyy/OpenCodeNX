@@ -4503,6 +4503,204 @@ git log --oneline --parents --source -2 a
 )GIT"), want);
 }
 
+TEST(nxsh_git_for_each_ref) {
+    // git for-each-ref as git 2.43 prints it: atoms, sorting (version:),
+    // %(if)/%(align), --shell quoting, trailers, upstream/push, filters,
+    // errors; and git branch/tag --sort/--format ("$" ends each line).
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(hint: You have created a nested tag. The object referred to by your new tag is$
+hint: already a tag. If you meant to tag the object that it points to, use:$
+hint: $
+hint: 	git tag -f v2.0-rc1 v1.10^{}$
+hint: Disable this message with "git config advice.nestedTag false"$
+5b5382b48cd696836204813f0efdbf20640d5122 commit	refs/heads/master$
+45de5aa0f1e48354cbd6acffab905de9a0885d63 commit	refs/heads/topic$
+5b5382b48cd696836204813f0efdbf20640d5122 commit	refs/remotes/origin/HEAD$
+5b5382b48cd696836204813f0efdbf20640d5122 commit	refs/remotes/origin/master$
+ab284a4d55a231f7df122b6f95185ceaaceb6c65 commit	refs/remotes/origin/side$
+917f00e4d5f928e26f76395e758076b436ec9503 commit	refs/remotes/origin/topic$
+ab284a4d55a231f7df122b6f95185ceaaceb6c65 commit	refs/tags/v1.0$
+d9f7d1f7e4a6b2710527d629c60df128eed9ae95 tag	refs/tags/v1.10$
+010191d7f1c569c9a173dc6fdf3a393eec84cf24 tag	refs/tags/v2.0-rc1$
+master commit 5b5382b origin/master  origin/master$
+topic commit 45de5aa origin/side [ahead 2] $
+v2.0-rc1 tag Ada Lovelace nested$
+v1.10 commit Ada Lovelace release$
+v1.0   base$
+master      |$
+topic       |$
+none refs/remotes$
+none refs/remotes$
+none refs/remotes$
+none refs/remotes$
+n='master' s='second'$
+Ada <ada@example.com>$
+|Body line.$
+$
+Signed-off-by: Ada <ada@example.com>$
+Fixes: #12$
+|*$
+refs/heads/master /gw/r$
+refs/remotes/origin/HEAD $
+error: malformed object name side$
+fatal: unknown field name: bogus$
+rc=128$
+error: malformed format string %(refname$
+usage: git for-each-ref [<options>] [<pattern>]$
+   or: git for-each-ref [--points-at <object>]$
+   or: git for-each-ref [--merged [<commit>]] [--no-merged [<commit>]]$
+   or: git for-each-ref [--contains [<commit>]] [--no-contains [<commit>]]$
+$
+    -s, --[no-]shell      quote placeholders suitably for shells$
+    -p, --[no-]perl       quote placeholders suitably for perl$
+    --[no-]python         quote placeholders suitably for python$
+    --[no-]tcl            quote placeholders suitably for Tcl$
+    --[no-]omit-empty     do not output a newline after empty formatted refs$
+$
+    --[no-]count <n>      show only <n> matched refs$
+    --[no-]format <format>$
+                          format to use for the output$
+    --[no-]color[=<when>] respect format colors$
+    --[no-]exclude <pattern>$
+                          exclude refs which match pattern$
+    --[no-]sort <key>     field name to sort on$
+    --[no-]points-at <object>$
+                          print only refs which points at the given object$
+    --merged <commit>     print only refs that are merged$
+    --no-merged <commit>  print only refs that are not merged$
+    --contains <commit>   print only refs which contain the commit$
+    --no-contains <commit>$
+                          print only refs which don't contain the commit$
+    --[no-]ignore-case    sorting and filtering are case insensitive$
+    --[no-]stdin          read reference patterns from stdin$
+$
+rc=129$
+topic$
+master$
+v1.0            base$
+v1.10           release$
+v2.0-rc1        nested$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); echo "$1" > "f$n"; git add -A; git commit -q -m "$1"; }
+git init -q up; cd up; c base; git commit -q --allow-empty -m 'second
+
+Body line.
+
+Signed-off-by: Ada <ada@example.com>
+Fixes: #12'; git tag v1.0 HEAD~1; git tag -a -m 'release' v1.10; git tag -a -m 'nested' v2.0-rc1 v1.10; git branch side HEAD~1; cd ..
+git clone -q up r; cd r; git checkout -q -b topic origin/side; c t1; git push -q origin topic 2>/dev/null; c t2; git checkout -q master
+git for-each-ref
+git for-each-ref --format='%(refname:short) %(objecttype) %(objectname:short) %(upstream:short) %(upstream:track) %(push:short)' refs/heads
+git for-each-ref --sort=-version:refname --format='%(refname:lstrip=2) %(*objecttype) %(taggername) %(contents:subject)' refs/tags
+git for-each-ref --format='%(if)%(upstream)%(then)%(align:12)%(refname:short)%(end)|%(else)none %(refname:rstrip=-2)%(end)' refs/heads refs/remotes
+git for-each-ref --shell --format='n=%(refname:short) s=%(subject)' refs/heads/master
+git for-each-ref --format='%(trailers:key=Signed-off-by,valueonly)|%(contents:body)|%(HEAD)' refs/heads/master
+git for-each-ref --count=2 --sort=refname --points-at=HEAD --format='%(refname) %(worktreepath)'
+git for-each-ref --merged=topic --no-contains=side --format='%(refname:short)'
+git for-each-ref --format='%(bogus)'; echo rc=$?
+git for-each-ref --format='%(refname'; echo rc=$?
+git branch --sort=-refname --format='%(refname:short)'
+git tag --sort=version:refname -n1
+)GIT"), want);
+}
+
+TEST(nxsh_git_worktree) {
+    // git worktree as git 2.43 runs it: add (new, existing, detached,
+    // refused), list (plain, porcelain, -v), lock, remove, move, prune; a
+    // commit in a linked work tree, git branch's "+ " and -vv path, and
+    // checkout/branch -d refusing a branch another work tree has.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Preparing worktree (new branch 'wt')$
+HEAD is now at b72bb6c second$
+Preparing worktree (new branch 'nb')$
+HEAD is now at ab284a4 base$
+Preparing worktree (detached HEAD b72bb6c)$
+HEAD is now at b72bb6c second$
+rc=0$
+Preparing worktree (checking out 'side')$
+HEAD is now at b72bb6c second$
+Preparing worktree (checking out 'side')$
+fatal: 'side' is already used by worktree at '/gw/w4'$
+rc=128$
+/gw/r   b72bb6c [master]$
+/gw/w2  ab284a4 [nb]$
+/gw/w3  b72bb6c (detached HEAD)$
+/gw/w4  b72bb6c [side]$
+/gw/wt  b72bb6c [wt]$
+worktree /gw/r$
+HEAD b72bb6c03540503d8d45078e3f3314e63436d4ea$
+branch refs/heads/master$
+$
+worktree /gw/w2$
+HEAD ab284a4d55a231f7df122b6f95185ceaaceb6c65$
+branch refs/heads/nb$
+$
+* master b72bb6c second$
++ nb     ab284a4 (/gw/w2) base$
++ side   b72bb6c (/gw/w4) second$
++ wt     b72bb6c (/gw/wt) second$
+fatal: 'nb' is already used by worktree at '/gw/w2'$
+rc=128$
+/gw/w2  ab284a4 [nb]$
+	locked: on a stick$
+fatal: cannot remove a locked working tree, lock reason: on a stick$
+use 'remove -f -f' to override or unlock first$
+rc=128$
+fatal: 'w2' contains modified or untracked files, use --force to delete it$
+rc=128$
+/gw/r    b72bb6c [master]$
+/gw/w3b  b72bb6c (detached HEAD)$
+/gw/w4   b72bb6c [side] prunable$
+/gw/wt   b72bb6c [wt]$
+Removing worktrees/w4: gitdir file points to non-existent location$
+/gw/r/.git/worktrees/wt$
+/gw/r/.git$
+/gw/wt$
++ master$
+  nb$
+  side$
+* wt$
+error: cannot delete branch 'wt' used by worktree at '/gw/wt'$
+rc=1$
+error: need a subcommand$
+usage: git worktree add [-f] [--detach] [--checkout] [--lock [--reason <string>]]$
+                        [--orphan] [(-b | -B) <new-branch>] <path> [<commit-ish>]$
+   or: git worktree list [-v | --porcelain [-z]]$
+   or: git worktree lock [--reason <string>] <worktree>$
+   or: git worktree move <worktree> <new-path>$
+   or: git worktree prune [-n] [-v] [--expire <expire>]$
+   or: git worktree remove [-f] <worktree>$
+   or: git worktree repair [<path>...]$
+   or: git worktree unlock <worktree>$
+$
+rc=129$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); echo "$1" > "f$n"; git add -A; git commit -q -m "$1"; }
+git init -q r; cd r; c base; c second; git branch side
+git worktree add ../wt; git worktree add -b nb ../w2 HEAD~1; git worktree add --detach ../w3; echo rc=$?
+git worktree add ../w4 side; git worktree add ../w5 side; echo rc=$?
+git worktree list; git worktree list --porcelain | head -8
+git branch -vv; git checkout -q nb; echo rc=$?
+git worktree lock --reason "on a stick" w2; git worktree list -v | grep -A1 w2; git worktree remove w2; echo rc=$?
+git worktree unlock w2; echo x > ../w2/new; git worktree remove w2; echo rc=$?; git worktree remove --force w2
+git worktree move w3 ../w3b; rm -r ../w4; git worktree list; git worktree prune -v
+cd ../wt; c inwt; git rev-parse --git-dir --git-common-dir --show-toplevel; git branch; cd ../r; git branch -d wt; echo rc=$?
+git worktree; echo rc=$?
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",

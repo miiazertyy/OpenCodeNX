@@ -320,7 +320,7 @@ bool cfg_has(Git& g, const std::string& key) {
 }
 
 bool set_cfg(Git& g, const std::string& key, const std::string& value) {
-    g.c.before_write(g.gitdir + "/config");
+    g.c.before_write(g.commondir + "/config");
     G<git_config> cfg = local_config(g);
     return cfg && git_config_set_string(cfg.get(), key.c_str(), value.c_str()) == 0;
 }
@@ -1192,7 +1192,7 @@ int do_deinit(Sup& s, const std::vector<std::string>& a) {
             }
         }
         if (any) {
-            g.c.before_write(g.gitdir + "/config");
+            g.c.before_write(g.commondir + "/config");
             git_config_rename_section(g.repo, ("submodule." + m->name).c_str(), nullptr);
             if (!s.quiet)
                 g.c.out += "Submodule '" + m->name + "' (" + m->url + ") unregistered for path '" + dp + "'\n";

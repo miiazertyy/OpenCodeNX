@@ -16,6 +16,7 @@
 
 #include "nxsh_cmd.hpp"
 #include "nxsh_git.hpp"
+#include "nxsh_git_internal.hpp"
 #include "nxsh_regex.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
@@ -1021,7 +1022,7 @@ std::string Git::decoration(const git_oid* id, int full, bool paren, int use_col
 
 // A color as git's config and %C(...) take it: [reset] [fg [bg]] [attr]...,
 // into its escape sequence. False when a word is not one.
-static bool parse_color_spec(const std::string& spec, std::string& out) {
+bool parse_color_spec(const std::string& spec, std::string& out) {
     struct Col {
         int type = 0;   // 0 none, 1 normal, 2 ansi, 3 256, 4 rgb
         int v = 0, r = 0, g = 0, b = 0;
@@ -1532,10 +1533,10 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (take_value(a, i, "", "--since", v) || take_value(a, i, "", "--after", v) ||
                  take_value(a, i, "", "--since-as-filter", v)) {
             int64_t t;
-            if (parse_date(v, (int64_t)time(nullptr), false, t)) fl.since = t;
+            if (approxidate(v, t)) fl.since = t;
         } else if (take_value(a, i, "", "--until", v) || take_value(a, i, "", "--before", v)) {
             int64_t t;
-            if (parse_date(v, (int64_t)time(nullptr), false, t)) fl.until = t;
+            if (approxidate(v, t)) fl.until = t;
         } else if (s == "-g" || s == "--walk-reflogs") lo.reflog = true;
         else if (s == "--follow" || s == "--use-mailmap" || s == "--no-use-mailmap" ||
                  s == "--mailmap" || s == "--no-mailmap" || s == "--show-signature" || s == "--no-walk" ||
