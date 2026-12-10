@@ -2822,6 +2822,32 @@ TypeError: String.prototype.localeCompare called on null or undefined
 )~"));
 }
 
+TEST(nxsh_node_intl_segmenter) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [], S = (g, s) => [...new Intl.Segmenter("en", { granularity: g }).segment(s)].map((x) => x.segment + (x.isWordLike ? "*" : "")).join("|");
+out.push(S("word", "Hello, world! It\u0027s 3.14 and 1,000 e-mail a_b x.y 😀👍🏽 🇫🇷 can\u0027t ア カタカナ 한국어 שָׁלוֹם״א"));
+out.push(JSON.stringify(S("grapheme", "e\u0301🇫🇷🇩🇪👨\u200d👩\u200d👧क्षि\r\nx\u1100\u1161\u11a8")));
+out.push(S("sentence", "Hello world. This is Mr. Smith! Is it? Yes... \"Quoted.\" Next one.\nNew para. e.g. this etc. 3.14 is pi."));
+const segs = new Intl.Segmenter(undefined, { granularity: "word" }).segment("ab cd");
+out.push(JSON.stringify(segs.containing(3)) + " " + segs.containing(5) + " " + JSON.stringify(segs.containing(-0.5)) + " " + JSON.stringify(new Intl.Segmenter().resolvedOptions()));
+const it = segs[Symbol.iterator]();
+out.push(JSON.stringify(it.next()) + " " + Object.prototype.toString.call(it) + " " + Object.prototype.toString.call(segs) + " " + typeof it[Symbol.iterator] + " " + Intl.Segmenter.length);
+for (const f of [() => Intl.Segmenter(), () => new Intl.Segmenter("en", { granularity: "line" }), () => new Intl.Segmenter("en", null), () => Intl.Segmenter.prototype.segment.call({}, "x"), () => segs.containing.call({}, 1)])
+  try { f(); out.push("no error") } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));)~" "'"),
+             std::string(R"~(Hello*|,| |world*|!| |It's*| |3.14*| |and*| |1,000*| |e*|-|mail*| |a_b*| |x.y*| |😀|👍🏽| |🇫🇷| |can't*| |ア*| |カタカナ*| |한국어*| |שָׁלוֹם״א*
+"é|🇫🇷|🇩🇪|👨‍👩‍👧|क्षि|\r\n|x|각"
+Hello world. |This is Mr. |Smith! |Is it? |Yes... |"Quoted." |Next one.
+|New para. e.g. this etc. |3.14 is pi.
+{"segment":"cd","index":3,"input":"ab cd","isWordLike":true} undefined {"segment":"ab","index":0,"input":"ab cd","isWordLike":true} {"locale":"en-US","granularity":"grapheme"}
+{"value":{"segment":"ab","index":0,"input":"ab cd","isWordLike":true},"done":false} [object Segmenter String Iterator] [object Object] function 0
+TypeError: Constructor Intl.Segmenter requires 'new'
+RangeError: Value line out of range for Intl.Segmenter options property granularity
+TypeError: invalid_argument
+TypeError: Method Intl.Segmenter.prototype.segment called on incompatible receiver #<Object>
+TypeError: Method %Segments.prototype%.containing called on incompatible receiver #<Object>
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

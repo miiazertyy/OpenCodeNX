@@ -1052,7 +1052,9 @@ const { DateTimeFormat, dateToLocale, defaultZoneName, localOffset } = require('
 Object.assign(module.exports, { DateTimeFormat, dateToLocale, defaultZoneName, localOffset });
 const { Collator, localeCompare } = require('internal/intl_collator');
 Object.assign(module.exports, { Collator, localeCompare });
-for (const [k, v] of Object.entries({ Collator, DateTimeFormat, NumberFormat, PluralRules })) {
+const { Segmenter } = require('internal/intl_segmenter');
+Object.assign(module.exports, { Segmenter });
+for (const [k, v] of Object.entries({ Collator, DateTimeFormat, NumberFormat, PluralRules, Segmenter })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
   Object.defineProperty(v, 'prototype', { writable: false, enumerable: false, configurable: false });
   Object.defineProperty(v.prototype, 'constructor', { value: v, writable: true, configurable: true });
