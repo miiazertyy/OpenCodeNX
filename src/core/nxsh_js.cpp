@@ -14,6 +14,9 @@
 // The state is per thread: two sessions can run JavaScript at the same time,
 // and a script can run node again through child_process.
 #include <climits>   // LLONG_MAX (devkitA64's <limits.h> hides it from C++)
+// quickjs.c's hook for local time (see js_local_offset)
+extern "C" int (*opencodenx_local_offset)(double time, int is_local, int* offset_s);
+
 extern "C" {
 #include "../third_party/quickjs/quickjs.h"
 }
@@ -158,7 +161,6 @@ thread_local JsRun* g_run = nullptr;
 
 // QuickJS's Date asks here for local time (see quickjs.c): node's function,
 // when it has one for the TZ in force, or else the platform's.
-extern "C" int (*opencodenx_local_offset)(double time, int is_local, int* offset_s);
 static int js_local_offset(double t, int is_local, int* offset_s) {
     JsRun* r = g_run;
     if (!r || !r->ctx || JS_IsUndefined(r->local_time) || r->in_local_time) return 0;
