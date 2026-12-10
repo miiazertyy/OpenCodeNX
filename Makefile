@@ -90,8 +90,20 @@ endef
 git2_split = $(word $(2),$(subst :, ,$(1)))
 $(foreach e,$(GIT2_DIRS),$(eval $(call GIT2_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 GIT2_OBJS = $(foreach e,$(GIT2_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBGIT2)/$(call git2_split,$(e),2)/*.c)))))
-# git's commands are many and rarely hot: built for size, like libgit2.
-nxsh_git.o nxsh_git_log.o nxsh_git_work.o nxsh_git_remote.o nxsh_git_rebase.o nxsh_git_archive.o nxsh_git_submodule.o nxsh_git_merge.o nxsh_git_refs.o nxsh_git_worktree.o: CXXFLAGS += -Os
+# Built for size: what isn't on the UI's or the agent's hot path. That is the
+# shell and its commands (git included), the tools, the WebUI server, Lua,
+# and most of the third-party code. The UI, the agent loop, JSON, HTTP,
+# QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers stay -O2.
+SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
+             $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
+             server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o \
+             $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
+             libregexp.o libunicode.o cutils.o dtoa.o tweetnacl.o sfparse.o \
+             $(filter-out aes.o aesce.o gcm.o chacha20.o chachapoly.o poly1305.o sha1.o sha256.o \
+               sha512.o bignum.o bignum_core.o ecp.o ecp_curves.o,$(MBEDTLS_OBJS))
+$(SIZE_OBJS): CFLAGS += -Os
+$(SIZE_OBJS): CXXFLAGS += -Os
+awk_%.o nghttp2_%.o ssh2_%.o: CFLAGS += -Os
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
