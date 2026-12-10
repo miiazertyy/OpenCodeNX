@@ -1228,6 +1228,7 @@ NATIVE(n_sysinfo) {
     set_num(ctx, o, "cpus", (double)std::max(1u, std::thread::hardware_concurrency()));
 #endif
     set_str(ctx, o, "quickjs", kQuickJsVersion);
+    set_str(ctx, o, "timeZone", platform::time_zone_name().c_str());
     set_num(ctx, o, "pid", 1000 + (double)(std::hash<std::thread::id>{}(std::this_thread::get_id()) % 30000));
     set_num(ctx, o, "rss", (double)g_run->bytes);
     return o;

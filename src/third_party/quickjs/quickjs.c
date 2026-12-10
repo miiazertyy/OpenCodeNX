@@ -49247,7 +49247,12 @@ static int getTimezoneOffset(int64_t time)
         }
     }
     ti = time;
-#if defined(_WIN32) || defined(__SWITCH__)   /* OpenCodeNX: newlib's tm has no tm_gmtoff */
+#if defined(__SWITCH__)   /* OpenCodeNX: the console's time zone setting */
+    {
+        extern int opencodenx_utc_offset(int64_t epoch_ms);
+        res = -opencodenx_utc_offset((int64_t)ti * 1000) / 60;
+    }
+#elif defined(_WIN32)
     {
         struct tm *tm;
         time_t gm_ti, loc_ti;

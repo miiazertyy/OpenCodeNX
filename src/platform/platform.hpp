@@ -66,6 +66,10 @@ int cpu_count();
 // time = UTC + this). Automations use it for "every day at 9:00".
 int utc_offset(int64_t epoch_ms);
 
+// The name of that time zone ("Europe/Paris"), as the console's settings or
+// the host's TZ and /etc/localtime give it; "" when there is none.
+std::string time_zone_name();
+
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
 

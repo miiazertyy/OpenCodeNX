@@ -292,6 +292,15 @@ int utc_offset(int64_t epoch_ms) {
     return info.offset;
 }
 
+std::string time_zone_name() {
+    TimeLocationName name;
+    if (R_FAILED(timeGetDeviceLocationName(&name))) return "";
+    return std::string(name.name, strnlen(name.name, sizeof name.name));
+}
+
+// QuickJS's Date takes its local time from here (newlib's localtime is UTC).
+extern "C" int opencodenx_utc_offset(int64_t epoch_ms) { return utc_offset(epoch_ms); }
+
 bool memory_info(uint64_t* used, uint64_t* total) {
     u64 u = 0, t = 0;
     if (R_FAILED(svcGetInfo(&u, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) ||

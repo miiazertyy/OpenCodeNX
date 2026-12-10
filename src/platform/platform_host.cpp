@@ -170,6 +170,18 @@ int utc_offset(int64_t epoch_ms) {
     return (int)tmv.tm_gmtoff;
 }
 
+std::string time_zone_name() {
+    const char* tz = getenv("TZ");
+    if (tz) return tz[0] == ':' ? tz + 1 : tz;
+    char buf[512];
+    ssize_t n = readlink("/etc/localtime", buf, sizeof buf - 1);
+    if (n > 0) {
+        buf[n] = 0;
+        if (const char* p = strstr(buf, "zoneinfo/")) return p + 9;
+    }
+    return "UTC";
+}
+
 bool memory_info(uint64_t* used, uint64_t* total) {
     FILE* f = fopen("/proc/self/status", "r");
     if (!f) return false;
