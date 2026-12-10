@@ -1039,15 +1039,20 @@ const Intl = {};
 for (const [k, v] of Object.entries({ getCanonicalLocales, supportedValuesOf })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
 }
-for (const [k, v] of Object.entries({ NumberFormat, PluralRules })) {
+for (const f of [NumberFormat, PluralRules]) Object.defineProperty(f, 'length', { value: 0 });
+
+module.exports = {
+  Intl, NumberFormat, PluralRules, Locale, canonicalizeLocaleList, canonicalizeTag, defineSupportedLocalesOf,
+  resolveLocale, getOption, getNumberOption, toObject, toDecimal, toNumber, describe, data, checkNumberingSystem,
+  DEFAULT_LOCALE,
+};
+
+// The constructors in other files use the helpers above.
+const { DateTimeFormat, dateToLocale, defaultZoneName, localOffset } = require('internal/intl_dtf');
+Object.assign(module.exports, { DateTimeFormat, dateToLocale, defaultZoneName, localOffset });
+for (const [k, v] of Object.entries({ DateTimeFormat, NumberFormat, PluralRules })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
   Object.defineProperty(v, 'prototype', { writable: false, enumerable: false, configurable: false });
   Object.defineProperty(v.prototype, 'constructor', { value: v, writable: true, configurable: true });
 }
-for (const f of [NumberFormat, PluralRules]) Object.defineProperty(f, 'length', { value: 0 });
 Object.defineProperty(Intl, Symbol.toStringTag, { value: 'Intl', configurable: true });
-
-module.exports = {
-  Intl, NumberFormat, PluralRules, Locale, canonicalizeLocaleList, canonicalizeTag, defineSupportedLocalesOf,
-  resolveLocale, getOption, getNumberOption, toObject, toDecimal, toNumber, describe, data, DEFAULT_LOCALE,
-};

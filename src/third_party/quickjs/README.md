@@ -40,8 +40,11 @@ each marked `OpenCodeNX` in the source:
     messages in one table.
 * `js_malloc_usable_size` returns 0 on the Switch (newlib has no
   `malloc_usable_size()`), as it does under Emscripten.
-* `getTimezoneOffset()` takes the Windows path on the Switch: newlib's
-  `struct tm` has no `tm_gmtoff`.
+* `getTimezoneOffset()` asks the console's time zone setting on the
+  Switch (newlib's local time is always UTC).
+* `opencodenx_local_offset`: the embedder can give local time itself, to
+  the second, for `node` under a `TZ` of its own (V8's choice of the
+  earlier time where clocks go back, and the time before a gap).
 
 The Makefile builds these files with `NDEBUG` and the flags in
 `QJS_FLAGS`; CMake globs them for the host build.

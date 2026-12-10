@@ -49218,6 +49218,17 @@ static const JSCFunctionListEntry js_math_obj[] = {
 
 /* Date */
 
+/* OpenCodeNX: the embedder may give local time itself (node's TZ): the
+   offset in seconds east of UTC at the UTC time 'time' (ms), or, with
+   is_local, at the local time 'time' (the earlier of two, and the one
+   before a gap, as V8). It returns 0 when it does not. */
+int (*opencodenx_local_offset)(double time, int is_local, int *offset_s) = NULL;
+
+static int local_offset_hook(int64_t time, int is_local, int *offset_s)
+{
+    return opencodenx_local_offset && opencodenx_local_offset((double)time, is_local, offset_s);
+}
+
 /* OS dependent. d = argv[0] is in ms from 1970. Return the difference
    between UTC time and local time 'd' in minutes */
 static int getTimezoneOffset(int64_t time)
@@ -57414,8 +57425,14 @@ static __exception int get_date_fields(JSContext *ctx, JSValueConst obj,
     } else {
         d = dval;     /* assuming -8.64e15 <= dval <= -8.64e15 */
         if (is_local) {
-            tz = -getTimezoneOffset(d);
-            d += tz * 60000;
+            int off_s;
+            if (local_offset_hook(d, FALSE, &off_s)) {   /* OpenCodeNX */
+                tz = off_s / 60;
+                d += (int64_t)off_s * 1000;
+            } else {
+                tz = -getTimezoneOffset(d);
+                d += tz * 60000;
+            }
         }
     }
 
@@ -57512,7 +57529,11 @@ static double set_date_fields(double fields[minimum_length(7)], int is_local) {
     /* adjust for local time and clip */
     if (is_local) {
         int64_t ti = tv < INT64_MIN ? INT64_MIN : tv >= 0x1p63 ? INT64_MAX : (int64_t)tv;
-        tv += getTimezoneOffset(ti) * 60000;
+        int off_s;
+        if (local_offset_hook(ti, TRUE, &off_s))   /* OpenCodeNX */
+            tv -= off_s * 1000.0;
+        else
+            tv += getTimezoneOffset(ti) * 60000;
     }
     return time_clip(tv);
 }
@@ -58315,8 +58336,13 @@ static JSValue js_date_getTimezoneOffset(JSContext *ctx, JSValueConst this_val,
     if (isnan(v))
         return JS_NAN;
     else
+    {
         /* assuming -8.64e15 <= v <= -8.64e15 */
+        int off_s;
+        if (local_offset_hook((int64_t)trunc(v), FALSE, &off_s))   /* OpenCodeNX */
+            return JS_NewInt64(ctx, -(off_s / 60));
         return JS_NewInt64(ctx, getTimezoneOffset((int64_t)trunc(v)));
+    }
 }
 
 static JSValue js_date_getTime(JSContext *ctx, JSValueConst this_val,

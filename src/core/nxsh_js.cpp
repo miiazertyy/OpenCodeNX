@@ -150,9 +150,34 @@ struct JsRun {
     int next_z = 1;
     std::map<int, std::unique_ptr<NetSock>> socks;   // node:net sockets
     int next_sock = 1;
+    JSValue local_time = JS_UNDEFINED;     // node's TZ: local time from internal_intl_dtf.js
+    bool in_local_time = false;
 };
 
 thread_local JsRun* g_run = nullptr;
+
+// QuickJS's Date asks here for local time (see quickjs.c): node's function,
+// when it has one for the TZ in force, or else the platform's.
+extern "C" int (*opencodenx_local_offset)(double time, int is_local, int* offset_s);
+static int js_local_offset(double t, int is_local, int* offset_s) {
+    JsRun* r = g_run;
+    if (!r || !r->ctx || JS_IsUndefined(r->local_time) || r->in_local_time) return 0;
+    JSContext* ctx = r->ctx;
+    JSValue args[2] = {JS_NewFloat64(ctx, t), JS_NewBool(ctx, is_local)};
+    r->in_local_time = true;
+    JSValue v = JS_Call(ctx, r->local_time, JS_UNDEFINED, 2, args);
+    r->in_local_time = false;
+    if (JS_IsException(v)) {
+        JS_FreeValue(ctx, JS_GetException(ctx));
+        return 0;
+    }
+    double d = NAN;
+    if (JS_IsNumber(v)) JS_ToFloat64(ctx, &d, v);
+    JS_FreeValue(ctx, v);
+    if (std::isnan(d)) return 0;
+    *offset_s = (int)d;
+    return 1;
+}
 
 // ── Memory: every block on a list, so all of it goes at the end ──
 
@@ -1207,6 +1232,14 @@ NATIVE(n_load_builtin) {
     std::string src;
     if (!read_node_lib(name, src)) return JS_UNDEFINED;
     return JS_NewStringLen(ctx, src.data(), src.size());
+}
+
+NATIVE(n_set_local_time) {
+    JsRun* r = g_run;
+    JS_FreeValue(ctx, r->local_time);
+    r->local_time = JS_IsFunction(ctx, argv[0]) ? JS_DupValue(ctx, argv[0]) : JS_UNDEFINED;
+    opencodenx_local_offset = js_local_offset;
+    return JS_UNDEFINED;
 }
 
 NATIVE(n_sysinfo) {
@@ -2523,7 +2556,7 @@ const Native kNatives[] = {
     {"hash", n_hash, 2},            {"randomBytes", n_random_bytes, 1}, {"scryptMix", n_scrypt_mix, 3},
     {"utf8Encode", n_utf8_encode, 1}, {"utf8Decode", n_utf8_decode, 1},
     {"now", n_now, 0},              {"monoNs", n_mono_ns, 0},       {"exit", n_exit, 1},
-    {"evalScript", n_eval_script, 3}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0},
+    {"evalScript", n_eval_script, 3}, {"loadBuiltin", n_load_builtin, 1}, {"sysinfo", n_sysinfo, 0}, {"setLocalTime", n_set_local_time, 1},
     {"classId", n_class_id, 1},     {"errorFrames", n_error_frames, 1},
     {"proxyDetails", n_proxy_details, 1}, {"promiseState", n_promise_state, 1},
     {"zNew", n_z_new, 6},           {"zWrite", n_z_write, 8},       {"zParams", n_z_params, 3},
@@ -2859,6 +2892,8 @@ int c_js(Cmd& c) {
         run.rejections.clear();
         JS_FreeValue(ctx, hooks.obj);
         hooks.obj = JS_UNDEFINED;
+        JS_FreeValue(ctx, run.local_time);
+        run.local_time = JS_UNDEFINED;
         JS_FreeContext(ctx);
         JS_FreeRuntime(rt);
     }

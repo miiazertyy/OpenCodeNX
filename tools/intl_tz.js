@@ -281,9 +281,28 @@ for (const z of canonical) {
 }
 log('model done');
 
+// After 9999-12-31 23:59 UTC ICU has no metazones: specific names fall back
+// on the GMT format (zone-specific ones stay), generic ones on the location.
+// The names there, for standard and daylight time.
+const FAR = Date.UTC(9999, 11, 31, 23, 59) / 1000;
+const far = {};
+for (const z of canonical) {
+  const fs4 = STYLES.map((st) => new Intl.DateTimeFormat('en', { timeZone: z, timeZoneName: st }));
+  const name = (t) => fs4.map((f) => { const p = f.formatToParts(t * 1000); return p[p.length - 1].value; });
+  const rule = offs[z].rule, out = {};
+  for (let k = 0; k < 50; k++) {
+    const t = FAR + k * 15 * DAY;
+    out[rule.dst !== undefined && ruleOffset(rule, t) === rule.dst ? 'dst' : 'std'] = [t, name(t)];
+  }
+  if (!out.dst) out.dst = out.std;
+  if (!out.std) out.std = out.dst;
+  far[z] = out;
+}
+log('far names done');
+
 // ── Encoding ──
 // Numbers: base 32, the last digit from T, the others from C.
-const T = '0123456789abcdefghijklmnopqrstuv', C = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&*';
+const T = '0123456789abcdefghijklmnopqrstuv', C = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ!#$%&*', T32 = T;
 const vint = (n) => { if (n < 0 || !Number.isSafeInteger(n)) throw new Error('vint ' + n); let s = T[n % 32]; n = Math.floor(n / 32); while (n > 0) { s = C[n % 32] + s; n = Math.floor(n / 32); } return s; };
 const zz = (n) => (n < 0 ? -2 * n - 1 : 2 * n);
 const tcode = (dt) => (dt % 60 === 0 ? vint(zz(dt / 60) * 2) : vint(zz(dt) * 2 + 1));
@@ -329,13 +348,63 @@ for (const z of canonical) {
   }
   if (tt.std === null) tt.std = tt.dst;
   if (tt.dst === null) tt.dst = tt.std;
-  s += ';' + vint(tt.std) + vint(tt.dst) + (tl.g ? vint(tup(['', '', ...tt.partial])) : '') + ';' + (tl.g || '') + (tl.perm ? ';' + tl.perm / 60 : '');
+  s += ';' + vint(tt.std) + vint(tt.dst) + (tl.g ? vint(tup(['', '', ...tt.partial])) : '') + ';' + (tl.g || '');
+  const fr = far[z];
+  s += ';' + vint(tupleAt(z, fr.std[0], fr.std[1].join(SEP))) + vint(tupleAt(z, fr.dst[0], fr.dst[1].join(SEP)));
+  s += tl.perm ? ';' + tl.perm / 60 : '';
   zones[z] = s;
 }
 const ids = {};
 for (const [id, r] of canon) if (id !== r) ids[id] = r;
 const strList = [...strs.keys()];
 if (strList.some((x) => x.includes('|'))) throw new Error('| in a name');
+
+// Check the names the runtime will give (its model, as in
+// internal_intl_dtf.js) against ICU's, from 2200 to the end of time.
+{
+  // the golden zone's offset at wall time W, as wallOffset does
+  const gwall = (g, W) => {
+    const o = offs[g], n = o.trans.length;
+    const lastKept = n ? o.trans[n - 1][0] : -Infinity, lastOff = n ? o.trans[n - 1][1] : o.first;
+    let v = lastKept + lastOff <= W ? lastOff : null;
+    if (o.rule.dst !== undefined) {
+      const y = new Date(W * 1000).getUTCFullYear();
+      for (let yy = y - 1; yy <= y + 1; yy++) for (const [T, oo] of yearTransitions(o.rule, yy)) if (T > lastKept && T + oo <= W) v = oo;
+    }
+    return v === null ? offAt(g, W - lastOff) : v;
+  };
+  const tupleStrs = [...tuples.keys()].map((k) => k.split(',').map((i) => [...strs.keys()][+i]));
+  let bad = 0;
+  for (const z of canonical) {
+    const fs4 = STYLES.map((st) => new Intl.DateTimeFormat('en', { timeZone: z, timeZoneName: st }));
+    const name = (t) => fs4.map((f) => { const p = f.formatToParts(t * 1000); return p[p.length - 1].value; }).join(SEP);
+    const { rule } = Rz[z], tl = tail[z];
+    const f = zones[z].split(';');
+    const T = (str, i) => { let n = 0, k = 0; let c; for (;;) { c = str[k++]; const v = C.indexOf(c); if (v < 0) break; n = n * 32 + v; } n = n * 32 + T32.indexOf(c); return i ? [n, str.slice(k)] : n; };
+    const ints = (str) => { const out = []; while (str) { const [n, r] = T(str, 1); out.push(n); str = r; } return out; };
+    const [ts, td, tp] = ints(f[7]), [fs, fd] = ints(f[9]);
+    for (let i = 0; i < 100; i++) {
+      const t = i < 50 ? Math.floor(END + Math.random() * (FAR - END)) : Math.floor(FAR + Math.random() * (8.64e12 - FAR));
+      const off = offAt(z, t);
+      const dst = rule.dst !== undefined && off === rule.dst;
+      let want;
+      if (t >= FAR) want = tupleStrs[dst ? fd : fs];
+      else {
+        want = tupleStrs[dst ? td : ts].slice();
+        if (tl.g) {
+          const gr0 = Rz[tl.g].rule, gdst = gr0.dst !== undefined && gwall(tl.g, t + off) === gr0.dst;
+          const raw = rule.std - tl.perm, sav = dst ? rule.dst - rule.std : tl.perm;
+          const gr = Rz[tl.g].rule;
+          if (raw !== gr.std || sav !== (gdst ? gr.dst - gr.std : 0)) want = [want[0], want[1], tupleStrs[tp][2], tupleStrs[tp][3]];
+        }
+      }
+      want = want.map((x, j) => x || gmt(off, j % 2 === 1)).join(SEP);
+      if (want !== name(t)) { bad++; if (bad < 10) log('names', z, t, JSON.stringify(want), JSON.stringify(name(t))); }
+    }
+  }
+  if (bad) throw new Error(bad + ' names differ');
+}
+
 const data = {
   version: process.versions.tz,
   strings: strList.join('|'),

@@ -2755,6 +2755,44 @@ TypeError: Cannot convert a BigInt value to a number
 )~"));
 }
 
+// Intl.DateTimeFormat and Date's local time, as Node 22 gives them (TZ set
+// in nxsh's environment: Date follows it to the second).
+TEST(nxsh_node_intl_dtf) {
+    CHECK_EQ(sh("TZ=Europe/Paris node -e '\n" R"~(const out = [], d = Date.UTC(2024, 2, 10, 9, 5, 7, 89);
+const f = (o, l) => new Intl.DateTimeFormat(l || "en", { timeZone: "America/New_York", ...o });
+out.push([f({}).format(d), f({ dateStyle: "full", timeStyle: "long" }).format(d), f({ dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(d), f({ weekday: "short", month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d)].join(" | "));
+out.push([f({ year: "2-digit", month: "narrow", era: "short", timeZoneName: "longGeneric" }).format(d), f({ hour: "numeric", dayPeriod: "long", timeZone: "Europe/London" }).format(d), f({ second: "numeric", fractionalSecondDigits: 2 }).format(d), f({ timeStyle: "full", timeZone: "+05:30" }).format(d), f({ timeStyle: "short" }, "en-u-hc-h11-nu-arab").format(d)].join(" | "));
+out.push(f({ dateStyle: "long", timeStyle: "medium" }).formatToParts(d).map((p) => p.type + ":" + p.value).join(","));
+const r = f({ month: "short", day: "numeric", hour: "numeric", minute: "numeric" });
+out.push([r.formatRange(d, d + 3600e3), r.formatRange(d, d + 40 * 86400e3), f({ year: "numeric", month: "long" }).formatRange(d, d + 400 * 86400e3), f({ dateStyle: "short" }).formatRange(d, d + 1000)].join(" | "));
+out.push(r.formatRangeToParts(d, d + 7200e3).map((p) => p.type + ":" + p.source[0] + ":" + p.value).join(","));
+out.push(JSON.stringify(f({ hour12: false, timeStyle: "short" }, "en-US-u-hc-h12").resolvedOptions()));
+out.push(JSON.stringify(f({ weekday: "long", hour: "numeric", timeZone: "etc/gmt+5" }).resolvedOptions()));
+out.push([new Date(d).toLocaleString("en-US", { timeZone: "Australia/Lord_Howe" }), new Date(d).toLocaleDateString(undefined, { timeZone: "Pacific/Chatham", month: "long" }), new Date(d).toLocaleTimeString("en", { timeZone: "UTC", timeZoneName: "short" }), new Date(-1e14).toLocaleString("en", { timeZone: "Europe/Paris", timeZoneName: "long" }), new Date(2.5e14).toLocaleString("en", { timeZone: "America/Denver", timeZoneName: "longGeneric" })].join(" | "));
+out.push([new Date(d).toString(), new Date(Date.UTC(1900, 0, 1)).toTimeString(), new Date(NaN).toLocaleString(), f({}).format().length > 7, typeof Intl.DateTimeFormat().format(), Intl.DateTimeFormat.supportedLocalesOf(["en-US", "en-u-hc-h23"]).join()].join(" | "));
+for (const g of [() => f({ timeZone: "Mars/Base" }), () => f({ dateStyle: "short", hour: "numeric" }), () => f({}).format(1e20), () => new Date(d).toLocaleDateString("en", { timeStyle: "short" }), () => Intl.DateTimeFormat.prototype.resolvedOptions.call(5)])
+  try { g(); out.push("no error") } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));
+process.env.TZ = "America/Detroit";
+console.log([new Date(1800, 0, 1).getTime(), new Date(Date.UTC(1800, 0, 1)).getTimezoneOffset(), new Date(2024, 2, 10, 2, 30).toString(), new Date(2024, 10, 3, 1, 30).toString(), new Date(1960, 3, 20).toString()].join(" | "));)~" "'"),
+             std::string(R"~(3/10/2024 | Sunday, March 10, 2024 at 5:05:07 AM EDT | Mar 10, 2024, 2:35 PM | Sun, March 10 at 05:05
+M 24 AD, Eastern Time | 9 in the morning | 7.08 | 2:35:07 PM GMT+05:30 | ٥:٠٥ AM
+month:March,literal: ,day:10,literal:, ,year:2024,literal: at ,hour:5,literal::,minute:05,literal::,second:07,literal: ,dayPeriod:AM
+Mar 10, 5:05 – 6:05 AM | Mar 10, 5:05 AM – Apr 19, 5:05 AM | March 2024 – April 2025 | 3/10/24
+month:s:Mar,literal:s: ,day:s:10,literal:s:, ,hour:s:5,literal:s::,minute:s:05,literal:s: – ,hour:e:7,literal:e::,minute:e:05,literal:s: ,dayPeriod:s:AM
+{"locale":"en-US","calendar":"gregory","numberingSystem":"latn","timeZone":"America/New_York","hourCycle":"h23","hour12":false,"timeStyle":"short"}
+{"locale":"en","calendar":"gregory","numberingSystem":"latn","timeZone":"Etc/GMT+5","hourCycle":"h12","hour12":true,"weekday":"long","hour":"numeric"}
+3/10/2024, 8:05:07 PM | March | 9:05:07 AM UTC | 2/15/1200, 2:22:41 PM GMT+00:09:21 | 3/8/9892, 5:26:40 AM Mountain Time
+Sun Mar 10 2024 10:05:07 GMT+0100 (Central European Standard Time) | 00:09:21 GMT+0009 (Central European Standard Time) | Invalid Date | true | string | en-US,en-u-hc-h23
+RangeError: Invalid time zone specified: Mars/Base
+TypeError: Invalid option : option
+RangeError: Invalid time value
+TypeError: Invalid option : timeStyle
+TypeError: Method Intl.DateTimeFormat.prototype.resolvedOptions called on incompatible receiver 5
+-5364642469000 | 332 | Sun Mar 10 2024 03:30:00 GMT-0400 (Eastern Daylight Time) | Sun Nov 03 2024 01:30:00 GMT-0400 (Eastern Daylight Time) | Wed Apr 20 1960 00:00:00 GMT-0500 (Eastern Daylight Time)
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

@@ -86,6 +86,17 @@ for (const o of combos(DATE)) {
     if (!/, HH$/.test(q)) throw new Error('era alone ' + q);
     p = q.slice(0, -4);
   } else p = pattern(o);
+  // ICU writes some months L (standalone): the same text, but V8's
+  // resolvedOptions, looking for "M" anywhere in the pattern, finds the one
+  // of an "AM/PM" in the text before an L. Told by a time part that has one.
+  if (o.month && o.month !== 'numeric') {
+    const t0 = { dayPeriod: 'narrow', timeZoneName: 'longOffset' };
+    const q = pattern({ ...o, ...t0 });
+    if (!q.startsWith(p) || !q.includes("'AM'/'PM'")) throw new Error('month probe ' + q);
+    const m = dtf({ ...o, ...t0 }).resolvedOptions().month;
+    if (m === 'numeric') p = p.replace(/'[^']*'|M+/g, (x) => (x[0] === 'M' ? 'L'.repeat(x.length) : x));
+    else if (m !== o.month) throw new Error('month ' + m + ' ' + q);
+  }
   date += code(P(p));
   datePat.push(p);
   if (!dateOpts.has(p)) dateOpts.set(p, o);
@@ -184,6 +195,44 @@ const ivDates = {
 };
 const eraStart = (() => { const d = new Date(probe); d.setUTCFullYear(-5); return d.getTime(); })();
 const LEVELS = ['era', 'year', 'month', 'day', 'ampm', 'hour', 'minute', 'second', 'ms'];
+// The letters of a range's fields, read from their values (ICU's range
+// patterns have widths of their own: its hours are h and K in one digit, H
+// and k in two, whatever the main pattern has); null where the value does
+// not tell, for the field's other copy or the main pattern to say.
+const NAMES = (type, w) => {
+  const o = { era: { era: w, year: 'numeric' }, month: { month: w }, weekday: { weekday: w } }[type];
+  return o;
+};
+const nameLetters = (type, value, date) => {
+  const L = { era: 'G', month: 'M', weekday: 'E' }[type];
+  for (const [w, n] of [['long', 4], ['short', type === 'era' ? 1 : 3], ['narrow', 5]]) {
+    const v = new Intl.DateTimeFormat('en', { timeZone: TZ, ...NAMES(type, w) }).formatToParts(date).find((x) => x.type === type).value;
+    if (v === value) return L.repeat(n);
+  }
+  return null;
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+function letters(x, date, hcLetter) {
+  const d = new Date(date - 8 * 3600e3);   // PST, the probe's zone in winter
+  const ey = d.getUTCFullYear() > 0 ? d.getUTCFullYear() : 1 - d.getUTCFullYear();
+  const v = x.value;
+  switch (x.type) {
+    case 'era': case 'weekday': return nameLetters(x.type, v, date);
+    case 'month':
+      if (v === String(d.getUTCMonth() + 1)) return 'M';
+      if (v === pad2(d.getUTCMonth() + 1)) return 'MM';
+      return nameLetters('month', v, date);
+    case 'year': return v === String(ey) ? 'y' : v === pad2(ey % 100) ? 'yy' : null;
+    case 'day': return v === String(d.getUTCDate()) ? 'd' : v === pad2(d.getUTCDate()) ? 'dd' : null;
+    case 'hour': return 'hK'.includes(hcLetter) ? hcLetter : hcLetter + hcLetter;
+    case 'minute': return v.length === 1 ? 'm' : v[0] === '0' ? 'mm' : null;
+    case 'second': return v.length === 1 ? 's' : v[0] === '0' ? 'ss' : null;
+    case 'fractionalSecond': return 'S'.repeat(v.length);
+    case 'dayPeriod': return v === 'AM' || v === 'PM' ? 'a' : null;
+    case 'timeZoneName': return MAP.timeZoneName[v] || null;
+  }
+  throw new Error('range field ' + x.type);
+}
 const FIELD = { weekday: 'Ec', era: 'G', year: 'y', month: 'ML', day: 'd', dayPeriod: 'abB', hour: 'hHkK', minute: 'm', second: 's', fractionalSecond: 'S', timeZoneName: 'zOv' };
 function runs(p) {
   const r = {};
@@ -195,33 +244,50 @@ function runs(p) {
   }
   return r;
 }
-const IVMAP = { year: { 2009: 'y', '09': 'yy', 2010: 'y', 10: 'yy', 6: 'y', '06': 'yy' }, month: { 1: 'M', '01': 'MM', 2: 'M', '02': 'MM' }, day: { 5: 'd', '05': 'dd', 9: 'd', '09': 'dd' }, era: { AD: 'G', BC: 'G' } };
+// a pattern with its hours as ICU's range patterns have them
+const normH = (p) => p.replace(/'[^']*'|h+|K+|H+|k+/g, (m) => (m[0] === "'" ? m : 'hK'.includes(m[0]) ? m[0] : m[0] + m[0]));
 const SEP = ' – ';
 function rangePattern(o, p, level) {
   const a = level === 'era' ? eraStart : probe, b = ivDates[level === 'era' ? 'year' : level];
-  const ps = dtf(o).formatRangeToParts(a, b);
+  const f = dtf(o);
+  const ps = f.formatRangeToParts(a, b);
   if (ps.every((x) => x.source === 'shared')) return 'S';
+  const hcLetter = { h11: 'K', h12: 'h', h23: 'H', h24: 'k' }[f.resolvedOptions().hourCycle || 'h12'];
   const R = runs(p);
-  let out = '', split = -1;
-  for (const x of ps) {
-    if (x.source === 'endRange' && split < 0) split = out.length;
-    if (x.type === 'literal') out += quote(x.value);
-    else if (R[x.type]) out += R[x.type];
-    else if (IVMAP[x.type] && IVMAP[x.type][x.value]) out += IVMAP[x.type][x.value];
-    else throw new Error('range token ' + x.type + ' ' + x.value + ' ' + JSON.stringify(o));
-  }
-  if (out === p + SEP + p && split === p.length + SEP.length) return 'F';
+  const split = ps.findIndex((x) => x.source === 'endRange');
+  const lt = ps.map((x, i) => (x.type === 'literal' ? null : letters(x, i < split ? a : b, hcLetter)));
+  const out = ps.map((x, i) => {
+    if (x.type === 'literal') return quote(x.value);
+    let l = lt[i];
+    if (!l) l = lt.find((y, j) => y && ps[j].type === x.type) || R[x.type];
+    if (!l) throw new Error('range token ' + x.type + ' ' + x.value + ' ' + JSON.stringify(o));
+    return l;
+  });
+  const str = out.join(''), at = out.slice(0, split).join('').length;
+  const P = normH(p);
+  if (str === P + SEP + P && at === P.length + SEP.length) return 'F';
   // the fallback of another pattern: that of these options with some of
   // era, year, month, day added (ICU adds them to the skeleton)
-  const x = out.slice(split);
-  if (out === x + SEP + x && split === x.length + SEP.length) {
+  const x = str.slice(at);
+  if (str === x + SEP + x && at === x.length + SEP.length) {
     for (let mask = 1; mask < 16; mask++) {
       const o2 = { ...o };
       EXTRA.forEach(([k, v], i) => { if (mask & (1 << i) && o2[k] === undefined) o2[k] = v; });
-      if (pattern(o2) === x) return '+' + mask.toString(16);
+      if (normH(pattern(o2)) === x) return '+' + mask.toString(16);
     }
   }
-  return out.slice(0, split) + '\u0001' + out.slice(split);
+  return str.slice(0, at) + '\u0001' + str.slice(at);
+}
+// a range code as its pattern
+function expand(code, o, p) {
+  let x;
+  if (code === 'F') x = normH(p);
+  else if (code[0] === '+') {
+    const o2 = { ...o };
+    EXTRA.forEach(([k, v], i) => { if (parseInt(code.slice(1), 16) & (1 << i) && o2[k] === undefined) o2[k] = v; });
+    x = normH(pattern(o2));
+  } else return code;
+  return x + SEP + '\u0001' + x;
 }
 const EXTRA = [['era', 'short'], ['year', 'numeric'], ['month', 'numeric'], ['day', 'numeric']];
 const ivList = ['S', 'F'], ivIdx = new Map([['S', 0], ['F', 1]]);
@@ -247,18 +313,20 @@ for (const [p, o] of timeOpts) {
   for (const l of LEVELS) s += IV(rangePattern(o, p, l));
   // with a year, at the era: ICU's fallback adds G, M and d when it has the time's data
   const withYear = { year: 'numeric', ...o };
-  const py = pattern(withYear), pg = pattern({ era: 'short', year: 'numeric', month: 'numeric', day: 'numeric', ...o });
+  const py = pattern(withYear), pg = normH(pattern({ era: 'short', year: 'numeric', month: 'numeric', day: 'numeric', ...o }));
   const r = rangePattern(withYear, py, 'era');
   // 2: no time field ICU's ranges know (O alone): the date's own ranges
   // (a few odd ones, like a second without a minute, fall back on a pattern
   // of their own: taken as 0)
-  const found = r === pg + SEP + '\u0001' + pg ? 1 : r === yearEra ? 2 : 0;
+  const found = r === pg + SEP + '\u0001' + pg || expand(r, withYear, py) === pg + SEP + '\u0001' + pg ? 1
+    : expand(r, withYear, py) === expand(yearEra, { year: 'numeric' }, 'y') ? 2 : 0;
   ivTime[pidx.get(p)] = s + found;
 }
 
 const out = {
   versions: { icu: process.versions.icu, cldr: process.versions.cldr },
-  B64, pats, date, time, swaps, weekdayJoin, styles, names, ivList, ivDate, ivTime,
+  // h11 and h24 are h12 and h23 with the swaps
+  B64, pats, date, time: { h12: time.h12, h23: time.h23 }, swaps, weekdayJoin, styles, names, ivList, ivDate, ivTime,
 };
 process.stdout.write(`// Generated by tools/intl_dtf.js from the ICU ${process.versions.icu} (CLDR ${process.versions.cldr}) of Node ${process.version}.
 // English date and time patterns, names and range patterns for Intl.DateTimeFormat.

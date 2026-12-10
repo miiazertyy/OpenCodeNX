@@ -828,7 +828,7 @@ internal.envOriginal = envOriginal;
 
 const proc = {
   version: VERSION,
-  versions: { node: VERSION.slice(1), brotli: '1.1.0', quickjs: nx.sysinfo().quickjs, v8: '12.4.254.21-node.21', uv: '1.49.2', modules: '127' },
+  versions: { node: VERSION.slice(1), brotli: '1.1.0', quickjs: nx.sysinfo().quickjs, v8: '12.4.254.21-node.21', uv: '1.49.2', modules: '127', icu: '78.3', cldr: '48.0', tz: '2026e' },
   arch: nx.sysinfo().arch,
   platform: 'linux',
   release: { name: 'node', lts: 'Jod' },
@@ -1264,6 +1264,27 @@ lazyGlobal('Intl', () => loadBuiltin('internal_intl').Intl);
     const n = thisValue(this, 'bigint', BigInt, 'BigInt');
     return new (loadBuiltin('internal_intl').NumberFormat)(locales, options).format(n);
   });
+  for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
+    method(Date.prototype, name, { [name](locales, options) {
+      return loadBuiltin('internal_intl').dateToLocale(name, this, locales, options);
+    } }[name]);
+  }
+  // Local time follows TZ, as in Node (the platform's own zone without it)
+  nx.setLocalTime((t, isLocal) => (process.env.TZ === undefined ? NaN : loadBuiltin('internal_intl').localOffset(t, isLocal)));
+  // V8 ends these with the zone's long name: "GMT+0100 (Central European Standard Time)"
+  for (const name of ['toString', 'toTimeString']) {
+    const own = Date.prototype[name];
+    method(Date.prototype, name, { [name]() {
+      let x;
+      try {
+        x = Date.prototype.getTime.call(this);
+      } catch {
+        throw new TypeError(`Method Date.prototype.${name} called on incompatible receiver ${loadBuiltin('internal_intl').describe(this)}`);
+      }
+      const s = own.call(this);
+      return Number.isNaN(x) ? s : `${s} (${loadBuiltin('internal_intl').defaultZoneName(x)})`;
+    } }[name]);
+  }
 }
 lazyGlobal('navigator', () => loadBuiltin('internal_navigator').navigator, true);
 lazyGlobal('Navigator', () => loadBuiltin('internal_navigator').Navigator);
