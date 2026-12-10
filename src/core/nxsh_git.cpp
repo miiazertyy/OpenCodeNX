@@ -1929,48 +1929,6 @@ int Git::cmd_check_ignore(std::vector<std::string> a) {
     return any ? 0 : 1;
 }
 
-int Git::cmd_count_objects(std::vector<std::string> a) {
-    if (!open(false)) return 128;
-    bool verbose = std::find(a.begin(), a.end(), "-v") != a.end();
-    size_t count = 0, packs = 0, in_pack = 0;
-    uint64_t bytes = 0, pack_bytes = 0;
-    std::string objdir = commondir + "/objects";
-    std::vector<vfs::Entry> ents;
-    vfs::list_dir(objdir, ents);
-    for (auto& e : ents) {
-        if (e.name.size() == 2 && e.is_dir) {
-            std::vector<vfs::Entry> objs;
-            vfs::list_dir(objdir + "/" + e.name, objs);
-            for (auto& o : objs) {
-                count++;
-                bytes += (o.size + 4095) / 4096 * 4096;
-            }
-        }
-    }
-    std::vector<vfs::Entry> pk;
-    vfs::list_dir(objdir + "/pack", pk);
-    for (auto& p : pk)
-        if (p.name.size() > 5 && p.name.compare(p.name.size() - 5, 5, ".pack") == 0) {
-            packs++;
-            pack_bytes += p.size;
-        }
-    if (packs) {
-        G<git_odb> odb;
-        if (git_repository_odb(odb.out(), repo) == 0) {
-            size_t total = 0;
-            git_odb_foreach(odb.get(), [](const git_oid*, void* p) { (*(size_t*)p)++; return 0; }, &total);
-            in_pack = total > count ? total - count : 0;
-        }
-    }
-    if (!verbose)
-        c.out += std::to_string(count) + " objects, " + std::to_string(bytes / 1024) + " kilobytes\n";
-    else
-        c.out += "count: " + std::to_string(count) + "\nsize: " + std::to_string(bytes / 1024) + "\nin-pack: " +
-                 std::to_string(in_pack) + "\npacks: " + std::to_string(packs) + "\nsize-pack: " +
-                 std::to_string(pack_bytes / 1024) + "\nprune-packable: 0\ngarbage: 0\nsize-garbage: 0\n";
-    return 0;
-}
-
 // ── dispatch ──
 
 static const char* kHelp =
@@ -2035,7 +1993,8 @@ static void expand_bundles(const std::string& sub, std::vector<std::string>& a) 
         {"pull", "qvr", "sX"}, {"fetch", "qvfpPta", "j"}, {"clone", "qvnls", "bocuj"},
         {"shortlog", "nsec", ""}, {"status", "sbvz", ""}, {"ls-files", "cdmoiskutvz", "xX"},
         {"rebase", "iqvfkn", "xsX"}, {"restore", "qpWS", "s"}, {"reset", "qp", ""},
-        {"describe", "", ""}, {"remote", "v", ""},
+        {"describe", "", ""}, {"remote", "v", ""}, {"count-objects", "vH", ""}, {"prune", "nv", ""},
+        {"repack", "aAdqnlfFbk", ""}, {"prune-packed", "nq", ""},
     };
     const char *flags = nullptr, *vals = nullptr;
     for (auto& t : table)
@@ -2151,7 +2110,8 @@ int Git::run() {
         "show-ref", "symbolic-ref", "update-ref", "hash-object", "shortlog", "apply", "grep", "count-objects",
         "write-tree", "commit-tree", "merge-base", "check-ignore", "version", "help", "whatchanged", "format-patch",
         "clone", "fetch", "pull", "push", "remote", "ls-remote", "rebase", "submodule", "archive", "gc", "for-each-ref",
-        "prune", "fsck", "maintenance", "worktree", "bisect", "notes", "am", "send-email", "lfs", "credential"};
+        "prune", "fsck", "maintenance", "worktree", "bisect", "notes", "am", "send-email", "lfs", "credential",
+        "repack", "prune-packed", "pack-refs", "commit-graph"};
     // Aliases (alias.<name>) that run another git command.
     for (int depth = 0; depth < 8 && !known.count(sub); depth++) {
         git_repository* r = nullptr;
@@ -2241,13 +2201,21 @@ int Git::run() {
     if (sub == "worktree") return cmd_worktree(args);
     if (sub == "bisect") return cmd_bisect(args);
     if (sub == "notes") return cmd_notes(args);
+    if (sub == "am") return cmd_am(args);
     if (sub == "clone") return cmd_clone(args);
     if (sub == "fetch") return cmd_fetch(args);
     if (sub == "pull") return cmd_pull(args);
     if (sub == "push") return cmd_push(args);
     if (sub == "remote") return cmd_remote(args);
     if (sub == "ls-remote") return cmd_ls_remote(args);
-    if (sub == "gc" || sub == "prune" || sub == "maintenance") return 0;   // nothing to tidy: loose objects are fine
+    if (sub == "gc") return cmd_gc(args);
+    if (sub == "prune") return cmd_prune(args);
+    if (sub == "prune-packed") return cmd_prune_packed(args);
+    if (sub == "repack") return cmd_repack(args);
+    if (sub == "pack-refs") return cmd_pack_refs(args);
+    if (sub == "fsck") return cmd_fsck(args);
+    if (sub == "maintenance") return cmd_maintenance(args);
+    if (sub == "commit-graph") return cmd_commit_graph(args);
     if (known.count(sub)) return fatal("'git " + sub + "' is not available in OpenCodeNX's git yet");
     c.err += "git: '" + sub + "' is not a git command. See 'git --help'.\n";
     return 1;

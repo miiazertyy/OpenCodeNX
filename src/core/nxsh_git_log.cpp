@@ -3677,7 +3677,8 @@ int Git::cmd_reflog(std::vector<std::string> a) {
         sub = a[0];
         a.erase(a.begin());
     }
-    if (sub == "expire" || sub == "delete") return 0;
+    if (sub == "expire") return reflog_expire_cmd(*this, a);
+    if (sub == "delete") return reflog_delete_cmd(*this, a);
     // git reflog show is git log -g --abbrev-commit --pretty=oneline: with
     // a format of its own, git log prints it.
     if (sub == "show")

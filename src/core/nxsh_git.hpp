@@ -43,6 +43,7 @@ inline void gfree(git_config_iterator* p) { git_config_iterator_free(p); }
 inline void gfree(git_pathspec* p) { git_pathspec_free(p); }
 inline void gfree(git_treebuilder* p) { git_treebuilder_free(p); }
 inline void gfree(git_worktree* p) { git_worktree_free(p); }
+inline void gfree(git_packbuilder* p) { git_packbuilder_free(p); }
 
 template <class T>
 struct G {
@@ -327,6 +328,16 @@ struct Git {
     int cmd_worktree(std::vector<std::string> a);
     int cmd_bisect(std::vector<std::string> a);       // nxsh_git_bisect.cpp
     int cmd_notes(std::vector<std::string> a);        // nxsh_git_notes.cpp
+    int cmd_am(std::vector<std::string> a);           // nxsh_git_am.cpp
+    // Housekeeping (nxsh_git_gc.cpp).
+    int cmd_gc(std::vector<std::string> a);
+    int cmd_prune(std::vector<std::string> a);
+    int cmd_prune_packed(std::vector<std::string> a);
+    int cmd_repack(std::vector<std::string> a);
+    int cmd_pack_refs(std::vector<std::string> a);
+    int cmd_fsck(std::vector<std::string> a);
+    int cmd_maintenance(std::vector<std::string> a);
+    int cmd_commit_graph(std::vector<std::string> a);
     // Other repositories (nxsh_git_remote.cpp).
     int cmd_clone(std::vector<std::string> a);
     int cmd_fetch(std::vector<std::string> a);

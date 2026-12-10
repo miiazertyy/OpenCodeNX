@@ -4362,7 +4362,7 @@ static std::string reverse_patch(const std::string& in) {
 }
 
 // Plain "diff -u" patches get git's headers, with -p<n> stripped.
-static std::string gitify_patch(const std::string& in, int strip) {
+std::string gitify_patch(const std::string& in, int strip) {
     if (in.find("diff --git ") != std::string::npos && strip == 1) return in;
     std::vector<std::string> lines = split(in, '\n');
     std::string out;
@@ -4413,6 +4413,59 @@ int apply_hunk_cb(const git_diff_hunk* h, void* payload) {
     return 0;
 }
 }   // namespace
+
+// git apply's checks and the patch applied, with git's messages: 0, or 1
+// when it does not apply.
+int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose) {
+    G<git_index> idx;
+    git_repository_index(idx.out(), g.repo);
+    auto vpath = [&](const std::string& r) { return g.workdir == "/" ? "/" + r : g.workdir + "/" + r; };
+    int bad = 0;
+    for (auto& f : fs) {
+        if (verbose) g.c.err += "Checking patch " + (f.new_path.empty() ? f.old_path : f.new_path) + "...\n";
+        bool wt = loc != GIT_APPLY_LOCATION_INDEX, ix = loc != GIT_APPLY_LOCATION_WORKDIR;
+        if (f.status == 'A') {
+            if (wt && vfs::exists(vpath(f.new_path))) {
+                g.c.err += "error: " + f.new_path + ": already exists in working directory\n";
+                bad = 1;
+            } else if (ix && idx && git_index_get_bypath(idx.get(), f.new_path.c_str(), 0)) {
+                g.c.err += "error: " + f.new_path + ": already exists in index\n";
+                bad = 1;
+            }
+        } else {
+            if (wt && !vfs::exists(vpath(f.old_path))) {
+                g.c.err += "error: " + f.old_path + ": No such file or directory\n";
+                bad = 1;
+            } else if (ix && idx && !git_index_get_bypath(idx.get(), f.old_path.c_str(), 0)) {
+                g.c.err += "error: " + f.old_path + ": does not exist in index\n";
+                bad = 1;
+            }
+        }
+    }
+    if (bad) return 1;
+    git_apply_options ao = GIT_APPLY_OPTIONS_INIT;
+    ApplyTrack tr;
+    ao.delta_cb = apply_delta_cb;
+    ao.hunk_cb = apply_hunk_cb;
+    ao.payload = &tr;
+    if (check) ao.flags |= GIT_APPLY_CHECK;
+    if (!check) {
+        if (loc != GIT_APPLY_LOCATION_WORKDIR) g.c.before_write(g.gitdir + "/index");
+        if (loc != GIT_APPLY_LOCATION_INDEX)
+            for (auto& f : fs) {
+                if (!f.old_path.empty()) g.c.before_write(vpath(f.old_path));
+                if (!f.new_path.empty() && f.new_path != f.old_path) g.c.before_write(vpath(f.new_path));
+            }
+    }
+    if (git_apply(g.repo, d, loc, &ao) < 0) {
+        g.c.err += "error: patch failed: " + tr.path + ":" + std::to_string(tr.line) + "\n";
+        g.c.err += "error: " + tr.path + ": patch does not apply\n";
+        return 1;
+    }
+    if (verbose && !check)
+        for (auto& f : fs) g.c.err += "Applied patch " + (f.new_path.empty() ? f.old_path : f.new_path) + " cleanly.\n";
+    return 0;
+}
 
 int Git::cmd_apply(std::vector<std::string> a) {
     bool stat = false, numstat = false, summary = false, check = false, index = false, cached = false, reverse = false,
@@ -4526,55 +4579,7 @@ int Git::cmd_apply(std::vector<std::string> a) {
     if (summary) c.out += summary_text(fs);
     if (!apply && !check) return 0;
     git_apply_location_t loc = cached ? GIT_APPLY_LOCATION_INDEX : index ? GIT_APPLY_LOCATION_BOTH : GIT_APPLY_LOCATION_WORKDIR;
-    // git's own checks, with git's words.
-    G<git_index> idx;
-    git_repository_index(idx.out(), repo);
-    auto vpath = [&](const std::string& r) { return workdir == "/" ? "/" + r : workdir + "/" + r; };
-    int bad = 0;
-    for (auto& f : fs) {
-        if (verbose) c.err += "Checking patch " + (f.new_path.empty() ? f.old_path : f.new_path) + "...\n";
-        bool wt = loc != GIT_APPLY_LOCATION_INDEX, ix = loc != GIT_APPLY_LOCATION_WORKDIR;
-        if (f.status == 'A') {
-            if (wt && vfs::exists(vpath(f.new_path))) {
-                c.err += "error: " + f.new_path + ": already exists in working directory\n";
-                bad = 1;
-            } else if (ix && idx && git_index_get_bypath(idx.get(), f.new_path.c_str(), 0)) {
-                c.err += "error: " + f.new_path + ": already exists in index\n";
-                bad = 1;
-            }
-        } else {
-            if (wt && !vfs::exists(vpath(f.old_path))) {
-                c.err += "error: " + f.old_path + ": No such file or directory\n";
-                bad = 1;
-            } else if (ix && idx && !git_index_get_bypath(idx.get(), f.old_path.c_str(), 0)) {
-                c.err += "error: " + f.old_path + ": does not exist in index\n";
-                bad = 1;
-            }
-        }
-    }
-    if (bad) return 1;
-    git_apply_options ao = GIT_APPLY_OPTIONS_INIT;
-    ApplyTrack tr;
-    ao.delta_cb = apply_delta_cb;
-    ao.hunk_cb = apply_hunk_cb;
-    ao.payload = &tr;
-    if (check) ao.flags |= GIT_APPLY_CHECK;
-    if (!check) {
-        if (loc != GIT_APPLY_LOCATION_WORKDIR) c.before_write(gitdir + "/index");
-        if (loc != GIT_APPLY_LOCATION_INDEX)
-            for (auto& f : fs) {
-                if (!f.old_path.empty()) c.before_write(vpath(f.old_path));
-                if (!f.new_path.empty() && f.new_path != f.old_path) c.before_write(vpath(f.new_path));
-            }
-    }
-    if (git_apply(repo, d.get(), loc, &ao) < 0) {
-        c.err += "error: patch failed: " + tr.path + ":" + std::to_string(tr.line) + "\n";
-        c.err += "error: " + tr.path + ": patch does not apply\n";
-        return 1;
-    }
-    if (verbose && !check)
-        for (auto& f : fs) c.err += "Applied patch " + (f.new_path.empty() ? f.old_path : f.new_path) + " cleanly.\n";
-    return 0;
+    return apply_diff(*this, d.get(), fs, loc, check, verbose);
 }
 
 }   // namespace oc::nxsh::git

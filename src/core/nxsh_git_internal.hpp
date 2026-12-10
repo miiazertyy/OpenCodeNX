@@ -228,4 +228,16 @@ std::string notes_display(Git& g, const git_oid* id, const LogOpts& lo, bool raw
 // The patch id of a commit's change (nxsh_git_rebase.cpp).
 bool commit_patch_id(Git& g, git_commit* cm, std::string& out);
 
+// git reflog expire and git reflog delete (nxsh_git_gc.cpp).
+int reflog_expire_cmd(Git& g, std::vector<std::string> a);
+int reflog_delete_cmd(Git& g, std::vector<std::string> a);
+
+// ── apply (nxsh_git_work.cpp) ──
+
+// A plain "diff -u" patch with git's headers, -p<strip> taken off its paths.
+std::string gitify_patch(const std::string& in, int strip);
+// git apply's checks, then the patch applied where loc says, with git's
+// messages: 0, or 1 when it does not apply.
+int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose);
+
 }   // namespace oc::nxsh::git

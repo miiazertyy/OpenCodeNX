@@ -59,6 +59,9 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
 - `src/libgit2/checkout.c` lets a checkout keep a new file already staged
   as the target has it (git's two-way merge keeps an index entry that
   matches the new tree), so `git checkout` refuses only the paths git does.
+- `src/libgit2/reset.c` leaves the repository's state alone (a rebase, am
+  or bisect in progress), as git's reset does; `git reset` removes the
+  merge files itself.
 
 - `src/util/zstream.c` and `src/libgit2/patch_generate.c` deflate binary
   patches at zlib's fastest level, as git does, so `git diff --binary` and

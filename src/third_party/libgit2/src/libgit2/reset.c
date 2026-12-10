@@ -167,10 +167,11 @@ static int reset(
 			(error = git_index_write(index)) < 0)
 			goto cleanup;
 
-		if ((error = git_repository_state_cleanup(repo)) < 0) {
-			git_error_set(GIT_ERROR_INDEX, "%s - failed to clean up merge data", ERROR_MSG);
-			goto cleanup;
-		}
+		/*
+		 * OpenCodeNX: git's reset leaves a rebase, am or bisect in
+		 * progress alone (rebase-merge, rebase-apply, BISECT_LOG); the
+		 * caller removes the merge files git's reset removes.
+		 */
 	}
 
 cleanup:

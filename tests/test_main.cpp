@@ -4833,6 +4833,96 @@ git notes copy HEAD~1 HEAD; git notes remove HEAD HEAD~1; git notes list | wc -l
 )GIT"), want);
 }
 
+TEST(nxsh_git_am) {
+    // git am as git 2.43 does it: the commits it makes (same hashes, with
+    // the signoff), a patch that fails and git's messages, --skip, --abort.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Applying: two$
+Applying: three$
+56756d8426d867906ac8e6b44f912b009fe4c398 Ada Lovelace 2026-12-01 10:03:00 +0100$
+three$
+$
+Signed-off-by: Ada Lovelace <ada@example.com>$
+$
+acd0685778c5834bdb57d1d87f306968582ecf5a Ada Lovelace 2026-12-01 10:02:00 +0100$
+two$
+$
+Signed-off-by: Ada Lovelace <ada@example.com>$
+$
+error: patch failed: f:1$
+error: f: patch does not apply$
+hint: Use 'git am --show-current-patch=diff' to see the failed patch$
+Applying: two$
+Patch failed at 0001 two$
+When you have resolved this problem, run "git am --continue".$
+If you prefer to skip this patch, run "git am --skip" instead.$
+To restore the original branch and stop patching, run "git am --abort".$
+rc=128$
+rc=0$
+fatal: Resolve operation not in progress, we are not resuming.$
+eb66d09 other$
+9a517be one$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); d="2026-12-01T10:$(printf %02d $n):00+0100"; printf "a\n$n\n" > f; git add -A; GIT_COMMITTER_DATE=$d GIT_AUTHOR_DATE=$d git commit -q -m "$1"; }
+git init -q r; cd r; c one; c "[x] two"; c three
+git format-patch -q -2 -o ../p; git reset -q --hard HEAD~2
+git am -s ../p/*; git log -2 --format='%H %an %ad%n%B' --date=iso
+git reset -q --hard HEAD~2; c other
+git am ../p/0001*; echo rc=$?; git am --skip; echo rc=$?
+git am -3 --abort; git log --oneline | cat
+)GIT"), want);
+}
+
+TEST(nxsh_git_gc) {
+    // The housekeeping commands as git 2.43 runs them: pack-refs, the
+    // counts before and after gc, what fsck finds and --lost-found.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(9f03ae3c51fca12dc09021a73863a08c6306b2d3$
+# pack-refs with: peeled fully-peeled sorted $
+9ed41b5d003ad585c8cf4bfde5b452c74bf848c6 refs/heads/master$
+999e9c5ca3990d4981b98a3db31826b4e4857f5a refs/tags/v1$
+count: 11$
+in-pack: 0$
+packs: 0$
+prune-packable: 0$
+garbage: 0$
+dangling tree 9f03ae3c51fca12dc09021a73863a08c6306b2d3$
+rc=0$
+count: 0$
+in-pack: 9$
+packs: 1$
+prune-packable: 0$
+garbage: 0$
+rc=0$
+dangling commit 9ed41b5d003ad585c8cf4bfde5b452c74bf848c6$
+rc=0$
+9ed41b5d003ad585c8cf4bfde5b452c74bf848c6$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); d="2026-12-01T10:$(printf %02d $n):00+0100"; printf "a\n$n\n" > f; git add -A; GIT_COMMITTER_DATE=$d GIT_AUTHOR_DATE=$d git commit -q -m "$1"; }
+git init -q r; cd r; c one; c two; git tag v1; c three
+echo lost > l; git add l; git write-tree; git rm -q --cached l; rm l
+git pack-refs --all; cat .git/packed-refs; ls .git/refs/tags
+git count-objects -v | grep -v size
+git fsck; echo rc=$?
+git gc -q --prune=now; git count-objects -v | grep -v size
+git fsck --unreachable; echo rc=$?
+git reset -q --hard HEAD~1; git reflog expire --expire-unreachable=now --all; git prune -n
+git fsck --lost-found; echo rc=$?; ls .git/lost-found/commit
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",

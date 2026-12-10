@@ -455,15 +455,25 @@ chat.
     `--autostash`, `--autosquash`, fork points,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
-    `clean`, `describe`, `reflog`, `format-patch` (the same mails as git's:
+    `clean`, `describe`, `reflog` (`expire` and `delete` too), `format-patch` (the same mails as git's:
     non-ASCII names and subjects encoded, cover letters with their
     shortlog and diffstat, `--thread`, `--base`, `-v`, `--rfc`, signoffs,
-    binary patches), `archive` (tar, tar.gz
+    binary patches), `am` (mailboxes from `format-patch` or any mail with
+    a patch: encoded names and subjects, quoted-printable and base64
+    bodies, in-body headers, `--scissors`; `-3`, `-s`, `-k`, `-m`, and
+    `--continue`, `--skip`, `--abort`, `--quit`, `--allow-empty`,
+    `--show-current-patch` after a stop), `archive` (tar, tar.gz
     and zip, the same bytes as git's, with `export-subst` and
     `export-ignore`), `submodule` (`add`, `status`, `init`, `update` with
     `--remote`, `--merge`, `--rebase` and `--recursive`, `deinit`, `sync`,
     `foreach`, `summary`, `absorbgitdirs`, `set-url`, `set-branch`; and
-    submodules in `status`, `diff --submodule`, `mv` and `rm`) and the plumbing
+    submodules in `status`, `diff --submodule`, `mv` and `rm`), the
+    housekeeping commands: `gc` (`--auto`, `--prune`, cruft packs),
+    `prune`, `repack` (`-a`, `-A`, `-d`, `--cruft`), `prune-packed`,
+    `pack-refs`, `count-objects`, `commit-graph`, `fsck` (git's dangling,
+    unreachable and broken-link reports, `--lost-found`, `--root`,
+    `--tags`, `--connectivity-only`) and `maintenance` (`run` with its
+    tasks, `register`, `unregister`), and the plumbing
     commands, and the other repositories: `clone` (`--depth`, `--bare`,
     `--mirror`, `-b`, `--single-branch`, `--recurse-submodules`,
     `--separate-git-dir`), `fetch` (`--prune`, `--tags`,
