@@ -1264,6 +1264,11 @@ lazyGlobal('Intl', () => loadBuiltin('internal_intl').Intl);
     const n = thisValue(this, 'bigint', BigInt, 'BigInt');
     return new (loadBuiltin('internal_intl').NumberFormat)(locales, options).format(n);
   });
+  let localeCompareImpl;
+  method(String.prototype, 'localeCompare', function localeCompare(that) {
+    return (localeCompareImpl || (localeCompareImpl = loadBuiltin('internal_intl').localeCompare)).apply(this, arguments);
+  });
+  Object.defineProperty(String.prototype.localeCompare, 'length', { value: 1 });
   for (const name of ['toLocaleString', 'toLocaleDateString', 'toLocaleTimeString']) {
     method(Date.prototype, name, { [name](locales, options) {
       return loadBuiltin('internal_intl').dateToLocale(name, this, locales, options);

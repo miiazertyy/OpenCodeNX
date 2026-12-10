@@ -1050,7 +1050,9 @@ module.exports = {
 // The constructors in other files use the helpers above.
 const { DateTimeFormat, dateToLocale, defaultZoneName, localOffset } = require('internal/intl_dtf');
 Object.assign(module.exports, { DateTimeFormat, dateToLocale, defaultZoneName, localOffset });
-for (const [k, v] of Object.entries({ DateTimeFormat, NumberFormat, PluralRules })) {
+const { Collator, localeCompare } = require('internal/intl_collator');
+Object.assign(module.exports, { Collator, localeCompare });
+for (const [k, v] of Object.entries({ Collator, DateTimeFormat, NumberFormat, PluralRules })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
   Object.defineProperty(v, 'prototype', { writable: false, enumerable: false, configurable: false });
   Object.defineProperty(v.prototype, 'constructor', { value: v, writable: true, configurable: true });

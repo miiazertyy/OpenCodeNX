@@ -2793,6 +2793,35 @@ TypeError: Method Intl.DateTimeFormat.prototype.resolvedOptions called on incomp
 )~"));
 }
 
+// Intl.Collator and localeCompare: the root collation order, as Node 22 sorts.
+TEST(nxsh_node_intl_collator) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [], C = (o) => new Intl.Collator("en", o).compare;
+const words = ["résumé", "resume", "Resume", "résume", "re-sume", "re sume", "RESUME", "rèsumé", "ñu", "nu", "Nu", "ñ", "n", "æon", "aeon", "Æon", "straße", "strasse", "Strasse", "file10", "file2", "file02", "File1", "ǅx", "dzx", "Dzx", "ıi", "Ii", "İi", "€5", "$5", "5", "½", "①", "Ⅸ", "9", "", " ", "-", "_", "ab", "Ωmega", "omega", "Ωμέγα", "яблоко", "Яблоко", "ёж", "еж", "😀", "😃", "a😀", "ｆｕｌｌ", "full", "ﬁle", "file"];
+for (const o of [{}, { sensitivity: "base" }, { sensitivity: "accent" }, { sensitivity: "case" }, { numeric: true }, { caseFirst: "upper" }, { ignorePunctuation: true }])
+  out.push(words.slice().sort(C(o)).join("|"));
+out.push(["a".localeCompare("B"), "a".localeCompare("á", undefined, { sensitivity: "base" }), "Z".localeCompare("a", "en-u-kf-upper"), "10".localeCompare("9", "en-u-kn"), "x".localeCompare(), String.prototype.localeCompare.length].join(" "));
+out.push(JSON.stringify(new Intl.Collator("en-US-u-kn-kf-lower", { sensitivity: "accent", usage: "search" }).resolvedOptions()));
+out.push(JSON.stringify(Intl.Collator().resolvedOptions()) + " " + Intl.Collator.length + " " + new Intl.Collator().compare.length + " " + Object.prototype.toString.call(new Intl.Collator()));
+for (const f of [() => new Intl.Collator("en", { usage: "x" }), () => new Intl.Collator("en", { collation: "!" }), () => Intl.Collator.prototype.resolvedOptions.call(1), () => String.prototype.localeCompare.call(undefined, "a")])
+  try { f(); out.push("no error") } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));)~" "'"),
+             std::string(R"~(| |_|-|😀|😃|$5|€5|①|½|5|9|a😀|ab|aeon|æon|Æon|dzx|Dzx|ǅx|file|ﬁle|file02|File1|file10|file2|full|ｆｕｌｌ|Ii|İi|Ⅸ|ıi|n|ñ|nu|Nu|ñu|omega|re sume|re-sume|resume|Resume|RESUME|résume|résumé|rèsumé|strasse|Strasse|straße|Ωmega|Ωμέγα|еж|ёж|яблоко|Яблоко
+| |_|-|😀|😃|$5|€5|①|½|5|9|a😀|ab|æon|aeon|Æon|ǅx|dzx|Dzx|ﬁle|file|file02|File1|file10|file2|ｆｕｌｌ|full|Ii|İi|Ⅸ|ıi|ñ|n|ñu|nu|Nu|omega|re sume|re-sume|résumé|resume|Resume|résume|RESUME|rèsumé|straße|strasse|Strasse|Ωmega|Ωμέγα|ёж|еж|яблоко|Яблоко
+| |_|-|😀|😃|$5|€5|①|½|5|9|a😀|ab|aeon|æon|Æon|dzx|Dzx|ǅx|ﬁle|file|file02|File1|file10|file2|ｆｕｌｌ|full|Ii|İi|Ⅸ|ıi|n|ñ|nu|Nu|ñu|omega|re sume|re-sume|resume|Resume|RESUME|résume|résumé|rèsumé|strasse|Strasse|straße|Ωmega|Ωμέγα|еж|ёж|яблоко|Яблоко
+| |_|-|😀|😃|$5|€5|①|½|5|9|a😀|ab|æon|aeon|Æon|dzx|ǅx|Dzx|ﬁle|file|file02|File1|file10|file2|ｆｕｌｌ|full|Ii|İi|Ⅸ|ıi|ñ|n|ñu|nu|Nu|omega|re sume|re-sume|résumé|resume|résume|rèsumé|Resume|RESUME|straße|strasse|Strasse|Ωmega|Ωμέγα|ёж|еж|яблоко|Яблоко
+| |_|-|😀|😃|$5|€5|5|9|①|½|a😀|ab|aeon|æon|Æon|dzx|Dzx|ǅx|file|ﬁle|File1|file2|file02|file10|full|ｆｕｌｌ|Ii|İi|Ⅸ|ıi|n|ñ|nu|Nu|ñu|omega|re sume|re-sume|resume|Resume|RESUME|résume|résumé|rèsumé|strasse|Strasse|straße|Ωmega|Ωμέγα|еж|ёж|яблоко|Яблоко
+| |_|-|😀|😃|$5|€5|①|½|5|9|a😀|ab|aeon|Æon|æon|Dzx|dzx|ǅx|file|ﬁle|file02|File1|file10|file2|full|ｆｕｌｌ|Ii|İi|Ⅸ|ıi|n|ñ|Nu|nu|ñu|omega|re sume|re-sume|RESUME|Resume|resume|résume|résumé|rèsumé|Strasse|strasse|straße|Ωmega|Ωμέγα|еж|ёж|Яблоко|яблоко
+| |-|_|😀|😃|$5|€5|①|½|5|9|a😀|ab|aeon|æon|Æon|dzx|Dzx|ǅx|file|ﬁle|file02|File1|file10|file2|full|ｆｕｌｌ|Ii|İi|Ⅸ|ıi|n|ñ|nu|Nu|ñu|omega|resume|re-sume|re sume|Resume|RESUME|résume|résumé|rèsumé|strasse|Strasse|straße|Ωmega|Ωμέγα|еж|ёж|яблоко|Яблоко
+-1 0 1 1 1 1
+{"locale":"en-US-u-kf-lower-kn","usage":"search","sensitivity":"accent","ignorePunctuation":false,"collation":"default","numeric":true,"caseFirst":"lower"}
+{"locale":"en-US","usage":"sort","sensitivity":"variant","ignorePunctuation":false,"collation":"default","numeric":false,"caseFirst":"false"} 0 2 [object Intl.Collator]
+RangeError: Value x out of range for Intl.Collator options property usage
+RangeError: Invalid collation : !
+TypeError: Method Intl.Collator.prototype.resolvedOptions called on incompatible receiver 1
+TypeError: String.prototype.localeCompare called on null or undefined
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

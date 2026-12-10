@@ -381,8 +381,13 @@ chat.
     `Duplex.toWeb()`), and `CompressionStream` runs on zlib. `Intl`
     speaks English, as a Node built with small ICU does: `NumberFormat`
     writes numbers, ranges and their parts as Node 22's does, byte for
-    byte, and `PluralRules`, `getCanonicalLocales` (with CLDR's aliases)
-    and `supportedValuesOf` are there too. There is no `WebAssembly`, no
+    byte; `DateTimeFormat` (and dates' `toLocaleString()`) every option,
+    style and range, in every time zone with ICU's names for it, and
+    `TZ` sets `Date`'s local time as in Node; `Collator` and
+    `localeCompare()` sort in CLDR's root order (Han characters by code
+    point, where ICU has radical and stroke); `PluralRules`,
+    `getCanonicalLocales` (with CLDR's aliases) and `supportedValuesOf`
+    are there too. There is no `WebAssembly`, no
     PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
@@ -613,6 +618,7 @@ touched.
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
+| [Unicode CLDR](https://cldr.unicode.org) and [ICU](https://icu.unicode.org) | `node`'s `Intl` in English: number and date patterns, names and time zones read from Node 22's ICU by `tools/intl_*.js`, and the root collation order from CLDR's `allkeys_CLDR.txt` (Unicode License v3, see `romfs/js/node/LICENSE-unicode.txt`) |
 | [Brotli](https://github.com/google/brotli) | The Brotli under `node`'s `zlib`, by the Brotli authors, its static tables made at first use (MIT License, see `src/third_party/brotli/LICENSE`) |
 | [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
 | [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2` and the cryptography under libssh2 and `git`, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |
