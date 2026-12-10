@@ -123,6 +123,13 @@ struct WorktreeInfo {
     bool has_head = false, detached = false, bare = false, locked = false, prunable = false;
     std::string lock_reason, prune_reason;
 };
+// git bisect's terms (BISECT_TERMS: the bad one, then the good one); false when none.
+bool bisect_terms(Git& g, std::string& bad, std::string& good);
+// A bisect in progress (BISECT_LOG), and where it started: a branch, or a
+// commit abbreviated (BISECT_START), as git status and git branch show it.
+bool bisecting(Git& g, std::string& from);
+// The refs a glob matches, sorted.
+std::vector<std::string> refs_matching(Git& g, const std::string& glob);
 // A date as git's approxidate reads it: "2.weeks.ago" is "2 weeks ago".
 bool approxidate(const std::string& s, int64_t& out);
 

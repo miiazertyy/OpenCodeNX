@@ -1853,6 +1853,12 @@ std::string worktree_using(Git& g, const std::string& ref, bool skip_self) {
             std::string hn;
             if (w.detached && vfs::read_file(w.gitdir + d, hn) && trim(hn) == ref) return w.path;
         }
+        // So does a bisect that started on it.
+        std::string bs;
+        if (vfs::exists(w.gitdir + "/BISECT_LOG") && vfs::read_file(w.gitdir + "/BISECT_START", bs)) {
+            bs = trim(bs);
+            if (!bs.empty() && (bs == ref || "refs/heads/" + bs == ref)) return w.path;
+        }
     }
     return "";
 }

@@ -389,6 +389,12 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
         o += "  (use \"git " + op + " --skip\" to skip this patch)\n";
         o += "  (use \"git " + op + " --abort\" to cancel the " + op + " operation)\n\n";
     }
+    std::string bisect_from;
+    if (bisecting(g, bisect_from)) {
+        o += bisect_from.empty() ? "You are currently bisecting.\n"
+                                 : "You are currently bisecting, started from branch '" + bisect_from + "'.\n";
+        o += "  (use \"git bisect reset\" to get back to the original branch)\n\n";
+    }
     if (initial) o += tmpl ? "\nInitial commit\n\n" : "\nNo commits yet\n\n";
     bool from_commit = st != State::Merge && st != State::CherryPick;
     auto label = [](const SEntry& e, bool staged) -> std::string {
@@ -1885,6 +1891,8 @@ int Git::cmd_branch(std::vector<std::string> a) {
             bool at;
             r.name = rb.branch.empty() ? "(no branch, rebasing detached HEAD " + detached_from(*this, at) + ")"
                                        : "(no branch, rebasing " + rb.branch + ")";
+        } else if (std::string from; bisecting(*this, from)) {
+            r.name = "(no branch, bisect started on " + from + ")";
         } else {
             r.name = "(" + detached_text(*this) + ")";
         }
@@ -2236,6 +2244,14 @@ int Git::switch_branch(const SwitchOpts& so) {
         branch = so.name;
     }
     if (!checkout_to(*this, (git_object*)target.get(), so.force, "checkout")) return 1;
+    // `git checkout HEAD` leaves HEAD as it is (on its branch, or detached).
+    if (so.detach && !so.force_detach && (so.typed.empty() ? so.name : so.typed) == "HEAD") {
+        if (!so.quiet) {
+            if (!so.force) c.out += local_changes(*this);
+            if (!old_branch.empty()) c.out += tracking_text(old_branch, true);
+        }
+        return 0;
+    }
     std::string from = !old_branch.empty() ? old_branch : born ? hex(git_commit_id(old.get())) : "HEAD";
     std::string msg = "checkout: moving from " + from + " to " + (so.typed.empty() ? so.name : so.typed);
     c.before_write(gitdir + "/HEAD");

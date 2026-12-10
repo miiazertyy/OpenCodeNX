@@ -313,7 +313,8 @@ struct Git {
     int cmd_submodule(std::vector<std::string> a);
     int cmd_format_patch(std::vector<std::string> a);
     int cmd_for_each_ref(std::vector<std::string> a);   // nxsh_git_refs.cpp
-    int cmd_worktree(std::vector<std::string> a);       // nxsh_git_worktree.cpp
+    int cmd_worktree(std::vector<std::string> a);
+    int cmd_bisect(std::vector<std::string> a);       // nxsh_git_worktree.cpp
     // Other repositories (nxsh_git_remote.cpp).
     int cmd_clone(std::vector<std::string> a);
     int cmd_fetch(std::vector<std::string> a);

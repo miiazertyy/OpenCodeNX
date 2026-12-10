@@ -2177,7 +2177,7 @@ int Git::run() {
         return 0;
     }
     if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive" && sub != "submodule" &&
-        sub != "for-each-ref" && sub != "worktree") {
+        sub != "for-each-ref" && sub != "worktree" && sub != "bisect") {
         c.out += "usage: git " + sub + " [<options>]\n(see `git help`; options follow git 2.43's)\n";
         return 129;
     }
@@ -2229,6 +2229,7 @@ int Git::run() {
     if (sub == "format-patch") return cmd_format_patch(args);
     if (sub == "for-each-ref") return cmd_for_each_ref(args);
     if (sub == "worktree") return cmd_worktree(args);
+    if (sub == "bisect") return cmd_bisect(args);
     if (sub == "clone") return cmd_clone(args);
     if (sub == "fetch") return cmd_fetch(args);
     if (sub == "pull") return cmd_pull(args);

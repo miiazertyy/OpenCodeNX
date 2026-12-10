@@ -1415,8 +1415,8 @@ namespace {
 // What the revision arguments ask for.
 struct Revs {
     std::vector<std::string> push, hide;
-    bool all = false, branches = false, tags = false, remotes = false;
-    bool any() const { return !push.empty() || all || branches || tags || remotes; }
+    bool all = false, branches = false, tags = false, remotes = false, bisect = false;
+    bool any() const { return !push.empty() || all || branches || tags || remotes || bisect; }
 };
 
 struct Filters {
@@ -1507,6 +1507,15 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (s == "--no-prefix") lo.src_prefix = lo.dst_prefix = "";
         else if (s == "--binary") { lo.binary = true; lo.patch = true; }
         else if (s == "--all") rv.all = true;
+        else if (s == "--bisect") {
+            // refs/bisect/<bad>, then --not and refs/bisect/<good>-*.
+            std::string bad = "bad", good = "good";
+            bisect_terms(g, bad, good);
+            rv.bisect = true;
+            G<git_object> b(g.rev("refs/bisect/" + bad, GIT_OBJECT_COMMIT));
+            if (b) rv.push.push_back("refs/bisect/" + bad);
+            for (auto& r : refs_matching(g, "refs/bisect/" + good + "-*")) rv.hide.push_back(r);
+        }
         else if (s == "--branches") rv.branches = true;
         else if (s == "--tags") rv.tags = true;
         else if (s == "--remotes") rv.remotes = true;

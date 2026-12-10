@@ -441,7 +441,10 @@ chat.
     `for-each-ref` (every format atom, `version:` sorting, `%(if)` and
     `%(align)`, the quoting options and the filters), `worktree` (`add`,
     `list`, `lock`, `unlock`, `move`, `remove`, `prune`, `repair`; and the
-    other work trees' branches in `branch`, `checkout` and `branch -d`), `switch`,
+    other work trees' branches in `branch`, `checkout` and `branch -d`),
+    `bisect` (`start`, `good`, `bad`, `skip` with ranges, `run`, `replay`,
+    `log`, `visualize`, `reset`, custom terms and pathspecs, picking the
+    same commits as git), `switch`,
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`
     (several branches at once too, with git's octopus strategy),
     `rebase` (`-i` with every todo command, `-r`/`--rebase-merges` that

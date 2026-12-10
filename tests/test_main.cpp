@@ -4701,6 +4701,88 @@ git worktree; echo rc=$?
 )GIT"), want);
 }
 
+TEST(nxsh_git_bisect) {
+    // git bisect as git 2.43 runs it: start, good/bad, skip (git's step away
+    // from a skipped commit), log, reset, terms of your own, run, and what
+    // git branch and git status say during a bisect.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Bisecting: 3 revisions left to test after this (roughly 2 steps)$
+[85f91350b2c7adc4ad5ce133639db0dfe6b68725] c5$
+* (no branch, bisect started on master)$
+  master$
+HEAD detached at 85f9135$
+You are currently bisecting, started from branch 'master'.$
+  (use "git bisect reset" to get back to the original branch)$
+Bisecting: 3 revisions left to test after this (roughly 2 steps)$
+[4b4cd087289a692bef7cb0be2353e299769327e8] c3$
+Bisecting: 3 revisions left to test after this (roughly 2 steps)$
+[254dd04ce79f30dc4010078163fcc840cee29305] c6$
+Bisecting: 1 revision left to test after this (roughly 1 step)$
+[3c4a260c56b9dfb88ade7caef3fe8e5b85875508] c7$
+3c4a260c56b9dfb88ade7caef3fe8e5b85875508 is the first bad commit$
+commit 3c4a260c56b9dfb88ade7caef3fe8e5b85875508$
+Author: Ada Lovelace <ada@example.com>$
+Date:   Tue Dec 1 10:07:00 2026 +0100$
+$
+    c7$
+$
+ f   | 2 +-$
+ log | 1 +$
+ 2 files changed, 2 insertions(+), 1 deletion(-)$
+rc=0$
+git bisect good 254dd04ce79f30dc4010078163fcc840cee29305$
+# bad: [3c4a260c56b9dfb88ade7caef3fe8e5b85875508] c7$
+git bisect bad 3c4a260c56b9dfb88ade7caef3fe8e5b85875508$
+# first bad commit: [3c4a260c56b9dfb88ade7caef3fe8e5b85875508] c7$
+Previous HEAD position was 3c4a260 c7$
+Switched to branch 'master'$
+Bisecting: 3 revisions left to test after this (roughly 2 steps)$
+[85f91350b2c7adc4ad5ce133639db0dfe6b68725] c5$
+running 'sh' '-c' 'grep -q c6 log && exit 1; exit 0'$
+Bisecting: 1 revision left to test after this (roughly 1 step)$
+[3c4a260c56b9dfb88ade7caef3fe8e5b85875508] c7$
+running 'sh' '-c' 'grep -q c6 log && exit 1; exit 0'$
+Bisecting: 0 revisions left to test after this (roughly 0 steps)$
+[254dd04ce79f30dc4010078163fcc840cee29305] c6$
+running 'sh' '-c' 'grep -q c6 log && exit 1; exit 0'$
+254dd04ce79f30dc4010078163fcc840cee29305 is the first slow commit$
+commit 254dd04ce79f30dc4010078163fcc840cee29305$
+Author: Ada Lovelace <ada@example.com>$
+Date:   Tue Dec 1 10:06:00 2026 +0100$
+$
+    c6$
+$
+ f   | 2 +-$
+ log | 1 +$
+ 2 files changed, 2 insertions(+), 1 deletion(-)$
+bisect found first bad commit$
+rc=0$
+Your current terms are fast for the old state$
+and slow for the new state.$
+Previous HEAD position was 254dd04 c6$
+Switched to branch 'master'$
+You need to start by "git bisect start"$
+$
+rc=1$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); d="2026-12-01T10:$(printf %02d $n):00+0100"; echo "$n" > f; echo "$1" >> log; git add -A; GIT_COMMITTER_DATE=$d GIT_AUTHOR_DATE=$d git commit -q -m "$1"; }
+git init -q r; cd r; for i in 1 2 3 4 5 6 7 8 9; do c "c$i"; done
+git bisect start HEAD HEAD~8; git branch; git status | head -3
+git bisect skip; git bisect skip; git bisect good; git bisect bad; echo rc=$?
+git bisect log | tail -4; git bisect reset
+git bisect start --term-old=fast --term-new=slow HEAD HEAD~8
+git bisect run sh -c 'grep -q c6 log && exit 1; exit 0'; echo rc=$?
+git bisect terms; git bisect reset
+git bisect foo; echo rc=$?
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",
