@@ -389,7 +389,7 @@ chat.
     grapheme clusters, words (with `isWordLike`) and sentences by
     Unicode 17's rules (ICU's dictionaries for Chinese, Japanese and
     Thai words are not there: a Han character is a word, a Thai run is
-    one); `PluralRules`,
+    one); `ListFormat`, `RelativeTimeFormat`, `PluralRules`,
     `getCanonicalLocales` (with CLDR's aliases) and `supportedValuesOf`
     are there too. There is no `WebAssembly`, no
     PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,

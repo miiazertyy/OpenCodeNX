@@ -1053,8 +1053,10 @@ Object.assign(module.exports, { DateTimeFormat, dateToLocale, defaultZoneName, l
 const { Collator, localeCompare } = require('internal/intl_collator');
 Object.assign(module.exports, { Collator, localeCompare });
 const { Segmenter } = require('internal/intl_segmenter');
-Object.assign(module.exports, { Segmenter });
-for (const [k, v] of Object.entries({ Collator, DateTimeFormat, NumberFormat, PluralRules, Segmenter })) {
+const { ListFormat } = require('internal/intl_listformat');
+const { RelativeTimeFormat } = require('internal/intl_rtf');
+Object.assign(module.exports, { Segmenter, ListFormat, RelativeTimeFormat });
+for (const [k, v] of Object.entries({ Collator, DateTimeFormat, ListFormat, NumberFormat, PluralRules, RelativeTimeFormat, Segmenter })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
   Object.defineProperty(v, 'prototype', { writable: false, enumerable: false, configurable: false });
   Object.defineProperty(v.prototype, 'constructor', { value: v, writable: true, configurable: true });

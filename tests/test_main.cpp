@@ -2848,6 +2848,45 @@ TypeError: Method %Segments.prototype%.containing called on incompatible receive
 )~"));
 }
 
+TEST(nxsh_node_intl_lists_and_relative_time) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [];
+for (const type of ["conjunction", "disjunction", "unit"]) for (const style of ["long", "short", "narrow"])
+  out.push(type + " " + style + ": " + new Intl.ListFormat("en", { type, style }).format(["A", "B", "C"]) + " / " + new Intl.ListFormat("en", { type, style }).format(["A", "B"]));
+out.push(JSON.stringify(new Intl.ListFormat().formatToParts(["x", "y", "z"])) + " " + JSON.stringify(new Intl.ListFormat().resolvedOptions()));
+for (const style of ["long", "short", "narrow"]) for (const numeric of ["always", "auto"]) {
+  const f = new Intl.RelativeTimeFormat("en", { style, numeric });
+  out.push(style + " " + numeric + ": " + [[-1, "day"], [0, "day"], [1, "days"], [-0, "second"], [2, "quarter"], [-3.5, "month"], [1234.5, "hour"], [-1, "year"], [1, "week"], [0, "minute"]].map(([v, u]) => f.format(v, u)).join(", "));
+}
+out.push(JSON.stringify(new Intl.RelativeTimeFormat("en-u-nu-thai").formatToParts(-1234.5, "days")) + " " + JSON.stringify(new Intl.RelativeTimeFormat().resolvedOptions()));
+for (const f of [() => Intl.ListFormat(), () => new Intl.ListFormat().format([1]), () => new Intl.ListFormat().format(5), () => new Intl.RelativeTimeFormat().format(1, "decade"), () => new Intl.RelativeTimeFormat().format(NaN, "day"), () => new Intl.RelativeTimeFormat("en", { numeric: "x" })])
+  try { f(); out.push("no error") } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));)~" "'"),
+             std::string(R"~(conjunction long: A, B, and C / A and B
+conjunction short: A, B, & C / A & B
+conjunction narrow: A, B, C / A, B
+disjunction long: A, B, or C / A or B
+disjunction short: A, B, or C / A or B
+disjunction narrow: A, B, or C / A or B
+unit long: A, B, C / A, B
+unit short: A, B, C / A, B
+unit narrow: A B C / A B
+[{"type":"element","value":"x"},{"type":"literal","value":", "},{"type":"element","value":"y"},{"type":"literal","value":", and "},{"type":"element","value":"z"}] {"locale":"en-US","type":"conjunction","style":"long"}
+long always: 1 day ago, in 0 days, in 1 day, 0 seconds ago, in 2 quarters, 3.5 months ago, in 1,234.5 hours, 1 year ago, in 1 week, in 0 minutes
+long auto: yesterday, today, tomorrow, now, in 2 quarters, 3.5 months ago, in 1,234.5 hours, last year, next week, this minute
+short always: 1 day ago, in 0 days, in 1 day, 0 sec. ago, in 2 qtrs., 3.5 mo. ago, in 1,234.5 hr., 1 yr. ago, in 1 wk., in 0 min.
+short auto: yesterday, today, tomorrow, now, in 2 qtrs., 3.5 mo. ago, in 1,234.5 hr., last yr., next wk., this minute
+narrow always: 1d ago, in 0d, in 1d, 0s ago, in 2q, 3.5mo ago, in 1,234.5h, 1y ago, in 1w, in 0m
+narrow auto: yesterday, today, tomorrow, now, in 2q, 3.5mo ago, in 1,234.5h, last yr., next wk., this minute
+[{"type":"integer","value":"๑","unit":"day"},{"type":"group","value":",","unit":"day"},{"type":"integer","value":"๒๓๔","unit":"day"},{"type":"decimal","value":".","unit":"day"},{"type":"fraction","value":"๕","unit":"day"},{"type":"literal","value":" days ago"}] {"locale":"en-US","style":"long","numeric":"always","numberingSystem":"latn"}
+TypeError: Constructor Intl.ListFormat requires 'new'
+TypeError: Iterable yielded 1 which is not a string
+TypeError: number 5 is not iterable (cannot read property Symbol(Symbol.iterator))
+RangeError: Invalid unit argument for Intl.RelativeTimeFormat.prototype.format() 'decade'
+RangeError: Value need to be finite number for Intl.RelativeTimeFormat.prototype.format()
+RangeError: Value x out of range for Intl.RelativeTimeFormat options property numeric
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));
