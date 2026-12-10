@@ -389,7 +389,9 @@ chat.
     grapheme clusters, words (with `isWordLike`) and sentences by
     Unicode 17's rules (ICU's dictionaries for Chinese, Japanese and
     Thai words are not there: a Han character is a word, a Thai run is
-    one); `ListFormat`, `RelativeTimeFormat`, `PluralRules`,
+    one); `Locale` (with CLDR's likely subtags for `maximize()` and
+    `minimize()`, and each region's calendars, week and time zones),
+    `ListFormat`, `RelativeTimeFormat`, `PluralRules`,
     `getCanonicalLocales` (with CLDR's aliases) and `supportedValuesOf`
     are there too. There is no `WebAssembly`, no
     PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
@@ -622,7 +624,7 @@ touched.
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
-| [Unicode CLDR](https://cldr.unicode.org) and [ICU](https://icu.unicode.org) | `node`'s `Intl` in English: number and date patterns, names and time zones read from Node 22's ICU by `tools/intl_*.js`, the root collation order from CLDR's `allkeys_CLDR.txt`, and the break properties of the Unicode Character Database (Unicode License v3, see `romfs/js/node/LICENSE-unicode.txt`) |
+| [Unicode CLDR](https://cldr.unicode.org) and [ICU](https://icu.unicode.org) | `node`'s `Intl` in English: number and date patterns, names and time zones read from Node 22's ICU by `tools/intl_*.js`, the root collation order from CLDR's `allkeys_CLDR.txt`, its likely subtags from `likelySubtags.xml`, and the break properties of the Unicode Character Database (Unicode License v3, see `romfs/js/node/LICENSE-unicode.txt`) |
 | [Brotli](https://github.com/google/brotli) | The Brotli under `node`'s `zlib`, by the Brotli authors, its static tables made at first use (MIT License, see `src/third_party/brotli/LICENSE`) |
 | [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
 | [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2` and the cryptography under libssh2 and `git`, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |

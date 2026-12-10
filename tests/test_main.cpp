@@ -2887,6 +2887,47 @@ RangeError: Value x out of range for Intl.RelativeTimeFormat options property nu
 )~"));
 }
 
+TEST(nxsh_node_intl_locale) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [];
+for (const t of ["en", "en-GB", "fr-CA", "zh-TW", "zh-Hant", "sr-ME", "und", "und-FR", "und-Cyrl", "ar-EG", "fa", "ja-JP-u-ca-japanese-hc-h11", "de-DE-1996-u-co-phonebk-x-a", "und-Latn-RU", "sh", "iw-IL", "en-u-fw-mon-rg-gbzzzz", "pa-Arab", "xx-FR"]) {
+  const l = new Intl.Locale(t);
+  out.push([t, String(l), String(l.maximize()), String(l.minimize()), l.language, l.script, l.region, l.baseName, l.calendar, l.hourCycle, l.numeric, l.calendars, l.collations, l.hourCycles, l.numberingSystems, l.textInfo.direction, JSON.stringify(l.weekInfo), (l.timeZones || []).join("+")].join(" "));
+}
+out.push(String(new Intl.Locale("en", { region: "gb", script: "latn", calendar: "islamicc", numeric: true, caseFirst: "upper", hourCycle: "h23", numberingSystem: "arab", collation: "emoji" })));
+out.push(String(new Intl.Locale(new Intl.Locale("fr-CA"), { language: "iw" })) + " " + Intl.getCanonicalLocales(new Intl.Locale("EN-us")) + " " + new Intl.NumberFormat(new Intl.Locale("en-u-nu-thai")).format(12) + " " + Object.prototype.toString.call(new Intl.Locale("en")) + " " + Intl.Locale.length);
+for (const f of [() => Intl.Locale("en"), () => new Intl.Locale(), () => new Intl.Locale(""), () => new Intl.Locale("en", { region: "1" }), () => new Intl.Locale("en", { hourCycle: "h25" }), () => Intl.Locale.prototype.maximize.call({})])
+  try { f(); out.push("no error") } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));)~" "'"),
+             std::string(R"~(en en en-Latn-US en en   en   false gregory emoji,eor h12 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} 
+en-GB en-GB en-Latn-GB en-GB en  GB en-GB   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} Europe/London
+fr-CA fr-CA fr-Latn-CA fr-CA fr  CA fr-CA   false gregory emoji,eor h23 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} America/Blanc-Sablon+America/Cambridge_Bay+America/Coral_Harbour+America/Creston+America/Dawson+America/Dawson_Creek+America/Edmonton+America/Fort_Nelson+America/Glace_Bay+America/Goose_Bay+America/Halifax+America/Inuvik+America/Iqaluit+America/Moncton+America/Rankin_Inlet+America/Regina+America/Resolute+America/St_Johns+America/Swift_Current+America/Toronto+America/Vancouver+America/Whitehorse+America/Winnipeg
+zh-TW zh-TW zh-Hant-TW zh-TW zh  TW zh-TW   false gregory,roc,chinese emoji,eor,pinyin,stroke,unihan,zhuyin h12 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} Asia/Taipei
+zh-Hant zh-Hant zh-Hant-TW zh-TW zh Hant  zh-Hant   false gregory,roc,chinese emoji,eor,pinyin,stroke,unihan,zhuyin h12 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} 
+sr-ME sr-ME sr-Latn-ME sr-ME sr  ME sr-ME   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":1} Europe/Podgorica
+und und en-Latn-US en    und   false gregory emoji,eor h12 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} 
+und-FR und-FR fr-Latn-FR fr   FR und-FR   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} Europe/Paris
+und-Cyrl und-Cyrl ru-Cyrl-RU ru  Cyrl  und-Cyrl   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} 
+ar-EG ar-EG ar-Arab-EG ar ar  EG ar-EG   false gregory,coptic,islamic,islamic-civil,islamic-tbla compat,emoji,eor h12 arab rtl {"firstDay":6,"weekend":[5,6],"minimalDays":1} Africa/Cairo
+fa fa fa-Arab-IR fa fa   fa   false persian,gregory,islamic,islamic-civil,islamic-tbla emoji,eor h23 arabext rtl {"firstDay":6,"weekend":[5],"minimalDays":1} 
+ja-JP-u-ca-japanese-hc-h11 ja-JP-u-ca-japanese-hc-h11 ja-Jpan-JP-u-ca-japanese-hc-h11 ja-u-ca-japanese-hc-h11 ja  JP ja-JP japanese h11 false japanese emoji,eor,unihan h11 latn ltr {"firstDay":7,"weekend":[6,7],"minimalDays":1} Asia/Tokyo
+de-DE-1996-u-co-phonebk-x-a de-DE-1996-u-co-phonebk-x-a de-Latn-DE-1996-u-co-phonebk-x-a de-1996-u-co-phonebk-x-a de  DE de-DE-1996   false gregory phonebk h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} Europe/Berlin+Europe/Busingen
+und-Latn-RU und-Latn-RU krl-Latn-RU krl  Latn RU und-Latn-RU   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} Asia/Anadyr+Asia/Barnaul+Asia/Chita+Asia/Irkutsk+Asia/Kamchatka+Asia/Khandyga+Asia/Krasnoyarsk+Asia/Magadan+Asia/Novokuznetsk+Asia/Novosibirsk+Asia/Omsk+Asia/Sakhalin+Asia/Srednekolymsk+Asia/Tomsk+Asia/Ust-Nera+Asia/Vladivostok+Asia/Yakutsk+Asia/Yekaterinburg+Europe/Astrakhan+Europe/Kaliningrad+Europe/Kirov+Europe/Moscow+Europe/Samara+Europe/Saratov+Europe/Ulyanovsk+Europe/Volgograd
+sh sr-Latn sr-Latn-RS sr-Latn sr Latn  sr-Latn   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":1} 
+iw-IL he-IL he-Hebr-IL he he  IL he-IL   false gregory,hebrew,islamic,islamic-civil,islamic-tbla emoji,eor h23 latn rtl {"firstDay":7,"weekend":[5,6],"minimalDays":1} Asia/Jerusalem
+en-u-fw-mon-rg-gbzzzz en-u-fw-mon-rg-gbzzzz en-Latn-US-u-fw-mon-rg-gbzzzz en-u-fw-mon-rg-gbzzzz en   en   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} 
+pa-Arab pa-Arab pa-Arab-PK pa-PK pa Arab  pa-Arab   false gregory,islamic,islamic-civil,islamic-tbla emoji,eor h12 arabext rtl {"firstDay":7,"weekend":[6,7],"minimalDays":1} 
+xx-FR xx-FR xx-FR xx-FR xx  FR xx-FR   false gregory emoji,eor h23 latn ltr {"firstDay":1,"weekend":[6,7],"minimalDays":4} Europe/Paris
+en-Latn-GB-u-ca-islamic-civil-co-emoji-hc-h23-kf-upper-kn-nu-arab
+he-CA en-US ๑๒ [object Intl.Locale] 1
+TypeError: Constructor Intl.Locale requires 'new'
+TypeError: First argument to Intl.Locale constructor can't be empty or missing
+RangeError: First argument to Intl.Locale constructor can't be empty or missing
+RangeError: Incorrect locale information provided
+RangeError: Value h25 out of range for locale options property hourCycle
+TypeError: Method Intl.Locale.prototype.maximize called on incompatible receiver #<Object>
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

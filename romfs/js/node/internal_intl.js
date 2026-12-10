@@ -118,6 +118,8 @@ function canonicalizeTag(tag) {
       }
       exts.push(['u', attrs]);
     } else {
+      // CLDR's one alias in -t- fields: m0-names is m0-prprname
+      if (sgl === 't') for (let k = 1; k < sub.length; k++) if (sub[k - 1] === 'm0' && sub[k] === 'names') sub[k] = 'prprname';
       exts.push([sgl, sgl + '-' + sub.join('-')]);
     }
   }
@@ -1014,9 +1016,9 @@ Object.defineProperties(PluralRules.prototype, {
 });
 defineSupportedLocalesOf(PluralRules);
 
-// ── Locale (placeholder until its own section) ──
+// ── Locale (internal_intl_locale.js, set at the end) ──
 
-class Locale {}
+let Locale = function Locale() {};
 
 // ── The Intl object ──
 
@@ -1056,7 +1058,9 @@ const { Segmenter } = require('internal/intl_segmenter');
 const { ListFormat } = require('internal/intl_listformat');
 const { RelativeTimeFormat } = require('internal/intl_rtf');
 Object.assign(module.exports, { Segmenter, ListFormat, RelativeTimeFormat });
-for (const [k, v] of Object.entries({ Collator, DateTimeFormat, ListFormat, NumberFormat, PluralRules, RelativeTimeFormat, Segmenter })) {
+Locale = require('internal/intl_locale').Locale;
+module.exports.Locale = Locale;
+for (const [k, v] of Object.entries({ Collator, DateTimeFormat, ListFormat, Locale, NumberFormat, PluralRules, RelativeTimeFormat, Segmenter })) {
   Object.defineProperty(Intl, k, { value: v, writable: true, configurable: true });
   Object.defineProperty(v, 'prototype', { writable: false, enumerable: false, configurable: false });
   Object.defineProperty(v.prototype, 'constructor', { value: v, writable: true, configurable: true });
