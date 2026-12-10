@@ -335,7 +335,7 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
     bool detached = branch.empty();
     RebaseInfo rb = rebase_info(g);
     if (detached && rb.active)
-        o += "interactive rebase in progress; onto " + rb.onto + "\n";
+        o += std::string(rb.apply ? "rebase" : "interactive rebase") + " in progress; onto " + rb.onto + "\n";
     else if (detached)
         o += detached_text(g) + "\n";
     else
@@ -348,15 +348,27 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
     bool unmerged = false;
     for (auto& e : sd.tracked)
         if (e.stagemask) unmerged = true;
-    if (rb.active && st != State::Merge) {
-        o += rebase_todo_text(g);
+    bool am = vfs::exists(g.gitdir + "/rebase-apply/applying");
+    if (am && st != State::Merge) {
+        // git am stopped at a patch (an empty one: nothing to fix).
+        std::string patch;
+        bool empty = vfs::exists(g.gitdir + "/rebase-apply/patch") &&
+                     vfs::read_file(g.gitdir + "/rebase-apply/patch", patch) && patch.empty();
+        o += "You are in the middle of an am session.\n";
+        if (empty) o += "The current patch is empty.\n";
+        if (!empty) o += "  (fix conflicts and then run \"git am --continue\")\n";
+        o += "  (use \"git am --skip\" to skip this patch)\n";
+        if (empty) o += "  (use \"git am --allow-empty\" to record this patch as an empty commit)\n";
+        o += "  (use \"git am --abort\" to restore the original branch)\n\n";
+    } else if (rb.active && st != State::Merge) {
+        if (!rb.apply) o += rebase_todo_text(g);
         std::string on = rb.branch.empty() ? "" : " '" + rb.branch + "' on '" + rb.onto + "'";
         if (unmerged) {
             o += rb.branch.empty() ? "You are currently rebasing.\n" : "You are currently rebasing branch" + on + ".\n";
             o += "  (fix conflicts and then run \"git rebase --continue\")\n"
                  "  (use \"git rebase --skip\" to skip this patch)\n"
                  "  (use \"git rebase --abort\" to check out the original branch)\n";
-        } else if (vfs::exists(g.gitdir + "/MERGE_MSG")) {
+        } else if (rb.apply || vfs::exists(g.gitdir + "/MERGE_MSG")) {
             o += rb.branch.empty() ? "You are currently rebasing.\n" : "You are currently rebasing branch" + on + ".\n";
             o += "  (all conflicts fixed: run \"git rebase --continue\")\n";
         } else {

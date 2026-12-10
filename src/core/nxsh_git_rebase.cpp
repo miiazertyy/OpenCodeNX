@@ -158,20 +158,21 @@ struct Rb {
     std::vector<Item> items;
     size_t cur = 0;
     int done_nr = 0, total_nr = 0;
+    std::string sd = "rebase-merge";  // the state's folder: rebase-apply for --apply
     explicit Rb(Git& gi) : g(gi) {}
 };
 
-std::string sp(const std::string& f) { return "rebase-merge/" + f; }
-bool has(Rb& r, const std::string& f) { return vfs::exists(r.g.gitdir + "/rebase-merge/" + f); }
-std::string rd(Rb& r, const std::string& f) { return r.g.read_git_file(sp(f)); }
+std::string sp(Rb& r, const std::string& f) { return r.sd + "/" + f; }
+bool has(Rb& r, const std::string& f) { return vfs::exists(r.g.gitdir + "/" + sp(r, f)); }
+std::string rd(Rb& r, const std::string& f) { return r.g.read_git_file(sp(r, f)); }
 std::string rd1(Rb& r, const std::string& f) {
     std::string s = rd(r, f);
     size_t nl = s.find('\n');
     return trim(nl == std::string::npos ? s : s.substr(0, nl));
 }
-void wr(Rb& r, const std::string& f, const std::string& d) { r.g.write_git_file(sp(f), d); }
+void wr(Rb& r, const std::string& f, const std::string& d) { r.g.write_git_file(sp(r, f), d); }
 void rm(Rb& r, const std::string& f) {
-    if (has(r, f)) r.g.remove_git_file(sp(f));
+    if (has(r, f)) r.g.remove_git_file(sp(r, f));
 }
 void rm_git(Git& g, const char* f) {
     if (vfs::exists(g.gitdir + "/" + f)) {
@@ -424,6 +425,17 @@ void remove_state(Git& g) {
         }
     }
     if (vfs::exists(g.gitdir + "/rebase-merge")) vfs::remove_tree(g.gitdir + "/rebase-merge");
+    // git rebase --apply's (not a git am's).
+    if (vfs::exists(g.gitdir + "/rebase-apply/rebasing")) {
+        std::string d = g.gitdir + "/rebase-apply";
+        std::vector<vfs::Entry> es;
+        if (vfs::list_dir(d, es))
+            for (auto& e : es) {
+                g.c.before_write(d + "/" + e.name);
+                vfs::remove_file(d + "/" + e.name);
+            }
+        vfs::remove_tree(d);
+    }
 }
 
 std::string reflog_message(Rb& r, const std::string& sub, const std::string& rest = "") {
@@ -1613,14 +1625,10 @@ void do_update_refs(Rb& r) {
     if (!bad.empty()) say(g, "Failed to update the following refs with --update-refs:\n" + bad);
 }
 
-int finish(Rb& r) {
+// The branch to where HEAD is now, and HEAD back on it.
+bool move_to_original_branch(Rb& r, const std::string& head_name, const std::string& onto, const git_oid* head) {
     Git& g = r.g;
-    std::string head_name = rd1(r, "head-name");
-    G<git_commit> h;
-    if (!g.head_commit(h)) return g.error("cannot read HEAD");
-    const git_oid* head = git_commit_id(h.get());
     if (starts(head_name, "refs/")) {
-        std::string onto = rd1(r, "onto");
         G<git_reference> br, out;
         bool moved = true;
         if (git_reference_lookup(br.out(), g.repo, head_name.c_str()) == 0 && git_reference_target(br.get()) &&
@@ -1629,15 +1637,28 @@ int finish(Rb& r) {
         if (moved) {
             g.c.before_write(g.gitdir + "/" + head_name);
             if (git_reference_create(out.out(), g.repo, head_name.c_str(), head, 1,
-                                     reflog_message(r, "finish", head_name + " onto " + onto).c_str()) < 0)
-                return g.error("could not update " + head_name);
+                                     reflog_message(r, "finish", head_name + " onto " + onto).c_str()) < 0) {
+                g.error("could not update " + head_name);
+                return false;
+            }
         }
         G<git_reference> sym;
         g.c.before_write(g.gitdir + "/HEAD");
         if (git_reference_symbolic_create(sym.out(), g.repo, "HEAD", head_name.c_str(), 1,
-                                          reflog_message(r, "finish", "returning to " + head_name).c_str()) < 0)
-            return g.error("could not update HEAD to " + head_name);
+                                          reflog_message(r, "finish", "returning to " + head_name).c_str()) < 0) {
+            g.error("could not update HEAD to " + head_name);
+            return false;
+        }
     }
+    return true;
+}
+
+int finish(Rb& r) {
+    Git& g = r.g;
+    std::string head_name = rd1(r, "head-name");
+    G<git_commit> h;
+    if (!g.head_commit(h)) return g.error("cannot read HEAD");
+    if (!move_to_original_branch(r, head_name, rd1(r, "onto"), git_commit_id(h.get()))) return 1;
     if (r.verbose) {
         git_oid orig;
         G<git_commit> oc;
@@ -1664,6 +1685,18 @@ int finish(Rb& r) {
                    ".\n");
     }
     do_update_refs(r);
+    delete_ref(g, "REBASE_HEAD");
+    remove_state(g);
+    return 0;
+}
+
+// git rebase --apply is done: the branch moved, the stash back.
+int finish_apply(Rb& r) {
+    Git& g = r.g;
+    G<git_commit> h;
+    if (!g.head_commit(h)) return g.error("cannot read HEAD");
+    if (!move_to_original_branch(r, rd1(r, "head-name"), rd1(r, "onto"), git_commit_id(h.get()))) return 1;
+    apply_state_autostash(r);
     delete_ref(g, "REBASE_HEAD");
     remove_state(g);
     return 0;
@@ -2369,14 +2402,16 @@ bool clean_work_tree(Git& g, const std::string& action, bool hint) {
 
 RebaseInfo rebase_info(Git& g) {
     RebaseInfo r;
-    if (!vfs::is_dir(g.gitdir + "/rebase-merge")) return r;
+    std::string d = "rebase-merge";
+    if (vfs::exists(g.gitdir + "/rebase-apply/rebasing")) d = "rebase-apply", r.apply = true;
+    else if (!vfs::is_dir(g.gitdir + "/rebase-merge")) return r;
     r.active = true;
-    std::string hn = trim(g.read_git_file("rebase-merge/head-name"));
+    std::string hn = trim(g.read_git_file(d + "/head-name"));
     git_oid id;
     if (starts(hn, "refs/heads/")) r.branch = hn.substr(11);
     else if (starts(hn, "refs/")) r.branch = hn;
     else if (git_oid_fromstr(&id, hn.c_str()) == 0) r.branch = g.abbrev(&id);
-    r.onto = state_ab(g, trim(g.read_git_file("rebase-merge/onto")));
+    r.onto = state_ab(g, trim(g.read_git_file(d + "/onto")));
     return r;
 }
 
@@ -2445,6 +2480,10 @@ int Git::cmd_rebase(std::vector<std::string> a) {
     int rebase_merges = -1, cousins = -1;
     std::string empty_opt;
     bool dashdash = false;
+    // The backend: 0 not chosen yet, 1 apply (git am), 2 merge.
+    int type = 0;
+    bool am_opts = false, ignore_ws = false;   // --whitespace, -C: git am's options
+    const char* clash = "apply options and merge options cannot be used together";
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
         std::string v;
@@ -2471,7 +2510,14 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         else if (s == "-n" || s == "--no-stat") stat = false;
         else if (s == "-f" || s == "--force-rebase" || s == "--no-ff") force = true;
         else if (s == "--ff") force = false;
-        else if (s == "-i" || s == "--interactive") interactive = true;
+        else if (s == "-i" || s == "--interactive" || s == "-m" || s == "--merge") {
+            if (type == 1) return fatal(clash);
+            type = 2;
+            if (s == "-i" || s == "--interactive") interactive = true;
+        } else if (s == "--apply") {
+            if (type == 2) return fatal(clash);
+            type = 1;
+        }
         else if (s == "--root") root = true;
         else if (s == "--autostash") autostash = true;
         else if (s == "--no-autostash") autostash = false;
@@ -2481,8 +2527,11 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         else if (s == "--no-reapply-cherry-picks") reapply = 0;
         else if (s == "--autosquash") autosquash = 1;
         else if (s == "--no-autosquash") autosquash = 0;
-        else if (s == "-k" || s == "--keep-empty") keep_empty = 1;
-        else if (s == "--no-keep-empty") keep_empty = 0;
+        else if (s == "-k" || s == "--keep-empty" || s == "--no-keep-empty") {
+            if (type == 1) return fatal((s == "-k" ? std::string("--keep-empty") : s) + " requires the merge backend");
+            type = 2;
+            keep_empty = s == "--no-keep-empty" ? 0 : 1;
+        }
         else if (s == "--signoff") signoff = true;
         else if (s == "--committer-date-is-author-date") cdate = true;
         else if (s == "--ignore-date" || s == "--reset-author-date") ignore_date = true;
@@ -2492,12 +2541,12 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         else if (take_value(a, i, "-x", "--exec", v)) execs.push_back(v);
         else if (take_value(a, i, "-X", "--strategy-option", v)) xopts.push_back(v);
         else if (take_value(a, i, "-s", "--strategy", v)) strategy = v;
-        else if (s == "-m" || s == "--merge" || s == "--no-verify" || s == "--verify" || s == "--no-gpg-sign" ||
-                 s == "--rerere-autoupdate" || s == "--no-rerere-autoupdate" ||
-                 s == "--keep-empty" || s == "--allow-empty-message")
+        else if (s == "--no-verify" || s == "--verify" || s == "--no-gpg-sign" || s == "--rerere-autoupdate" ||
+                 s == "--no-rerere-autoupdate" || s == "--allow-empty-message")
             ;
-        else if (s == "--apply" || s == "--whitespace" || starts(s, "--whitespace=") || s == "-C" || starts(s, "-C"))
-            return fatal("OpenCodeNX's git rebases with the merge backend only (" + s + " needs --apply)");
+        else if (take_value(a, i, "", "--whitespace", v) || take_value(a, i, "-C", "", v)) am_opts = true;
+        else if (s == "--ignore-whitespace") ignore_ws = true;
+        else if (s == "--no-ignore-whitespace") ignore_ws = false;
         else if (s == "-r" || s == "--rebase-merges") rebase_merges = 1;
         else if (starts(s, "--rebase-merges=")) {
             std::string m = s.substr(16);
@@ -2518,12 +2567,17 @@ int Git::cmd_rebase(std::vector<std::string> a) {
     if (!open()) return 128;
     Rb r(*this);
     if (c.sh->isset("GIT_REFLOG_ACTION") && !c.sh->get("GIT_REFLOG_ACTION").empty()) r.action = c.sh->get("GIT_REFLOG_ACTION");
-    bool in_progress = vfs::is_dir(gitdir + "/rebase-merge");
+    if (vfs::exists(gitdir + "/rebase-apply/applying")) return fatal("It looks like 'git am' is in progress. Cannot rebase.");
+    bool apply_state = vfs::is_dir(gitdir + "/rebase-apply");
+    if (apply_state) r.sd = "rebase-apply";
+    bool in_progress = apply_state || vfs::is_dir(gitdir + "/rebase-merge");
     if (act != NONE && !in_progress) return fatal("No rebase in progress?");
     if (act != NONE && a.size() != 1) {
         c.err += kRebaseUsage;
         return 129;
     }
+    if (act == EDIT_TODO && apply_state) return fatal("The --edit-todo action can only be used during interactive rebase.");
+    if (act == SHOW_PATCH && apply_state) return am_rebase_show(*this);
     if (act == EDIT_TODO) {
         std::string t = strip_space(rd(r, "git-rebase-todo"));
         std::vector<Item> old;
@@ -2599,16 +2653,66 @@ int Git::cmd_rebase(std::vector<std::string> a) {
                 return 1;
             }
         }
+        if (apply_state) {
+            AmRebase ao;
+            ao.action = reflog_message(r, "pick");
+            ao.cdate = has(r, "cdate_is_adate");
+            ao.ignore_date = has(r, "ignore_date");
+            if (am_rebase_resume(*this, act == SKIP ? "skip" : "continue", ao)) return 1;
+            return finish_apply(r);
+        }
         return sequencer_continue(r);
     }
-    if (in_progress)
-        return fatal("It seems that there is already a rebase-merge directory, and\n"
+    if (in_progress) {
+        std::string d = apply_state ? "rebase-apply" : "rebase-merge";
+        return fatal("It seems that there is already a " + d + " directory, and\n"
                      "I wonder if you are in the middle of another rebase.  If that is the\n"
                      "case, please try\n\tgit rebase (--continue | --abort | --skip)\n"
-                     "If that is not the case, please\n\trm -fr \".git/rebase-merge\"\n"
+                     "If that is not the case, please\n\trm -fr \".git/" + d + "\"\n"
                      "and run me again.  I am stopping in case you still have something\nvaluable there.\n");
-    if (!execs.empty() || autosquash == 1 || reapply >= 0 || !empty_opt.empty() || root) {
-        // these need the merge backend, which is the only one here
+    }
+    // The backend, as git picks it: options only the merge backend has
+    // choose it, and say so when --apply was asked for.
+    auto imply_merge = [&](const std::string& opt) {
+        if (type == 1) return fatal(opt + " requires the merge backend"), false;
+        type = 2;
+        return true;
+    };
+    if (!empty_opt.empty() && !imply_merge("--empty")) return 128;
+    if (reapply >= 0 && !imply_merge(reapply ? "--reapply-cherry-picks" : "--no-reapply-cherry-picks")) return 128;
+    if (!execs.empty() && !imply_merge("--exec")) return 128;
+    if (type == 2 && ignore_ws) xopts.push_back("ignore-space-change");
+    if ((!strategy.empty() || !xopts.empty()) && !imply_merge("--strategy")) return 128;
+    if (root && onto_name.empty() && !imply_merge("--root without --onto")) return 128;
+    if (am_opts || type == 1) {
+        if (type == 2) return fatal(clash);
+        auto on = [&](const char* key) {
+            std::string v = cfg_str(key);
+            for (auto& ch : v) ch = (char)tolower((unsigned char)ch);
+            return v == "true" || v == "yes" || v == "on" || v == "1" || v == "rebase-cousins" || v == "no-rebase-cousins";
+        };
+        if (rebase_merges < 0 && on("rebase.rebaseMerges"))
+            return fatal("apply options are incompatible with rebase.rebaseMerges.  Consider adding --no-rebase-merges");
+        if (update_refs < 0 && on("rebase.updateRefs"))
+            return fatal("apply options are incompatible with rebase.updateRefs.  Consider adding --no-update-refs");
+        type = 1;
+    }
+    if (update_refs == 1 && !imply_merge("--update-refs")) return 128;
+    if (rebase_merges == 1 && !imply_merge("--rebase-merges")) return 128;
+    if (autosquash == 1 && !imply_merge("--autosquash")) return 128;
+    if (type == 0) {
+        std::string be = cfg_str("rebase.backend");
+        for (auto& ch : be) ch = (char)tolower((unsigned char)ch);
+        if (be.empty() || be == "merge") type = 2;
+        else if (be == "apply") type = 1;
+        else return fatal("Unknown rebase backend: " + cfg_str("rebase.backend"));
+        if (type == 2 && ignore_ws) xopts.push_back("ignore-space-change");
+    }
+    if (reschedule > 0 && type != 2) return fatal("--reschedule-failed-exec requires --exec or --interactive");
+    bool apply = type == 1;
+    if (apply) {
+        update_refs = 0;
+        rebase_merges = 0;
     }
     if (empty_opt.empty()) empty_opt = interactive ? "stop" : !execs.empty() ? "keep" : "drop";
     if (empty_opt == "ask") empty_opt = "stop";
@@ -2838,6 +2942,74 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         std::vector<FileStat> fs;
         if (d) stats(d.get(), fs);
         if (!fs.empty()) c.out += stat_text(fs) + summary_text(fs);
+    }
+    if (apply) {
+        // git rebase --apply: HEAD to onto, then the branch's commits as
+        // format-patch mails, made again by git am.
+        r.sd = "rebase-apply";
+        if (!quiet) c.out += "First, rewinding head to replay your work on top of it...\n";
+        const git_oid* onto_id = git_commit_id(onto.get());
+        const git_oid* orig_id = git_commit_id(orig_head.get());
+        if (!checkout_to(*this, (git_object*)onto.get(), false, "checkout")) {
+            flush_err(*this);
+            if (stashed) apply_autostash(*this, hex(&stash_id));
+            return fatal("Could not detach HEAD");
+        }
+        write_orig_head(*this, orig_id);
+        if (!detach_head(*this, onto_id, reflog_message(r, "start", "checkout " + onto_name)))
+            return fatal("Could not detach HEAD");
+        if (have_branch_base && git_oid_equal(&branch_base, orig_id)) {
+            c.out += "Fast-forwarded " + branch_name + " to " + onto_name + ".\n";
+            if (!move_to_original_branch(r, head_name_s.empty() ? "detached HEAD" : head_name_s, hex(onto_id), onto_id))
+                return 1;
+            if (stashed) apply_autostash(*this, hex(&stash_id));
+            return 0;
+        }
+        // format-patch --cherry-pick --right-only <left>...<branch>: no
+        // merges, nothing the other side already has.
+        const git_oid* left = root ? onto_id : restrict_rev ? git_commit_id(restrict_rev.get()) : git_commit_id(upstream.get());
+        std::set<std::string> up = upstream_patch_ids(r, left, orig_id, nullptr);
+        std::vector<std::string> mails;
+        for (auto& id : rebase_order(*this, left, orig_id, nullptr)) {
+            G<git_commit> cm;
+            if (!lookup(*this, &id, cm) || git_commit_parentcount(cm.get()) > 1) continue;
+            std::string pid;
+            if (!up.empty() && !commit_is_empty(cm.get()) && patch_id(*this, cm.get(), pid) && up.count(pid)) continue;
+            std::string out, err;
+            out.swap(c.out);
+            err.swap(c.err);
+            int rc = cmd_format_patch({"-k", "--stdout", "--full-index", "--no-renames", "--no-cover-letter", "--no-base",
+                                       "--no-signature", "-1", hex(&id)});
+            std::string mail;
+            mail.swap(c.out);
+            c.out.swap(out);
+            c.err.swap(err);
+            if (rc) return error("could not generate todo list");
+            mails.push_back(mail);
+        }
+        c.before_write(gitdir + "/rebase-apply");
+        vfs::mkdirs(gitdir + "/rebase-apply");
+        wr(r, "head-name", (head_name_s.empty() ? std::string("detached HEAD") : head_name_s) + "\n");
+        wr(r, "onto", hex(onto_id) + "\n");
+        wr(r, "orig-head", hex(orig_id) + "\n");
+        if (verbose) wr(r, "verbose", "");
+        if (signoff) wr(r, "signoff", "--signoff\n");
+        if (cdate) wr(r, "cdate_is_adate", "");
+        if (ignore_date) wr(r, "ignore_date", "");
+        if (stashed) wr(r, "autostash", hex(&stash_id) + "\n");
+        AmRebase ao;
+        ao.quiet = quiet;
+        ao.signoff = signoff;
+        ao.cdate = cdate;
+        ao.ignore_date = ignore_date;
+        ao.action = reflog_message(r, "pick");
+        if (am_rebase_start(*this, mails, ao)) {
+            // git rebase's own state marks -q with an empty file, which
+            // git am then reads as not quiet.
+            if (quiet) wr(r, "quiet", "");
+            return 1;
+        }
+        return finish_apply(r);
     }
     // The state directory and the todo list.
     r.signoff = signoff;

@@ -73,9 +73,23 @@ int launch_editor(Git& g, const std::string& vpath, bool sequence = false);
 // a detached HEAD) and where to, abbreviated.
 struct RebaseInfo {
     bool active = false;
+    bool apply = false;   // git rebase --apply (.git/rebase-apply), not interactive
     std::string branch, onto;
 };
 RebaseInfo rebase_info(Git& g);
+// git am's engine for git rebase --apply, in .git/rebase-apply (the
+// rebase's own state files already there): the mails of the commits made
+// again in turn. 0 all made (the caller moves the branch and cleans up),
+// 1 stopped with git's messages.
+struct AmRebase {
+    bool quiet = false, signoff = false, cdate = false, ignore_date = false;
+    std::string action = "rebase (pick)";
+};
+int am_rebase_start(Git& g, const std::vector<std::string>& mails, const AmRebase& o);
+// --continue ("continue") and --skip ("skip") after a stop.
+int am_rebase_resume(Git& g, const std::string& mode, const AmRebase& o);
+// --show-current-patch: the commit being made again.
+int am_rebase_show(Git& g);
 // "Last command done (1 command done):" and what is left, for git status.
 std::string rebase_todo_text(Git& g);
 // Where a detached HEAD came from ("v1", "refs/heads/main", "83c5103").

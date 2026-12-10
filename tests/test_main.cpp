@@ -4923,6 +4923,57 @@ git fsck --lost-found; echo rc=$?; ls .git/lost-found/commit
 )GIT"), want);
 }
 
+TEST(nxsh_git_rebase_apply) {
+    // git rebase --apply as git 2.43 runs it (git am's patches, a 3-way
+    // stop, --continue) and describe with --exclude and --match.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(v1-1-g89e9800$
+First, rewinding head to replay your work on top of it...$
+Applying: t1$
+Applying: change b$
+Using index info to reconstruct a base tree...$
+M	f$
+Falling back to patching base and 3-way merge...$
+Auto-merging f$
+CONFLICT (content): Merge conflict in f$
+error: Failed to merge in the changes.$
+hint: Use 'git am --show-current-patch=diff' to see the failed patch$
+Patch failed at 0002 change b$
+Resolve all conflicts manually, mark them as resolved with$
+"git add/rm <conflicted_files>", then run "git rebase --continue".$
+You can instead skip this commit: run "git rebase --skip".$
+To abort and get back to the state before "git rebase", run "git rebase --abort".$
+rc=1$
+UU f$
+A  n3$
+* (no branch, rebasing topic)$
+Applying: change b$
+rc=0$
+84167d1 change b$
+079b51e t1$
+89e9800 b to X$
+97316a4 base$
+84167d1 HEAD@{0}: rebase (finish): returning to refs/heads/topic$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); d="2026-12-01T10:$(printf %02d $n):00+0100"; printf "a\n$2\nc\n" > f; echo $n > n$n; git add -A; GIT_COMMITTER_DATE=$d GIT_AUTHOR_DATE=$d git commit -q -m "$1"; }
+git init -q r; cd r; c base b; git tag -a -m one v1
+git checkout -q -b topic; c t1 b; c "change b" B
+git checkout -q master; c "b to X" X; git tag v2
+git describe --tags --exclude v2 --match 'v*'
+git checkout -q topic; git rebase --apply master; echo rc=$?
+git status --short; git branch | head -1
+printf "a\nXB\nc\n" > f; git add f; git rebase --continue; echo rc=$?
+git log --format='%h %s' | cat
+git reflog -1 | cat
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",

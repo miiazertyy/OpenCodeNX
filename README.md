@@ -452,10 +452,11 @@ chat.
     (several branches at once too, with git's octopus strategy),
     `rebase` (`-i` with every todo command, `-r`/`--rebase-merges` that
     redoes the merges, `--update-refs`, `--onto`, `--root`, `-x`,
-    `--autostash`, `--autosquash`, fork points,
+    `--autostash`, `--autosquash`, fork points, `--apply` with `am`'s
+    patches and messages,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
-    `clean`, `describe`, `reflog` (`expire` and `delete` too), `format-patch` (the same mails as git's:
+    `clean`, `describe` (several `--match` and `--exclude`), `reflog` (`expire` and `delete` too), `format-patch` (the same mails as git's:
     non-ASCII names and subjects encoded, cover letters with their
     shortlog and diffstat, `--thread`, `--base`, `-v`, `--rfc`, signoffs,
     binary patches), `am` (mailboxes from `format-patch` or any mail with

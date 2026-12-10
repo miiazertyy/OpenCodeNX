@@ -514,6 +514,11 @@ struct Am {
     Opts o;
     std::string dir;   // virtual .git/rebase-apply
     bool allow_empty = false;
+    // git rebase --apply: each mail is a commit of the branch, made again
+    // with its own message and author (the "rebasing" file says so).
+    bool rebasing = false;
+    bool via_rebase = false;        // run by git rebase: its messages
+    std::string action = "am";      // the reflog's "am: subject"
 
     explicit Am(Git& git) : g(git), dir(git.gitdir + "/rebase-apply") {}
 
@@ -544,7 +549,7 @@ struct Am {
         wr("scissors", o.scissors ? "t" : "");
         wr("quoted-cr", "");
         wr("apply-opt", o.strip != 1 ? "-p" + std::to_string(o.strip) : "");
-        wr("applying", "");
+        wr(rebasing ? "rebasing" : "applying", "");
         if (o.keep_cr) wr("keepcr", "t\n");
     }
     void load_opts() {
@@ -560,12 +565,20 @@ struct Am {
         std::string ao = trim(rd("apply-opt"));
         if (starts(ao, "-p")) o.strip = atoi(ao.c_str() + 2);
         o.keep_cr = flag("keepcr");
+        rebasing = vfs::exists(path("rebasing"));
     }
 
     void say(const std::string& s) {
         if (!o.quiet) g.c.out += s;
     }
     void resolve_text(bool empty_patch) {
+        if (via_rebase) {
+            g.c.out += "Resolve all conflicts manually, mark them as resolved with\n"
+                       "\"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\n"
+                       "You can instead skip this commit: run \"git rebase --skip\".\n"
+                       "To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".\n";
+            return;
+        }
         g.c.out += "When you have resolved this problem, run \"git am --continue\".\n"
                    "If you prefer to skip this patch, run \"git am --skip\" instead.\n";
         if (empty_patch) g.c.out += "To record the empty patch as an empty commit, run \"git am --allow-empty\".\n";
@@ -664,6 +677,14 @@ struct Am {
         std::string name = unsq_value(script, "GIT_AUTHOR_NAME"), mail = unsq_value(script, "GIT_AUTHOR_EMAIL");
         std::string adate = unsq_value(script, "GIT_AUTHOR_DATE");
         std::string at = mail_date(adate);
+        G<git_commit> orig;
+        if (rebasing && orig_commit(orig)) {   // the commit's own author date
+            const git_time& t = git_commit_author(orig.get())->when;
+            int off = t.offset;
+            char b[64];
+            snprintf(b, sizeof b, "@%lld %c%02d%02d", (long long)t.time, off < 0 ? '-' : '+', abs(off) / 60, abs(off) % 60);
+            at = b;
+        }
         if (o.ignore_date || trim(adate).empty()) {   // no date: now, as git takes it
             int64_t now = (int64_t)time(nullptr);
             struct tm tmv;
@@ -692,13 +713,62 @@ struct Am {
         if (git_commit_create(&id, g.repo, nullptr, author.get(), committer.get(), nullptr, msg.c_str(), tree.get(),
                               parents.size(), parents.data()) < 0)
             return g.gfail();
-        if (!move_head(g, &id, "am: " + first_line(msg))) return g.gfail();
+        if (!move_head(g, &id, action + ": " + first_line(msg))) return g.gfail();
+        if (rebasing && orig) wr("rewritten", rd("rewritten") + g.hex(git_commit_id(orig.get())) + " " + g.hex(&id) + "\n");
         return 0;
+    }
+
+    // The commit being made again (git rebase --apply).
+    bool orig_commit(G<git_commit>& out) {
+        git_oid id;
+        std::string h = trim(rd("original-commit"));
+        return !h.empty() && git_oid_fromstr(&id, h.c_str()) == 0 && git_commit_lookup(out.out(), g.repo, &id) == 0;
+    }
+
+    // msg with the user's Signed-off-by (-s), unless it ends with it.
+    std::string signed_off(const std::string& msg) {
+        G<git_signature> me;
+        if (!g.signature(true, me)) return msg;
+        std::string sob = std::string("Signed-off-by: ") + me->name + " <" + me->email + ">";
+        std::vector<std::string> lines = split(msg, '\n');
+        while (!lines.empty() && lines.back().empty()) lines.pop_back();
+        std::string block = format_trailers(msg, TrailerFormat{});
+        std::vector<std::string> bl = split(block, '\n');
+        while (!bl.empty() && bl.back().empty()) bl.pop_back();
+        if (!bl.empty() && bl.back() == sob) return msg;
+        if (block.empty()) lines.push_back("");
+        lines.push_back(sob);
+        return join(lines, "\n") + "\n";
+    }
+
+    // git rebase --apply: the patch from the mail, the message and author
+    // from the commit its "From <id>" line names.
+    void prepare_rebase(int n) {
+        std::string mail = rd(num(n));
+        Mail m = parse_mail(mail, o);
+        wr("patch", m.patch);
+        git_oid id;
+        G<git_commit> cm;
+        if (mail.size() < 45 || !starts(mail, "From ") || git_oid_fromstr(&id, mail.substr(5, 40).c_str()) < 0 ||
+            git_commit_lookup(cm.out(), g.repo, &id) < 0) {
+            wr("final-commit", m.subject + "\n");
+            return;
+        }
+        std::string msg = git_commit_message_raw(cm.get());
+        if (o.sign) msg = signed_off(msg);
+        wr("final-commit", msg);
+        const git_signature* a = git_commit_author(cm.get());
+        wr("author-script", "GIT_AUTHOR_NAME=" + sq(a->name) + "\nGIT_AUTHOR_EMAIL=" + sq(a->email) +
+                                "\nGIT_AUTHOR_DATE=" + sq(g.date(a->when, "default")) + "\n");
+        wr("original-commit", g.hex(&id) + "\n");
+        g.c.before_write(g.gitdir + "/REBASE_HEAD");
+        g.write_git_file("REBASE_HEAD", g.hex(&id) + "\n");
     }
 
     // Reads the mail for the current patch into git's files: info, msg,
     // patch, final-commit and author-script.
     void prepare(int n) {
+        if (rebasing) return prepare_rebase(n);
         Mail m = parse_mail(rd(num(n)), o);
         std::string info = "Author: " + m.name + "\nEmail: " + m.email + "\nSubject: " + m.subject + "\nDate: " + m.date + "\n\n";
         wr("info", info);
@@ -895,6 +965,12 @@ struct Am {
             }
             wr("next", std::to_string(next + 1) + "\n");
         }
+        if (rebasing) {
+            // The notes go with the commits; git rebase cleans up.
+            std::string list = rd("rewritten");
+            if (!list.empty()) notes_copy_for_rewrite(g, "rebase", list);
+            return 0;
+        }
         destroy();
         return 0;
     }
@@ -934,6 +1010,49 @@ struct Am {
 };
 
 }   // namespace
+
+namespace {
+void rebase_opts(Am& am, const AmRebase& o) {
+    am.via_rebase = true;
+    am.action = o.action;
+    if (o.quiet) am.o.quiet = true;
+    am.o.cdate_is_adate = o.cdate;
+    am.o.ignore_date = o.ignore_date;
+}
+}   // namespace
+
+int am_rebase_start(Git& g, const std::vector<std::string>& mails, const AmRebase& o) {
+    Am am(g);
+    am.rebasing = true;
+    am.o.sign = o.signoff;
+    am.o.threeway = true;
+    rebase_opts(am, o);
+    for (size_t k = 0; k < mails.size(); k++) am.wr(Am::num((int)k + 1), mails[k]);
+    am.wr("next", "1\n");
+    am.wr("last", std::to_string(mails.size()) + "\n");
+    am.save_opts();
+    am.wr("abort-safety", am.head_hex() + "\n");
+    return am.run(false) ? 1 : 0;
+}
+
+int am_rebase_resume(Git& g, const std::string& mode, const AmRebase& o) {
+    Am am(g);
+    am.load_opts();
+    rebase_opts(am, o);
+    if (mode == "skip") {
+        am.clean_index();
+        am.wr("next", std::to_string(atoi(am.rd("next").c_str()) + 1) + "\n");
+        return am.run(false) ? 1 : 0;
+    }
+    return am.resolved(false) ? 1 : 0;
+}
+
+int am_rebase_show(Git& g) {
+    Am am(g);
+    std::string h = trim(am.rd("original-commit"));
+    if (h.empty()) return g.fatal("could not read .git/rebase-apply/original-commit");
+    return g.cmd_log({h, "--"}, true);
+}
 
 int Git::cmd_am(std::vector<std::string> a) {
     if (!open()) return 128;
@@ -1002,6 +1121,7 @@ int Git::cmd_am(std::vector<std::string> a) {
         am.load_opts();
         if (given.quiet) o.quiet = true;
         if (mode == "show") {
+            if (am.rebasing && show == "raw") return am_rebase_show(*this);
             c.out += show == "diff" ? am.rd("patch") : am.rd(Am::num(atoi(am.rd("next").c_str())));
             return 0;
         }
