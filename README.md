@@ -393,7 +393,7 @@ chat.
     `minimize()`, and each region's calendars, week and time zones),
     `ListFormat`, `RelativeTimeFormat`, `PluralRules`,
     `getCanonicalLocales` (with CLDR's aliases) and `supportedValuesOf`
-    are there too. There is no `WebAssembly`, no
+    are there too (not `DisplayNames`). There is no `WebAssembly`, no
     PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
