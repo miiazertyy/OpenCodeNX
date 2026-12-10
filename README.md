@@ -337,7 +337,7 @@ chat.
     can't take more than 256 MB;
   * `node`: Node.js 22's own library (`fs`, `path`, `events`, streams,
     `buffer`, `util`, `assert`, `readline`, `url`, `zlib` with gzip,
-    deflate and zstd,
+    deflate, Brotli (byte for byte as Node's) and zstd,
     `child_process` through the shell, `fetch`, `vm` with contexts of
     their own and timeouts, `v8`'s serializer byte for byte,
     `AsyncLocalStorage` across timers, awaits and I/O, `domain`,
@@ -379,7 +379,7 @@ chat.
     there. Web
     streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
     `Duplex.toWeb()`), and `CompressionStream` runs on zlib. There is no
-    Brotli, no `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and
+    `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and
     no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
@@ -610,6 +610,7 @@ touched.
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
+| [Brotli](https://github.com/google/brotli) | The Brotli under `node`'s `zlib`, by the Brotli authors, its static tables made at first use (MIT License, see `src/third_party/brotli/LICENSE`) |
 | [nghttp2](https://nghttp2.org) | The HTTP/2 library under `node`'s `http2`, by Tatsuhiro Tsujikawa and its contributors (MIT License, see `src/third_party/nghttp2/COPYING`) |
 | [Mbed TLS](https://www.trustedfirmware.org/projects/mbed-tls/) | The TLS under `node`'s `tls`, `https` and `http2` and the cryptography under libssh2 and `git`, by the Mbed TLS contributors, with a few changes marked "OpenCodeNX" (Apache License 2.0 or GNU GPL v2+, see `src/third_party/mbedtls/LICENSE`) |
 | [libssh2](https://libssh2.org) | The SSH library under `ssh`, `scp` and `sftp`, by Sara Golemon, Daniel Stenberg and its contributors, on Mbed TLS with OpenCodeNX's code for Ed25519, curve25519, AES-GCM and OpenSSH key files (BSD 3-Clause License, see `src/third_party/libssh2/COPYING`) |

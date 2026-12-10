@@ -40,10 +40,10 @@ ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 # nothing uses (--gc-sections), and link-time optimisation across files.
 OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
 
-# Our Mbed TLS and libssh2 headers come before the portlibs' (which have an
-# older Mbed TLS and libssh2 1.10).
+# Our Mbed TLS, libssh2 and Brotli headers come before the portlibs' (which
+# have an older Mbed TLS and libssh2 1.10).
 CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) -I$(TOPDIR)/src/third_party/mbedtls/include \
-            -I$(TOPDIR)/src/third_party/libssh2/include \
+            -I$(TOPDIR)/src/third_party/libssh2/include -I$(TOPDIR)/src/third_party/brotli/c/include \
             -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\" \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
 CFLAGS   += $(INCLUDE) -DNGHTTP2_STATICLIB -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
@@ -90,6 +90,18 @@ endef
 git2_split = $(word $(2),$(subst :, ,$(1)))
 $(foreach e,$(GIT2_DIRS),$(eval $(call GIT2_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 GIT2_OBJS = $(foreach e,$(GIT2_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBGIT2)/$(call git2_split,$(e),2)/*.c)))))
+# Brotli (src/third_party/brotli), for node's zlib, with its static tables
+# made at first use. Its folders get a prefix each (platform.c is also Mbed
+# TLS's).
+BROTLI    := src/third_party/brotli/c
+BR_DIRS   := brc:common brd:dec bre:enc
+define BR_RULE
+$(1)_%.o: $$(TOPDIR)/$$(BROTLI)/$(2)/%.c
+	$$(SILENTMSG) $$(notdir $$<)
+	$$(SILENTCMD)$$(CC) -MMD -MP -MF $$(DEPSDIR)/$(1)_$$*.d $$(CFLAGS) -w -Os -DBROTLI_EXTERNAL_DICTIONARY_DATA -DOC_BROTLI_RUNTIME_TABLES -c $$< -o $$@ $$(ERROR_FILTER)
+endef
+$(foreach e,$(BR_DIRS),$(eval $(call BR_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
+BR_OBJS = $(foreach e,$(BR_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(BROTLI)/$(call git2_split,$(e),2)/*.c)))))
 # Built for size: what isn't on the UI's or the agent's hot path. That is the
 # shell and its commands (git included), the tools, the WebUI server, Lua,
 # and most of the third-party code. The UI, the agent loop, JSON, HTTP,
@@ -127,7 +139,7 @@ export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
 export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
-                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS)
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS)
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 

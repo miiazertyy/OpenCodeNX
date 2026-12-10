@@ -22,6 +22,14 @@
 #include <string>
 #include <vector>
 
+#include <zlib.h>
+// Brotli's static tables as nxsh makes them (src/third_party/brotli/README.md)
+#define OC_BROTLI_RUNTIME_TABLES 1
+#include "third_party/brotli/c/common/dictionary.h"
+#include "third_party/brotli/c/common/oc_tables_data.h"
+#include "third_party/brotli/c/enc/dictionary_hash.h"
+#include "third_party/brotli/c/enc/static_dict_lut.h"
+
 #include "core/agent.hpp"
 #include "core/automation.hpp"
 #include "core/catalog.hpp"
@@ -2599,6 +2607,110 @@ TEST(nxsh_node_crypto) {
             s.byteLength, (await subtle.exportKey("jwk", p.privateKey)).crv)
         })()')~"),
              std::string("627f136ef4dea4c7 72d1856b34cbc242 true 96 P-384\n"));
+}
+
+// Brotli: the static tables nxsh makes at first use are Brotli's own (the
+// CRC-32 that oc_pack.py took from Brotli's sources), and node's zlib gives
+// what Node 22 (Brotli 1.1.0) gives, byte for byte.
+TEST(nxsh_node_brotli) {
+    const BrotliDictionary* d = BrotliGetDictionary();
+    auto crc = [](const void* p, size_t n) { return (unsigned long)crc32(0, (const Bytef*)p, (uInt)n); };
+    CHECK(d->data != nullptr);
+    if (d->data) CHECK_EQ(crc(d->data, d->data_size), (unsigned long)OC_BROTLI_CRC_DICTIONARY);
+    CHECK_EQ(crc(kStaticDictionaryHashWords, sizeof(kStaticDictionaryHashWords)), (unsigned long)OC_BROTLI_CRC_HASH_WORDS);
+    CHECK_EQ(crc(kStaticDictionaryHashLengths, sizeof(kStaticDictionaryHashLengths)), (unsigned long)OC_BROTLI_CRC_HASH_LENGTHS);
+    CHECK_EQ(crc(kStaticDictionaryBuckets, sizeof(kStaticDictionaryBuckets)), (unsigned long)OC_BROTLI_CRC_BUCKETS);
+    CHECK_EQ(crc(kStaticDictionaryWords, sizeof(kStaticDictionaryWords)), (unsigned long)OC_BROTLI_CRC_WORDS);
+    CHECK_EQ(sh("node -e '\n" R"~(const zlib = require("zlib");
+const crypto = require("crypto");
+const C = zlib.constants;
+const text = Buffer.from(Array.from({ length: 400 }, (_, i) => "The quick brown fox " + (i * 7919 % 1000) + " jumps over the lazy dog. <div class=\"x\">Hello</div>\n").join(""));
+const h = (b) => crypto.createHash("sha256").update(b).digest("hex").slice(0, 16);
+const out = [];
+for (let q = 0; q <= 11; q++) {
+  const c = zlib.brotliCompressSync(text, { params: { [C.BROTLI_PARAM_QUALITY]: q } });
+  out.push(q + " " + c.length + " " + h(c) + " " + zlib.brotliDecompressSync(c).equals(text));
+}
+const t = zlib.brotliCompressSync(text, { params: { [C.BROTLI_PARAM_MODE]: C.BROTLI_MODE_TEXT, [C.BROTLI_PARAM_LGWIN]: 16, [C.BROTLI_PARAM_QUALITY]: 9, [C.BROTLI_PARAM_SIZE_HINT]: text.length } });
+out.push("text " + t.length + " " + h(t));
+const lw = zlib.brotliCompressSync(text, { params: { [C.BROTLI_PARAM_LARGE_WINDOW]: true, [C.BROTLI_PARAM_LGWIN]: 26, [C.BROTLI_PARAM_QUALITY]: 5 } });
+out.push("large " + lw.length + " " + h(lw) + " " + zlib.brotliDecompressSync(lw, { params: { [C.BROTLI_DECODER_PARAM_LARGE_WINDOW]: 1 } }).length);
+try { zlib.brotliDecompressSync(lw) } catch (e) { out.push(e.code + " " + e.errno + " " + e.message) }
+out.push(zlib.brotliCompressSync("").toString("hex") + " " + zlib.brotliCompressSync("hello hello hello hello").toString("hex"));
+for (const x of ["ffffffff", "8f", "3b00", "0b0080780300"]) {
+  try { out.push(x + " " + zlib.brotliDecompressSync(Buffer.from(x, "hex")).toString("hex")) } catch (e) { out.push(x + " " + e.code + " " + e.errno + " " + e.message) }
+}
+try { zlib.brotliDecompressSync(text, { params: { 2: 1 } }) } catch (e) { out.push(e.name + " " + e.code + " " + e.message) }
+try { zlib.brotliCompressSync(text, { params: { 9: 1 } }) } catch (e) { out.push(e.name + " " + e.code + " " + e.message) }
+try { zlib.brotliCompressSync(text, { params: { 1: "x" } }) } catch (e) { out.push(e.name + " " + e.code) }
+// a stream: flushes, then reset (which drops the parameters, as Node does)
+const s = zlib.createBrotliCompress({ params: { [C.BROTLI_PARAM_QUALITY]: 4 } });
+const parts = [];
+s.on("data", (d) => parts.push(d));
+s.write(text.subarray(0, 1000));
+s.flush(() => {
+  out.push("flushed " + parts.length + " " + h(Buffer.concat(parts)));
+  s.end(text.subarray(1000), () => {});
+});
+s.on("end", () => {
+  const all = Buffer.concat(parts);
+  out.push("stream " + all.length + " " + h(all) + " " + zlib.brotliDecompressSync(all).equals(text));
+  const r = zlib.createBrotliCompress({ params: { [C.BROTLI_PARAM_QUALITY]: 1 } });
+  r.reset();
+  const rp = [];
+  r.on("data", (d) => rp.push(d));
+  r.on("end", () => {
+    out.push("reset " + Buffer.concat(rp).equals(zlib.brotliCompressSync(text)));
+    zlib.brotliCompress(text, (e, c) => {
+      zlib.brotliDecompress(c, (e2, d) => {
+        out.push("async " + c.length + " " + d.equals(text));
+        zlib.brotliDecompress(Buffer.from("ffffffff", "hex"), (e3) => {
+          out.push("async " + e3.code + " " + e3.errno + " " + Object.keys(e3).join(","));
+          const d = zlib.createBrotliDecompress();
+          const got = [];
+          d.on("data", (x) => got.push(x));
+          d.on("end", () => {
+            out.push("chunks " + Buffer.concat(got).equals(text));
+            console.log(out.join("\n"));
+          });
+          for (let i = 0; i < c.length; i += 7) d.write(c.subarray(i, i + 7));
+          d.end();
+        });
+      });
+    });
+  });
+  r.end(text);
+});)~" "'"),
+             std::string(R"~(0 1956 35a0ce3a300c0d36 true
+1 964 d5b82155f3af3b3d true
+2 774 4347c5f3504f9053 true
+3 779 2957ed204b5f4620 true
+4 773 da05e8907ffce25a true
+5 751 e52ccdef4d99c334 true
+6 751 e52ccdef4d99c334 true
+7 769 2cae1a6bd9e54c1a true
+8 769 2cae1a6bd9e54c1a true
+9 766 9787927236e1fe5e true
+10 766 513f7cddfdeafd15 true
+11 797 3c449a2f7a26b94e true
+text 765 8691b82147d7705a
+large 753 a58fad4d48b83fa7 30353
+ERR__ERROR_FORMAT_WINDOW_BITS -13 Decompression failed
+3b 1b1600f88d946ede445586966c206f214f1ce038
+ffffffff ERR__ERROR_FORMAT_PADDING_2 -15 Decompression failed
+8f Z_BUF_ERROR -5 unexpected end of file
+3b00 
+0b0080780300 78
+Error ERR_ZLIB_INITIALIZATION_FAILED Initialization failed
+RangeError ERR_BROTLI_INVALID_PARAM 9 is not a valid Brotli parameter
+TypeError ERR_INVALID_ARG_TYPE
+flushed 1 115134e2d2d5da24
+stream 764 4976670514a591f3 true
+reset true
+async 797 true
+async ERR__ERROR_FORMAT_PADDING_2 -15 errno,code
+chunks true
+)~"));
 }
 
 TEST(nxsh_node) {

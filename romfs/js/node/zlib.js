@@ -9,6 +9,7 @@ const {
     ERR_INVALID_ARG_TYPE,
     ERR_OUT_OF_RANGE,
     ERR_TRAILING_JUNK_AFTER_STREAM_END,
+    ERR_ZLIB_INITIALIZATION_FAILED,
     ERR_ZSTD_INVALID_PARAM,
   },
   genericNodeError,
@@ -801,7 +802,10 @@ function Brotli(opts, mode) {
     new binding.BrotliDecoder(mode) : new binding.BrotliEncoder(mode);
 
   this._writeState = new Uint32Array(2);
-  handle.init(brotliInitParamsArray, this._writeState, processCallback);
+  // As Node 22: Brotli refusing a parameter is an initialization failure.
+  if (!handle.init(brotliInitParamsArray, this._writeState, processCallback)) {
+    throw new ERR_ZLIB_INITIALIZATION_FAILED();
+  }
 
   Reflect.apply(ZlibBase, this, [opts, mode, handle, brotliDefaultOpts]);
 }

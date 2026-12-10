@@ -828,7 +828,7 @@ internal.envOriginal = envOriginal;
 
 const proc = {
   version: VERSION,
-  versions: { node: VERSION.slice(1), quickjs: nx.sysinfo().quickjs, v8: '12.4.254.21-node.21', uv: '1.49.2', modules: '127' },
+  versions: { node: VERSION.slice(1), brotli: '1.1.0', quickjs: nx.sysinfo().quickjs, v8: '12.4.254.21-node.21', uv: '1.49.2', modules: '127' },
   arch: nx.sysinfo().arch,
   platform: 'linux',
   release: { name: 'node', lts: 'Jod' },

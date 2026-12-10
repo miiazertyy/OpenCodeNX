@@ -50,6 +50,8 @@ extern "C" {
 #include "vfs.hpp"
 #include "zip.hpp"
 
+#include <brotli/decode.h>
+#include <brotli/encode.h>
 #include <curl/curl.h>
 #include <zlib.h>
 #ifdef OC_HAVE_ZSTD
@@ -82,7 +84,7 @@ struct Rejection {
 };
 
 // A stream behind node:zlib: zlib's deflate and inflate in Node's seven
-// modes, and zstd. The steps are Node's (src/node_zlib.cc).
+// modes, Brotli and zstd. The steps are Node's (src/node_zlib.cc).
 enum ZMode { Z_NONE_, Z_DEFLATE_, Z_INFLATE_, Z_GZIP_, Z_GUNZIP_, Z_DEFLATERAW_, Z_INFLATERAW_, Z_UNZIP_,
              Z_BROTLI_DECODE_, Z_BROTLI_ENCODE_, Z_ZSTD_COMPRESS_, Z_ZSTD_DECOMPRESS_ };
 struct ZBox {
@@ -94,6 +96,11 @@ struct ZBox {
     int err = Z_OK;
     int flush = Z_NO_FLUSH;
     int gzip_id_bytes = 0;                 // UNZIP: how much of the gzip magic was seen
+    BrotliEncoderState* benc = nullptr;
+    BrotliDecoderState* bdec = nullptr;
+    BrotliDecoderResult brotli_last = BROTLI_DECODER_RESULT_SUCCESS;
+    BrotliDecoderErrorCode brotli_err = BROTLI_DECODER_NO_ERROR;
+    std::string brotli_code;               // "ERR_" and Brotli's name of brotli_err
 #ifdef OC_HAVE_ZSTD
     ZSTD_CCtx* cctx = nullptr;
     ZSTD_DCtx* dctx = nullptr;
@@ -105,6 +112,10 @@ struct ZBox {
             else inflateEnd(&strm);
             ready = false;
         }
+        if (benc) BrotliEncoderDestroyInstance(benc);
+        if (bdec) BrotliDecoderDestroyInstance(bdec);
+        benc = nullptr;
+        bdec = nullptr;
 #ifdef OC_HAVE_ZSTD
         if (cctx) ZSTD_freeCCtx(cctx);
         if (dctx) ZSTD_freeDCtx(dctx);
@@ -1388,9 +1399,32 @@ const char* zstd_code(ZSTD_ErrorCode e) {
 }
 #endif
 
+// Node's BrotliEncoderContext / BrotliDecoderContext Init and SetParams: a
+// new Brotli instance, with these parameters; false if Brotli refused one.
+// (Node's reset() makes a new one without them.)
+bool brotli_open(ZBox* z, const std::vector<std::pair<int32_t, uint32_t>>& params = {}) {
+    if (z->benc) BrotliEncoderDestroyInstance(z->benc);
+    if (z->bdec) BrotliDecoderDestroyInstance(z->bdec);
+    z->benc = nullptr;
+    z->bdec = nullptr;
+    z->brotli_last = BROTLI_DECODER_RESULT_SUCCESS;
+    z->brotli_err = BROTLI_DECODER_NO_ERROR;
+    z->brotli_code.clear();
+    if (z->mode == Z_BROTLI_ENCODE_) z->benc = BrotliEncoderCreateInstance(nullptr, nullptr, nullptr);
+    else z->bdec = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
+    if (!z->benc && !z->bdec) return false;
+    for (auto& [k, v] : params) {
+        bool ok = z->benc ? BrotliEncoderSetParameter(z->benc, (BrotliEncoderParameter)k, v)
+                          : BrotliDecoderSetParameter(z->bdec, (BrotliDecoderParameter)k, v);
+        if (!ok) return false;
+    }
+    return true;
+}
+
 // zNew(mode, a, b, c, d, dictionary): zlib modes take windowBits, level,
-// memLevel, strategy; zstd takes [key, value, …] and the pledged size (-1:
-// none). Returns the stream's id, or [message, code, errno].
+// memLevel, strategy; Brotli takes [key, value, …]; zstd takes [key, value,
+// …] and the pledged size (-1: none). Returns the stream's id, or [message,
+// code, errno].
 NATIVE(n_z_new) {
     JsRun* r = g_run;
     auto z = std::make_unique<ZBox>();
@@ -1441,8 +1475,25 @@ NATIVE(n_z_new) {
 #else
         return fail("zstd is not built into this node", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", -1);
 #endif
+    } else if (z->mode == Z_BROTLI_ENCODE_ || z->mode == Z_BROTLI_DECODE_) {
+        std::vector<std::pair<int32_t, uint32_t>> params;
+        int64_t n = 0;
+        JSValue lv = argc > 1 ? JS_GetPropertyStr(ctx, argv[1], "length") : JS_UNDEFINED;
+        JS_ToInt64(ctx, &n, lv);
+        JS_FreeValue(ctx, lv);
+        for (int64_t i = 0; i + 1 < n; i += 2) {
+            JSValue kv = JS_GetPropertyUint32(ctx, argv[1], (uint32_t)i), vv = JS_GetPropertyUint32(ctx, argv[1], (uint32_t)i + 1);
+            int32_t k = 0;
+            uint32_t v = 0;
+            JS_ToInt32(ctx, &k, kv);
+            JS_ToUint32(ctx, &v, vv);
+            JS_FreeValue(ctx, kv);
+            JS_FreeValue(ctx, vv);
+            params.emplace_back(k, v);
+        }
+        if (!brotli_open(z.get(), params)) return fail("Initialization failed", "ERR_ZLIB_INITIALIZATION_FAILED", -1);
     } else {
-        return fail("Brotli is not built into this node", "ERR_FEATURE_UNAVAILABLE_ON_PLATFORM", -1);
+        return fail("Unknown compression mode", "ERR_ZLIB_INITIALIZATION_FAILED", -1);
     }
     int id = r->next_z++;
     r->zs[id] = std::move(z);
@@ -1463,6 +1514,27 @@ NATIVE(n_z_write) {
     if (!out || out_off < 0 || out_n < 0 || (uint64_t)(out_off + out_n) > out_len ||
         in_off < 0 || in_n < 0 || (in ? (uint64_t)(in_off + in_n) > in_len : in_n != 0))
         return JS_ThrowRangeError(ctx, "zlib: buffer out of range");
+    if (z->benc || z->bdec) {
+        size_t ai = (size_t)in_n, ao = (size_t)out_n;
+        const uint8_t* ip = in ? in + in_off : nullptr;
+        uint8_t* op = out + out_off;
+        if (z->benc) {
+            bool ok = BrotliEncoderCompressStream(z->benc, (BrotliEncoderOperation)flush, &ai, &ip, &ao, &op, nullptr);
+            if (!ok) return z_result(ctx, (uint32_t)ao, (uint32_t)ai, "Compression failed", "ERR_BROTLI_COMPRESSION_FAILED", -1);
+            return z_result(ctx, (uint32_t)ao, (uint32_t)ai);
+        }
+        z->brotli_last = BrotliDecoderDecompressStream(z->bdec, &ai, &ip, &ao, &op, nullptr);
+        if (z->brotli_last == BROTLI_DECODER_RESULT_ERROR) {
+            z->brotli_err = BrotliDecoderGetErrorCode(z->bdec);
+            z->brotli_code = std::string("ERR_") + BrotliDecoderErrorString(z->brotli_err);
+        }
+        if (z->brotli_err != BROTLI_DECODER_NO_ERROR)
+            return z_result(ctx, (uint32_t)ao, (uint32_t)ai, "Decompression failed", z->brotli_code.c_str(), (int)z->brotli_err);
+        // Brotli has no finish: input that runs out before the end is cut short
+        if (flush == BROTLI_OPERATION_FINISH && z->brotli_last == BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT)
+            return z_result(ctx, (uint32_t)ao, (uint32_t)ai, "unexpected end of file", "Z_BUF_ERROR", Z_BUF_ERROR);
+        return z_result(ctx, (uint32_t)ao, (uint32_t)ai);
+    }
 #ifdef OC_HAVE_ZSTD
     if (z->cctx || z->dctx) {
         ZSTD_inBuffer ib = {in ? in + in_off : nullptr, (size_t)in_n, 0};
@@ -1538,6 +1610,7 @@ NATIVE(n_z_write) {
 NATIVE(n_z_params) {
     ZBox* z = z_box(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
     if (!z) return JS_ThrowTypeError(ctx, "zlib binding closed");
+    if (z->mode == Z_BROTLI_ENCODE_ || z->mode == Z_BROTLI_DECODE_) return JS_UNDEFINED;
     const char* msg = nullptr;
     if (!z_init(z, &msg)) return z_error(ctx, z, "Failed to init stream before set parameters");
     z->err = Z_OK;
@@ -1550,6 +1623,11 @@ NATIVE(n_z_params) {
 NATIVE(n_z_reset) {
     ZBox* z = z_box(ctx, argc > 0 ? argv[0] : JS_UNDEFINED);
     if (!z) return JS_ThrowTypeError(ctx, "zlib binding closed");
+    if (z->mode == Z_BROTLI_ENCODE_ || z->mode == Z_BROTLI_DECODE_) {
+        if (!brotli_open(z))
+            return z_result(ctx, 0, 0, "Failed to reset stream", "ERR_ZLIB_INITIALIZATION_FAILED", -1);
+        return JS_UNDEFINED;
+    }
 #ifdef OC_HAVE_ZSTD
     if (z->cctx) {
         ZSTD_CCtx_reset(z->cctx, ZSTD_reset_session_only);

@@ -1,5 +1,5 @@
 // The natives of Node's lib/zlib.js (its C++ internalBinding('zlib') and
-// internalBinding('constants').zlib), on nx's zlib and zstd streams
+// internalBinding('constants').zlib), on nx's zlib, Brotli and zstd streams
 // (nxsh_js.cpp: zNew, zWrite, zParams, zReset, zClose, crc32).
 'use strict';
 
@@ -177,12 +177,23 @@ class ZstdDecompress extends Zstd {
   constructor() { super(constants.ZSTD_DECOMPRESS); }
 }
 
-// Brotli is not in this build: its streams say so when made.
+// A Brotli encoder or decoder: init() is false when Brotli refuses one of
+// the parameters (-1: not given), as Node's BrotliCompressionStream::Init.
 class Brotli extends CompressionStream {
-  init() {
-    this._open(nx.zNew(this._mode));
+  init(params, writeState, processCallback) {
+    this._writeState = writeState;
+    this._callback = processCallback;
+    const pairs = [];
+    for (let i = 0; i < params.length; i++) {
+      if (params[i] !== 0xFFFFFFFF) pairs.push(i, params[i]);
+    }
+    const r = nx.zNew(this._mode, pairs);
+    if (typeof r !== 'number') return false;
+    this._id = r;
     return true;
   }
+
+  params() {}
 }
 
 class BrotliEncoder extends Brotli {}

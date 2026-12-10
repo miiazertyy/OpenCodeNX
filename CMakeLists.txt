@@ -73,8 +73,17 @@ target_compile_definitions(git2 PRIVATE _GNU_SOURCE SHA1DC_NO_STANDARD_INCLUDES=
   "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_options(git2 PRIVATE -w)
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> src/platform/platform_host.cpp)
-target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include ${LIBGIT2_DIR}/include)
+# Brotli, for node's zlib (src/core/nxsh_js.cpp), its static tables made at
+# first use (src/third_party/brotli/README.md).
+set(BROTLI_DIR src/third_party/brotli/c)
+file(GLOB BROTLI_SOURCES CONFIGURE_DEPENDS ${BROTLI_DIR}/common/*.c ${BROTLI_DIR}/dec/*.c ${BROTLI_DIR}/enc/*.c)
+add_library(brotli OBJECT ${BROTLI_SOURCES})
+target_include_directories(brotli PRIVATE ${BROTLI_DIR}/include)
+target_compile_definitions(brotli PRIVATE BROTLI_EXTERNAL_DICTIONARY_DATA OC_BROTLI_RUNTIME_TABLES)
+target_compile_options(brotli PRIVATE -w)
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> $<TARGET_OBJECTS:brotli> src/platform/platform_host.cpp)
+target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include ${LIBGIT2_DIR}/include ${BROTLI_DIR}/include)
 target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
