@@ -4339,6 +4339,112 @@ cd r; git rm -q sub; git status -s; ls .git/modules; git submodule status
 )GIT"), want);
 }
 
+TEST(nxsh_git_octopus) {
+    // git merge with several branches (git's octopus: the conflicts only on
+    // the last one, then committed), rebase -r redoing an octopus merge and
+    // rebase --update-refs, as git 2.43 does them ("$" ends a line).
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Trying simple merge with b1$
+Trying simple merge with b2$
+Trying simple merge with b3$
+Merge made by the 'octopus' strategy.$
+ m  | 2 +-$
+ x1 | 1 +$
+ x2 | 1 +$
+ x3 | 1 +$
+ 4 files changed, 4 insertions(+), 1 deletion(-)$
+ create mode 100644 x1$
+ create mode 100644 x2$
+ create mode 100644 x3$
+*---.   771bb9f Merge branches 'b1', 'b2' and 'b3'$
+|\ \ \  $
+| | | * 88362f2 m3$
+| | | * fd4afef x3$
+| | * | ae438fe x2$
+| | |/  $
+| * / ff86690 x1$
+| |/  $
+* / 8c293f8 y$
+|/  $
+* 23ddebb m$
+* 7de9c12 a$
+771bb9f HEAD@{0}: merge b1 b2 b3: Merge made by the 'octopus' strategy.$
+Trying simple merge with b1$
+Trying simple merge with b3$
+Trying simple merge with c2$
+Simple merge did not work, trying automatic merge.$
+Auto-merging m$
+ERROR: content conflict in m$
+fatal: merge program failed$
+Automatic merge failed; fix conflicts and then commit the result.$
+rc=1$
+UU m$
+A  x1$
+A  x3$
+ff86690858da0b63170ea7ff00e87a0e197d0afd$
+88362f2f849a3f22cd280434b000802c991f0522$
+68651159c35812fed733eb916a8b3778787c7b65$
+Merge branches 'b1', 'b3' and 'c2' into t1$
+$
+# Conflicts:$
+#	m$
+[t1 fb9390c] Merge branches 'b1', 'b3' and 'c2' into t1$
+Merge branches 'b1', 'b3' and 'c2' into t1|8c293f87c44e72399c8036ee6f4c95ab2ca9e59c ff86690858da0b63170ea7ff00e87a0e197d0afd 88362f2f849a3f22cd280434b000802c991f0522 68651159c35812fed733eb916a8b3778787c7b65$
+Trying simple merge with c2$
+Trying simple merge with b3$
+Simple merge did not work, trying automatic merge.$
+Auto-merging m$
+ERROR: content conflict in m$
+fatal: merge program failed$
+Automated merge did not work.$
+Should not be doing an octopus.$
+Merge with strategy octopus failed.$
+rc=2$
+Trying simple merge with ff86690858da0b63170ea7ff00e87a0e197d0afd$
+Trying simple merge with ae438fe084d35c3c5465588242b78c465073af86$
+Trying simple merge with 88362f2f849a3f22cd280434b000802c991f0522$
+Merge made by the 'octopus' strategy.$
+Successfully rebased and updated refs/heads/t3.$
+*---.   8ce84f7 Merge branches 'b1', 'b2' and 'b3'$
+|\ \ \  $
+| | | * 88362f2 m3$
+| | | * fd4afef x3$
+| | * | ae438fe x2$
+| | |/  $
+| * / ff86690 x1$
+| |/  $
+* | 31a8a14 u$
+* | 8c293f8 y$
+|/  $
+Successfully rebased and updated refs/heads/st.$
+Updated the following refs with --update-refs:$
+	refs/heads/mid$
+d19303a (HEAD -> st) s2$
+b0489bb (mid) s1$
+31a8a14 (up) u$
+8c293f8 (t2) y$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(c() { echo $1 > $1; git add $1; git commit -qm "$1"; }
+git init -q r; cd r; c a; printf '1\n2\n3\n' > m; git add m; git commit -qm m
+git branch b1; git branch b2; git branch b3
+git checkout -q b1; c x1; git checkout -q b2; c x2; git checkout -q b3; c x3; sed -i s/3/three/ m; git commit -qam m3
+git checkout -q -b c2 master; sed -i s/3/THREE/ m; git commit -qam m3b; git checkout -q master; c y
+git merge b1 b2 b3 2>&1; git log --graph --oneline; git reflog -1
+git checkout -q -b t1 master~1; git merge b1 b3 c2 2>&1; echo rc=$?; git status --short; cat .git/MERGE_HEAD; cat .git/MERGE_MSG
+echo y > m; git add m; git commit --no-edit; git log -1 --format='%s|%P'
+git checkout -q -b t2 master~1; git merge c2 b3 b1 2>&1; echo rc=$?; git status --short
+git checkout -q -b up master~1; c u
+git checkout -q -b t3 master; git rebase -r up 2>&1 | tr '\r' '\n' | grep -v '^Rebasing\|^ *$'; git log --graph --oneline -7
+git checkout -q -b st up~1; c s1; git branch mid; c s2; git rebase --update-refs up 2>&1 | tr '\r' '\n' | grep -v '^Rebasing\|^ *$'; git log --oneline --decorate -4
+)GIT"), want);
+}
+
 TEST(nxsh_git_graph) {
     // log --graph (an octopus merge), colors, --parents/--source: as git
     // 2.43 prints them ("^[" stands for ESC; "$" ends each line, to keep

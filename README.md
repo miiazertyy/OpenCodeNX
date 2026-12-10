@@ -438,9 +438,11 @@ chat.
     `show` with git's formats (`--graph` too, and `--color` like git's),
     `diff` (with `--stat`, `--raw`, `--color` and the combined diffs git
     shows during a conflict), `branch`, `switch`,
-    `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`,
-    `rebase` (`-i` with every todo command but `label`/`reset`/`merge`,
-    `--onto`, `--root`, `-x`, `--autostash`, `--autosquash`, fork points,
+    `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`
+    (several branches at once too, with git's octopus strategy),
+    `rebase` (`-i` with every todo command, `-r`/`--rebase-merges` that
+    redoes the merges, `--update-refs`, `--onto`, `--root`, `-x`,
+    `--autostash`, `--autosquash`, fork points,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
     `clean`, `describe`, `reflog`, `format-patch`, `archive` (tar, tar.gz

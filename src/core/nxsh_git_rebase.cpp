@@ -5,6 +5,7 @@
 // --quit, --edit-todo and --show-current-patch pick up from that state. The
 // behavior and every message follow git's output; none of git's code is used.
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <set>
@@ -241,6 +242,43 @@ bool parse_line(Git& g, const std::string& line0, Item& it, std::string& err) {
         err = std::string("missing arguments for ") + kCmds[found].name;
         return false;
     }
+    if (it.cmd == C_MERGE && (starts(rest, "-C") || starts(rest, "-c")) && rest.size() > 2 &&
+        (rest[2] == ' ' || rest[2] == '\t')) {
+        // merge -C <commit> <label>...: the commit whose message (and author) the merge gets.
+        it.fixup_flag = rest[1] == 'C' ? 1 : 2;
+        size_t q = rest.find_first_not_of(" \t", 2);
+        if (q == std::string::npos) {
+            err = "missing arguments for merge";
+            return false;
+        }
+        size_t eon = rest.find_first_of(" \t", q);
+        std::string name = rest.substr(q, eon == std::string::npos ? std::string::npos : eon - q);
+        git_object* o = g.rev(name, GIT_OBJECT_COMMIT);
+        if (!o) {
+            err = "could not parse '" + name + "'";
+            return false;
+        }
+        git_oid_cpy(&it.id, git_object_id(o));
+        git_object_free(o);
+        it.commit = true;
+        size_t a = eon == std::string::npos ? std::string::npos : rest.find_first_not_of(" \t", eon);
+        it.arg = a == std::string::npos ? "" : rest.substr(a);
+        return true;
+    }
+    if (it.cmd == C_LABEL || it.cmd == C_UPDATE_REF) {
+        // '#' can't be a label: merge lines use it before the subject.
+        std::string ref = it.cmd == C_LABEL ? "refs/rewritten/" + rest : rest;
+        int valid = 0;
+        git_reference_name_is_valid(&valid, ref.c_str());
+        if (it.cmd == C_UPDATE_REF && !starts(rest, "refs/")) {
+            err = "update-ref requires a fully qualified refname e.g. refs/heads/" + rest;
+            return false;
+        }
+        if (!valid || rest == "#") {
+            err = "'" + rest + "' is not a valid " + (it.cmd == C_LABEL ? "label" : "refname");
+            return false;
+        }
+    }
     if (it.cmd == C_EXEC || it.cmd == C_LABEL || it.cmd == C_RESET || it.cmd == C_UPDATE_REF || it.cmd == C_MERGE) {
         it.arg = rest;
         return true;
@@ -308,7 +346,7 @@ std::string item_text(Git& g, const Item& it, bool shorten) {
     if (it.cmd >= C_COMMENT) return it.arg + "\n";
     std::string s = kCmds[it.cmd].name;
     if (it.commit) {
-        if (it.cmd == C_FIXUP && it.fixup_flag) s += it.fixup_flag == 2 ? " -c" : " -C";
+        if ((it.cmd == C_FIXUP || it.cmd == C_MERGE) && it.fixup_flag) s += it.fixup_flag == 2 ? " -c" : " -C";
         s += " " + (shorten ? g.abbrev(&it.id) : g.hex(&it.id));
     }
     if (!it.arg.empty()) s += " " + it.arg;
@@ -377,6 +415,14 @@ void write_opts(Rb& r, const std::string& head_name, const git_oid* onto, const 
 }
 
 void remove_state(Git& g) {
+    // The labels of a --rebase-merges todo list go with it.
+    for (auto& name : split(g.read_git_file("rebase-merge/refs-to-delete"), '\n', false)) {
+        G<git_reference> ref;
+        if (!name.empty() && git_reference_lookup(ref.out(), g.repo, name.c_str()) == 0) {
+            g.c.before_write(g.gitdir + "/" + name);
+            git_reference_delete(ref.get());
+        }
+    }
     if (vfs::exists(g.gitdir + "/rebase-merge")) vfs::remove_tree(g.gitdir + "/rebase-merge");
 }
 
@@ -574,14 +620,14 @@ std::string q_shell(const std::string& s) {
     return o + "'";
 }
 
-void write_author_script(Rb& r, git_commit* cm) {
-    const git_signature* a = git_commit_author(cm);
+void write_author_script(Rb& r, const git_signature* a) {
     int off = a->when.offset;
     char tz[16];
     snprintf(tz, sizeof tz, "%c%02d%02d", off < 0 ? '-' : '+', abs(off) / 60, abs(off) % 60);
     wr(r, "author-script", "GIT_AUTHOR_NAME=" + q_shell(a->name) + "\nGIT_AUTHOR_EMAIL=" + q_shell(a->email) +
                                "\nGIT_AUTHOR_DATE=" + q_shell("@" + std::to_string((long long)a->when.time) + " " + tz) + "\n");
 }
+void write_author_script(Rb& r, git_commit* cm) { write_author_script(r, git_commit_author(cm)); }
 
 bool read_author_script(Rb& r, std::map<std::string, std::string>& env) {
     if (!has(r, "author-script")) return false;
@@ -624,7 +670,8 @@ struct EnvScope {
     }
 };
 
-enum { F_EDIT = 1, F_AMEND = 2, F_ALLOW_EMPTY = 4, F_VERIFY = 8, F_CLEANUP = 16, F_VERBATIM = 32, F_ROOT = 64 };
+enum { F_EDIT = 1, F_AMEND = 2, F_ALLOW_EMPTY = 4, F_VERIFY = 8, F_CLEANUP = 16, F_VERBATIM = 32, F_ROOT = 64,
+       F_SHOW_DATE = 128 };
 
 const char kStagedAdvice[] =
     "error: you have staged changes in your working tree\n"
@@ -662,6 +709,7 @@ int run_git_commit(Rb& r, const std::string& msg_file, unsigned flags) {
     if (flags & F_EDIT) a.push_back("-e");
     else if (!(flags & F_CLEANUP) && !r.signoff) a.push_back("--cleanup=verbatim");
     if (flags & F_ALLOW_EMPTY) a.push_back("--allow-empty");
+    if ((flags & F_SHOW_DATE) && !au["GIT_AUTHOR_DATE"].empty()) a.push_back("--date=" + au["GIT_AUTHOR_DATE"]);
     if (!(flags & F_EDIT)) a.push_back("--allow-empty-message");
     size_t out0 = g.c.out.size(), err0 = g.c.err.size();
     int rc = g.cmd_commit(a);
@@ -857,7 +905,8 @@ int error_with_patch(Rb& r, git_commit* cm, const std::string& subject, int exit
         say(r.g, "You can amend the commit now, with\n\n  git commit --amend \n\n"
                  "Once you are satisfied with your changes, run\n\n  git rebase --continue\n");
     } else if (exit_code) {
-        say(r.g, "Could not apply " + (cm ? r.g.abbrev(git_commit_id(cm)) : std::string("HEAD")) + "... " + subject + "\n");
+        // A merge with no commit: the todo line is all there is to name it.
+        say(r.g, cm ? "Could not apply " + r.g.abbrev(git_commit_id(cm)) + "... " + subject + "\n" : "Could not merge " + subject + "\n");
     }
     return exit_code;
 }
@@ -964,6 +1013,234 @@ int fast_forward_to(Rb& r, const git_oid* to) {
         return -1;
     }
     if (!move_head(g, to, "rebase: fast-forward")) return -1;
+    return 0;
+}
+
+// ── label, reset, merge (git rebase -r) ──
+
+// label <name>: refs/rewritten/<name> at HEAD, deleted with the rebase.
+int do_label(Rb& r, const std::string& name) {
+    Git& g = r.g;
+    git_oid head;
+    if (git_reference_name_to_id(&head, g.repo, "HEAD") < 0) return g.error("could not read HEAD");
+    std::string ref = "refs/rewritten/" + name;
+    G<git_reference> out;
+    g.c.before_write(g.gitdir + "/" + ref);
+    // git's reflog message stays for the commits that follow, as its does.
+    r.reflog_msg = reflog_message(r, "label", "'" + name + "'");
+    if (git_reference_create(out.out(), g.repo, ref.c_str(), &head, 1, r.reflog_msg.c_str()) < 0)
+        return g.error("could not write ref '" + ref + "'");
+    std::string list = rd(r, "refs-to-delete");
+    if (("\n" + list).find("\n" + ref + "\n") == std::string::npos) wr(r, "refs-to-delete", list + ref + "\n");
+    return 0;
+}
+
+// What a label of a merge or reset names: refs/rewritten/<label>, or else
+// the label read as a revision. ref_name: how a merge's conflicts call it.
+bool resolve_label(Rb& r, const std::string& name, git_oid& out, std::string& ref_name) {
+    ref_name = "refs/rewritten/" + name;
+    if (git_reference_name_to_id(&out, r.g.repo, ref_name.c_str()) == 0) return true;
+    G<git_object> o(r.g.rev(name, GIT_OBJECT_COMMIT));
+    if (!o) return false;
+    out = *git_object_id(o.get());
+    ref_name = name;
+    return true;
+}
+
+// reset <label>: HEAD (detached), the index and the files to the label.
+int do_reset(Rb& r, const std::string& arg) {
+    Git& g = r.g;
+    git_oid to;
+    std::string name;
+    if (starts(arg, "[new root]")) {
+        name = "[new root]";
+        if (!r.have_squash_onto) {
+            G<git_signature> who;
+            if (!g.signature(true, who)) return -1;
+            git_oid et;
+            G<git_treebuilder> tb;
+            git_treebuilder_new(tb.out(), g.repo, nullptr);
+            git_treebuilder_write(&et, tb.get());
+            G<git_tree> tree;
+            git_tree_lookup(tree.out(), g.repo, &et);
+            if (git_commit_create(&r.squash_onto, g.repo, nullptr, who.get(), who.get(), nullptr, "", tree.get(), 0, nullptr) < 0)
+                return g.error("writing fake root commit");
+            r.have_squash_onto = true;
+            wr(r, "squash-onto", g.hex(&r.squash_onto) + "\n");
+        }
+        to = r.squash_onto;
+    } else {
+        name = arg.substr(0, arg.find_first_of(" \t\r\n"));
+        std::string ref_name;
+        if (!resolve_label(r, name, to, ref_name)) {
+            g.error("could not resolve '" + name + "'");
+            flush_err(g);
+            return -1;
+        }
+    }
+    G<git_commit> cm;
+    if (!lookup(g, &to, cm)) return g.error("could not read '" + name + "'");
+    if (!checkout_to(g, (git_object*)cm.get(), false, "checkout")) {
+        flush_err(g);
+        return -1;
+    }
+    r.reflog_msg = reflog_message(r, "reset", "'" + name + "'");
+    if (!detach_head(g, &to, r.reflog_msg)) return g.error("could not update HEAD");
+    return 0;
+}
+
+// merge with several labels: git merge's octopus does it, given the commits
+// (as hex), the message in MERGE_MSG and the original merge's author.
+int do_octopus(Rb& r, Item& it, git_commit* head, const std::vector<std::string>& names, const std::string& oneline) {
+    Git& g = r.g;
+    std::vector<git_oid> mids;
+    for (auto& n : names) {
+        git_oid m;
+        std::string ref_name;
+        if (!resolve_label(r, n, m, ref_name)) {
+            g.error("could not resolve '" + n + "'");
+            g.error("unable to parse '" + n + "'");
+            flush_err(g);
+            return -1;
+        }
+        mids.push_back(m);
+    }
+    G<git_commit> src;
+    if (it.commit && !lookup(g, &it.id, src)) return g.error("could not read '" + g.hex(&it.id) + "'");
+    // The original merge fits as it is: HEAD and the labels are its parents.
+    if (r.allow_ff && src && it.fixup_flag != 2 && git_commit_parentcount(src.get()) == mids.size() + 1 &&
+        git_oid_equal(git_commit_parent_id(src.get(), 0), git_commit_id(head))) {
+        bool all = true;
+        for (size_t i = 0; i < mids.size() && all; i++) all = git_oid_equal(git_commit_parent_id(src.get(), (unsigned)i + 1), &mids[i]);
+        if (all) return fast_forward_to(r, git_commit_id(src.get())) < 0 ? -1 : 0;
+    }
+    std::string msg = src ? std::string(git_commit_message(src.get()))
+                          : !oneline.empty() ? oneline : "Merge branches '" + join(names, " ") + "'";
+    G<git_signature> me;
+    const git_signature* au = src ? git_commit_author(src.get()) : nullptr;
+    if (!au) {
+        if (!g.signature(false, me)) return -1;
+        au = me.get();
+    }
+    write_author_script(r, au);
+    g.write_git_file("MERGE_MSG", msg);
+    rm_git(g, "CHERRY_PICK_HEAD");
+    // merge -C takes the message as it is; merge -c, or one with no commit, is edited.
+    std::vector<std::string> a = {"-s", "octopus", it.fixup_flag == 1 ? "--no-edit" : "--edit", "--no-ff", "--no-log",
+                                  "--no-stat", "-F", g.gitdir + "/MERGE_MSG"};
+    for (auto& m : mids) a.push_back(g.hex(&m));
+    if (src) {
+        int off = au->when.offset;
+        char tz[8];
+        snprintf(tz, sizeof tz, "%c%02d%02d", off < 0 ? '-' : '+', std::abs(off) / 60, std::abs(off) % 60);
+        g.merge_author = std::string(au->name) + " <" + au->email + ">";
+        g.merge_author_date = "@" + std::to_string((long long)au->when.time) + " " + tz;
+    }
+    int rc = g.cmd_merge(a);
+    g.merge_author.clear();
+    g.merge_author_date.clear();
+    if (rc == 0) rm(r, "author-script");
+    return rc;
+}
+
+// merge [-C <commit> | -c <commit>] <label> [# <oneline>]: the merge redone
+// (or the original one again, when its parents are where HEAD and the label
+// are). 1 on conflicts, -1 when it couldn't start (the line is rescheduled).
+int do_merge_cmd(Rb& r, Item& it) {
+    Git& g = r.g;
+    G<git_commit> head;
+    if (!g.head_commit(head)) {
+        g.error("cannot merge without a current revision");
+        flush_err(g);
+        return -1;
+    }
+    std::vector<std::string> names;
+    std::string oneline;
+    {
+        size_t p = 0;
+        const std::string& a = it.arg;
+        while (p < a.size()) {
+            size_t b = a.find_first_not_of(" \t", p);
+            if (b == std::string::npos) break;
+            size_t e = a.find_first_of(" \t", b);
+            std::string w = a.substr(b, e == std::string::npos ? std::string::npos : e - b);
+            if (w == "#") {
+                size_t m = e == std::string::npos ? std::string::npos : a.find_first_not_of(" \t", e);
+                oneline = m == std::string::npos ? "" : a.substr(m);
+                break;
+            }
+            names.push_back(w);
+            p = e == std::string::npos ? a.size() : e;
+        }
+    }
+    if (names.empty()) {
+        g.error("nothing to merge: '" + it.arg + "'");
+        flush_err(g);
+        return -1;
+    }
+    if (names.size() > 1) return do_octopus(r, it, head.get(), names, oneline);
+    git_oid mid;
+    std::string ref_name;
+    if (!resolve_label(r, names[0], mid, ref_name)) {
+        g.error("could not resolve '" + names[0] + "'");
+        g.error("unable to parse '" + names[0] + "'");
+        flush_err(g);
+        return -1;
+    }
+    G<git_commit> src, mc;
+    if (it.commit && !lookup(g, &it.id, src)) return g.error("could not read '" + g.hex(&it.id) + "'");
+    if (!lookup(g, &mid, mc)) return g.error("could not read '" + names[0] + "'");
+    const git_oid* hid = git_commit_id(head.get());
+    // The original merge fits as it is: HEAD and the label are its parents.
+    if (r.allow_ff && src && it.fixup_flag != 2 && git_commit_parentcount(src.get()) == 2 &&
+        git_oid_equal(git_commit_parent_id(src.get(), 0), hid) && git_oid_equal(git_commit_parent_id(src.get(), 1), &mid))
+        return fast_forward_to(r, git_commit_id(src.get())) < 0 ? -1 : 0;
+    std::string msg = src ? std::string(git_commit_message(src.get()))
+                          : !oneline.empty() ? oneline : "Merge branch '" + names[0] + "'";
+    // Already merged: nothing to do.
+    git_oid base;
+    bool have_base = git_merge_base(&base, g.repo, hid, &mid) == 0;
+    if (have_base && git_oid_equal(&base, &mid)) return 0;
+    if (src) write_author_script(r, src.get());
+    else {
+        G<git_signature> me;
+        if (!g.signature(false, me)) return -1;
+        write_author_script(r, me.get());
+    }
+    G<git_annotated_commit> ac;
+    if (git_annotated_commit_lookup(ac.out(), g.repo, &mid) < 0) return g.error("could not read '" + names[0] + "'");
+    git_merge_options mo = GIT_MERGE_OPTIONS_INIT;
+    for (auto& x : r.xopts) {
+        if (x == "ours") mo.file_favor = GIT_MERGE_FILE_FAVOR_OURS;
+        else if (x == "theirs") mo.file_favor = GIT_MERGE_FILE_FAVOR_THEIRS;
+    }
+    git_checkout_options co = GIT_CHECKOUT_OPTIONS_INIT;
+    co.checkout_strategy = GIT_CHECKOUT_SAFE | GIT_CHECKOUT_ALLOW_CONFLICTS;
+    co.our_label = "HEAD";
+    co.their_label = ref_name.c_str();
+    CoCtx x{&g};
+    co_setup(co, x);
+    g.c.before_write(g.gitdir + "/index");
+    const git_annotated_commit* heads[] = {ac.get()};
+    int rc = git_merge(g.repo, heads, 1, &mo, &co);
+    g.rethrow();
+    if (rc < 0) {
+        g.finish_merge_state();
+        if (!x.conflicts.empty()) g.c.err += tree_refusal(g, x.conflicts, "merge");
+        else g.c.err += "error: " + g.lasterr() + "\n";
+        flush_err(g);
+        return -1;
+    }
+    g.write_git_file("MERGE_MSG", msg);
+    G<git_index> idx;
+    git_repository_index(idx.out(), g.repo);
+    g.c.out += merge_report(g, have_base ? &base : nullptr, hid, &mid, ref_name);
+    if (idx && git_index_has_conflicts(idx.get())) return 1;
+    // merge -c, or a merge with no commit to take the message from: edited.
+    unsigned flags = it.fixup_flag == 2 || !src ? F_EDIT | F_VERIFY | F_SHOW_DATE : 0;
+    if (run_git_commit(r, g.gitdir + "/MERGE_MSG", flags)) return 1;
+    g.finish_merge_state();
+    rm(r, "author-script");
     return 0;
 }
 
@@ -1158,6 +1435,184 @@ int stopped_at_head(Rb& r) {
 }
 
 // The end: the branch moved to HEAD and checked out again.
+// ── --update-refs ──
+
+// rebase-merge/update-refs: each ref, its value before the rebase and the
+// one the rebase gives it (zeros until its update-ref line runs).
+struct UpdRef {
+    std::string ref;
+    git_oid before{}, after{};
+};
+
+std::vector<UpdRef> read_update_refs(Rb& r) {
+    std::vector<UpdRef> v;
+    std::vector<std::string> l = split(rd(r, "update-refs"), '\n', false);
+    for (size_t i = 0; i + 2 < l.size(); i += 3) {
+        UpdRef u;
+        u.ref = l[i];
+        git_oid_fromstr(&u.before, l[i + 1].c_str());
+        git_oid_fromstr(&u.after, l[i + 2].c_str());
+        v.push_back(u);
+    }
+    return v;
+}
+
+void write_update_refs(Rb& r, std::vector<UpdRef> v) {
+    if (v.empty()) {
+        rm(r, "update-refs");
+        return;
+    }
+    std::sort(v.begin(), v.end(), [](const UpdRef& a, const UpdRef& b) { return a.ref < b.ref; });
+    std::string t;
+    for (auto& u : v) t += u.ref + "\n" + r.g.hex(&u.before) + "\n" + r.g.hex(&u.after) + "\n";
+    wr(r, "update-refs", t);
+}
+
+// Keeps the refs the todo list still updates, and adds the ones it now does.
+void sync_update_refs(Rb& r, const std::vector<Item>& todo) {
+    std::vector<UpdRef> old = read_update_refs(r), now;
+    for (auto& it : todo) {
+        if (it.cmd != C_UPDATE_REF) continue;
+        bool dup = false;
+        for (auto& u : now) dup = dup || u.ref == it.arg;
+        if (dup) continue;
+        UpdRef u;
+        u.ref = it.arg;
+        bool kept = false;
+        for (auto& o : old)
+            if (o.ref == it.arg) {
+                u = o;
+                kept = true;
+            }
+        if (!kept) git_reference_name_to_id(&u.before, r.g.repo, u.ref.c_str());
+        now.push_back(u);
+    }
+    // The ones that already ran stay.
+    for (auto& o : old) {
+        bool in = false;
+        for (auto& u : now) in = in || u.ref == o.ref;
+        if (!in && !git_oid_is_zero(&o.after)) now.push_back(o);
+    }
+    write_update_refs(r, now);
+}
+
+// Branches HEAD of another work tree is on: ref -> that work tree.
+std::map<std::string, std::string> checked_out_elsewhere(Git& g) {
+    std::map<std::string, std::string> m;
+    auto add = [&](git_repository* wr, const std::string& path) {
+        G<git_reference> h;
+        if (git_reference_lookup(h.out(), wr, "HEAD") == 0 && git_reference_type(h.get()) == GIT_REFERENCE_SYMBOLIC)
+            m[git_reference_symbolic_target(h.get())] = path;
+    };
+    std::string self = git_repository_path(g.repo);
+    if (git_repository_is_worktree(g.repo)) {
+        const char* common = git_repository_commondir(g.repo);
+        G<git_repository> main;
+        if (common && git_repository_open_ext(main.out(), common, GIT_REPOSITORY_OPEN_NO_SEARCH, nullptr) == 0) {
+            const char* wd = git_repository_workdir(main.get());
+            std::string p = wd ? wd : common;
+            if (p.size() > 1 && p.back() == '/') p.pop_back();
+            add(main.get(), p);
+        }
+    }
+    git_strarray names{};
+    if (git_worktree_list(&names, g.repo) == 0) {
+        for (size_t i = 0; i < names.count; i++) {
+            G<git_worktree> wt;
+            G<git_repository> wr;
+            if (git_worktree_lookup(wt.out(), g.repo, names.strings[i]) < 0) continue;
+            if (git_repository_open_from_worktree(wr.out(), wt.get()) < 0) continue;
+            if (std::string(git_repository_path(wr.get())) == self) continue;
+            add(wr.get(), git_worktree_path(wt.get()));
+        }
+        git_strarray_dispose(&names);
+    }
+    return m;
+}
+
+// An "update-ref" line (and a blank one) after each commit that a local
+// branch points at, but the one being rebased; a branch another work tree
+// has checked out gets a comment instead.
+void add_update_refs(Rb& r, std::vector<Item>& todo, const std::string& head_ref) {
+    Git& g = r.g;
+    std::map<std::string, std::vector<std::string>> at;   // commit -> branches
+    G<git_reference_iterator> it;
+    git_reference* ref;
+    if (git_reference_iterator_glob_new(it.out(), g.repo, "refs/heads/*") == 0)
+        while (git_reference_next(&ref, it.get()) == 0) {
+            G<git_object> o;
+            if (git_reference_peel(o.out(), ref, GIT_OBJECT_COMMIT) == 0)
+                at[g.hex(git_object_id(o.get()))].push_back(git_reference_name(ref));
+            git_reference_free(ref);
+        }
+    for (auto& kv : at) std::sort(kv.second.rbegin(), kv.second.rend());
+    std::map<std::string, std::string> busy = checked_out_elsewhere(g);
+    std::vector<Item> v;
+    for (auto& t : todo) {
+        v.push_back(t);
+        if (!t.commit) continue;
+        auto f = at.find(g.hex(&t.id));
+        if (f == at.end()) continue;
+        for (auto& name : f->second) {
+            if (name == head_ref) continue;
+            Item u, blank;
+            auto b = busy.find(name);
+            if (b != busy.end()) {
+                u.cmd = C_COMMENT;
+                u.arg = "# Ref " + name + " checked out at '" + g.vp(b->second) + "'";
+            } else {
+                u.cmd = C_UPDATE_REF;
+                u.arg = name;
+            }
+            blank.cmd = C_COMMENT;
+            v.push_back(u);
+            v.push_back(blank);
+        }
+    }
+    todo.swap(v);
+}
+
+// The update-ref command: the ref is to point where HEAD is now.
+int do_update_ref(Rb& r, const std::string& name) {
+    std::vector<UpdRef> v = read_update_refs(r);
+    git_oid head;
+    if (git_reference_name_to_id(&head, r.g.repo, "HEAD") < 0) return r.g.error("cannot read HEAD");
+    bool found = false;
+    for (auto& u : v)
+        if (u.ref == name) {
+            u.after = head;
+            found = true;
+        }
+    if (!found) {
+        UpdRef u;
+        u.ref = name;
+        git_reference_name_to_id(&u.before, r.g.repo, name.c_str());
+        u.after = head;
+        v.push_back(u);
+    }
+    write_update_refs(r, v);
+    return 0;
+}
+
+// At the end: each ref to its new place, if it is still where it was.
+void do_update_refs(Rb& r) {
+    Git& g = r.g;
+    std::vector<UpdRef> v = read_update_refs(r);
+    std::string ok, bad;
+    for (auto& u : v) {
+        if (git_oid_is_zero(&u.after)) continue;
+        G<git_reference> out;
+        g.c.before_write(g.gitdir + "/" + u.ref);
+        if (git_reference_create_matching(out.out(), g.repo, u.ref.c_str(), &u.after, 1, &u.before,
+                                          "rewritten during rebase") == 0)
+            ok += "\t" + u.ref + "\n";
+        else
+            bad += "\t" + u.ref + "\n";
+    }
+    if (!ok.empty() && !r.quiet) say(g, "Updated the following refs with --update-refs:\n" + ok);
+    if (!bad.empty()) say(g, "Failed to update the following refs with --update-refs:\n" + bad);
+}
+
 int finish(Rb& r) {
     Git& g = r.g;
     std::string head_name = rd1(r, "head-name");
@@ -1203,6 +1658,7 @@ int finish(Rb& r) {
         say(g, "Successfully rebased and updated " + (starts(head_name, "refs/") ? head_name : std::string("detached HEAD")) +
                    ".\n");
     }
+    do_update_refs(r);
     delete_ref(g, "REBASE_HEAD");
     remove_state(g);
     return 0;
@@ -1247,10 +1703,21 @@ int pick_commits(Rb& r) {
             res = do_exec(r, it.arg);
             if (res && r.reschedule_exec) reschedule = true;
             check_todo = true;
-        } else if (it.cmd == C_LABEL || it.cmd == C_RESET || it.cmd == C_MERGE || it.cmd == C_UPDATE_REF) {
-            g.error(std::string("OpenCodeNX's git can't run '") + kCmds[it.cmd].name + "' in a rebase yet");
-            flush_err(g);
-            return 1;
+        } else if (it.cmd == C_UPDATE_REF) {
+            res = do_update_ref(r, it.arg);
+        } else if (it.cmd == C_LABEL) {
+            if ((res = do_label(r, it.arg))) reschedule = true;
+        } else if (it.cmd == C_RESET) {
+            if ((res = do_reset(r, it.arg))) reschedule = true;
+        } else if (it.cmd == C_MERGE) {
+            res = do_merge_cmd(r, it);
+            if (res < 0) reschedule = true;
+            else if (it.commit) record_in_rewritten(r, &it.id, peek_cmd(r, 1));
+            if (res > 0) {
+                G<git_commit> cm;
+                if (it.commit) lookup(g, &it.id, cm);
+                return error_with_patch(r, cm.get(), it.arg, res, false);
+            }
         }
         if (reschedule) {
             std::string line = it.line;
@@ -1414,50 +1881,303 @@ bool patch_id(Git& g, git_commit* cm, std::string& out) {
 
 // "pick <hex> <subject>" for each commit of base..head (merges left out,
 // those already upstream skipped unless reapply), oldest first.
+// The commits of the branch that aren't upstream, oldest first, in the
+// order git lists them: its date order, then its --topo-order (no commit
+// before its children; the parents taken last come out first), reversed.
+std::vector<git_oid> rebase_order(Git& g, const git_oid* base, const git_oid* head, const git_oid* restrict) {
+    std::set<std::string> in;
+    {
+        G<git_revwalk> w;
+        git_revwalk_new(w.out(), g.repo);
+        git_revwalk_push(w.get(), head);
+        if (base) git_revwalk_hide(w.get(), base);
+        if (restrict) git_revwalk_hide(w.get(), restrict);
+        git_oid id;
+        while (git_revwalk_next(&id, w.get()) == 0) in.insert(g.hex(&id));
+    }
+    // Newest first; equal dates in the order they were reached.
+    struct QI {
+        int64_t t;
+        uint64_t n;
+        git_oid id;
+    };
+    std::vector<QI> q;
+    std::set<std::string> queued;
+    std::map<std::string, std::vector<git_oid>> parents;
+    uint64_t n = 0;
+    auto push = [&](const git_oid& id) {
+        std::string h = g.hex(&id);
+        if (!in.count(h) || !queued.insert(h).second) return;
+        G<git_commit> cm;
+        if (!lookup(g, &id, cm)) return;
+        std::vector<git_oid> ps;
+        for (unsigned k = 0; k < git_commit_parentcount(cm.get()); k++) ps.push_back(*git_commit_parent_id(cm.get(), k));
+        parents[h] = ps;
+        q.push_back({(int64_t)git_commit_time(cm.get()), n++, id});
+    };
+    push(*head);
+    std::vector<git_oid> dated;
+    while (!q.empty()) {
+        size_t best = 0;
+        for (size_t k = 1; k < q.size(); k++)
+            if (q[k].t > q[best].t || (q[k].t == q[best].t && q[k].n < q[best].n)) best = k;
+        git_oid id = q[best].id;
+        q.erase(q.begin() + (long)best);
+        dated.push_back(id);
+        for (auto& p : parents[g.hex(&id)]) push(p);
+    }
+    // Topological: a stack of the commits whose children are all out.
+    std::map<std::string, int> kids;
+    for (auto& c : dated) kids[g.hex(&c)];
+    for (auto& c : dated)
+        for (auto& p : parents[g.hex(&c)]) {
+            auto f = kids.find(g.hex(&p));
+            if (f != kids.end()) f->second++;
+        }
+    std::vector<git_oid> stack, out;
+    for (auto it = dated.rbegin(); it != dated.rend(); ++it)
+        if (kids[g.hex(&*it)] == 0) stack.push_back(*it);
+    while (!stack.empty()) {
+        git_oid c = stack.back();
+        stack.pop_back();
+        out.push_back(c);
+        for (auto& p : parents[g.hex(&c)]) {
+            auto f = kids.find(g.hex(&p));
+            if (f != kids.end() && --f->second == 0) stack.push_back(p);
+        }
+    }
+    std::reverse(out.begin(), out.end());
+    return out;
+}
+
+// Patch ids of the upstream commits, to leave out the branch's commits
+// already applied there (--reapply-cherry-picks keeps them).
+std::set<std::string> upstream_patch_ids(Rb& r, const git_oid* base, const git_oid* head, const git_oid* restrict) {
+    std::set<std::string> upstream;
+    G<git_revwalk> w;
+    git_revwalk_new(w.out(), r.g.repo);
+    git_revwalk_push(w.get(), base);
+    git_revwalk_hide(w.get(), head);
+    if (restrict) git_revwalk_hide(w.get(), restrict);
+    git_oid id;
+    while (git_revwalk_next(&id, w.get()) == 0) {
+        G<git_commit> cm;
+        if (!lookup(r.g, &id, cm) || git_commit_parentcount(cm.get()) > 1) continue;
+        std::string pid;
+        if (patch_id(r.g, cm.get(), pid)) upstream.insert(pid);
+    }
+    return upstream;
+}
+
+// Whether a commit of the branch is left out: already upstream (with git's
+// warning), or empty when empty ones aren't kept.
+bool leave_out(Rb& r, git_commit* cm, const std::set<std::string>& upstream, bool keep_empty, bool& skipped,
+               bool& empty) {
+    empty = commit_is_empty(cm);
+    std::string pid;
+    if (!empty && !upstream.empty() && patch_id(r.g, cm, pid) && upstream.count(pid)) {
+        if (!r.quiet) r.g.warning("skipped previously applied commit " + r.g.abbrev(git_commit_id(cm)));
+        skipped = true;
+        return true;
+    }
+    return empty && !keep_empty;
+}
+
+void skipped_advice(Rb& r, bool skipped) {
+    if (skipped && r.g.cfg_bool("advice.skippedCherryPicks", true))
+        r.g.hint("use --reapply-cherry-picks to include skipped commits\n"
+                 "Disable this message with \"git config advice.skippedCherryPicks false\"");
+    flush_err(r.g);
+}
+
 std::string make_script(Rb& r, const git_oid* base, const git_oid* head, const git_oid* restrict, bool reapply,
                         bool keep_empty) {
     Git& g = r.g;
     std::set<std::string> upstream;
-    if (!reapply && base) {
-        G<git_revwalk> w;
-        git_revwalk_new(w.out(), g.repo);
-        git_revwalk_push(w.get(), base);
-        git_revwalk_hide(w.get(), head);
-        if (restrict) git_revwalk_hide(w.get(), restrict);
-        git_oid id;
-        while (git_revwalk_next(&id, w.get()) == 0) {
-            G<git_commit> cm;
-            if (!lookup(g, &id, cm) || git_commit_parentcount(cm.get()) > 1) continue;
-            std::string pid;
-            if (patch_id(g, cm.get(), pid)) upstream.insert(pid);
-        }
-    }
-    G<git_revwalk> w;
-    git_revwalk_new(w.out(), g.repo);
-    git_revwalk_sorting(w.get(), GIT_SORT_TOPOLOGICAL | GIT_SORT_REVERSE);
-    git_revwalk_push(w.get(), head);
-    if (base) git_revwalk_hide(w.get(), base);
-    if (restrict) git_revwalk_hide(w.get(), restrict);
+    if (!reapply && base) upstream = upstream_patch_ids(r, base, head, restrict);
     std::string out;
     bool skipped = false;
-    git_oid id;
-    while (git_revwalk_next(&id, w.get()) == 0) {
+    for (auto& id : rebase_order(g, base, head, restrict)) {
         G<git_commit> cm;
         if (!lookup(g, &id, cm) || git_commit_parentcount(cm.get()) > 1) continue;
-        bool empty = commit_is_empty(cm.get());
-        std::string pid;
-        if (!empty && !upstream.empty() && patch_id(g, cm.get(), pid) && upstream.count(pid)) {
-            if (!r.quiet) g.warning("skipped previously applied commit " + g.abbrev(&id));
-            skipped = true;
-            continue;
-        }
-        if (empty && !keep_empty) continue;
+        bool empty;
+        if (leave_out(r, cm.get(), upstream, keep_empty, skipped, empty)) continue;
         out += "pick " + g.hex(&id) + " " + subject_of(git_commit_message(cm.get())) + (empty ? " # empty" : "") + "\n";
     }
-    if (skipped && g.cfg_bool("advice.skippedCherryPicks", true))
-        g.hint("use --reapply-cherry-picks to include skipped commits\n"
-               "Disable this message with \"git config advice.skippedCherryPicks false\"");
-    flush_err(g);
+    skipped_advice(r, skipped);
+    return out;
+}
+
+// ── --rebase-merges ──
+
+// The labels of a todo list: one per commit, unique without regard to case.
+struct Labels {
+    Git& g;
+    std::map<std::string, std::string> of;   // commit -> label
+    std::set<std::string> taken;             // lowercased
+    explicit Labels(Git& gi) : g(gi) {}
+    static std::string lower(std::string s) {
+        for (auto& ch : s) ch = (char)tolower((unsigned char)ch);
+        return s;
+    }
+    bool used(const std::string& l) const { return taken.count(lower(l)) > 0; }
+    void set(const std::string& hex, const std::string& l) {
+        of[hex] = l;
+        taken.insert(lower(l));
+    }
+    const std::string* find(const git_oid& id) const {
+        auto f = of.find(g.hex(&id));
+        return f == of.end() ? nullptr : &f->second;
+    }
+    // A commit's label: from the name wanted (letters and digits kept,
+    // UTF-8 too, the rest a single dash; "-2"... when taken), or its short id.
+    std::string get(const git_oid& id, const char* want) {
+        if (const std::string* l = find(id)) return *l;
+        std::string hex = g.hex(&id), l;
+        if (!want) {
+            l = g.abbrev(&id);
+            for (size_t n = l.size() + 1; used(l) && n <= hex.size(); n++) l = hex.substr(0, n);
+        } else {
+            const size_t kMax = 250;
+            std::string w = want;
+            bool utf8 = true;
+            for (size_t i = 0; i < w.size() && l.size() + 1 < kMax; i++) {
+                unsigned char ch = (unsigned char)w[i];
+                if ((ch < 0x80 && isalnum(ch)) || (!utf8 && ch >= 0x80)) {
+                    l += (char)ch;
+                } else if (ch >= 0x80) {
+                    size_t len = (ch & 0xE0) == 0xC0 ? 2 : (ch & 0xF0) == 0xE0 ? 3 : (ch & 0xF8) == 0xF0 ? 4 : 0;
+                    bool ok = len && i + len <= w.size();
+                    for (size_t k = 1; ok && k < len; k++) ok = ((unsigned char)w[i + k] & 0xC0) == 0x80;
+                    if (ok) {
+                        if (l.size() + len > kMax) break;
+                        l += w.substr(i, len);
+                        i += len - 1;
+                    } else {
+                        utf8 = false;
+                        l += (char)ch;
+                    }
+                } else if (!l.empty() && l.back() != '-') {
+                    l += '-';
+                }
+            }
+            if (l.empty()) l = "rev-" + g.abbrev(&id);
+            bool full_hex = l.size() == hex.size() && l.find_first_not_of("0123456789abcdefABCDEF") == std::string::npos;
+            if (full_hex || l == "#" || used(l)) {
+                std::string stem = l;
+                for (int k = 2;; k++) {
+                    l = stem + "-" + std::to_string(k);
+                    if (!used(l)) break;
+                }
+            }
+        }
+        set(hex, l);
+        return l;
+    }
+};
+
+// The todo list of `git rebase -r`: each branch picked after a reset to
+// where it starts, labels for the commits merges and branches come back
+// to, and the merges redone with merge -C.
+std::string make_script_merges(Rb& r, const git_oid* base, const git_oid* head, const git_oid* restrict, bool reapply,
+                               bool keep_empty, const git_oid* onto_base, bool cousins, bool root_with_onto) {
+    Git& g = r.g;
+    std::set<std::string> upstream;
+    if (!reapply && base) upstream = upstream_patch_ids(r, base, head, restrict);
+    std::vector<git_oid> commits = rebase_order(g, base, head, restrict);
+    Labels labels(g);
+    if (onto_base) labels.set(g.hex(onto_base), "onto");
+    std::set<std::string> interesting, shown, child_seen;
+    std::map<std::string, std::string> line;   // commit -> its todo line
+    std::vector<git_oid> tips;
+    bool skipped = false;
+    auto oneline = [&](git_commit* cm) { return subject_of(git_commit_message(cm)); };
+    // Each commit's line, and the labels of the branches merges bring in.
+    for (auto& id : commits) {
+        std::string hex = g.hex(&id);
+        interesting.insert(hex);
+        G<git_commit> cm;
+        if (!lookup(g, &id, cm)) continue;
+        bool empty;
+        if (leave_out(r, cm.get(), upstream, keep_empty, skipped, empty)) continue;
+        std::string subj = oneline(cm.get());
+        unsigned np = git_commit_parentcount(cm.get());
+        if (np < 2) {
+            line[hex] = "pick " + hex + " " + subj + (empty ? " # empty" : "");
+            continue;
+        }
+        // "Merge branch 'topic'" names the branch topic; a pull request,
+        // what it came from; anything else, the whole subject.
+        std::string want = subj;
+        size_t q1, q2, from;
+        if (starts(subj, "Merge ") && (q1 = subj.find('\'', 6)) != std::string::npos &&
+            (q2 = subj.find('\'', q1 + 1)) != std::string::npos)
+            want = subj.substr(q1 + 1, q2 - q1 - 1);
+        else if (starts(subj, "Merge pull request ") && (from = subj.find(" from ", 19)) != std::string::npos)
+            want = subj.substr(from + 6);
+        std::string l = "merge -C " + hex;
+        for (unsigned k = 1; k < np; k++) {
+            git_oid p = *git_commit_parent_id(cm.get(), k);
+            if (!interesting.count(g.hex(&p))) {
+                l += " " + labels.get(p, nullptr);
+                continue;
+            }
+            tips.push_back(p);
+            l += " " + labels.get(p, want.c_str());
+        }
+        line[hex] = l + " # " + subj;
+    }
+    skipped_advice(r, skipped);
+    // Commits more than one branch starts from, and HEAD as the last tip.
+    for (size_t i = 0; i < commits.size(); i++) {
+        G<git_commit> cm;
+        if (!lookup(g, &commits[i], cm)) continue;
+        for (unsigned k = 0; k < git_commit_parentcount(cm.get()); k++) {
+            git_oid p = *git_commit_parent_id(cm.get(), k);
+            if (!interesting.count(g.hex(&p))) continue;
+            if (!child_seen.insert(g.hex(&p)).second) labels.get(p, "branch-point");
+        }
+        if (i + 1 == commits.size()) tips.push_back(commits[i]);
+    }
+    // Each tip's branch, back along first parents to what is already done.
+    std::string out = "label onto\n";
+    for (auto& tip : tips) {
+        if (shown.count(g.hex(&tip))) continue;
+        const std::string* tl = labels.find(tip);
+        out += tl ? "\n# Branch " + *tl + "\n" : "\n";
+        std::vector<git_oid> chain;
+        git_oid cur = tip;
+        bool at_root = false;
+        while (interesting.count(g.hex(&cur)) && !shown.count(g.hex(&cur))) {
+            chain.push_back(cur);
+            G<git_commit> cm;
+            if (!lookup(g, &cur, cm) || git_commit_parentcount(cm.get()) == 0) {
+                at_root = true;
+                break;
+            }
+            cur = *git_commit_parent_id(cm.get(), 0);
+        }
+        if (at_root) {
+            out += std::string("reset ") + (cousins || root_with_onto ? "onto" : "[new root]") + "\n";
+        } else {
+            std::string to;
+            if (const std::string* l = labels.find(cur)) to = *l;
+            else if (!cousins) to = labels.get(cur, nullptr);
+            if (to.empty() || to == "onto") {
+                out += "reset onto\n";
+            } else {
+                G<git_commit> cm;
+                out += "reset " + to + " # " + (lookup(g, &cur, cm) ? oneline(cm.get()) : std::string()) + "\n";
+            }
+        }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+            std::string hex = g.hex(&*it);
+            auto f = line.find(hex);
+            if (f != line.end()) out += f->second + "\n";
+            if (const std::string* l = labels.find(*it)) out += "label " + *l + "\n";
+            shown.insert(hex);
+        }
+    }
     return out;
 }
 
@@ -1667,7 +2387,7 @@ std::string rebase_todo_text(Git& g) {
                     std::string name = l.substr(a + 1, b == std::string::npos ? std::string::npos : b - a - 1);
                     git_object* o = g.rev(name);
                     if (o) {
-                        l = l.substr(0, a + 1) + g.abbrev(git_object_id(o)) + (b == std::string::npos ? "" : l.substr(b));
+                        l = l.substr(0, a + 1) + g.abbrev(git_object_id(o)) + (b == std::string::npos ? " " : l.substr(b));
                         git_object_free(o);
                     }
                 }
@@ -1714,7 +2434,8 @@ int Git::cmd_rebase(std::vector<std::string> a) {
     std::vector<std::string> xopts, execs, pos;
     bool quiet = false, verbose = false, force = false, interactive = false, root = false, autostash = false;
     bool signoff = false, cdate = false, ignore_date = false, keep_base = false, stat = false;
-    int fork_point = -1, reapply = -1, autosquash = -1, keep_empty = 1, reschedule = -1;
+    int fork_point = -1, reapply = -1, autosquash = -1, keep_empty = 1, reschedule = -1, update_refs = -1;
+    int rebase_merges = -1, cousins = -1;
     std::string empty_opt;
     bool dashdash = false;
     for (size_t i = 0; i < a.size(); i++) {
@@ -1765,15 +2486,20 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         else if (take_value(a, i, "-X", "--strategy-option", v)) xopts.push_back(v);
         else if (take_value(a, i, "-s", "--strategy", v)) strategy = v;
         else if (s == "-m" || s == "--merge" || s == "--no-verify" || s == "--verify" || s == "--no-gpg-sign" ||
-                 s == "--rerere-autoupdate" || s == "--no-rerere-autoupdate" || s == "--no-update-refs" ||
-                 s == "--no-rebase-merges" || s == "--keep-empty" || s == "--allow-empty-message")
+                 s == "--rerere-autoupdate" || s == "--no-rerere-autoupdate" ||
+                 s == "--keep-empty" || s == "--allow-empty-message")
             ;
         else if (s == "--apply" || s == "--whitespace" || starts(s, "--whitespace=") || s == "-C" || starts(s, "-C"))
             return fatal("OpenCodeNX's git rebases with the merge backend only (" + s + " needs --apply)");
-        else if (s == "-r" || starts(s, "--rebase-merges"))
-            return fatal("'git rebase --rebase-merges' is not available in OpenCodeNX's git yet");
-        else if (s == "--update-refs")
-            return fatal("'git rebase --update-refs' is not available in OpenCodeNX's git yet");
+        else if (s == "-r" || s == "--rebase-merges") rebase_merges = 1;
+        else if (starts(s, "--rebase-merges=")) {
+            std::string m = s.substr(16);
+            if (m == "rebase-cousins") rebase_merges = 1, cousins = 1;
+            else if (m == "no-rebase-cousins") rebase_merges = 1, cousins = 0;
+            else return fatal("Unknown rebase-merges mode: " + m);
+        } else if (s == "--no-rebase-merges") rebase_merges = 0;
+        else if (s == "--update-refs") update_refs = 1;
+        else if (s == "--no-update-refs") update_refs = 0;
         else if (s == "-S" || starts(s, "--gpg-sign"))
             return fatal("OpenCodeNX's git can't sign commits");
         else {
@@ -1806,6 +2532,7 @@ int Git::cmd_rebase(std::vector<std::string> a) {
             return 1;
         }
         wr(r, "git-rebase-todo", todo_text(*this, v, 0, false));
+        sync_update_refs(r, v);
         return 0;
     }
     if (act == SHOW_PATCH) return cmd_log({"REBASE_HEAD", "--"}, true);
@@ -1883,6 +2610,16 @@ int Git::cmd_rebase(std::vector<std::string> a) {
     if (autosquash < 0) autosquash = interactive && cfg_bool("rebase.autoSquash", false) ? 1 : 0;
     if (!interactive) autosquash = 0;   // git 2.43: --autosquash only with -i
     if (reschedule < 0) reschedule = cfg_bool("rebase.rescheduleFailedExec", false) ? 1 : 0;
+    if (update_refs < 0) update_refs = cfg_bool("rebase.updateRefs", false) ? 1 : 0;
+    if (rebase_merges < 0 || (rebase_merges == 1 && cousins < 0)) {
+        // rebase.rebaseMerges: true, false, rebase-cousins or no-rebase-cousins.
+        std::string v = cfg_str("rebase.rebaseMerges");
+        for (auto& ch : v) ch = (char)tolower((unsigned char)ch);
+        bool on = v == "true" || v == "yes" || v == "on" || v == "1" || v == "rebase-cousins" || v == "no-rebase-cousins";
+        if (rebase_merges < 0) rebase_merges = on ? 1 : 0;
+        if (cousins < 0) cousins = v == "rebase-cousins" ? 1 : 0;
+    }
+    bool onto_given = !onto_name.empty();
     if (!autostash) autostash = cfg_bool("rebase.autoStash", false);
     if (signoff || cdate || ignore_date) force = true;
     if (keep_base && root) return fatal("options '--keep-base' and '--root' cannot be used together");
@@ -2121,8 +2858,18 @@ int Git::cmd_rebase(std::vector<std::string> a) {
     const git_oid* base = upstream ? git_commit_id(upstream.get()) : git_commit_id(onto.get());
     std::string revs = upstream ? abbrev(base) + ".." + abbrev(git_commit_id(orig_head.get()))
                                 : abbrev(git_commit_id(orig_head.get()));
-    std::string script = make_script(r, base, git_commit_id(orig_head.get()),
-                                     restrict_rev ? git_commit_id(restrict_rev.get()) : nullptr, reapply == 1, keep_empty == 1);
+    std::string script;
+    if (rebase_merges == 1) {
+        // "onto" stands for where the branch and upstream meet.
+        git_oid mb;
+        bool have_mb = git_merge_base(&mb, repo, root ? git_commit_id(onto.get()) : base, git_commit_id(orig_head.get())) == 0;
+        script = make_script_merges(r, base, git_commit_id(orig_head.get()),
+                                    restrict_rev ? git_commit_id(restrict_rev.get()) : nullptr, reapply == 1, keep_empty == 1,
+                                    have_mb ? &mb : nullptr, cousins == 1, root && onto_given);
+    } else {
+        script = make_script(r, base, git_commit_id(orig_head.get()),
+                             restrict_rev ? git_commit_id(restrict_rev.get()) : nullptr, reapply == 1, keep_empty == 1);
+    }
     std::vector<Item> todo;
     parse_todo(r, script, todo);
     c.err.clear();
@@ -2130,6 +2877,13 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         Item it;
         it.cmd = C_NOOP;
         todo.push_back(it);
+    }
+    if (update_refs == 1) {
+        G<git_reference> h;
+        std::string head_ref;
+        if (git_reference_lookup(h.out(), repo, "HEAD") == 0 && git_reference_type(h.get()) == GIT_REFERENCE_SYMBOLIC)
+            head_ref = git_reference_symbolic_target(h.get());
+        add_update_refs(r, todo, head_ref);
     }
     if (autosquash == 1) rearrange_squash(r, todo);
     if (!execs.empty()) {
@@ -2181,6 +2935,7 @@ int Git::cmd_rebase(std::vector<std::string> a) {
         return 1;
     }
     relines(r, v);
+    sync_update_refs(r, v);
     r.items = v;
     r.total_nr = count_commands(v);
     r.done_nr = 0;

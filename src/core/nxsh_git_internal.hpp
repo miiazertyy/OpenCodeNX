@@ -33,6 +33,31 @@ std::string merge_report(Git& g, const git_oid* base, const git_oid* ours, const
 // A tree over the work tree and index; git's refusal printed when false.
 bool checkout_to(Git& g, git_object* tree_ish, bool force, const char* what);
 
+// The title git merge gives a merge of `names` (as typed) into HEAD's branch:
+// "Merge branches 'a' and 'b', tag 'v1'; commit '83c5103' into topic".
+std::string merge_title(Git& g, const std::vector<std::string>& names);
+// .git/SQUASH_MSG for git merge --squash: the commits HEAD lacks, as git log shows them.
+std::string squash_message(Git& g, const std::vector<git_oid>& heads);
+// git's octopus strategy, for a merge of several branches: `ids` (`names` as
+// typed) merged into HEAD in turn; the merge's parents are HEAD (unless
+// head_parent is false: HEAD is in their history) and then each of them.
+// `msg` is what goes in .git/MERGE_MSG; `action` starts the reflog message.
+// Prints git's messages; returns git merge's exit code.
+struct Octopus {
+    std::vector<git_oid> ids;
+    std::vector<std::string> names;
+    bool head_parent = true, no_ff = false, no_commit = false, squash = false, quiet = false, stat = true, edit = false;
+    std::string msg, action;
+};
+int octopus_merge(Git& g, const Octopus& o);
+// git merge -e: `msg` with git's guidance in .git/MERGE_MSG, edited and
+// cleaned up. False (git's message printed, MERGE_MSG back as it was) when
+// the editor failed or the message came back empty: the merge is not committed.
+bool edit_merge_message(Git& g, std::string& msg);
+// git's "really trivial in-index merge": the tree when each file was changed
+// on one side only (and neither took it out); false when it takes more.
+bool trivial_merge_tree(Git& g, git_tree* base, git_tree* ours, git_tree* theirs, git_oid& out);
+
 // git's editor (GIT_EDITOR, core.editor, VISUAL, EDITOR; for the todo list
 // GIT_SEQUENCE_EDITOR and sequence.editor first), run on a file through the
 // shell. 0 when it ran; else git's error is printed and it returns -1.

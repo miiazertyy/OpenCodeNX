@@ -368,6 +368,8 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
         }
         o += "\n";
     } else if (st == State::Merge) {
+        // A merge of git rebase -r: the todo list first.
+        if (rb.active) o += rebase_todo_text(g) + "\n";
         if (unmerged)
             o += "You have unmerged paths.\n  (fix conflicts and run \"git commit\")\n"
                  "  (use \"git merge --abort\" to abort the merge)\n\n";
@@ -1812,7 +1814,9 @@ int Git::cmd_branch(std::vector<std::string> a) {
         if (exists && name == cur) return fatal("cannot force update the branch '" + name + "' used by worktree at '" + workdir + "'");
         c.before_write(gitdir + "/refs/heads/" + name);
         G<git_reference> out;
-        std::string msg = exists ? "branch: Reset to " + start : "branch: Created from " + start;
+        // git names the current branch when no start point is given.
+        std::string from = args.size() > 1 ? start : cur.empty() ? std::string("HEAD") : cur;
+        std::string msg = exists ? "branch: Reset to " + from : "branch: Created from " + from;
         if (git_reference_create(out.out(), repo, ("refs/heads/" + name).c_str(), git_commit_id(target.get()), 1, msg.c_str()) < 0)
             return gfail();
         // --track, or a start point that is a remote-tracking branch.
@@ -3532,9 +3536,9 @@ std::string merge_report(Git& g, const git_oid* base, const git_oid* ours, const
 
 int Git::cmd_merge(std::vector<std::string> a) {
     bool no_ff = false, ff_only = false, squash = false, no_commit = false, quiet = false, abort = false, cont = false,
-         quit = false, unrelated = false, stat = true, no_edit = true;
+         quit = false, unrelated = false, stat = true, no_edit = true, commit_given = false;
     std::vector<std::string> msgs, heads;
-    std::string favor, file;
+    std::string favor, file, strategy;
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
         std::string v;
@@ -3548,7 +3552,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
         else if (s == "--squash") squash = true;
         else if (s == "--no-squash") squash = false;
         else if (s == "--no-commit") no_commit = true;
-        else if (s == "--commit") no_commit = false;
+        else if (s == "--commit") no_commit = false, commit_given = true;
         else if (s == "-q" || s == "--quiet") quiet = true;
         else if (s == "--abort") abort = true;
         else if (s == "--continue") cont = true;
@@ -3562,8 +3566,9 @@ int Git::cmd_merge(std::vector<std::string> a) {
         else if (take_value(a, i, "-F", "--file", v)) file = v;
         else if (take_value(a, i, "-X", "--strategy-option", v)) favor = v;
         else if (take_value(a, i, "-s", "--strategy", v)) {
-            if (v != "ort" && v != "recursive" && v != "resolve")
+            if (v != "ort" && v != "recursive" && v != "resolve" && v != "octopus")
                 return fatal("OpenCodeNX's git merges with its own strategy, like 'ort'; '" + v + "' is not available");
+            strategy = v;
         } else if (s == "-v" || s == "--verbose" || s == "--progress" || s == "--no-progress" || s == "--no-verify" ||
                    s == "--verify" || starts(s, "--log") || s == "--no-log" || s == "--signoff" || s == "--no-signoff" ||
                    starts(s, "--cleanup") || s == "--rerere-autoupdate" || s == "--no-rerere-autoupdate" ||
@@ -3574,7 +3579,6 @@ int Git::cmd_merge(std::vector<std::string> a) {
             return 129;
         }
     }
-    (void)no_edit;
     if (!open()) return 128;
     State st = repo_state(*this);
     if (abort || quit) {
@@ -3600,6 +3604,19 @@ int Git::cmd_merge(std::vector<std::string> a) {
     if (st == State::CherryPick)
         return fatal("You have not concluded your cherry-pick (CHERRY_PICK_HEAD exists).\nPlease, commit your changes before you merge.");
     if (git_index_has_conflicts(idx.get())) return unmerged_fail(*this, "Merging");
+    if (squash && no_ff) return fatal("options '--squash' and '--no-ff.' cannot be used together");
+    if (squash && commit_given) return fatal("options '--squash' and '--commit.' cannot be used together");
+    // The message as given goes to MERGE_MSG as it is, a newline after it.
+    std::string given;
+    bool have_msg = false;
+    if (!msgs.empty()) {
+        given = join(msgs, "\n\n") + "\n";
+        have_msg = true;
+    } else if (!file.empty()) {
+        if (!c.read_input(file == "-" ? "-" : vfs::normalize(cwd, file), given)) return fatal("could not read file '" + file + "'");
+        given += "\n";
+        have_msg = true;
+    }
     if (heads.empty()) {
         // The upstream, as git does with merge.defaultToUpstream.
         std::string up;
@@ -3610,7 +3627,67 @@ int Git::cmd_merge(std::vector<std::string> a) {
             return fatal("No remote for the current branch.");
         heads.push_back(up);
     }
-    if (heads.size() > 1) return fatal("OpenCodeNX's git merges one branch at a time: merge them one after another");
+    // Each name must be a commit: git stops at the first that is not.
+    std::vector<git_oid> ids;
+    for (auto& h : heads) {
+        G<git_annotated_commit> x;
+        if (git_annotated_commit_from_revspec(x.out(), repo, h.c_str()) < 0) {
+            c.err += "merge: " + h + " - not something we can merge\n";
+            return 1;
+        }
+        ids.push_back(*git_annotated_commit_id(x.get()));
+    }
+    if (heads.size() > 1) {
+        if (unborn()) return fatal("Can merge only exactly one commit into empty head");
+        // git's reduce_heads: HEAD and the heads, less those in another's history.
+        G<git_commit> hc;
+        head_commit(hc);
+        std::vector<git_oid> list{*git_commit_id(hc.get())};
+        std::vector<std::string> names{"HEAD"};
+        for (size_t i = 0; i < ids.size(); i++) {
+            bool dup = false;
+            for (auto& x : list) dup = dup || git_oid_equal(&x, &ids[i]);
+            if (!dup) list.push_back(ids[i]), names.push_back(heads[i]);
+        }
+        Octopus o;
+        bool head_kept = false;
+        for (size_t i = 0; i < list.size(); i++) {
+            bool below = false;
+            for (size_t j = 0; j < list.size() && !below; j++)
+                below = i != j && git_graph_descendant_of(repo, &list[j], &list[i]) == 1;
+            if (below) continue;
+            if (!i) head_kept = true;
+            else o.ids.push_back(list[i]), o.names.push_back(names[i]);
+        }
+        if (o.ids.empty()) {
+            if (!quiet) c.out += squash ? "Already up to date. (nothing to squash)\n" : "Already up to date.\n";
+            return 0;
+        }
+        if (o.ids.size() > 1) {
+            if (ff_only) {
+                hint("Diverging branches can't be fast-forwarded, you need to either:\n\n\tgit merge --no-ff\n\nor:\n\n\tgit rebase\n\n"
+                     "Disable this message with \"git config advice.diverging false\"");
+                return fatal("Not possible to fast-forward, aborting.");
+            }
+            if (!strategy.empty() && strategy != "octopus") {
+                write_orig_head(*this, &list[0]);
+                if (strategy != "resolve") c.err += "error: Not handling anything other than two heads merge.\n";
+                c.err += "Merge with strategy " + strategy + " failed.\n";
+                return 2;
+            }
+            o.head_parent = head_kept || no_ff;
+            o.no_ff = no_ff;
+            o.no_commit = no_commit;
+            o.squash = squash;
+            o.quiet = quiet;
+            o.stat = stat;
+            o.edit = !no_edit;
+            o.msg = have_msg ? given : merge_title(*this, o.names) + "\n";
+            o.action = merge_action.empty() ? "merge " + join(o.names, " ") : merge_action;
+            return octopus_merge(*this, o);
+        }
+        heads.assign(1, o.names[0]);
+    }
     const std::string& name = heads[0];
     // git pull merges the commit it fetched, and says where it came from.
     const std::string label = merge_label.empty() ? name : merge_label;
@@ -3624,25 +3701,15 @@ int Git::cmd_merge(std::vector<std::string> a) {
     // The message: "Merge branch 'x'", and " into y" off main and master.
     std::string cur = head_name();
     std::string msg;
-    if (!msgs.empty()) {
-        msg = join(msgs, "\n\n");
-    } else if (!file.empty()) {
-        if (!c.read_input(file == "-" ? "-" : vfs::normalize(cwd, file), msg)) return fatal("could not read file '" + file + "'");
+    if (have_msg) {
+        msg = given;
     } else if (!merge_msg.empty()) {
         msg = merge_msg;
         if (!cur.empty() && cur != "master" && cur != "main") msg += " into " + cur;
+        msg += "\n";
     } else {
-        G<git_reference> ref;
-        std::string kind = "commit";
-        if (git_reference_dwim(ref.out(), repo, name.c_str()) == 0) {
-            if (git_reference_is_branch(ref.get())) kind = "branch";
-            else if (git_reference_is_remote(ref.get())) kind = "remote-tracking branch";
-            else if (git_reference_is_tag(ref.get())) kind = "tag";
-        }
-        msg = "Merge " + kind + " '" + name + "'";
-        if (!cur.empty() && cur != "master" && cur != "main") msg += " into " + cur;
+        msg = merge_title(*this, {name}) + "\n";
     }
-    msg = clean_message(msg, false);
     if (unborn()) {
         // Merging into nothing: the branch starts there.
         G<git_commit> tc;
@@ -3659,7 +3726,7 @@ int Git::cmd_merge(std::vector<std::string> a) {
     const git_annotated_commit* heads_arr[] = {ac.get()};
     if (git_merge_analysis(&an, &pref, repo, heads_arr, 1) < 0) return gfail();
     if (an & GIT_MERGE_ANALYSIS_UP_TO_DATE) {
-        if (!quiet) c.out += "Already up to date.\n";
+        if (!quiet) c.out += squash ? "Already up to date. (nothing to squash)\n" : "Already up to date.\n";
         return 0;
     }
     git_oid base;
@@ -3684,16 +3751,17 @@ int Git::cmd_merge(std::vector<std::string> a) {
     if ((an & GIT_MERGE_ANALYSIS_FASTFORWARD) && !no_ff) {
         if (!quiet) c.out += "Updating " + abbrev(our_id) + ".." + abbrev(their_id) + "\n";
         if (!checkout_to(*this, (git_object*)theirs.get(), false, "merge")) return 1;
-        if (!quiet) c.out += "Fast-forward\n";
+        const std::string ffmsg = have_msg ? "Fast-forward (no commit created; -m option ignored)" : "Fast-forward";
+        if (!quiet) c.out += ffmsg + "\n";
         if (squash) {
-            if (!quiet) c.out += "Squash commit -- not updating HEAD\n";
+            c.out += "Squash commit -- not updating HEAD\n";
             c.before_write(gitdir + "/SQUASH_MSG");
-            write_git_file("SQUASH_MSG", "Squashed commit of the following:\n");
+            write_git_file("SQUASH_MSG", squash_message(*this, {*their_id}));
             print_stat(our_id, their_id);
             return 0;
         }
         write_orig_head(*this, our_id);
-        if (!move_head(*this, their_id, action + ": Fast-forward")) return gfail();
+        if (!move_head(*this, their_id, action + ": " + ffmsg)) return gfail();
         print_stat(our_id, their_id);
         return 0;
     }
@@ -3701,6 +3769,53 @@ int Git::cmd_merge(std::vector<std::string> a) {
         hint("Diverging branches can't be fast-forwarded, you need to either:\n\n\tgit merge --no-ff\n\nor:\n\n\tgit rebase\n\n"
              "Disable this message with \"git config advice.diverging false\"");
         return fatal("Not possible to fast-forward, aborting.");
+    }
+    if ((strategy == "octopus" || strategy == "resolve") && !no_commit && !squash) {
+        // Strategies that allow it try git's "really trivial in-index merge"
+        // first: one merge base, and each file changed on one side only.
+        git_oidarray bs{};
+        bool one = git_merge_bases(&bs, repo, our_id, their_id) == 0 && bs.count == 1;
+        G<git_commit> bc;
+        G<git_tree> bt, ot, tt;
+        if (one) one = git_commit_lookup(bc.out(), repo, &bs.ids[0]) == 0;
+        if (bs.count) git_oidarray_dispose(&bs);
+        if (one) {
+            c.out += "Trying really trivial in-index merge...\n";
+            git_oid tid;
+            G<git_tree> rt;
+            if (git_commit_tree(bt.out(), bc.get()) == 0 && git_commit_tree(ot.out(), head.get()) == 0 &&
+                git_commit_tree(tt.out(), theirs.get()) == 0 && trivial_merge_tree(*this, bt.get(), ot.get(), tt.get(), tid) &&
+                git_tree_lookup(rt.out(), repo, &tid) == 0) {
+                write_orig_head(*this, our_id);
+                if (!checkout_to(*this, (git_object*)rt.get(), false, "merge")) return 2;
+                c.out += "Wonderful.\n";
+                std::string final_msg = clean_message(msg, false);
+                if (!no_edit) {
+                    final_msg = msg;
+                    if (!edit_merge_message(*this, final_msg)) {
+                        write_git_file("MERGE_HEAD", hex(their_id) + "\n");
+                        write_git_file("MERGE_MODE", no_ff ? "no-ff" : "");
+                        return 1;
+                    }
+                }
+                G<git_signature> au, cm;
+                if (!signature(false, au) || !signature(true, cm)) return 128;
+                const git_commit* parents[] = {head.get(), theirs.get()};
+                git_oid id;
+                if (git_commit_create(&id, repo, nullptr, au.get(), cm.get(), nullptr, final_msg.c_str(), rt.get(), 2, parents) < 0)
+                    return gfail();
+                if (!move_head(*this, &id, action + ": In-index merge")) return gfail();
+                if (!quiet) c.out += "In-index merge\n";
+                print_stat(our_id, &id);
+                return 0;
+            }
+            c.out += "Nope.\n";
+        }
+        if (strategy == "octopus") {
+            write_orig_head(*this, our_id);
+            c.err += "Merge with strategy octopus failed.\n";
+            return 2;
+        }
     }
     // A real merge.
     git_merge_options mo = GIT_MERGE_OPTIONS_INIT;
@@ -3741,8 +3856,15 @@ int Git::cmd_merge(std::vector<std::string> a) {
             const git_index_entry* e = git_index_get_byindex(after.get(), i);
             if (GIT_INDEX_ENTRY_STAGE(e) && seen.insert(e->path).second) m += std::string("#\t") + e->path + "\n";
         }
+        if (squash) {
+            // A squash keeps no merge state: just the commits' log and the conflicts.
+            remove_git_file("MERGE_HEAD");
+            remove_git_file("MERGE_MODE");
+            write_git_file("SQUASH_MSG", squash_message(*this, {*their_id}));
+            c.out += "Squash commit -- not updating HEAD\n";
+            m = m.substr(msg.size());
+        }
         write_git_file("MERGE_MSG", m);
-        if (squash) remove_git_file("MERGE_HEAD");
         c.out += "Automatic merge failed; fix conflicts and then commit the result.\n";
         return 1;
     }
@@ -3750,12 +3872,14 @@ int Git::cmd_merge(std::vector<std::string> a) {
     if (squash) {
         remove_git_file("MERGE_HEAD");
         remove_git_file("MERGE_MODE");
-        write_git_file("SQUASH_MSG", "Squashed commit of the following:\n");
-        if (!quiet) c.out += "Squash commit -- not updating HEAD\nAutomatic merge went well; stopped before committing as requested\n";
+        remove_git_file("MERGE_MSG");
+        write_git_file("SQUASH_MSG", squash_message(*this, {*their_id}));
+        c.out += "Squash commit -- not updating HEAD\n";
+        c.err += "Automatic merge went well; stopped before committing as requested\n";
         return 0;
     }
     if (no_commit) {
-        if (!quiet) c.err += "Automatic merge went well; stopped before committing as requested\n";
+        c.err += "Automatic merge went well; stopped before committing as requested\n";
         return 0;
     }
     git_oid tree_id;
@@ -3766,7 +3890,15 @@ int Git::cmd_merge(std::vector<std::string> a) {
     if (!signature(false, au) || !signature(true, cm)) return 128;
     const git_commit* parents[] = {head.get(), theirs.get()};
     git_oid id;
-    if (git_commit_create(&id, repo, nullptr, au.get(), cm.get(), nullptr, msg.c_str(), tree.get(), 2, parents) < 0)
+    std::string final_msg = clean_message(msg, false);
+    if (!no_edit) {
+        final_msg = msg;
+        if (!edit_merge_message(*this, final_msg)) {
+            write_git_file("MERGE_MODE", no_ff ? "no-ff" : "");
+            return 1;
+        }
+    }
+    if (git_commit_create(&id, repo, nullptr, au.get(), cm.get(), nullptr, final_msg.c_str(), tree.get(), 2, parents) < 0)
         return gfail();
     if (!move_head(*this, &id, action + ": Merge made by the 'ort' strategy.")) return gfail();
     finish_merge_state();

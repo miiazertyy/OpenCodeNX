@@ -488,6 +488,21 @@ static bool checkout_is_empty_dir(checkout_data *data, const char *path)
 	return git_fs_path_is_empty_dir(fullpath->ptr);
 }
 
+/*
+ * OpenCodeNX: the index already has the target's version of a path the
+ * baseline lacks (it was staged): as in git's two-way merge, where an index
+ * entry that matches the new tree stays, it is no conflict.
+ */
+static bool checkout_staged_as_target(checkout_data *data, const git_diff_file *target)
+{
+	const git_index_entry *ie;
+
+	if (!data->index || !target->path)
+		return false;
+	ie = git_index_get_bypath(data->index, target->path, 0);
+	return ie && ie->mode == target->mode && git_oid_equal(&ie->id, &target->id);
+}
+
 static int checkout_action_with_wd(
 	int *action,
 	checkout_data *data,
@@ -511,6 +526,8 @@ static int checkout_action_with_wd(
 	case GIT_DELTA_ADDED: /* case 3, 4 or 6 */
 		if (git_iterator_current_is_ignored(workdir))
 			*action = CHECKOUT_ACTION_IF(DONT_OVERWRITE_IGNORED, CONFLICT, UPDATE_BLOB);
+		else if (checkout_staged_as_target(data, &delta->new_file))
+			*action = CHECKOUT_ACTION__NONE; /* OpenCodeNX: git keeps it */
 		else
 			*action = CHECKOUT_ACTION_IF(FORCE, UPDATE_BLOB, CONFLICT);
 		break;

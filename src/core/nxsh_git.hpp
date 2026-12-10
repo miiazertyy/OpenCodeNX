@@ -42,6 +42,7 @@ inline void gfree(git_odb_object* p) { git_odb_object_free(p); }
 inline void gfree(git_config_iterator* p) { git_config_iterator_free(p); }
 inline void gfree(git_pathspec* p) { git_pathspec_free(p); }
 inline void gfree(git_treebuilder* p) { git_treebuilder_free(p); }
+inline void gfree(git_worktree* p) { git_worktree_free(p); }
 
 template <class T>
 struct G {
@@ -320,6 +321,8 @@ struct Git {
     // git pull's merge: the reflog action ("pull"), the message ("Merge
     // branch 'x' of <url>") and the name in conflict markers (the commit).
     std::string merge_action, merge_msg, merge_label;
+    // A rebase's octopus merge: the original merge's author ("Name <email>", date).
+    std::string merge_author, merge_author_date;
 
     // Shared by checkout and switch.
     struct SwitchOpts {

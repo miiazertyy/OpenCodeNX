@@ -91,7 +91,7 @@ git2_split = $(word $(2),$(subst :, ,$(1)))
 $(foreach e,$(GIT2_DIRS),$(eval $(call GIT2_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 GIT2_OBJS = $(foreach e,$(GIT2_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBGIT2)/$(call git2_split,$(e),2)/*.c)))))
 # git's commands are many and rarely hot: built for size, like libgit2.
-nxsh_git.o nxsh_git_log.o nxsh_git_work.o nxsh_git_remote.o nxsh_git_rebase.o nxsh_git_archive.o nxsh_git_submodule.o: CXXFLAGS += -Os
+nxsh_git.o nxsh_git_log.o nxsh_git_work.o nxsh_git_remote.o nxsh_git_rebase.o nxsh_git_archive.o nxsh_git_submodule.o nxsh_git_merge.o: CXXFLAGS += -Os
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
