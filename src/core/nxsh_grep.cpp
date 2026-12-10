@@ -1759,11 +1759,11 @@ void Grep::prtext(size_t beg, size_t lim) {
     size_t p = beg;
     if (!out_quiet) {
         size_t bp = lastout >= 0 ? (size_t)lastout : bufbeg;
-        for (long long i = 0; i < out_before; ++i)
-            if (p > bp) {
-                do --p;
-                while (p > 0 && d[p - 1] != eol);
-            }
+        // Back out_before lines, but no further than what was printed.
+        for (long long i = 0; i < out_before && p > bp; ++i) {
+            do --p;
+            while (p > 0 && d[p - 1] != eol);
+        }
         if ((0 <= out_before || 0 <= out_after) && used && (long long)p != lastout && group_separator_set) {
             pr_sgr_start_if(sep_color);
             c_.out += group_separator;
