@@ -2177,7 +2177,7 @@ int Git::run() {
         return 0;
     }
     if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive" && sub != "submodule" &&
-        sub != "for-each-ref" && sub != "worktree" && sub != "bisect") {
+        sub != "for-each-ref" && sub != "worktree" && sub != "bisect" && sub != "notes") {
         c.out += "usage: git " + sub + " [<options>]\n(see `git help`; options follow git 2.43's)\n";
         return 129;
     }
@@ -2188,7 +2188,17 @@ int Git::run() {
     if (sub == "rm") return cmd_rm(args);
     if (sub == "mv") return cmd_mv(args);
     if (sub == "commit") return cmd_commit(args);
-    if (sub == "log" || sub == "whatchanged") return cmd_log(args, false);
+    if (sub == "whatchanged") {
+        // git log with the raw diff (unless another kind is asked for).
+        bool fmt = false;
+        for (auto& x : args)
+            if (x == "-p" || x == "--patch" || x == "--stat" || x == "--numstat" || x == "--shortstat" ||
+                x == "--name-only" || x == "--name-status" || x == "-s" || x == "--no-patch")
+                fmt = true;
+        if (!fmt) args.insert(args.begin(), "--raw");
+        return cmd_log(args, false);
+    }
+    if (sub == "log") return cmd_log(args, false);
     if (sub == "show") return cmd_log(args, true);
     if (sub == "diff") return cmd_diff(args);
     if (sub == "branch") return cmd_branch(args);
@@ -2230,6 +2240,7 @@ int Git::run() {
     if (sub == "for-each-ref") return cmd_for_each_ref(args);
     if (sub == "worktree") return cmd_worktree(args);
     if (sub == "bisect") return cmd_bisect(args);
+    if (sub == "notes") return cmd_notes(args);
     if (sub == "clone") return cmd_clone(args);
     if (sub == "fetch") return cmd_fetch(args);
     if (sub == "pull") return cmd_pull(args);

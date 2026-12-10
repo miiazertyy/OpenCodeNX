@@ -1652,6 +1652,11 @@ int finish(Rb& r) {
             if (!fs.empty()) g.c.out += g.stat_text(fs);
         }
     }
+    flush_rewritten_pending(r);
+    {
+        std::string list = rd(r, "rewritten-list");
+        if (!list.empty()) notes_copy_for_rewrite(g, "rebase", list);
+    }
     apply_state_autostash(r);
     if (!r.quiet) {
         if (!r.verbose) clear_line(r);

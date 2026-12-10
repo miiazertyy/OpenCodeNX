@@ -311,7 +311,9 @@ int c_head(Cmd& c) {
         if (bytes >= 0) { c.out += d.substr(0, (size_t)bytes); continue; }
         auto lines = text_lines(d);
         long take = n >= 0 ? std::min<long>(n, (long)lines.size()) : std::max<long>(0, (long)lines.size() + n);
-        for (long k = 0; k < take; k++) c.out += lines[(size_t)k] + "\n";
+        // An unfinished last line stays unfinished, as with GNU head.
+        bool open_end = !d.empty() && d.back() != '\n';
+        for (long k = 0; k < take; k++) c.out += lines[(size_t)k] + (open_end && k + 1 == (long)lines.size() ? "" : "\n");
     }
     return status;
 }
@@ -335,7 +337,8 @@ int c_tail(Cmd& c) {
         }
         auto lines = text_lines(d);
         size_t start = from_start ? (size_t)std::max<long>(0, n - 1) : (lines.size() > (size_t)n ? lines.size() - (size_t)n : 0);
-        for (size_t k = start; k < lines.size(); k++) c.out += lines[k] + "\n";
+        bool open_end = !d.empty() && d.back() != '\n';
+        for (size_t k = start; k < lines.size(); k++) c.out += lines[k] + (open_end && k + 1 == lines.size() ? "" : "\n");
     }
     return status;
 }

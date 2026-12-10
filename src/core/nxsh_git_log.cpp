@@ -1206,7 +1206,11 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
         }
         case 'd': v = decoration(id, lo.decorate == 2 ? 2 : 1, true, auto_color); break;
         case 'D': v = decoration(id, lo.decorate == 2 ? 2 : 1, false, auto_color); break;
-        case 'e': case 'N': case 'm': case 'G': break;
+        case 'N':
+            if (lo.show_notes) v = notes_display(*this, id, lo, true);
+            else known = false;
+            break;
+        case 'e': case 'm': case 'G': break;
         case 'x':
             if (i + 2 < fmt.size() + 1 && i + 2 <= fmt.size()) {
                 std::string hx = fmt.substr(i + 1, 2);
@@ -1257,7 +1261,18 @@ std::string Git::format_commit(git_commit* cm, const LogOpts& lo, const std::str
             break;
         }
         case 'g': {
-            if (i + 1 < fmt.size()) i++;
+            // The reflog entry: empty unless walking a reflog.
+            char w = i + 1 < fmt.size() ? fmt[i + 1] : 0;
+            if (w == 'd') v = rl_sel;
+            else if (w == 'D') v = rl_full;
+            else if (w == 's') v = rl_msg;
+            else if (w == 'n' || w == 'N') v = rl_who ? rl_who->name : "";
+            else if (w == 'e' || w == 'E') v = rl_who ? rl_who->email : "";
+            else {
+                known = false;
+                break;
+            }
+            i++;
             break;
         }
         case '<':
@@ -1350,7 +1365,10 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
         if (lo.show_source && !cur_source.empty()) h += "\t" + cur_source;
         return h + decor;
     };
-    if (p == "oneline") return header("") + " " + subject + "\n";
+    // The notes: after the message (for oneline, before its newline), after
+    // a "---" in an email; not in a format of the user's own.
+    std::string notes = lo.show_notes && p != "reference" && p != "format" ? notes_display(*this, id, lo, false) : "";
+    if (p == "oneline") return header("") + " " + subject + notes + "\n";
     if (p == "reference") {
         // A user format, "%C(auto)%h (%s, %ad)", with short dates unless --date.
         LogOpts r = lo;
@@ -1365,6 +1383,7 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
         out += "Date: " + date(au->when, "rfc") + "\n";
         out += "Subject: [PATCH] " + subject + "\n\n";
         if (!body.empty()) out += body;
+        if (!notes.empty()) out += "---\n" + notes;
         return out;
     }
     if (p == "raw") {
@@ -1379,7 +1398,7 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
         };
         sig("author", au);
         sig("committer", co);
-        out += "\n" + indent_message(msg);
+        out += "\n" + indent_message(msg) + notes;
         return out;
     }
     out += header("commit ") + "\n";
@@ -1392,19 +1411,19 @@ std::string Git::pretty_commit(git_commit* cm, const LogOpts& lo) {
     std::string cn = std::string(co->name) + " <" + co->email + ">";
     if (p == "short") {
         out += "Author: " + an + "\n\n";
-        out += "    " + subject + "\n";
+        out += "    " + subject + "\n" + notes;
         return out;
     }
     if (p == "full") {
-        out += "Author: " + an + "\nCommit: " + cn + "\n\n" + indent_message(msg);
+        out += "Author: " + an + "\nCommit: " + cn + "\n\n" + indent_message(msg) + notes;
         return out;
     }
     if (p == "fuller") {
         out += "Author:     " + an + "\nAuthorDate: " + date(au->when, lo.date) + "\nCommit:     " + cn +
-               "\nCommitDate: " + date(co->when, lo.date) + "\n\n" + indent_message(msg);
+               "\nCommitDate: " + date(co->when, lo.date) + "\n\n" + indent_message(msg) + notes;
         return out;
     }
-    out += "Author: " + an + "\nDate:   " + date(au->when, lo.date) + "\n\n" + indent_message(msg);
+    out += "Author: " + an + "\nDate:   " + date(au->when, lo.date) + "\n\n" + indent_message(msg) + notes;
     return out;
 }
 
@@ -1455,9 +1474,10 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (s == "--patch-with-stat") { lo.patch = true; lo.stat = true; }
         else if (s == "-m" || s == "--cc" || s == "-c" || s == "--diff-merges=on" || s == "--diff-merges=first-parent") lo.show_merge_diff = true;
         else if (s == "--first-parent") lo.first_parent = true;
-        else if (s == "--oneline") { lo.pretty = "oneline"; lo.abbrev_commit = true; }
-        else if (s == "--pretty") lo.pretty = "medium";
+        else if (s == "--oneline") { lo.pretty = "oneline"; lo.abbrev_commit = true; lo.pretty_given = true; }
+        else if (s == "--pretty") lo.pretty = "medium", lo.pretty_given = true;
         else if (starts(s, "--pretty=") || starts(s, "--format=")) {
+            lo.pretty_given = true;
             v = s.substr(s.find('=') + 1);
             bool is_format = starts(s, "--format=");
             static const std::set<std::string> names = {"oneline", "short", "medium", "full", "fuller", "raw", "reference", "email"};
@@ -1487,6 +1507,9 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
             g.decor_clear = true;
         }
         else if (s == "--graph") lo.graph = true;
+        else if (s == "--notes" || s == "--no-notes" || s == "--show-notes" || s == "--standard-notes" ||
+                 s == "--no-standard-notes" || starts(s, "--notes=") || starts(s, "--show-notes="))
+            notes_option(lo, s);
         else if (s == "--color" || s == "--color=always") g.color = true;
         else if (s == "--no-color" || s == "--color=never" || s == "--color=auto") g.color = false;
         else if (starts(s, "-U") && s.size() > 2) { lo.context = atoi(s.c_str() + 2); lo.patch = true; }
@@ -1551,13 +1574,13 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
                  s == "--mailmap" || s == "--no-mailmap" || s == "--show-signature" || s == "--no-walk" ||
                  s == "--do-walk" || s == "--full-history" || s == "--simplify-merges" || s == "--sparse" ||
                  s == "--left-right" || s == "--boundary" || s == "--no-expand-tabs" || s == "--expand-tabs" ||
-                 s == "--no-notes" || s == "--notes" || s == "--no-ext-diff" || s == "--ext-diff" ||
+                 s == "--no-ext-diff" || s == "--ext-diff" ||
                  s == "--no-textconv" || s == "--textconv" || s == "--no-prefix" || s == "--count" ||
                  s == "--parents" || s == "--children" || s == "--timestamp" || s == "--objects" ||
                  s == "--cherry-pick" || s == "--cherry-mark" || s == "--right-only" || s == "--left-only" ||
                  s == "--quiet" || s == "-q" || s == "--exit-code" || s == "--ancestry-path" || s == "--minimal" ||
                  s == "--patience" || s == "--histogram" || starts(s, "--diff-algorithm") ||
-                 starts(s, "--diff-merges") || s == "--no-standard-notes" || starts(s, "--notes=") ||
+                 starts(s, "--diff-merges") ||
                  starts(s, "--diff-filter") ||
                  s == "-r" || s == "-t" || s == "--root" || s == "--no-min-parents" || s == "--no-max-parents" ||
                  starts(s, "--encoding") || s == "--log-size" || s == "--indent-heuristic") {
@@ -2417,6 +2440,7 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
     }
     int rc = parse_log_args(*this, a, lo, rv, fl, max_count, skip, reverse, topo, path_args, show, extra);
     if (rc >= 0) return rc;
+    notes_display_setup(*this, lo, true);
     for (auto& p : path_args) {
         std::string r;
         if (!repo_path(p, r)) return 128;
@@ -2438,6 +2462,8 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
     // Between a commit's message and its diff: "---" when both a stat and a
     // patch follow, else a blank line.
     const char* diff_sep = lo.patch && lo.stat ? "---\n" : "\n";
+    // An email's notes come after a "---" of their own: the diff then follows a blank line.
+    bool mail_notes = lo.pretty == "email" && lo.show_notes && !lo.notes_refs.empty();
     Graph graph(color);
     std::vector<git_oid> gparents, sparents;
     std::map<std::string, std::string> sources;
@@ -2518,7 +2544,11 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
         } else {
             if (!first) block += "\n";
             block += head;
-            if (!diff.empty()) block += diff_sep + diff;
+            if (!diff.empty()) {
+                const char* sep = diff_sep;
+                if (mail_notes && !notes_display(*this, git_commit_id(cm), lo, false).empty()) sep = "\n";
+                block += sep + diff;
+            }
         }
         out += block;
         first = false;
@@ -2532,8 +2562,20 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
 
     if (lo.reflog) {
         std::string ref = rv.push.empty() ? "HEAD" : rv.push[0];
+        std::string full = ref;
+        if (ref != "HEAD" && !starts(ref, "refs/")) {
+            G<git_reference> r;
+            if (git_reference_dwim(r.out(), repo, ref.c_str()) == 0) full = git_reference_name(r.get());
+        }
+        // %gd: the ref as git shortens it.
+        std::string shortref = full;
+        for (const char* pfx : {"refs/heads/", "refs/tags/", "refs/remotes/", "refs/"})
+            if (starts(shortref, pfx)) {
+                shortref = shortref.substr(strlen(pfx));
+                break;
+            }
         G<git_reflog> rl;
-        if (git_reflog_read(rl.out(), repo, ref.c_str()) < 0) return gfail();
+        if (git_reflog_read(rl.out(), repo, full.c_str()) < 0) return gfail();
         size_t n = git_reflog_entrycount(rl.get());
         for (size_t i = 0; i < n && (max_count < 0 || (long)i < max_count); i++) {
             const git_reflog_entry* e = git_reflog_entry_byindex(rl.get(), i);
@@ -2541,8 +2583,18 @@ int Git::cmd_log(std::vector<std::string> a, bool show) {
             if (git_commit_lookup(cm.out(), repo, git_reflog_entry_id_new(e)) < 0) continue;
             std::string sel = ref + "@{" + std::to_string(i) + "}";
             const char* m = git_reflog_entry_message(e);
-            if (oneline) {
-                out += abbrev(git_commit_id(cm.get()), lo.abbrev) + " " + sel + ": " + (m ? m : "") + "\n";
+            std::string ms = m ? m : "";
+            while (!ms.empty() && ms.back() == '\n') ms.pop_back();
+            rl_sel = shortref + "@{" + std::to_string(i) + "}";
+            rl_full = full + "@{" + std::to_string(i) + "}";
+            rl_msg = ms;
+            rl_who = git_reflog_entry_committer(e);
+            if (fmt) {
+                if (!lo.tformat && !first) out += "\n";
+                out += format_commit(cm.get(), lo, lo.format);
+                if (lo.tformat) out += "\n";
+            } else if (oneline) {
+                out += abbrev(git_commit_id(cm.get()), lo.abbrev) + " " + sel + ": " + ms + "\n";
             } else {
                 if (!first) out += "\n";
                 std::string h = pretty_commit(cm.get(), lo);
@@ -3626,6 +3678,15 @@ int Git::cmd_reflog(std::vector<std::string> a) {
         a.erase(a.begin());
     }
     if (sub == "expire" || sub == "delete") return 0;
+    // git reflog show is git log -g --abbrev-commit --pretty=oneline: with
+    // a format of its own, git log prints it.
+    if (sub == "show")
+        for (auto& s : a)
+            if (starts(s, "--format=") || starts(s, "--pretty=")) {
+                std::vector<std::string> la = {"-g", "--abbrev-commit"};
+                la.insert(la.end(), a.begin(), a.end());
+                return cmd_log(la, false);
+            }
     std::string ref = "HEAD";
     long max = -1;
     std::string fmt;
@@ -4054,10 +4115,12 @@ int Git::cmd_format_patch(std::vector<std::string> a) {
     long count = -1;
     int start_number = 1;
     std::string subject_prefix = "PATCH";
+    LogOpts nlo;   // --notes
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
         std::string v;
-        if (take_value(a, i, "-o", "--output-directory", v)) outdir = v;
+        if (s == "--notes" || s == "--no-notes" || starts(s, "--notes=")) notes_option(nlo, s);
+        else if (take_value(a, i, "-o", "--output-directory", v)) outdir = v;
         else if (s == "--stdout") to_stdout = true;
         else if (s == "--numbered-files") numbered_files = true;
         else if (s == "--no-stat" || s == "-p") no_stat = true;
@@ -4083,6 +4146,7 @@ int Git::cmd_format_patch(std::vector<std::string> a) {
     }
     Filters fl;
     LogOpts lo;
+    notes_display_setup(*this, nlo, false);
     std::vector<git_oid> ids;
     walk_commits(*this, rv, fl, lo, count, 0, false, false, [&](git_commit* cm) {
         if (git_commit_parentcount(cm) <= 1) ids.push_back(*git_commit_id(cm));
@@ -4104,6 +4168,8 @@ int Git::cmd_format_patch(std::vector<std::string> a) {
         p += "Subject: [" + subject_prefix + num + "] " + subject + "\n\n";
         if (!body.empty()) p += body + "\n";
         p += "---\n";
+        std::string notes = notes_display(*this, &ids[k], nlo, false);
+        if (!notes.empty()) p += notes + "\n";
         G<git_diff> d(commit_diff(*this, cm.get(), lo));
         if (d) {
             std::vector<FileStat> fs;

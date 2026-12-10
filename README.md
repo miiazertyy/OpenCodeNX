@@ -444,7 +444,10 @@ chat.
     other work trees' branches in `branch`, `checkout` and `branch -d`),
     `bisect` (`start`, `good`, `bad`, `skip` with ranges, `run`, `replay`,
     `log`, `visualize`, `reset`, custom terms and pathspecs, picking the
-    same commits as git), `switch`,
+    same commits as git), `notes` (`add`, `append`, `copy`, `edit`, `show`,
+    `list`, `remove`, `prune`, `merge` with its strategies and `--commit`;
+    the notes `log`, `show` and `format-patch` print, and notes carried over
+    by `commit --amend` and `rebase` when `notes.rewriteRef` is set), `switch`,
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`
     (several branches at once too, with git's octopus strategy),
     `rebase` (`-i` with every todo command, `-r`/`--rebase-merges` that

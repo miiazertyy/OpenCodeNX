@@ -4783,6 +4783,56 @@ git bisect foo; echo rc=$?
 )GIT"), want);
 }
 
+TEST(nxsh_git_notes) {
+    // git notes as git 2.43 keeps them: the notes commits (same hashes),
+    // append, the notes git log prints and %N, a union merge, copy and remove.
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(error: Cannot add notes. Found existing notes for object 137149c285c414add8b222671224c5f82ea41b94. Use '-f' to overwrite existing notes$
+rc=1$
+401c01d826b37d606025e490c65215938f94fdfc 137149c285c414add8b222671224c5f82ea41b94$
+234496b1caf2c7682b8441f9b866a7e2420d9748 8837e5aa92b5bd68593531d9000435db8df9fb90$
+163306d54bb291480527f78c024d81bbea5ab3ec$
+137149c two$
+Notes:$
+    first$
+    $
+    second$
+$
+8837e5a one$
+Notes:$
+    third$
+$
+[first$
+$
+second$
+]$
+Concatenating local and remote notes for 137149c285c414add8b222671224c5f82ea41b94$
+first$
+$
+second$
+$
+o$
+error: Cannot copy notes. Found existing notes for object 137149c285c414add8b222671224c5f82ea41b94. Use '-f' to overwrite existing notes$
+Removing note for object HEAD$
+Removing note for object HEAD~1$
+0$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); d="2026-12-01T10:$(printf %02d $n):00+0100"; echo "$n" > f; git add -A; GIT_COMMITTER_DATE=$d GIT_AUTHOR_DATE=$d git commit -q -m "$1"; }
+git init -q r; cd r; c one; c two
+git notes add -m "first" -m "second"; git notes add -m x; echo rc=$?
+git notes append -m third HEAD~1; git notes list; git rev-parse refs/notes/commits
+git log --oneline --notes; git log -1 --format='[%N]'
+git notes --ref other add -m o HEAD; git notes merge -s union other; git notes show
+git notes copy HEAD~1 HEAD; git notes remove HEAD HEAD~1; git notes list | wc -l
+)GIT"), want);
+}
+
 TEST(nxsh_ssh_config_and_errors) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     vfs::write_file("/switch/OpenCodeNX/.ssh/config",

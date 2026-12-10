@@ -209,4 +209,20 @@ bool sort_refs(RefContext& x, const RefFormat& fmt, const std::vector<SortKey>& 
                std::vector<RefItem>& items, std::string& die);
 bool format_ref(RefContext& x, const RefFormat& fmt, RefItem& it, std::string& out, std::string& die);
 
+// ── notes (nxsh_git_notes.cpp) ──
+
+// git notes copy --for-rewrite=<cmd> ("amend", "rebase"): copies the notes
+// of each "old new" line as notes.rewriteRef and friends say; msg names the
+// notes commit ("Notes added by 'git commit --amend'").
+int notes_copy_for_rewrite(Git& g, const std::string& cmd, const std::string& pairs,
+                           const std::string& msg = "Notes added by 'git notes copy'");
+// git log's --notes, --no-notes, --show-notes[=], --notes=, --standard-notes.
+void notes_option(LogOpts& lo, const std::string& arg);
+// Which notes refs to show, once the options are read; log_default: git log
+// and git show, which show the default notes unless --pretty/--format is given.
+void notes_display_setup(Git& g, LogOpts& lo, bool log_default);
+// "\nNotes:\n    text\n" for each notes ref with a note on the commit;
+// raw (for %N): the notes' text alone.
+std::string notes_display(Git& g, const git_oid* id, const LogOpts& lo, bool raw);
+
 }   // namespace oc::nxsh::git

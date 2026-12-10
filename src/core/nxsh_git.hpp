@@ -157,6 +157,12 @@ struct LogOpts {
     bool show_source = false;        // --source: the ref each commit was reached from
     bool show_parents = false;       // --parents
     bool date_given = false;         // --date was on the command line
+    bool pretty_given = false;       // --pretty, --format or --oneline
+    // Notes shown under each commit (--notes, --no-notes, ...): which refs,
+    // filled in by notes_display_setup once the options are read.
+    bool show_notes = false, show_notes_given = false;
+    int use_default_notes = -1;
+    std::vector<std::string> extra_notes_refs, notes_refs;
 };
 
 struct Git {
@@ -262,6 +268,11 @@ struct Git {
     std::string cur_source;
     std::string format_die;   // a --pretty format git refuses: the fatal message
     std::vector<git_oid> cur_parents;
+    // The reflog entry being printed (git log -g): %gd, %gD, %gs and who.
+    std::string rl_sel, rl_full, rl_msg;
+    const git_signature* rl_who = nullptr;
+    // The notes refs git log has read: object (hex) -> note blob.
+    std::map<std::string, std::map<std::string, git_oid>> notes_cache;
 
     // Status helpers.
     bool tracking(const std::string& branch, std::string& upstream, size_t& ahead, size_t& behind, bool& gone);
@@ -314,7 +325,8 @@ struct Git {
     int cmd_format_patch(std::vector<std::string> a);
     int cmd_for_each_ref(std::vector<std::string> a);   // nxsh_git_refs.cpp
     int cmd_worktree(std::vector<std::string> a);
-    int cmd_bisect(std::vector<std::string> a);       // nxsh_git_worktree.cpp
+    int cmd_bisect(std::vector<std::string> a);       // nxsh_git_bisect.cpp
+    int cmd_notes(std::vector<std::string> a);        // nxsh_git_notes.cpp
     // Other repositories (nxsh_git_remote.cpp).
     int cmd_clone(std::vector<std::string> a);
     int cmd_fetch(std::vector<std::string> a);

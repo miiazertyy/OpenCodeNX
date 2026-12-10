@@ -1638,6 +1638,9 @@ int Git::cmd_commit(std::vector<std::string> a) {
         G<git_commit> cm;
         if (git_commit_lookup(cm.out(), repo, &id) == 0) c.out += commit_summary(*this, cm.get(), show_date, amend);
     }
+    // The amended commit's notes move along when notes.rewriteRef asks.
+    if (amend) notes_copy_for_rewrite(*this, "amend", hex(git_commit_id(head.get())) + " " + hex(&id) + "\n",
+                                      "Notes added by 'git commit --amend'");
     return 0;
 }
 
