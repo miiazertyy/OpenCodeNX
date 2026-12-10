@@ -62,6 +62,11 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
 - `src/libgit2/reset.c` leaves the repository's state alone (a rebase, am
   or bisect in progress), as git's reset does; `git reset` removes the
   merge files itself.
+- `include/git2/describe.h` and `src/libgit2/describe.c`: a describe can
+  take a `ref_filter` that picks the references it may name a commit
+  after, so `git describe` takes several `--match` and `--exclude`
+  patterns and branches with `--all`, as git does, and with `--all` an
+  annotated tag shows as `tags/<name>`, as git shows it.
 
 - `src/util/zstream.c` and `src/libgit2/patch_generate.c` deflate binary
   patches at zlib's fastest level, as git does, so `git diff --binary` and

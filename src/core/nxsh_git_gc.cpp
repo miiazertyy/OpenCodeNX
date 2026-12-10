@@ -26,8 +26,6 @@
 #include "util.hpp"
 #include "vfs.hpp"
 
-// libgit2's own wildmatch (src/util/wildmatch.c), which matches git's.
-extern "C" int wildmatch(const char* pattern, const char* text, unsigned int flags);
 
 namespace oc::nxsh::git {
 

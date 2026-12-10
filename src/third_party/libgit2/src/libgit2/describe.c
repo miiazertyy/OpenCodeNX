@@ -29,6 +29,7 @@ struct commit_name {
 	git_tag *tag;
 	unsigned prio:2; /* annotated tag = 2, tag = 1, head = 0 */
 	unsigned name_checked:1;
+	unsigned all:1; /* OpenCodeNX: described with --all */
 	git_oid sha1;
 	char *path;
 
@@ -213,14 +214,20 @@ static int get_name(const char *refname, void *payload)
 	is_tag = !git__prefixcmp(refname, GIT_REFS_TAGS_DIR);
 	all = data->opts->describe_strategy == GIT_DESCRIBE_ALL;
 
-	/* Reject anything outside refs/tags/ unless --all */
-	if (!all && !is_tag)
-		return 0;
+	if (data->opts->ref_filter) {
+		/* OpenCodeNX: the caller picks the references. */
+		if (!data->opts->ref_filter(refname, data->opts->ref_filter_payload))
+			return 0;
+	} else {
+		/* Reject anything outside refs/tags/ unless --all */
+		if (!all && !is_tag)
+			return 0;
 
-	/* Accept only tags that match the pattern, if given */
-	if (data->opts->pattern && (!is_tag || wildmatch(data->opts->pattern,
-		refname + strlen(GIT_REFS_TAGS_DIR), 0)))
-				return 0;
+		/* Accept only tags that match the pattern, if given */
+		if (data->opts->pattern && (!is_tag || wildmatch(data->opts->pattern,
+			refname + strlen(GIT_REFS_TAGS_DIR), 0)))
+					return 0;
+	}
 
 	/* Is it annotated? */
 	if ((error = retrieve_peeled_tag_or_object_oid(
@@ -245,6 +252,13 @@ static int get_name(const char *refname, void *payload)
 	add_to_known_names(data->repo, &data->names,
 		all ? refname + strlen(GIT_REFS_DIR) : refname + strlen(GIT_REFS_TAGS_DIR),
 		&peeled, prio, &sha1);
+
+	/* OpenCodeNX: with --all, an annotated tag shows as tags/<name>. */
+	{
+		struct commit_name *n = find_commit_name(&data->names, &peeled);
+		if (n)
+			n->all = all;
+	}
 	return 0;
 }
 
@@ -349,7 +363,7 @@ static int display_name(git_str *buf, git_repository *repo, struct commit_name *
 	}
 
 	if (n->tag)
-		git_str_printf(buf, "%s", git_tag_name(n->tag));
+		git_str_printf(buf, "%s%s", n->all ? "tags/" : "", git_tag_name(n->tag));
 	else
 		git_str_printf(buf, "%s", n->path);
 

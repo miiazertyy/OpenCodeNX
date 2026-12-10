@@ -9,6 +9,9 @@
 
 #include "nxsh_git.hpp"
 
+// libgit2's own wildmatch (src/util/wildmatch.c), which matches git's.
+extern "C" int wildmatch(const char* pattern, const char* text, unsigned int flags);
+
 namespace oc::nxsh::git {
 
 // "Your local changes would be overwritten" and the like: the paths a

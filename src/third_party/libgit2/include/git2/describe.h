@@ -62,6 +62,15 @@ typedef struct git_describe_options {
 	 * commit.
 	 */
 	int show_commit_oid_as_fallback;
+
+	/**
+	 * OpenCodeNX: when set, it is called with each reference's full
+	 * name and the reference is a candidate only when it returns
+	 * non-zero. It takes the place of `pattern` and of the rule that
+	 * only tags count unless the strategy is GIT_DESCRIBE_ALL.
+	 */
+	int (*ref_filter)(const char *refname, void *payload);
+	void *ref_filter_payload;
 } git_describe_options;
 
 /** Default maximum candidate tags */

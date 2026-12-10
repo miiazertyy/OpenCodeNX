@@ -3724,12 +3724,42 @@ int Git::cmd_reflog(std::vector<std::string> a) {
     return 0;
 }
 
+namespace {
+// Which references describe may name a commit after, as git picks them:
+// tags, and with --all every reference; with --match or --exclude only
+// tags, branches and remote-tracking branches, by their short names. A
+// name that matches an --exclude is dropped, and with --match one must
+// match.
+struct DescribeRefs {
+    bool all = false;
+    std::vector<std::string> match, exclude;
+};
+
+int describe_ref_filter(const char* ref, void* payload) {
+    const DescribeRefs& f = *static_cast<const DescribeRefs*>(payload);
+    std::string r = ref, name;
+    if (starts(r, "refs/tags/")) name = r.substr(10);
+    else if (!f.all) return 0;
+    else if (f.match.empty() && f.exclude.empty()) return 1;
+    else if (starts(r, "refs/heads/")) name = r.substr(11);
+    else if (starts(r, "refs/remotes/")) name = r.substr(13);
+    else return 0;
+    for (auto& x : f.exclude)
+        if (wildmatch(x.c_str(), name.c_str(), 0) == 0) return 0;
+    if (f.match.empty()) return 1;
+    for (auto& m : f.match)
+        if (wildmatch(m.c_str(), name.c_str(), 0) == 0) return 1;
+    return 0;
+}
+} // namespace
+
 int Git::cmd_describe(std::vector<std::string> a) {
     if (!open(false)) return 128;
     git_describe_options o = GIT_DESCRIBE_OPTIONS_INIT;
     git_describe_format_options fo = GIT_DESCRIBE_FORMAT_OPTIONS_INIT;
-    std::string dirty_mark, match;
+    std::string dirty_mark;
     bool dirty = false, exact = false;
+    DescribeRefs refs;
     std::vector<std::string> revs;
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
@@ -3742,13 +3772,18 @@ int Git::cmd_describe(std::vector<std::string> a) {
         else if (s == "--dirty") { dirty = true; dirty_mark = "-dirty"; }
         else if (starts(s, "--dirty=")) { dirty = true; dirty_mark = s.substr(8); }
         else if (s == "--exact-match") { exact = true; o.max_candidates_tags = 0; }
-        else if (take_value(a, i, "", "--match", v)) match = v;
+        else if (take_value(a, i, "", "--match", v)) refs.match.push_back(v);
+        else if (s == "--no-match") refs.match.clear();
+        else if (take_value(a, i, "", "--exclude", v)) refs.exclude.push_back(v);
+        else if (s == "--no-exclude") refs.exclude.clear();
         else if (take_value(a, i, "", "--candidates", v)) o.max_candidates_tags = (unsigned)atoi(v.c_str());
         else if (s == "--first-parent") o.only_follow_first_parent = 1;
-        else if (s == "--contains" || starts(s, "--exclude")) {}
+        else if (s == "--contains") {}
         else revs.push_back(s);
     }
-    if (!match.empty()) o.pattern = match.c_str();
+    refs.all = o.describe_strategy == GIT_DESCRIBE_ALL;
+    o.ref_filter = describe_ref_filter;
+    o.ref_filter_payload = &refs;
     if (!dirty_mark.empty()) fo.dirty_suffix = dirty_mark.c_str();
     if (revs.empty()) revs.push_back("HEAD");
     std::string out;
@@ -3764,28 +3799,16 @@ int Git::cmd_describe(std::vector<std::string> a) {
         }
         if (rc < 0) {
             std::string e = lasterr();
-            if (exact) {
-                G<git_object> obj(rev(r, GIT_OBJECT_COMMIT));
-                return fatal("no tag exactly matches '" + (obj ? hex(git_object_id(obj.get())) : r) + "'");
-            }
-            if (e.find("no reference found") != std::string::npos || e.find("cannot describe") != std::string::npos) {
-                // Lightweight tags exist but only annotated ones count.
-                G<git_reference_iterator> it;
-                bool tags = false;
-                if (git_reference_iterator_glob_new(it.out(), repo, "refs/tags/*") == 0) {
-                    git_reference* ref;
-                    if (git_reference_next(&ref, it.get()) == 0) {
-                        tags = true;
-                        git_reference_free(ref);
-                    }
-                }
-                if (tags && o.describe_strategy == GIT_DESCRIBE_DEFAULT) {
-                    G<git_object> obj(rev(r, GIT_OBJECT_COMMIT));
-                    return fatal("No annotated tags can describe '" + (obj ? hex(git_object_id(obj.get())) : r) +
-                                 "'.\nHowever, there were unannotated tags: try --tags.");
-                }
+            G<git_object> obj(rev(r, GIT_OBJECT_COMMIT));
+            std::string id = obj ? hex(git_object_id(obj.get())) : r;
+            if (exact) return fatal("no tag exactly matches '" + id + "'");
+            if (e.find("no reference found") != std::string::npos)
                 return fatal("No names found, cannot describe anything.");
-            }
+            if (e.find("no annotated tags") != std::string::npos)
+                return fatal("No annotated tags can describe '" + id +
+                             "'.\nHowever, there were unannotated tags: try --tags.");
+            if (e.find("no tags can describe") != std::string::npos)
+                return fatal("No tags can describe '" + id + "'.\nTry --always, or create some tags.");
             return fatal(e);
         }
         Buf b;
