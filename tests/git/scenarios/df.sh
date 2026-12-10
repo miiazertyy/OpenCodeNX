@@ -1,0 +1,3 @@
+git init -q r; cd r; echo a > f; echo q > g; git add .; git commit -qm a; git checkout -q -b s; echo b > f; git commit -qam b; git checkout -q master; echo c > f; echo w > g; echo new > n; git add n; git commit -qam c; git merge s >/dev/null; echo y >> g
+echo "== name-only"; git diff --name-only; echo "== U"; git diff --name-only --diff-filter=U; echo "== M"; git diff --name-only --diff-filter=M; echo "== status"; git diff --name-status; git diff --cached --name-status; echo "== cached U"; git diff --cached --name-only --diff-filter=U
+echo "== lower"; git diff --name-only --diff-filter=u; git diff HEAD~1 --name-status --diff-filter=A; git diff HEAD~1 --name-status --diff-filter=a; git diff --stat --diff-filter=M
