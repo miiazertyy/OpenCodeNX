@@ -4233,6 +4233,112 @@ git -c tar.umask=022 archive --mtime=@1000000000 HEAD d | tar tvf -
 )GIT"), want);
 }
 
+TEST(nxsh_git_submodule) {
+    // git submodule as git 2.43 runs it: add, status, update --remote,
+    // summary, foreach, deinit, update --init, clone --recurse-submodules;
+    // submodules in status, diff --submodule, mv and rm ("$" ends a line).
+    setenv("TZ", "UTC", 1);
+    tzset();
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Cloning into '/gw/r/sub'...$
+done.$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 s2 (heads/master)$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 sub (heads/master)$
+[submodule "sub"]$
+	path = sub$
+	url = ../sub$
+[submodule "s2"]$
+	path = s2$
+	url = ../sub$
+gitdir: ../.git/modules/sub$
+/gw/sub$
+From /gw/sub$
+   6ab57f9..5c31a05  master     -> origin/master$
+Submodule path 'sub': checked out '5c31a050f7669d3de13a65866cd714c82697487b'$
+ M sub$
+Submodule sub 6ab57f9..5c31a05:$
+  > s3$
+* sub 6ab57f9...5c31a05 (1):$
+  > s3$
+$
+On branch master$
+Changes not staged for commit:$
+  (use "git add <file>..." to update what will be committed)$
+  (use "git restore <file>..." to discard changes in working directory)$
+  (commit or discard the untracked or modified content in submodules)$
+	modified:   sub (new commits, modified content, untracked content)$
+$
+no changes added to commit (use "git add" and/or "git commit -a")$
+1 .M SCMU 16$
+Submodule sub contains modified content$
+Submodule sub 6ab57f9..5c31a05:$
+diff --git a/sub/n b/sub/n$
+new file mode 100644$
+index 0000000..8ba3a16$
+--- /dev/null$
++++ b/sub/n$
+@@ -0,0 +1 @@$
++n$
+diff --git a/sub/s b/sub/s$
+index b478595..6dc7df6 100644$
+--- a/sub/s$
++++ b/sub/s$
+@@ -1 +1,2 @@$
+ s$
++x$
+diff --git a/sub b/sub$
+index 6ab57f9..5c31a05 160000$
+--- a/sub$
++++ b/sub$
+@@ -1 +1 @@$
+-Subproject commit 6ab57f9d383f41b742cb07a5757f135773d85d28$
++Subproject commit 5c31a050f7669d3de13a65866cd714c82697487b-dirty$
+Entering 's2'$
+s2 s2 s2$
+Entering 'sub'$
+sub sub sub$
+M  .gitmodules$
+R  s2 -> moved$
+gitdir: ../.git/modules/s2$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 moved (heads/master)$
+ 5c31a050f7669d3de13a65866cd714c82697487b sub (remotes/origin/HEAD)$
+Cleared directory 'moved'$
+Submodule 's2' (../sub) unregistered for path 'moved'$
+0$
+warning: could not look up configuration 'remote.origin.url'. Assuming this repository is its own authoritative upstream.$
+Submodule 's2' (/gw/sub) registered for path 'moved'$
+Submodule path 'moved': checked out '6ab57f9d383f41b742cb07a5757f135773d85d28'$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 moved (heads/master)$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 moved (6ab57f9)$
+ 5c31a050f7669d3de13a65866cd714c82697487b sub (heads/master)$
+M  .gitmodules$
+D  sub$
+s2$
+sub$
+ 6ab57f9d383f41b742cb07a5757f135773d85d28 moved (heads/master)$
+)GIT";
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(git config --global protocol.file.allow always
+git init -q sub; cd sub; echo s > s; git add s; git commit -qm s1; echo t > t; git add t; git commit -qm s2; cd ..
+git init -q r; cd r; echo a > a; git add a; git commit -qm a
+git submodule add ../sub 2>&1; git submodule add -q ../sub s2; git commit -qm add; git submodule status
+cat .gitmodules; cat sub/.git; git config submodule.sub.url
+(cd ../sub; echo n > n; git add n; git commit -qm s3)
+git submodule update --remote sub; git status -s; git diff --submodule=log; git submodule summary
+echo x >> sub/s; echo u > sub/u; git status; git status --porcelain=v2 | cut -c1-12
+git diff --submodule=diff; git diff
+git -C sub checkout -q -- s; rm sub/u; git commit -qam up
+git submodule foreach 'echo $name $sm_path $displaypath'
+git mv s2 moved; git status -s; cat moved/.git; git commit -qm mv; git submodule status
+git submodule deinit moved; ls moved | wc -l; git submodule update --init moved 2>&1; git submodule status moved
+cd ..; git clone -q --recurse-submodules r c 2>&1; git -C c submodule status
+cd r; git rm -q sub; git status -s; ls .git/modules; git submodule status
+)GIT"), want);
+}
+
 TEST(nxsh_git_graph) {
     // log --graph (an octopus merge), colors, --parents/--source: as git
     // 2.43 prints them ("^[" stands for ESC; "$" ends each line, to keep

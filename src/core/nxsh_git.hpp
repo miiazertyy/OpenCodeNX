@@ -135,6 +135,10 @@ struct LogOpts {
     int abbrev = 7;
     int decorate = 0;                // 0 no, 1 short, 2 full
     std::string diff_filter;         // --diff-filter: letters to keep (upper) or leave out (lower)
+    int ignore_sub = -1;             // --ignore-submodules: 0 none, 1 untracked, 2 dirty, 3 all (-1: untracked)
+    int submodule = -1;              // --submodule: 0 short, 1 log, 2 diff (-1: diff.submodule)
+    std::string src_prefix = "a/", dst_prefix = "b/";   // --src-prefix, --dst-prefix, --no-prefix
+    bool workdir_side = false;       // the diff's new side is the work tree
     bool patch = false, stat = false, shortstat = false, name_only = false, name_status = false,
          numstat = false, summary = false, raw = false, no_patch = false;
     bool show_merge_diff = false;    // -m / --first-parent / --cc: patches for merges
@@ -165,6 +169,7 @@ struct Git {
     std::string git_dir_opt, work_tree_opt;
     std::exception_ptr pending;           // thrown in a libgit2 callback, rethrown after it
     bool color = false;
+    bool deny_local = false;              // a submodule's clone: no local repositories (protocol.file.allow)
 
     explicit Git(Cmd& cmd);
     ~Git();
@@ -229,7 +234,7 @@ struct Git {
     std::string stat_text(const std::vector<FileStat>& fs, int width = 80) const;
     std::string shortstat_text(const std::vector<FileStat>& fs) const;
     std::string summary_text(const std::vector<FileStat>& fs) const;
-    std::string patch_text(git_diff* d, const std::vector<UnmergedPath>* um = nullptr);
+    std::string patch_text(git_diff* d, const std::vector<UnmergedPath>* um = nullptr, const LogOpts* lo = nullptr);
     std::string name_status_text(const std::vector<FileStat>& fs, bool status) const;
     std::string numstat_text(const std::vector<FileStat>& fs) const;
     std::string raw_text(git_diff* d, int abbrev, const std::vector<UnmergedPath>* um = nullptr) const;
@@ -303,6 +308,7 @@ struct Git {
     int cmd_merge_base(std::vector<std::string> a);
     int cmd_check_ignore(std::vector<std::string> a);
     int cmd_archive(std::vector<std::string> a);
+    int cmd_submodule(std::vector<std::string> a);
     int cmd_format_patch(std::vector<std::string> a);
     // Other repositories (nxsh_git_remote.cpp).
     int cmd_clone(std::vector<std::string> a);
@@ -329,6 +335,10 @@ struct Git {
     bool write_git_file(const std::string& name, const std::string& data);
     void remove_git_file(const std::string& name);
 };
+
+// A submodule's change as git diff --submodule=log (fmt 1) or =diff (fmt 2)
+// prints it; "" when the change isn't one between two submodule commits.
+std::string submodule_diff_text(Git& g, const git_diff_delta* dl, const LogOpts& lo, bool color);
 
 // Parses "-n5", "-n 5", "--max-count=5" and the like.
 bool take_value(const std::vector<std::string>& a, size_t& i, const std::string& shortopt, const std::string& longopt,

@@ -90,6 +90,8 @@ struct SEntry {
     int score = 0;
     uint32_t mh = 0, mi = 0, mw = 0;
     git_oid hh{}, hi{};
+    bool is_sub = false;                              // a submodule (gitlink) somewhere
+    bool sub_commits = false, sub_mod = false, sub_untr = false;   // its new commits, changes, untracked files
 };
 
 struct SData {
@@ -105,6 +107,16 @@ static State repo_state(Git& g) {
     if (vfs::exists(g.gitdir + "/CHERRY_PICK_HEAD")) return State::CherryPick;
     if (vfs::exists(g.gitdir + "/REVERT_HEAD")) return State::Revert;
     return State::None;
+}
+
+// --ignore-submodules for the status being shown: 0 none, 1 untracked, 2 dirty, 3 all.
+static int g_ignore_sub = 0;
+
+static int ignore_sub_level(const std::string& v) {
+    if (v == "untracked") return 1;
+    if (v == "dirty") return 2;
+    if (v == "all" || v.empty()) return 3;
+    return 0;
 }
 
 // untracked: 0 no, 1 normal (folders collapsed), 2 all.
@@ -145,6 +157,7 @@ static bool collect_status(Git& g, SData& sd, int untracked, bool ignored, const
             en.hh = en.hi = e->index_to_workdir->old_file.id;
         }
         if (e->index_to_workdir) en.mw = e->index_to_workdir->new_file.mode;
+        else en.mw = en.mi;
         if (s & GIT_STATUS_IGNORED) {
             if (e->index_to_workdir) en.path = e->index_to_workdir->old_file.path;
             sd.ignored.push_back(en);
@@ -173,6 +186,19 @@ static bool collect_status(Git& g, SData& sd, int untracked, bool ignored, const
         if (s & GIT_STATUS_WT_MODIFIED) en.y = 'M';
         else if (s & GIT_STATUS_WT_DELETED) en.y = 'D';
         else if (s & GIT_STATUS_WT_TYPECHANGE) en.y = 'T';
+        en.is_sub = (en.mh & 0170000) == 0160000 || (en.mi & 0170000) == 0160000 || (en.mw & 0170000) == 0160000;
+        if (en.is_sub && en.y == 'M' && (en.mi & 0170000) == 0160000) {
+            // What changed in the submodule: its commit, its files, untracked files.
+            bool mod = false, untr = false;
+            git_oid h{};
+            if (submodule_dirt(g, en.path, mod, untr, &h)) {
+                en.sub_commits = !git_oid_equal(&h, &en.hi);
+                en.sub_mod = mod && g_ignore_sub < 2;
+                en.sub_untr = untr && g_ignore_sub < 1;
+                if (!en.sub_commits && !en.sub_mod && !en.sub_untr) en.y = ' ';
+            }
+        }
+        if (en.is_sub && g_ignore_sub == 3) en.x = en.y = ' ';
         if ((s & GIT_STATUS_WT_NEW) && en.x == 'D') {
             // Deleted from the index but still in the work tree: git lists it
             // twice, staged for deletion and untracked.
@@ -420,17 +446,26 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
     }
     // Changes not staged.
     std::string changed;
-    bool has_deleted = false;
+    bool has_deleted = false, dirty_sub = false;
     for (auto& e : sd.tracked) {
         if (e.stagemask || e.y == ' ') continue;
         if (e.y == 'D') has_deleted = true;
-        changed += "\t" + pad(label(e, false), 12) + g.quote(g.rel(e.path)) + "\n";
+        std::string extra;
+        if (e.is_sub && e.y == 'M' && (e.sub_commits || e.sub_mod || e.sub_untr)) {
+            if (e.sub_commits) extra += "new commits, ";
+            if (e.sub_mod) extra += "modified content, ";
+            if (e.sub_untr) extra += "untracked content, ";
+            extra = " (" + extra.substr(0, extra.size() - 2) + ")";
+            if (e.sub_mod || e.sub_untr) dirty_sub = true;
+        }
+        changed += "\t" + pad(label(e, false), 12) + g.quote(g.rel(e.path)) + extra + "\n";
     }
     if (!changed.empty()) {
         o += "Changes not staged for commit:\n";
         o += has_deleted ? "  (use \"git add/rm <file>...\" to update what will be committed)\n"
                          : "  (use \"git add <file>...\" to update what will be committed)\n";
         o += "  (use \"git restore <file>...\" to discard changes in working directory)\n";
+        if (dirty_sub) o += "  (commit or discard the untracked or modified content in submodules)\n";
         o += changed + "\n";
     }
     if (untracked_mode) {
@@ -478,6 +513,7 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
 int Git::cmd_status(std::vector<std::string> a) {
     int fmt = 0;   // 0 long, 1 short, 2 porcelain v1, 3 porcelain v2
     bool branch = false, z = false, show_ignored = false, long_set = false;
+    int ignore_sub = -1;
     int untracked = 1;
     std::vector<std::string> paths;
     bool dashdash = false;
@@ -500,8 +536,10 @@ int Git::cmd_status(std::vector<std::string> a) {
         else if (s == "-uno" || s == "--untracked-files=no") untracked = 0;
         else if (s == "--ignored" || starts(s, "--ignored=")) show_ignored = true;
         else if (s == "-sb" || s == "-bs") fmt = 1, branch = true;
+        else if (s == "--ignore-submodules") ignore_sub = 3;
+        else if (starts(s, "--ignore-submodules=")) ignore_sub = ignore_sub_level(s.substr(20));
         else if (s == "--show-stash" || s == "--no-renames" || s == "--renames" || s == "-v" || s == "--verbose" ||
-                 starts(s, "--ignore-submodules") || starts(s, "--column") || s == "--no-column" ||
+                 starts(s, "--column") || s == "--no-column" ||
                  s == "--ahead-behind" || s == "--no-ahead-behind" || starts(s, "--find-renames") || s == "--no-optional-locks") {
         } else {
             c.err += "error: unknown option `" + s.substr(s.find_first_not_of('-')) + "'\n";
@@ -514,6 +552,10 @@ int Git::cmd_status(std::vector<std::string> a) {
     Specs sp;
     if (!pathspecs(paths, sp)) return 128;
     SData sd;
+    struct IgnoreScope {
+        explicit IgnoreScope(int v) { g_ignore_sub = v; }
+        ~IgnoreScope() { g_ignore_sub = 0; }
+    } iscope(ignore_sub >= 0 ? ignore_sub : ignore_sub_level(cfg_str("diff.ignoresubmodules", "none")));
     if (!collect_status(*this, sd, untracked, show_ignored, &sp)) return gfail();
     if (fmt == 0) {
         c.out += status_long(*this, sd, untracked, show_ignored);
@@ -551,11 +593,13 @@ int Git::cmd_status(std::vector<std::string> a) {
             }
             char xc = e.x == ' ' ? '.' : e.x, yc = e.y == ' ' ? '.' : e.y;
             snprintf(m, sizeof m, "%06o %06o %06o", e.mh, e.mi, e.mw);
+            std::string sub = !e.is_sub ? "N..." : std::string("S") + (e.sub_commits ? 'C' : '.') +
+                                                       (e.sub_mod ? 'M' : '.') + (e.sub_untr ? 'U' : '.');
             if (!e.orig.empty()) {
-                c.out += std::string("2 ") + xc + yc + " N... " + m + " " + hex(&e.hh) + " " + hex(&e.hi) + " R" +
+                c.out += std::string("2 ") + xc + yc + " " + sub + " " + m + " " + hex(&e.hh) + " " + hex(&e.hi) + " R" +
                          std::to_string(e.score) + " " + path_out(e.path) + (z ? '\0' : '\t') + path_out(e.orig) + eol;
             } else {
-                c.out += std::string("1 ") + xc + yc + " N... " + m + " " + hex(&e.hh) + " " + hex(&e.hi) + " " +
+                c.out += std::string("1 ") + xc + yc + " " + sub + " " + m + " " + hex(&e.hh) + " " + hex(&e.hi) + " " +
                          path_out(e.path) + eol;
             }
         }
@@ -572,7 +616,9 @@ int Git::cmd_status(std::vector<std::string> a) {
             c.out += "## " + head + tracking_text(head, false) + eol;
     }
     for (auto& e : sd.tracked) {
-        std::string line = std::string(1, e.x) + e.y + " ";
+        char y = e.y;
+        if (fmt == 1 && e.is_sub && y == 'M' && !e.sub_commits) y = e.sub_mod ? 'm' : e.sub_untr ? '?' : 'M';
+        std::string line = std::string(1, e.x) + y + " ";
         if (!e.orig.empty()) {
             if (z)
                 line += e.path + '\0' + e.orig;
@@ -836,6 +882,12 @@ int Git::cmd_rm(std::vector<std::string> a) {
         for (auto& h : hits)
             if (seen.insert(h).second) victims.push_back(h);
     }
+    // A submodule goes from .gitmodules too, so that file must be staged.
+    for (auto& p : victims) {
+        const git_index_entry* ie = git_index_get_bypath(idx.get(), p.c_str(), 0);
+        if (ie && (ie->mode & 0170000) == 0160000 && !gitmodules_staged_ok(*this))
+            return fatal("please stage your changes to .gitmodules or stash them to proceed");
+    }
     // git's safety checks: don't lose what is only in the index or the file.
     if (!force) {
         G<git_commit> hc;
@@ -856,7 +908,12 @@ int Git::cmd_rm(std::vector<std::string> a) {
             std::string v = workdir == "/" ? "/" + p : workdir + "/" + p;
             bool wt_exists = vfs::exists(v);
             bool same_wt = true;
-            if (wt_exists) {
+            if ((ie->mode & 0170000) == 0160000) {
+                // A submodule: its checked-out commit, its changes, its untracked files.
+                bool mod = false, untr = false;
+                git_oid h{};
+                if (submodule_dirt(*this, p, mod, untr, &h)) same_wt = git_oid_equal(&h, &ie->id) && !mod && !untr;
+            } else if (wt_exists) {
                 git_oid wid;
                 if (git_blob_create_from_workdir(&wid, repo, p.c_str()) == 0) same_wt = git_oid_equal(&wid, &ie->id);
                 // Writing the blob just to compare is what libgit2 offers; it lands in the object store.
@@ -892,7 +949,21 @@ int Git::cmd_rm(std::vector<std::string> a) {
         if (!quiet) c.out += "rm '" + p + "'\n";
     if (dry) return 0;
     c.before_write(gitdir + "/index");
+    bool gitmodules_changed = false;
     for (auto& p : victims) {
+        const git_index_entry* ie = git_index_get_bypath(idx.get(), p.c_str(), 0);
+        if (!cached && ie && (ie->mode & 0170000) == 0160000) {
+            // The submodule's work tree goes (its repository stays in .git/modules).
+            std::string v = workdir == "/" ? "/" + p : workdir + "/" + p;
+            if (vfs::is_dir(v + "/.git") && !absorb_submodule_gitdir(*this, p)) return 128;
+            if (vfs::exists(v)) {
+                c.before_write(v);
+                vfs::remove_tree(v);
+            }
+            if (remove_from_gitmodules(*this, p)) gitmodules_changed = true;
+            git_index_remove_bypath(idx.get(), p.c_str());
+            continue;
+        }
         if (!cached) {
             std::string v = workdir == "/" ? "/" + p : workdir + "/" + p;
             if (vfs::exists(v) || vfs::stat(v).exists) {
@@ -910,6 +981,7 @@ int Git::cmd_rm(std::vector<std::string> a) {
         }
         git_index_remove_bypath(idx.get(), p.c_str());
     }
+    if (gitmodules_changed) git_index_add_bypath(idx.get(), ".gitmodules");
     if (git_index_write(idx.get()) < 0) return gfail();
     return 0;
 }
@@ -971,6 +1043,15 @@ int Git::cmd_mv(std::vector<std::string> a) {
             if (skip) continue;
             return fatal(err + ", source=" + src + ", destination=" + to);
         }
+        // Moving a submodule rewrites .gitmodules, which must be staged.
+        bool has_sub = false;
+        for (size_t i = 0, n = git_index_entrycount(idx.get()); i < n; i++) {
+            const git_index_entry* e = git_index_get_byindex(idx.get(), i);
+            std::string p = e->path;
+            if (e->mode == GIT_FILEMODE_COMMIT && (p == src || p.compare(0, src.size() + 1, src + "/") == 0)) has_sub = true;
+        }
+        if (has_sub && !gitmodules_staged_ok(*this))
+            return fatal("Please stage your changes to .gitmodules or stash them to proceed");
         moves.push_back({src, to});
     }
     for (auto& m : moves) {
@@ -979,7 +1060,19 @@ int Git::cmd_mv(std::vector<std::string> a) {
     }
     if (dry) return 0;
     c.before_write(gitdir + "/index");
+    bool gitmodules_changed = false;
     for (auto& m : moves) {
+        // Submodules in the move, with the git dirs their .git files name.
+        struct Sub { std::string from, to, gitdir; };
+        std::vector<Sub> subs;
+        for (size_t i = 0, n = git_index_entrycount(idx.get()); i < n; i++) {
+            const git_index_entry* e = git_index_get_byindex(idx.get(), i);
+            std::string p = e->path;
+            if (e->mode != GIT_FILEMODE_COMMIT) continue;
+            if (p == m.from) subs.push_back({p, m.to, submodule_gitfile(*this, p)});
+            else if (p.compare(0, m.from.size() + 1, m.from + "/") == 0)
+                subs.push_back({p, m.to + p.substr(m.from.size()), submodule_gitfile(*this, p)});
+        }
         c.before_write(vpath(m.from));
         c.before_write(vpath(m.to));
         if (force && vfs::is_file(vpath(m.to))) vfs::remove_file(vpath(m.to));
@@ -1003,7 +1096,12 @@ int Git::cmd_mv(std::vector<std::string> a) {
             if (git_index_add(idx.get(), &ne) < 0) return gfail();
             git_index_remove(idx.get(), r.first.c_str(), 0);
         }
+        for (auto& sm : subs) {
+            if (gitmodules_set_path(*this, sm.from, sm.to)) gitmodules_changed = true;
+            if (!sm.gitdir.empty()) connect_submodule(*this, sm.to, sm.gitdir);
+        }
     }
+    if (gitmodules_changed && git_index_add_bypath(idx.get(), ".gitmodules") < 0) return gfail();
     if (git_index_write(idx.get()) < 0) return gfail();
     return 0;
 }

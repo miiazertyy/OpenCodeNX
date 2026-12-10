@@ -557,6 +557,14 @@ static int similarity_measure(
 
 	*score = -1;
 
+	/* OpenCodeNX: submodules (gitlinks) match only themselves: the same
+	 * commit, as git's exact rename detection pairs them. */
+	if (a_file->mode == GIT_FILEMODE_COMMIT || b_file->mode == GIT_FILEMODE_COMMIT) {
+		*score = (a_file->mode == b_file->mode &&
+			  git_oid__cmp(&a_file->id, &b_file->id) == 0) ? 100 : 0;
+		return 0;
+	}
+
 	/* don't try to compare things that aren't files */
 	if (!GIT_MODE_ISBLOB(a_file->mode) || !GIT_MODE_ISBLOB(b_file->mode))
 		return 0;
@@ -679,7 +687,11 @@ static bool is_rename_target(
 	git_diff_delta *delta = GIT_VECTOR_GET(&diff->deltas, delta_idx);
 
 	/* skip things that aren't plain blobs */
-	if (!GIT_MODE_ISBLOB(delta->new_file.mode))
+	/* OpenCodeNX: a submodule (gitlink) can be the target of an exact
+	 * rename, as in git, but never of a rewrite. */
+	if (!GIT_MODE_ISBLOB(delta->new_file.mode) &&
+	    !(delta->new_file.mode == GIT_FILEMODE_COMMIT &&
+	      delta->status != GIT_DELTA_MODIFIED))
 		return false;
 
 	/* only consider ADDED, RENAMED, COPIED, and split MODIFIED as
@@ -735,7 +747,13 @@ static bool is_rename_source(
 	git_diff_delta *delta = GIT_VECTOR_GET(&diff->deltas, delta_idx);
 
 	/* skip things that aren't blobs */
-	if (!GIT_MODE_ISBLOB(delta->old_file.mode))
+	/* OpenCodeNX: a submodule (gitlink) can be the source of an exact
+	 * rename or copy, as in git, but is never split as a rewrite. */
+	if (!GIT_MODE_ISBLOB(delta->old_file.mode) &&
+	    !(delta->old_file.mode == GIT_FILEMODE_COMMIT &&
+	      (delta->status == GIT_DELTA_DELETED ||
+	       delta->status == GIT_DELTA_TYPECHANGE ||
+	       FLAG_SET(opts, GIT_DIFF_FIND_COPIES))))
 		return false;
 
 	switch (delta->status) {

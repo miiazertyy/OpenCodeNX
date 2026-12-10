@@ -52,5 +52,22 @@ std::string rebase_todo_text(Git& g);
 std::string detached_from(Git& g, bool& at);
 bool fork_point_of(Git& g, const std::string& refname, const git_oid* head, git_oid& out);
 bool clean_work_tree(Git& g, const std::string& action, bool hint);
+// git's guess_dir_name: "https://host/a/b.git" → "b".
+std::string guess_dir(const std::string& repo, bool bare);
+// A submodule checked out at path: false when it has no repository there;
+// else whether it has changes (index or files) and untracked files, and its HEAD.
+bool submodule_dirt(Git& g, const std::string& path, bool& modified, bool& untracked, git_oid* head);
+// .gitmodules in the work tree is what the index has (or the index has none).
+bool gitmodules_staged_ok(Git& g);
+// git rm of a submodule: its section leaves .gitmodules, which is staged.
+bool remove_from_gitmodules(Git& g, const std::string& path);   // (the caller stages it)
+// A submodule's .git folder moves to .git/modules/<name>, a .git file in its place.
+bool absorb_submodule_gitdir(Git& g, const std::string& path);
+// The git dir a submodule's .git file names, or "" when it has none.
+std::string submodule_gitfile(Git& g, const std::string& path);
+// Points submodule.<name>.path in .gitmodules at a new path (the caller stages it).
+bool gitmodules_set_path(Git& g, const std::string& from, const std::string& to);
+// Writes the work tree's .git file and the git dir's core.worktree.
+bool connect_submodule(Git& g, const std::string& path, const std::string& gitdir);
 
 }   // namespace oc::nxsh::git

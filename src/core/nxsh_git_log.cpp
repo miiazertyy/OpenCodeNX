@@ -214,6 +214,18 @@ void Git::diff_options(git_diff_options& o, const LogOpts& lo) const {
     o.flags |= lo.ws;
     if (lo.binary) o.flags |= GIT_DIFF_SHOW_BINARY;
     o.id_abbrev = lo.full_index ? 40 : 7;
+    o.old_prefix = lo.src_prefix.c_str();
+    o.new_prefix = lo.dst_prefix.c_str();
+    // git diff leaves untracked files in submodules out, unless told otherwise.
+    static const git_submodule_ignore_t levels[] = {GIT_SUBMODULE_IGNORE_NONE, GIT_SUBMODULE_IGNORE_UNTRACKED,
+                                                    GIT_SUBMODULE_IGNORE_DIRTY, GIT_SUBMODULE_IGNORE_ALL};
+    o.ignore_submodules = lo.ignore_sub >= 0 && lo.ignore_sub <= 3 ? levels[lo.ignore_sub] : GIT_SUBMODULE_IGNORE_UNTRACKED;
+}
+
+// A submodule whose commit stayed the same (only its files changed).
+static bool same_commit_gitlink(const git_diff_delta* dl) {
+    return ((dl->old_file.mode & 0170000) == 0160000 || (dl->new_file.mode & 0170000) == 0160000) &&
+           git_oid_equal(&dl->old_file.id, &dl->new_file.id);
 }
 
 git_diff* Git::diff_trees(git_tree* a, git_tree* b, const LogOpts& lo, bool renames) {
@@ -285,6 +297,7 @@ void Git::stats(git_diff* d, std::vector<FileStat>& out) {
             f.binary = pd->flags & GIT_DIFF_FLAG_BINARY;
             size_t ctx = 0, add = 0, del = 0;
             git_patch_line_stats(&ctx, &add, &del, p.get());
+            if (same_commit_gitlink(dl)) add = del = 0;
             f.added = add;
             f.deleted = del;
             f.old_size = pd->old_file.size;
@@ -753,7 +766,16 @@ static bool side_text(Git& g, const git_diff_file& f, std::string& out) {
     return vfs::read_file((g.workdir == "/" ? "" : g.workdir) + "/" + f.path, out);
 }
 
-std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um) {
+std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um, const LogOpts* lo) {
+    // --submodule=log|diff, or diff.submodule: submodules as their commits or diffs.
+    int sub_fmt = 0;
+    if (lo) {
+        sub_fmt = lo->submodule;
+        if (sub_fmt < 0) {
+            std::string v = cfg_str("diff.submodule", "short");
+            sub_fmt = v == "log" ? 1 : v == "diff" ? 2 : 0;
+        }
+    }
     std::string out;
     size_t ui = 0;
     auto unmerged_upto = [&](const char* path) {
@@ -763,14 +785,45 @@ std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um) {
     for (size_t i : delta_order(d)) {
         const git_diff_delta* dl = git_diff_get_delta(d, i);
         unmerged_upto(dl->new_file.path ? dl->new_file.path : dl->old_file.path);
+        if (sub_fmt > 0 && (dl->old_file.mode == GIT_FILEMODE_COMMIT || dl->new_file.mode == GIT_FILEMODE_COMMIT) &&
+            (dl->old_file.mode == GIT_FILEMODE_COMMIT || dl->old_file.mode == 0 || dl->status == GIT_DELTA_ADDED) &&
+            (dl->new_file.mode == GIT_FILEMODE_COMMIT || dl->new_file.mode == 0 || dl->status == GIT_DELTA_DELETED)) {
+            LogOpts so = *lo;
+            so.submodule = sub_fmt;
+            out += submodule_diff_text(*this, dl, so, color);
+            continue;
+        }
         G<git_patch> p;
         if (git_patch_from_diff(p.out(), d, i) < 0 || !p) continue;
-        if (!color) {
+        bool drop_index = same_commit_gitlink(dl);
+        if (!color && !drop_index) {
             git_patch_print(p.get(), print_line, &out);
             continue;
         }
         std::string one;
         git_patch_print(p.get(), print_line, &one);
+        if (drop_index) {
+            // git prints no index line when the submodule's commit is the same.
+            size_t ip = one.find("\nindex ");
+            size_t hp = one.find("\n--- ");
+            if (ip != std::string::npos && (hp == std::string::npos || ip < hp)) {
+                size_t e = one.find('\n', ip + 1);
+                one.erase(ip, e - ip);
+            }
+            // Nor file lines when nothing changed (a moved submodule).
+            if (git_patch_num_hunks(p.get()) == 0) {
+                size_t fp = one.find("\n--- ");
+                size_t pp = fp == std::string::npos ? fp : one.find("\n+++ ", fp + 1);
+                if (pp != std::string::npos) {
+                    size_t e = one.find('\n', pp + 1);
+                    one.erase(fp, (e == std::string::npos ? one.size() : e) - fp);
+                }
+            }
+            if (!color) {
+                out += one;
+                continue;
+            }
+        }
         out += color_patch(one, [&](std::string& a, std::string& b) {
             return side_text(*this, dl->old_file, a) && side_text(*this, dl->new_file, b);
         });
@@ -815,7 +868,7 @@ std::string Git::diff_output(git_diff* d, const LogOpts& lo, const std::vector<U
     else if (lo.shortstat) out += shortstat_text(fs);
     if (lo.summary) out += summary_text(fs);
     if (lo.patch) {
-        std::string p = patch_text(d, um);
+        std::string p = patch_text(d, um, &lo);
         if (!out.empty() && !p.empty() && (lo.stat || lo.shortstat || lo.numstat || lo.summary)) out += "\n";
         out += p;
     }
@@ -1444,6 +1497,13 @@ static int parse_log_args(Git& g, std::vector<std::string>& a, LogOpts& lo, Revs
         else if (s == "--ignore-space-at-eol") lo.ws |= GIT_DIFF_IGNORE_WHITESPACE_EOL;
         else if (s == "--ignore-blank-lines") lo.ws |= GIT_DIFF_IGNORE_BLANK_LINES;
         else if (s == "--full-index") lo.full_index = true;
+        else if (s == "--submodule" || s == "--submodule=log") lo.submodule = 1;
+        else if (s == "--submodule=short") lo.submodule = 0;
+        else if (s == "--submodule=diff") lo.submodule = 2;
+        else if (starts(s, "--submodule=")) return g.fatal("Failed to parse --submodule option parameter: '" + s.substr(12) + "'");
+        else if (starts(s, "--src-prefix=")) lo.src_prefix = s.substr(13);
+        else if (starts(s, "--dst-prefix=")) lo.dst_prefix = s.substr(13);
+        else if (s == "--no-prefix") lo.src_prefix = lo.dst_prefix = "";
         else if (s == "--binary") { lo.binary = true; lo.patch = true; }
         else if (s == "--all") rv.all = true;
         else if (s == "--branches") rv.branches = true;
@@ -3051,11 +3111,24 @@ int Git::cmd_diff(std::vector<std::string> a) {
         else if (s == "--color" || s == "--color=always") color = true;
         else if (s == "--no-color" || starts(s, "--color=")) color = false;
         else if (s == "--no-ext-diff" || s == "--minimal" || s == "--patience" || s == "--histogram" ||
-                 starts(s, "--diff-algorithm") || s == "--no-prefix" || s == "--no-textconv" || s == "--text" ||
+                 starts(s, "--diff-algorithm") || s == "--no-textconv" || s == "--text" ||
                  s == "-a" || starts(s, "--word-diff") || starts(s, "--relative") || s == "--ita-invisible-in-index" ||
-                 starts(s, "--src-prefix") || starts(s, "--dst-prefix") || s == "--check")
+                 s == "--check")
             ;
+        else if (starts(s, "--src-prefix=")) lo.src_prefix = s.substr(13);
+        else if (starts(s, "--dst-prefix=")) lo.dst_prefix = s.substr(13);
+        else if (s == "--no-prefix") lo.src_prefix = lo.dst_prefix = "";
+        else if (s == "--default-prefix") { lo.src_prefix = "a/"; lo.dst_prefix = "b/"; }
         else if (std::string fv; take_value(a, i, "", "--diff-filter", fv)) lo.diff_filter = fv;
+        else if (s == "--ignore-submodules") lo.ignore_sub = 3;
+        else if (starts(s, "--ignore-submodules=")) {
+            std::string v = s.substr(20);
+            lo.ignore_sub = v == "none" ? 0 : v == "untracked" ? 1 : v == "dirty" ? 2 : v == "all" ? 3 : -1;
+            if (lo.ignore_sub < 0) return fatal("bad --ignore-submodules argument: " + v);
+        } else if (s == "--submodule" || s == "--submodule=log") lo.submodule = 1;
+        else if (s == "--submodule=short") lo.submodule = 0;
+        else if (s == "--submodule=diff") lo.submodule = 2;
+        else if (starts(s, "--submodule=")) return fatal("Failed to parse --submodule option parameter: '" + s.substr(12) + "'");
         else if (!s.empty() && s[0] == '-' && s.size() > 1) {
             return fatal("invalid option: " + s);
         } else revs.push_back(s);
@@ -3155,6 +3228,11 @@ int Git::cmd_diff(std::vector<std::string> a) {
                      "'git <command> [<revision>...] -- [<file>...]'");
     }
     git_diff_options o = GIT_DIFF_OPTIONS_INIT;
+    lo.workdir_side = !cached && (real_revs.size() == 0 || (real_revs.size() == 1 && real_revs[0].find("..") == std::string::npos));
+    if (reverse) {
+        std::swap(lo.src_prefix, lo.dst_prefix);
+        lo.workdir_side = false;
+    }
     diff_options(o, lo);
     if (reverse) o.flags |= GIT_DIFF_REVERSE;
     Specs sp;

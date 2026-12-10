@@ -2164,7 +2164,7 @@ int Git::run() {
         c.out += kHelp;
         return 0;
     }
-    if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive") {
+    if (!args.empty() && (args[0] == "-h" || args[0] == "--help") && sub != "rebase" && sub != "archive" && sub != "submodule") {
         c.out += "usage: git " + sub + " [<options>]\n(see `git help`; options follow git 2.43's)\n";
         return 129;
     }
@@ -2196,6 +2196,7 @@ int Git::run() {
     if (sub == "cherry-pick") return cmd_pick(args, false);
     if (sub == "rebase") return cmd_rebase(args);
     if (sub == "archive") return cmd_archive(args);
+    if (sub == "submodule") return cmd_submodule(args);
     if (sub == "revert") return cmd_pick(args, true);
     if (sub == "describe") return cmd_describe(args);
     if (sub == "rev-list") return cmd_rev_list(args);

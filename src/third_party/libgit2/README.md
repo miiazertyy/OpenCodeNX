@@ -53,6 +53,9 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
   ask the server for the `no-progress` and `quiet` capabilities when
   `git_oc_no_progress` is set (no one watches the output), so the remote
   sends no progress text, as git's fetch and push off a terminal do.
+- `src/libgit2/diff_tform.c` finds a moved submodule (a gitlink with the
+  same commit) as a rename, as git's exact rename detection does, so
+  `git status` after `git mv` of a submodule shows `R`.
 
 Each change is marked "OpenCodeNX". On the Switch, the C library's missing
 regcomp, pread, getuid and the like are in src/switch/posix_switch.cpp.

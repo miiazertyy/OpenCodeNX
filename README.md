@@ -445,9 +445,13 @@ chat.
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
     `clean`, `describe`, `reflog`, `format-patch`, `archive` (tar, tar.gz
     and zip, the same bytes as git's, with `export-subst` and
-    `export-ignore`) and the plumbing
+    `export-ignore`), `submodule` (`add`, `status`, `init`, `update` with
+    `--remote`, `--merge`, `--rebase` and `--recursive`, `deinit`, `sync`,
+    `foreach`, `summary`, `absorbgitdirs`, `set-url`, `set-branch`; and
+    submodules in `status`, `diff --submodule`, `mv` and `rm`) and the plumbing
     commands, and the other repositories: `clone` (`--depth`, `--bare`,
-    `--mirror`, `-b`, `--single-branch`), `fetch` (`--prune`, `--tags`,
+    `--mirror`, `-b`, `--single-branch`, `--recurse-submodules`,
+    `--separate-git-dir`), `fetch` (`--prune`, `--tags`,
     `--all`), `pull` (merge, fast-forward or `--rebase`), `push` (`-u`, `--tags`,
     `--force-with-lease`, `--delete`, `--porcelain`), `remote` and
     `ls-remote`, over HTTPS, SSH (with the `ssh` command's keys and

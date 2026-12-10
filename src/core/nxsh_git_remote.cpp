@@ -2360,8 +2360,6 @@ int Git::cmd_pull(std::vector<std::string> a) {
 
 // ── clone ──
 
-namespace {
-
 // git's guess_dir_name: "https://host/a/b.git" clones into "b".
 std::string guess_dir(const std::string& repo, bool bare) {
     size_t start = 0, end = repo.size();
@@ -2389,6 +2387,8 @@ std::string guess_dir(const std::string& repo, bool bare) {
     return bare ? name + ".git" : name;
 }
 
+namespace {
+
 bool dir_empty(const std::string& v) {
     std::vector<vfs::Entry> es;
     return vfs::list_dir(v, es) && es.empty();
@@ -2400,9 +2400,10 @@ int Git::cmd_clone(std::vector<std::string> a) {
     static const char* usage = "usage: git clone [<options>] [--] <repo> [<dir>]\n\n";
     bool quiet = false, bare = false, mirror = false, no_checkout = false, single = false, no_single = false,
          no_tags = false, dashdash = false;
-    std::string origin, branch, tmpl;
+    std::string origin, branch, tmpl, sep;
     int depth = 0;
-    std::vector<std::string> configs, pos;
+    std::vector<std::string> configs, pos, recurse;
+    bool recursive = false;
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
         std::string v;
@@ -2422,13 +2423,17 @@ int Git::cmd_clone(std::vector<std::string> a) {
         else if (take_value(a, i, "", "--depth", v)) depth = atoi(v.c_str());
         else if (take_value(a, i, "", "--template", v)) tmpl = v;
         else if (take_value(a, i, "", "--filter", v)) warning("filtering not recognized by server, ignoring");
-        else if (take_value(a, i, "", "--separate-git-dir", v))
-            return fatal("OpenCodeNX's git keeps .git in the work tree: --separate-git-dir is not available");
+        else if (take_value(a, i, "", "--separate-git-dir", v)) sep = v;
+        else if (s == "--recurse-submodules" || s == "--recursive" || s == "--recurse") recursive = true;
+        else if (starts(s, "--recurse-submodules=") || starts(s, "--recursive=")) {
+            recursive = true;
+            recurse.push_back(s.substr(s.find('=') + 1));
+        } else if (s == "--no-recurse-submodules") recursive = false, recurse.clear();
         else if (take_value(a, i, "-u", "--upload-pack", v) || take_value(a, i, "", "--reference", v) ||
                  take_value(a, i, "", "--reference-if-able", v) || take_value(a, i, "-j", "--jobs", v) ||
                  take_value(a, i, "", "--shallow-since", v) || take_value(a, i, "", "--shallow-exclude", v) ||
                  take_value(a, i, "", "--server-option", v) || take_value(a, i, "", "--bundle-uri", v) ||
-                 take_value(a, i, "", "--ref-format", v) || starts(s, "--recurse-submodules") || s == "--recursive") {
+                 take_value(a, i, "", "--ref-format", v)) {
         } else if (s == "-v" || s == "--verbose" || s == "-l" || s == "--local" || s == "--no-local" || s == "-s" ||
                    s == "--shared" || s == "--no-hardlinks" || s == "--dissociate" || s == "--progress" ||
                    s == "--no-progress" || s == "--shallow-submodules" || s == "--no-shallow-submodules" ||
@@ -2462,13 +2467,20 @@ int Git::cmd_clone(std::vector<std::string> a) {
     if (vfs::exists(dest) && !(vfs::is_dir(dest) && dir_empty(dest)))
         return fatal("destination path '" + dir + "' already exists and is not an empty directory.");
     if (!quiet) say(*this, std::string("Cloning into ") + (bare ? "bare repository '" : "'") + dir + "'...\n");
+    // A submodule command clones local repositories only with protocol.file.allow=always.
+    if (deny_local && local) return fatal("transport 'file' not allowed");
+    std::string sep_dir = sep.empty() ? "" : vfs::normalize(cwd, sep);
+    if (!sep_dir.empty() && vfs::exists(sep_dir) && !(vfs::is_dir(sep_dir) && dir_empty(sep_dir)))
+        return fatal("'" + sep + "' already exists");
     c.before_write(dest);
-    bool created = !vfs::exists(dest);
+    if (!sep_dir.empty()) c.before_write(sep_dir);
+    bool created = !vfs::exists(dest), sep_created = !sep_dir.empty() && !vfs::exists(sep_dir);
     auto cleanup = [&]() {
         if (repo) {
             git_repository_free(repo);
             repo = nullptr;
         }
+        if (sep_created) vfs::remove_tree(sep_dir);
         if (created) {
             vfs::remove_tree(dest);
             return;
@@ -2483,17 +2495,22 @@ int Git::cmd_clone(std::vector<std::string> a) {
     io.flags = GIT_REPOSITORY_INIT_MKPATH | GIT_REPOSITORY_INIT_EXTERNAL_TEMPLATE;
     if (bare) io.flags |= GIT_REPOSITORY_INIT_BARE;
     io.initial_head = init_branch.c_str();
-    std::string tg;
+    std::string tg, wd_real = gp(dest);
     if (!tmpl.empty()) {
         tg = gp(vfs::normalize(cwd, tmpl));
         io.template_path = tg.c_str();
     }
-    if (git_repository_init_ext(&repo, gp(dest).c_str(), &io) < 0) {
+    if (!sep_dir.empty() && !bare) {
+        // The repository elsewhere, and a .git file in the work tree naming it.
+        io.flags |= GIT_REPOSITORY_INIT_NO_DOTGIT_DIR | GIT_REPOSITORY_INIT_RELATIVE_GITLINK;
+        io.workdir_path = wd_real.c_str();
+    }
+    if (git_repository_init_ext(&repo, gp(!sep_dir.empty() && !bare ? sep_dir : dest).c_str(), &io) < 0) {
         int rc = gfail();
         cleanup();
         return rc;
     }
-    gitdir = bare ? dest : vfs::join(dest, ".git");
+    gitdir = bare ? dest : !sep_dir.empty() ? sep_dir : vfs::join(dest, ".git");
     workdir = bare ? "" : dest;
     prefix.clear();
     if (!vfs::exists(gitdir + "/branches")) vfs::mkdirs(gitdir + "/branches");
@@ -2637,6 +2654,22 @@ int Git::cmd_clone(std::vector<std::string> a) {
         git_checkout_options co = GIT_CHECKOUT_OPTIONS_INIT;
         co.checkout_strategy = GIT_CHECKOUT_FORCE;
         if (git_checkout_head(repo, &co) < 0) return gfail("unable to checkout working tree");
+    }
+    if (recursive && !bare && !no_checkout && !empty) {
+        // git clone --recurse-submodules: submodule.active, then update --init --recursive.
+        if (recurse.empty()) recurse.push_back(".");
+        for (auto& r : recurse) git_config_set_multivar(cfg.get(), "submodule.active", "^$", r.c_str());
+        Git sg(c);
+        sg.cwd = dest;
+        sg.overrides = overrides;
+        std::vector<std::string> args = {"update", "--init", "--recursive"};
+        if (quiet) args.insert(args.begin(), "--quiet");
+        if (depth > 0) args.push_back("--depth=" + std::to_string(depth));
+        if (!c.err.empty()) {
+            live_err(c, c.err);
+            c.err.clear();
+        }
+        return sg.cmd_submodule(args);
     }
     return 0;
 }
