@@ -41,6 +41,7 @@ inline void gfree(git_odb* p) { git_odb_free(p); }
 inline void gfree(git_odb_object* p) { git_odb_object_free(p); }
 inline void gfree(git_config_iterator* p) { git_config_iterator_free(p); }
 inline void gfree(git_pathspec* p) { git_pathspec_free(p); }
+inline void gfree(git_treebuilder* p) { git_treebuilder_free(p); }
 
 template <class T>
 struct G {
@@ -133,6 +134,7 @@ struct LogOpts {
     bool abbrev_commit = false;
     int abbrev = 7;
     int decorate = 0;                // 0 no, 1 short, 2 full
+    std::string diff_filter;         // --diff-filter: letters to keep (upper) or leave out (lower)
     bool patch = false, stat = false, shortstat = false, name_only = false, name_status = false,
          numstat = false, summary = false, raw = false, no_patch = false;
     bool show_merge_diff = false;    // -m / --first-parent / --cc: patches for merges
@@ -267,6 +269,7 @@ struct Git {
     int cmd_rm(std::vector<std::string> a);
     int cmd_mv(std::vector<std::string> a);
     int cmd_commit(std::vector<std::string> a);
+    int cmd_rebase(std::vector<std::string> a);
     int cmd_log(std::vector<std::string> a, bool show);
     int cmd_diff(std::vector<std::string> a);
     int cmd_branch(std::vector<std::string> a);

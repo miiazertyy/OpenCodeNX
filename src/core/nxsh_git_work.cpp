@@ -14,6 +14,7 @@
 
 #include "nxsh_cmd.hpp"
 #include "nxsh_git.hpp"
+#include "nxsh_git_internal.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -26,6 +27,8 @@ namespace {
 bool starts(const std::string& s, const char* p) { return s.compare(0, strlen(p), p) == 0; }
 
 std::string plural(size_t n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
+
+}   // namespace
 
 // The first line of a message, as reflogs use it.
 std::string first_line(const std::string& msg) {
@@ -52,14 +55,8 @@ std::string subject_of(const char* msg) {
 
 // "Your local changes would be overwritten" and the like: the paths a
 // checkout refused, and before_write for the ones it will change.
-struct CoCtx {
-    Git* g;
-    std::vector<std::string> conflicts;
-    int updated = 0;
-};
-
-int co_notify(git_checkout_notify_t why, const char* path, const git_diff_file*, const git_diff_file*,
-              const git_diff_file*, void* payload) {
+static int co_notify(git_checkout_notify_t why, const char* path, const git_diff_file*, const git_diff_file*,
+                     const git_diff_file*, void* payload) {
     CoCtx* x = (CoCtx*)payload;
     if (why == GIT_CHECKOUT_NOTIFY_CONFLICT) {
         x->conflicts.push_back(path);
@@ -81,8 +78,6 @@ void co_setup(git_checkout_options& o, CoCtx& x) {
     o.notify_cb = co_notify;
     o.notify_payload = &x;
 }
-
-}   // namespace
 
 // ── where things stand ──
 
@@ -113,8 +108,10 @@ static State repo_state(Git& g) {
 }
 
 // untracked: 0 no, 1 normal (folders collapsed), 2 all.
-static bool collect_status(Git& g, SData& sd, int untracked, bool ignored, const Specs* sp_in) {
+static bool collect_status(Git& g, SData& sd, int untracked, bool ignored, const Specs* sp_in,
+                           git_tree* baseline = nullptr) {
     git_status_options o = GIT_STATUS_OPTIONS_INIT;
+    o.baseline = baseline;
     o.show = GIT_STATUS_SHOW_INDEX_AND_WORKDIR;
     o.flags = GIT_STATUS_OPT_RENAMES_HEAD_TO_INDEX | GIT_STATUS_OPT_SORT_CASE_SENSITIVELY;
     if (untracked) o.flags |= GIT_STATUS_OPT_INCLUDE_UNTRACKED;
@@ -247,10 +244,12 @@ bool Git::dirty_worktree() {
     return !sd.tracked.empty();
 }
 
-// "HEAD detached at v1" / "from 83c5103": from the last checkout in HEAD's reflog.
-static std::string detached_text(Git& g) {
+// Where a detached HEAD came from: the last checkout in HEAD's reflog
+// ("v1", "refs/heads/main", "83c5103"); at when HEAD is still there.
+std::string detached_from(Git& g, bool& at) {
+    at = false;
     G<git_commit> head;
-    if (!g.head_commit(head)) return "HEAD (no branch)";
+    if (!g.head_commit(head)) return "";
     G<git_reflog> log;
     if (git_reflog_read(log.out(), g.repo, "HEAD") == 0) {
         size_t n = git_reflog_entrycount(log.get());
@@ -265,11 +264,12 @@ static std::string detached_text(Git& g) {
             const git_oid* noid = git_reflog_entry_id_new(e);
             std::string from;
             G<git_reference> ref;
-            if (git_reference_dwim(ref.out(), g.repo, name.c_str()) == 0) {
+            if (name != "HEAD" && git_reference_dwim(ref.out(), g.repo, name.c_str()) == 0) {
                 G<git_object> o;
                 if (git_reference_peel(o.out(), ref.get(), GIT_OBJECT_COMMIT) == 0 && git_oid_equal(git_object_id(o.get()), noid)) {
                     from = git_reference_name(ref.get());
-                    for (const char* p : {"refs/tags/", "refs/remotes/", "refs/heads/"})
+                    // Not refs/heads/: git says "HEAD detached at refs/heads/main".
+                    for (const char* p : {"refs/tags/", "refs/remotes/"})
                         if (starts(from, p)) {
                             from = from.substr(strlen(p));
                             break;
@@ -277,19 +277,40 @@ static std::string detached_text(Git& g) {
                 }
             }
             if (from.empty()) from = g.abbrev(noid);
-            bool at = git_oid_equal(git_commit_id(head.get()), noid);
-            return std::string("HEAD detached ") + (at ? "at " : "from ") + from;
+            at = git_oid_equal(git_commit_id(head.get()), noid);
+            return from;
         }
     }
-    return "HEAD detached at " + g.abbrev(git_commit_id(head.get()));
+    at = true;
+    return g.abbrev(git_commit_id(head.get()));
 }
 
-static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool show_ignored, bool amend = false) {
+// "HEAD detached at v1" / "from 83c5103".
+static std::string detached_text(Git& g) {
+    G<git_commit> head;
+    if (!g.head_commit(head)) return "HEAD (no branch)";
+    bool at;
+    std::string from = detached_from(g, at);
+    return std::string("HEAD detached ") + (at ? "at " : "from ") + from;
+}
+
+// tmpl: the status in a commit message's comments: no hints, "Initial
+// commit", and nothing after the lists.
+static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool show_ignored, bool amend = false,
+                               bool tmpl = false) {
     std::string o;
     std::string branch = g.head_name();
     bool initial = g.unborn() && !amend;
+    if (amend) {
+        // --amend compares with the commit's parent: none for a root commit.
+        G<git_commit> h;
+        initial = g.head_commit(h) && git_commit_parentcount(h.get()) == 0;
+    }
     bool detached = branch.empty();
-    if (detached)
+    RebaseInfo rb = rebase_info(g);
+    if (detached && rb.active)
+        o += "interactive rebase in progress; onto " + rb.onto + "\n";
+    else if (detached)
         o += detached_text(g) + "\n";
     else
         o += "On branch " + branch + "\n";
@@ -301,7 +322,26 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
     bool unmerged = false;
     for (auto& e : sd.tracked)
         if (e.stagemask) unmerged = true;
-    if (st == State::Merge) {
+    if (rb.active && st != State::Merge) {
+        o += rebase_todo_text(g);
+        std::string on = rb.branch.empty() ? "" : " '" + rb.branch + "' on '" + rb.onto + "'";
+        if (unmerged) {
+            o += rb.branch.empty() ? "You are currently rebasing.\n" : "You are currently rebasing branch" + on + ".\n";
+            o += "  (fix conflicts and then run \"git rebase --continue\")\n"
+                 "  (use \"git rebase --skip\" to skip this patch)\n"
+                 "  (use \"git rebase --abort\" to check out the original branch)\n";
+        } else if (vfs::exists(g.gitdir + "/MERGE_MSG")) {
+            o += rb.branch.empty() ? "You are currently rebasing.\n" : "You are currently rebasing branch" + on + ".\n";
+            o += "  (all conflicts fixed: run \"git rebase --continue\")\n";
+        } else {
+            o += rb.branch.empty() ? "You are currently editing a commit during a rebase.\n"
+                                   : "You are currently editing a commit while rebasing branch" + on + ".\n";
+            if (!amend)
+                o += "  (use \"git commit --amend\" to amend the current commit)\n"
+                     "  (use \"git rebase --continue\" once you are satisfied with your changes)\n";
+        }
+        o += "\n";
+    } else if (st == State::Merge) {
         if (unmerged)
             o += "You have unmerged paths.\n  (fix conflicts and run \"git commit\")\n"
                  "  (use \"git merge --abort\" to abort the merge)\n\n";
@@ -321,7 +361,7 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
         o += "  (use \"git " + op + " --skip\" to skip this patch)\n";
         o += "  (use \"git " + op + " --abort\" to cancel the " + op + " operation)\n\n";
     }
-    if (initial) o += "\nNo commits yet\n\n";
+    if (initial) o += tmpl ? "\nInitial commit\n\n" : "\nNo commits yet\n\n";
     bool from_commit = st != State::Merge && st != State::CherryPick;
     auto label = [](const SEntry& e, bool staged) -> std::string {
         char c = staged ? e.x : e.y;
@@ -404,8 +444,20 @@ static std::string status_long(Git& g, const SData& sd, int untracked_mode, bool
             for (auto& e : sd.ignored) o += "\t" + g.quote(g.rel(e.path)) + "\n";
             o += "\n";
         }
-    } else if (committable) {
+    } else if (committable && !tmpl) {
         o += "Untracked files not listed (use -u option to show untracked files)\n";
+    }
+    if (tmpl) {
+        // Without the hints.
+        std::string t;
+        for (size_t at = 0; at < o.size();) {
+            size_t e = o.find('\n', at);
+            if (e == std::string::npos) e = o.size();
+            std::string l = o.substr(at, e - at);
+            if (!starts(l, "  (")) t += l + "\n";
+            at = e + 1;
+        }
+        return t;
     }
     if (committable) return o;
     if (amend)
@@ -929,8 +981,6 @@ int Git::cmd_mv(std::vector<std::string> a) {
 
 // ── commits ──
 
-namespace {
-
 // Moves HEAD (its branch, or HEAD itself when detached) to a commit.
 bool move_head(Git& g, const git_oid* id, const std::string& msg) {
     G<git_reference> head, out;
@@ -957,15 +1007,13 @@ std::string clean_message(const std::string& msg, bool strip_comments) {
     return s;
 }
 
-}   // namespace
-
 // "[master (root-commit) 5bc8df5] first", then the stats, as git commit,
 // cherry-pick and revert print them.
-static std::string commit_summary(Git& g, git_commit* cm, bool show_date) {
+std::string commit_summary(Git& g, git_commit* cm, bool show_date, bool amended) {
     std::string head = g.head_name();
     if (head.empty()) head = "detached HEAD";
     unsigned np = git_commit_parentcount(cm);
-    std::string o = "[" + head + (np == 0 ? " (root-commit)" : "") + " " + g.abbrev(git_commit_id(cm)) + "] " +
+    std::string o = "[" + head + (np == 0 && !amended ? " (root-commit)" : "") + " " + g.abbrev(git_commit_id(cm)) + "] " +
                     subject_of(git_commit_message(cm)) + "\n";
     const git_signature* au = git_commit_author(cm);
     const git_signature* co = git_commit_committer(cm);
@@ -998,17 +1046,57 @@ int Git::finish_merge_state() {
     return 0;
 }
 
-static std::string editor_name(Git& g) {
-    std::string e = g.c.sh->get("GIT_EDITOR");
+// git's choice of editor: "" when the terminal is dumb and none is set.
+std::string editor_name(Git& g, bool sequence) {
+    auto env = [&](const char* n) { return g.c.sh->isset(n) ? g.c.sh->get(n) : std::string(); };
+    std::string e;
+    if (sequence) {
+        e = env("GIT_SEQUENCE_EDITOR");
+        if (e.empty()) e = g.cfg_str("sequence.editor");
+        if (!e.empty()) return e;
+    }
+    std::string term = env("TERM");
+    bool dumb = term.empty() || term == "dumb";
+    e = env("GIT_EDITOR");
     if (e.empty()) e = g.cfg_str("core.editor");
-    if (e.empty()) e = g.c.sh->get("VISUAL");
-    if (e.empty()) e = g.c.sh->get("EDITOR");
-    return e.empty() ? "vi" : e;
+    if (e.empty() && !dumb) e = env("VISUAL");
+    if (e.empty()) e = env("EDITOR");
+    if (e.empty() && !dumb) e = "vi";
+    return e;
+}
+
+int launch_editor(Git& g, const std::string& vpath, bool sequence) {
+    std::string e = editor_name(g, sequence);
+    if (e.empty()) {
+        g.c.err += "error: Terminal is dumb, but EDITOR unset\n";
+        return -1;
+    }
+    if (e == ":") return 0;
+    // git runs it through the shell, the file as "$1". A plain name that
+    // isn't a command can't be started at all.
+    bool plain = e.find_first_of("|&;<>()$`\\\"' \t\n*?[#~=%") == std::string::npos;
+    std::string out;
+    if (plain && g.c.sh->run_script("command -v \"$1\" >/dev/null 2>&1", {"sh", e}, nullptr, false, out, true) != 0) {
+        g.c.err += "error: cannot run " + e + ": No such file or directory\n";
+        g.c.err += "error: unable to start editor '" + e + "'\n";
+        return -1;
+    }
+    live_out(g.c);
+    out.clear();
+    int st = g.c.sh->run_script(e + " \"$@\"", {e, vpath}, nullptr, false, out, true);
+    g.c.out += out;
+    live_out(g.c);
+    if (st != 0) {
+        g.c.err += "error: There was a problem with the editor '" + e + "'.\n";
+        return -1;
+    }
+    return 0;
 }
 
 static int no_editor(Git& g) {
-    g.c.err += "error: There was a problem with the editor '" + editor_name(g) +
-               "'.\nPlease supply the message using either -m or -F option.\n";
+    if (!editor_name(g).empty()) g.c.err += "error: There was a problem with the editor '" + editor_name(g) + "'.\n";
+    else g.c.err += "error: Terminal is dumb, but EDITOR unset\n";
+    g.c.err += "Please supply the message using either -m or -F option.\n";
     return 1;
 }
 
@@ -1023,7 +1111,9 @@ int Git::cmd_commit(std::vector<std::string> a) {
     std::vector<std::string> msgs, paths, trailers;
     std::string file, reuse, author, date_opt, fixup, squash, cleanup = "default";
     bool all = false, amend = false, allow_empty = false, allow_empty_msg = false, quiet = false, signoff = false;
-    bool no_edit = false, reset_author = false, include = false, dry = false, reuse_edit = false;
+    bool reset_author = false, include = false, dry = false, reuse_edit = false, verbose = false;
+    int edit_flag = -1;   // -e 1, --no-edit 0
+    std::string tmpl_file;
     bool dashdash = false;
     for (size_t i = 0; i < a.size(); i++) {
         const std::string& s = a[i];
@@ -1043,20 +1133,21 @@ int Git::cmd_commit(std::vector<std::string> a) {
         else if (take_value(a, i, "", "--squash", v)) squash = v;
         else if (take_value(a, i, "", "--cleanup", v)) cleanup = v;
         else if (take_value(a, i, "", "--trailer", v)) trailers.push_back(v);
-        else if (take_value(a, i, "-t", "--template", v)) ;
+        else if (take_value(a, i, "-t", "--template", v)) tmpl_file = v;
         else if (s == "-a" || s == "--all") all = true;
         else if (s == "--amend") amend = true;
         else if (s == "--allow-empty") allow_empty = true;
         else if (s == "--allow-empty-message") allow_empty_msg = true;
         else if (s == "-q" || s == "--quiet") quiet = true;
         else if (s == "-s" || s == "--signoff") signoff = true;
-        else if (s == "--no-edit") no_edit = true;
-        else if (s == "-e" || s == "--edit") no_edit = false;
+        else if (s == "--no-edit") edit_flag = 0;
+        else if (s == "-e" || s == "--edit") edit_flag = 1;
+        else if (s == "-v" || s == "--verbose") verbose = true;
         else if (s == "--reset-author") reset_author = true;
         else if (s == "-i" || s == "--include") include = true;
         else if (s == "-o" || s == "--only") ;
         else if (s == "--dry-run") dry = true;
-        else if (s == "-n" || s == "--no-verify" || s == "--verify" || s == "-v" || s == "--verbose" ||
+        else if (s == "-n" || s == "--no-verify" || s == "--verify" ||
                  s == "--no-gpg-sign" || s == "--status" || s == "--no-status" || s == "--short" || s == "--porcelain" ||
                  s == "--long" || s == "-z" || starts(s, "-u") || starts(s, "--untracked-files") || s == "--no-post-rewrite")
             ;
@@ -1208,59 +1299,9 @@ int Git::cmd_commit(std::vector<std::string> a) {
                      "Otherwise, please use 'git cherry-pick --skip'\n";
         return 1;
     }
-    // The message.
-    std::string msg;
-    bool strip_comments = false;
+    // Who: the author first, as git asks.
     G<git_commit> reuse_commit;
     if (!reuse.empty() && !commit_of(reuse, reuse_commit)) return 128;
-    if (!msgs.empty()) {
-        msg = join(msgs, "\n\n");
-    } else if (!file.empty()) {
-        if (!c.read_input(file == "-" ? "-" : vfs::normalize(cwd, file), msg))
-            return fatal("could not read log file '" + file + "': No such file or directory");
-    } else if (reuse_commit) {
-        msg = git_commit_message(reuse_commit.get());
-        if (reuse_edit && !no_edit) {
-        }
-    } else if (!fixup.empty() || !squash.empty()) {
-    } else if (st == State::Merge || st == State::CherryPick || st == State::Revert) {
-        msg = read_git_file("MERGE_MSG");
-        strip_comments = true;
-    } else if (amend) {
-        msg = git_commit_message(head.get());
-    } else {
-        return no_editor(*this);
-    }
-    if (!fixup.empty() || !squash.empty()) {
-        G<git_commit> t;
-        if (!commit_of(fixup.empty() ? squash : fixup, t)) return 128;
-        std::string pre = std::string(fixup.empty() ? "squash! " : "fixup! ") + subject_of(git_commit_message(t.get()));
-        msg = msg.empty() ? pre : pre + "\n\n" + msg;
-    }
-    if (cleanup == "strip" || cleanup == "scissors") strip_comments = true;
-    if (cleanup != "verbatim") msg = clean_message(msg, strip_comments);
-    else if (msg.empty() || msg.back() != '\n') msg += "\n";
-    auto add_trailer = [&](const std::string& t) {
-        std::string m = msg;
-        while (!m.empty() && m.back() == '\n') m.pop_back();
-        // A new paragraph unless the last one is already trailers.
-        size_t last = m.rfind("\n\n");
-        std::string para = last == std::string::npos ? "" : m.substr(last + 2);
-        bool trailers_para = !para.empty();
-        for (auto& l : split(para, '\n'))
-            if (l.find(": ") == std::string::npos) trailers_para = false;
-        if (m.find(t) != std::string::npos && trailers_para) return;
-        msg = m + (trailers_para ? "\n" : "\n\n") + t + "\n";
-    };
-    for (auto& t : trailers) {
-        size_t colon = t.find_first_of(":=");
-        add_trailer(colon == std::string::npos ? t : trim(t.substr(0, colon)) + ": " + trim(t.substr(colon + 1)));
-    }
-    if (trim(msg).empty() && !allow_empty_msg) {
-        c.err += "Aborting commit due to empty commit message.\n";
-        return 1;
-    }
-    // Who: the author first, as git asks.
     G<git_signature> committer, auth;
     bool show_date = !date_opt.empty();
     const git_signature* keep_author = nullptr;
@@ -1290,7 +1331,160 @@ int Git::cmd_commit(std::vector<std::string> a) {
         return 128;
     }
     if (!signature(true, committer)) return 128;
+    // The message: -m, -F, -C/-c, MERGE_MSG, SQUASH_MSG, the commit amended
+    // or the template, then the editor unless -m, -F, -C or --fixup.
+    std::string msg, tmpl_text;
+    bool use_editor = msgs.empty() && file.empty() && (reuse.empty() || reuse_edit) && fixup.empty();
+    if (edit_flag >= 0) use_editor = edit_flag == 1;
+    if (!msgs.empty()) {
+        msg = join(msgs, "\n\n");
+    } else if (!file.empty()) {
+        if (!c.read_input(file == "-" ? "-" : vfs::normalize(cwd, file), msg))
+            return fatal("could not read log file '" + file + "': No such file or directory");
+    } else if (reuse_commit) {
+        msg = git_commit_message(reuse_commit.get());
+    } else if (!fixup.empty() || !squash.empty()) {
+    } else if (st == State::Merge || st == State::CherryPick || st == State::Revert) {
+        msg = read_git_file("MERGE_MSG");
+    } else if (vfs::exists(gitdir + "/SQUASH_MSG")) {
+        msg = read_git_file("SQUASH_MSG");
+    } else if (amend) {
+        msg = git_commit_message(head.get());
+    } else if (use_editor) {
+        if (tmpl_file.empty()) tmpl_file = cfg_str("commit.template");
+        if (!tmpl_file.empty()) {
+            std::string tp = tmpl_file;
+            if (starts(tp, "~/")) tp = c.sh->get("HOME") + tp.substr(1);
+            if (!c.read_input(vfs::normalize(cwd, tp), tmpl_text))
+                return fatal("could not read '" + tmpl_file + "': No such file or directory");
+            msg = tmpl_text;
+        }
+    }
+    if (!fixup.empty() || !squash.empty()) {
+        G<git_commit> t;
+        if (!commit_of(fixup.empty() ? squash : fixup, t)) return 128;
+        std::string pre = std::string(fixup.empty() ? "squash! " : "fixup! ") + subject_of(git_commit_message(t.get()));
+        msg = msg.empty() ? pre : pre + "\n\n" + msg;
+    }
+    auto add_trailer = [&](const std::string& t) {
+        std::string m = msg;
+        while (!m.empty() && m.back() == '\n') m.pop_back();
+        // A new paragraph unless the last one is already trailers.
+        size_t last = m.rfind("\n\n");
+        std::string para = last == std::string::npos ? "" : m.substr(last + 2);
+        bool trailers_para = !para.empty();
+        for (auto& l : split(para, '\n'))
+            if (l.find(": ") == std::string::npos) trailers_para = false;
+        if (m.find(t) != std::string::npos && trailers_para) return;
+        msg = m + (trailers_para ? "\n" : "\n\n") + t + "\n";
+    };
+    for (auto& t : trailers) {
+        size_t colon = t.find_first_of(":=");
+        add_trailer(colon == std::string::npos ? t : trim(t.substr(0, colon)) + ": " + trim(t.substr(colon + 1)));
+    }
     if (signoff) add_trailer(std::string("Signed-off-by: ") + committer->name + " <" + committer->email + ">");
+    if (cleanup == "default") cleanup = use_editor ? "strip" : "whitespace";
+    if (use_editor) {
+        // What git puts in COMMIT_EDITMSG: the message, a note on a merge or
+        // cherry-pick, how to write it, who and when, and the status.
+        std::string f = msg.empty() ? "" : clean_message(msg, false);
+        if (st == State::Merge || st == State::CherryPick) {
+            bool merge = st == State::Merge;
+            f += std::string("#\n# It looks like you may be committing a ") + (merge ? "merge" : "cherry-pick") +
+                 ".\n# If this is not correct, please run\n#\tgit update-ref -d " +
+                 (merge ? "MERGE_HEAD" : "CHERRY_PICK_HEAD") + "\n# and try again.\n\n";
+        }
+        f += "\n";
+        if (cleanup == "strip" || cleanup == "scissors")
+            f += std::string("# Please enter the commit message for your changes. Lines starting\n") +
+                 (allow_empty_msg ? "# with '#' will be ignored.\n"
+                                  : "# with '#' will be ignored, and an empty message aborts the commit.\n");
+        else
+            f += "# Please enter the commit message for your changes. Lines starting\n"
+                 "# with '#' will be kept; you may remove them yourself if you want to.\n" +
+                 std::string(allow_empty_msg ? "" : "# An empty message aborts the commit.\n");
+        std::string who;
+        if (std::string(auth->name) != committer->name || std::string(auth->email) != committer->email)
+            who += std::string("# Author:    ") + auth->name + " <" + auth->email + ">\n";
+        if (show_date) who += "# Date:      " + date(auth->when, "default") + "\n";
+        f += "#\n";
+        if (!who.empty()) f += who + "#\n";
+        // What is committed is shown against HEAD, or HEAD's parent (the
+        // empty tree for a root commit) when amending.
+        G<git_tree> base;
+        if (amend) {
+            G<git_commit> h, p;
+            if (head_commit(h) && git_commit_parentcount(h.get()) && git_commit_parent(p.out(), h.get(), 0) == 0)
+                git_commit_tree(base.out(), p.get());
+            else {
+                G<git_treebuilder> tb;
+                git_oid et;
+                if (git_treebuilder_new(tb.out(), repo, nullptr) == 0 && git_treebuilder_write(&et, tb.get()) == 0)
+                    git_tree_lookup(base.out(), repo, &et);
+            }
+        } else {
+            G<git_commit> h;
+            if (head_commit(h)) git_commit_tree(base.out(), h.get());
+        }
+        SData sd;
+        collect_status(*this, sd, 1, false, nullptr, amend ? base.get() : nullptr);
+        std::string stx = status_long(*this, sd, 1, false, amend, true);
+        for (size_t at = 0; at < stx.size();) {
+            size_t e = stx.find('\n', at);
+            if (e == std::string::npos) e = stx.size();
+            std::string l = stx.substr(at, e - at);
+            f += l.empty() ? "#\n" : l[0] == '\t' ? "#" + l + "\n" : "# " + l + "\n";
+            at = e + 1;
+        }
+        if (verbose) {
+            f += "# ------------------------ >8 ------------------------\n"
+                 "# Do not modify or remove the line above.\n"
+                 "# Everything below it will be ignored.\n";
+            G<git_index> ix;
+            G<git_diff> d;
+            git_diff_options o = GIT_DIFF_OPTIONS_INIT;
+            LogOpts lo;
+            lo.patch = true;
+            diff_options(o, lo);
+            if (git_repository_index(ix.out(), repo) == 0 &&
+                git_diff_tree_to_index(d.out(), repo, base.get(), ix.get(), &o) == 0) {
+                git_diff_find_options fo = GIT_DIFF_FIND_OPTIONS_INIT;
+                fo.flags = GIT_DIFF_FIND_RENAMES;
+                git_diff_find_similar(d.get(), &fo);
+                bool col = color;
+                color = false;
+                f += patch_text(d.get());
+                color = col;
+            }
+        }
+        std::string path = gitdir + "/COMMIT_EDITMSG";
+        c.before_write(path);
+        write_git_file("COMMIT_EDITMSG", f);
+        if (launch_editor(*this, path) != 0) {
+            c.err += "Please supply the message using either -m or -F option.\n";
+            return 1;
+        }
+        if (!c.read_input(path, msg)) msg.clear();
+        size_t cut = msg.find("# ------------------------ >8 ------------------------\n");
+        if (cut != std::string::npos && (cut == 0 || msg[cut - 1] == '\n')) msg.erase(cut);
+    }
+    if (cleanup == "scissors" && !use_editor) {
+        size_t cut = msg.find("# ------------------------ >8 ------------------------\n");
+        if (cut != std::string::npos && (cut == 0 || msg[cut - 1] == '\n')) msg.erase(cut);
+    }
+    if (cleanup == "verbatim") {
+        if (!msg.empty() && msg.back() != '\n') msg += "\n";
+    } else {
+        msg = clean_message(msg, cleanup == "strip" || cleanup == "scissors");
+    }
+    if (trim(msg).empty() && !allow_empty_msg) {
+        c.err += "Aborting commit due to empty commit message.\n";
+        return 1;
+    }
+    if (use_editor && !tmpl_text.empty() && msg == clean_message(tmpl_text, cleanup == "strip" || cleanup == "scissors")) {
+        c.err += "Aborting commit; you did not edit the message.\n";
+        return 1;
+    }
     std::vector<const git_commit*> pp;
     for (auto& p : parents) pp.push_back(p.get());
     git_oid id;
@@ -1302,11 +1496,12 @@ int Git::cmd_commit(std::vector<std::string> a) {
                        : st == State::Merge ? "commit (merge): "
                        : st == State::CherryPick ? "commit (cherry-pick): "
                                                  : "commit: ";
+    if (c.sh->isset("GIT_REFLOG_ACTION") && !c.sh->get("GIT_REFLOG_ACTION").empty()) kind = c.sh->get("GIT_REFLOG_ACTION") + ": ";
     if (!move_head(*this, &id, kind + first_line(msg))) return gfail();
     finish_merge_state();
     if (!quiet) {
         G<git_commit> cm;
-        if (git_commit_lookup(cm.out(), repo, &id) == 0) c.out += commit_summary(*this, cm.get(), show_date);
+        if (git_commit_lookup(cm.out(), repo, &id) == 0) c.out += commit_summary(*this, cm.get(), show_date, amend);
     }
     return 0;
 }
@@ -1621,7 +1816,14 @@ int Git::cmd_branch(std::vector<std::string> a) {
     bool born = head_commit(hc);
     if (cur.empty() && born && !remotes) {
         Row r;
-        r.name = "(" + detached_text(*this) + ")";
+        RebaseInfo rb = rebase_info(*this);
+        if (rb.active) {
+            bool at;
+            r.name = rb.branch.empty() ? "(no branch, rebasing detached HEAD " + detached_from(*this, at) + ")"
+                                       : "(no branch, rebasing " + rb.branch + ")";
+        } else {
+            r.name = "(" + detached_text(*this) + ")";
+        }
         r.head = r.detached = true;
         git_oid_cpy(&r.id, git_commit_id(hc.get()));
         rows.push_back(r);
@@ -1799,7 +2001,7 @@ static const char* kDetachAdvice =
 
 // Checks a tree out over the work tree and index, git's way: refuses to
 // lose local changes unless forced. Prints git's refusal; false then.
-static bool checkout_to(Git& g, git_object* tree_ish, bool force, const char* what) {
+bool checkout_to(Git& g, git_object* tree_ish, bool force, const char* what) {
     if (!force) {
         // git's refresh_cache names each unmerged path (on stdout), then
         // merge_working_tree refuses.
@@ -3143,7 +3345,7 @@ int Git::cmd_stash(std::vector<std::string> a) {
 
 // The files changed on both sides since the base ("Auto-merging"), and git's
 // CONFLICT line for each conflicted file, in path order.
-static std::string merge_report(Git& g, const git_oid* base, const git_oid* ours, const git_oid* theirs,
+std::string merge_report(Git& g, const git_oid* base, const git_oid* ours, const git_oid* theirs,
                                 const std::string& their_name) {
     auto tree_of = [&](const git_oid* id, G<git_tree>& t) {
         G<git_commit> cm;
@@ -3821,7 +4023,7 @@ int Git::cmd_pick(std::vector<std::string> a, bool revert) {
             G<git_index> idx;
             git_repository_index(idx.out(), repo);
             if (idx && git_index_has_conflicts(idx.get())) return unmerged_fail(*this, "Committing");
-            int rc = cmd_commit({});
+            int rc = cmd_commit({"--no-edit", "--cleanup=strip"});
             if (rc != 0) return rc;
         }
         PickOpts p2 = po;

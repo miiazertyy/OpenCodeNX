@@ -433,16 +433,20 @@ chat.
     `accept-new`, and passwords come from `sshpass` or `SSH_ASKPASS`;
   * `git` (git 2.43's commands and messages, on libgit2): `init`,
     `status` (long, short, porcelain v1 and v2), `add`, `rm`, `mv`,
-    `commit` (`-a`, `--amend`, `--fixup`, `-C`, `--trailer`...), `log` and
+    `commit` (`-a`, `--amend`, `--fixup`, `-C`, `--trailer`..., and the
+    message in `$GIT_EDITOR` when none is given, as git asks for it), `log` and
     `show` with git's formats (`--graph` too, and `--color` like git's),
     `diff` (with `--stat`, `--raw`, `--color` and the combined diffs git
     shows during a conflict), `branch`, `switch`,
     `checkout` (`--ours`, `--theirs`, `-m`), `restore`, `reset`, `merge`,
+    `rebase` (`-i` with every todo command but `label`/`reset`/`merge`,
+    `--onto`, `--root`, `-x`, `--autostash`, `--autosquash`, fork points,
+    and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
     `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
     `clean`, `describe`, `reflog`, `format-patch` and the plumbing
     commands, and the other repositories: `clone` (`--depth`, `--bare`,
     `--mirror`, `-b`, `--single-branch`), `fetch` (`--prune`, `--tags`,
-    `--all`), `pull` (merge or fast-forward), `push` (`-u`, `--tags`,
+    `--all`), `pull` (merge, fast-forward or `--rebase`), `push` (`-u`, `--tags`,
     `--force-with-lease`, `--delete`, `--porcelain`), `remote` and
     `ls-remote`, over HTTPS, SSH (with the `ssh` command's keys and
     `GIT_SSH_COMMAND`) or local paths, with stored credentials from

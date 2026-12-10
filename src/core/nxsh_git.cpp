@@ -2194,6 +2194,7 @@ int Git::run() {
     if (sub == "clean") return cmd_clean(args);
     if (sub == "blame" || sub == "annotate") return cmd_blame(args);
     if (sub == "cherry-pick") return cmd_pick(args, false);
+    if (sub == "rebase") return cmd_rebase(args);
     if (sub == "revert") return cmd_pick(args, true);
     if (sub == "describe") return cmd_describe(args);
     if (sub == "rev-list") return cmd_rev_list(args);

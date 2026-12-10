@@ -233,11 +233,31 @@ git_diff* Git::diff_trees(git_tree* a, git_tree* b, const LogOpts& lo, bool rena
 }
 
 // Deltas in git's order: by path (the new one for renames).
+// The --diff-filter of the diff being printed: uppercase letters keep only
+// those changes, lowercase ones leave them out.
+static std::string g_diff_filter;
+
+static bool filter_keeps(char st) {
+    if (g_diff_filter.empty()) return true;
+    bool any_upper = false, in = false;
+    for (char f : g_diff_filter) {
+        if (f >= 'A' && f <= 'Z') {
+            any_upper = true;
+            if (f == st) in = true;
+        } else if (f >= 'a' && f <= 'z' && f - 'a' + 'A' == st) {
+            return false;
+        }
+    }
+    return !any_upper || in;
+}
+
 static std::vector<size_t> delta_order(git_diff* d) {
     size_t n = git_diff_num_deltas(d);
     std::vector<size_t> idx;
-    for (size_t i = 0; i < n; i++)
-        if (git_diff_get_delta(d, i)->status != GIT_DELTA_CONFLICTED) idx.push_back(i);
+    for (size_t i = 0; i < n; i++) {
+        const git_diff_delta* dl = git_diff_get_delta(d, i);
+        if (dl->status != GIT_DELTA_CONFLICTED && filter_keeps(git_diff_status_char(dl->status))) idx.push_back(i);
+    }
     std::stable_sort(idx.begin(), idx.end(), [&](size_t x, size_t y) {
         const git_diff_delta* a = git_diff_get_delta(d, x);
         const git_diff_delta* b = git_diff_get_delta(d, y);
@@ -759,8 +779,15 @@ std::string Git::patch_text(git_diff* d, const std::vector<UnmergedPath>* um) {
     return out;
 }
 
-std::string Git::diff_output(git_diff* d, const LogOpts& lo, const std::vector<UnmergedPath>* um) {
+std::string Git::diff_output(git_diff* d, const LogOpts& lo, const std::vector<UnmergedPath>* um_in) {
     std::string out;
+    struct FilterScope {
+        explicit FilterScope(const std::string& f) { g_diff_filter = f; }
+        ~FilterScope() { g_diff_filter.clear(); }
+    } scope(lo.diff_filter);
+    std::vector<UnmergedPath> um_kept;
+    const std::vector<UnmergedPath>* um = um_in;
+    if (um_in && !filter_keeps('U')) um = &um_kept;
     std::vector<FileStat> fs;
     bool need_stats = lo.stat || lo.shortstat || lo.numstat || lo.summary || lo.name_only || lo.name_status;
     if (need_stats) stats(d, fs);
@@ -3026,8 +3053,9 @@ int Git::cmd_diff(std::vector<std::string> a) {
         else if (s == "--no-ext-diff" || s == "--minimal" || s == "--patience" || s == "--histogram" ||
                  starts(s, "--diff-algorithm") || s == "--no-prefix" || s == "--no-textconv" || s == "--text" ||
                  s == "-a" || starts(s, "--word-diff") || starts(s, "--relative") || s == "--ita-invisible-in-index" ||
-                 starts(s, "--diff-filter") || starts(s, "--src-prefix") || starts(s, "--dst-prefix") || s == "--check")
+                 starts(s, "--src-prefix") || starts(s, "--dst-prefix") || s == "--check")
             ;
+        else if (std::string fv; take_value(a, i, "", "--diff-filter", fv)) lo.diff_filter = fv;
         else if (!s.empty() && s[0] == '-' && s.size() > 1) {
             return fatal("invalid option: " + s);
         } else revs.push_back(s);
@@ -3516,6 +3544,7 @@ int Git::cmd_reflog(std::vector<std::string> a) {
     for (size_t i = 0; i < a.size(); i++) {
         std::string v;
         if (take_value(a, i, "-n", "--max-count", v)) max = atol(v.c_str());
+        else if (a[i].size() > 1 && a[i][0] == '-' && isdigit((unsigned char)a[i][1])) max = atol(a[i].c_str() + 1);
         else if (starts(a[i], "--format=") || starts(a[i], "--pretty=")) fmt = a[i].substr(a[i].find('=') + 1);
         else if (a[i] == "--all" || a[i] == "--oneline") {}
         else if (!a[i].empty() && a[i][0] != '-') ref = a[i];

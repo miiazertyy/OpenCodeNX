@@ -4080,6 +4080,87 @@ origin	/gw/hub.git (push)
     vfs::remove_file("/switch/OpenCodeNX/.gitconfig");
 }
 
+TEST(nxsh_git_rebase) {
+    // git rebase as git 2.43 runs it: a plain rebase, a conflict (status
+    // while stopped, --continue), -i with squash and reword from the
+    // editors, --autostash ("^M" is a carriage return, "$" ends a line).
+    std::string pre =
+        "export GIT_AUTHOR_DATE=\"2026-12-01T10:00:00+0100\" GIT_COMMITTER_DATE=\"2026-12-01T10:00:00+0100\"\n"
+        "git config --global user.name \"Ada Lovelace\"; git config --global user.email ada@example.com\n"
+        "git config --global init.defaultBranch master\nexport TERM=dumb\nrm -r /gw 2>/dev/null; mkdir -p /gw; cd /gw\n";
+    std::string want = R"GIT(Rebasing (1/3)^MRebasing (2/3)^MRebasing (3/3)^M^M                                                                                ^MSuccessfully rebased and updated refs/heads/topic.$
+* 673b778 t3$
+* f43bc89 t2$
+* 60dbe58 t1$
+* 3b9a926 m1$
+* ab284a4 base$
+Current branch topic is up to date.$
+Rebasing (1/3)^MRebasing (2/3)^MAuto-merging f3$
+CONFLICT (add/add): Merge conflict in f3$
+error: could not apply f43bc89... t2$
+hint: Resolve all conflicts manually, mark them as resolved with$
+hint: "git add/rm <conflicted_files>", then run "git rebase --continue".$
+hint: You can instead skip this commit: run "git rebase --skip".$
+hint: To abort and get back to the state before "git rebase", run "git rebase --abort".$
+Could not apply f43bc89... t2$
+rc=1$
+interactive rebase in progress; onto 327b1ec$
+Last commands done (2 commands done):$
+   pick 60dbe58 t1$
+   pick f43bc89 t2$
+Next command to do (1 remaining command):$
+   pick 673b778 t3$
+  (use "git rebase --edit-todo" to view and edit)$
+You are currently rebasing branch 'topic' on '327b1ec'.$
+  (fix conflicts and then run "git rebase --continue")$
+  (use "git rebase --skip" to skip this patch)$
+  (use "git rebase --abort" to check out the original branch)$
+$
+Unmerged paths:$
+  (use "git restore --staged <file>..." to unstage)$
+  (use "git add <file>..." to mark resolution)$
+	both added:      f3$
+$
+no changes added to commit (use "git add" and/or "git commit -a")$
+[detached HEAD 41f7a16] t2$
+ 1 file changed, 1 insertion(+), 1 deletion(-)$
+Rebasing (3/3)^M^M                                                                                ^MSuccessfully rebased and updated refs/heads/topic.$
+rc=0$
+Rebasing (2/4)^M[detached HEAD 4ea2cd2] cx$
+ Date: Tue Dec 1 10:00:00 2026 +0100$
+ 2 files changed, 2 insertions(+)$
+ create mode 100644 f2$
+ create mode 100644 f3$
+Rebasing (3/4)^M[detached HEAD 4843558] t2!$
+ Date: Tue Dec 1 10:00:00 2026 +0100$
+ 1 file changed, 1 insertion(+), 1 deletion(-)$
+Rebasing (4/4)^M^M                                                                                ^MSuccessfully rebased and updated refs/heads/topic.$
+t3|$
+t2!|$
+cx|t1$
+$
+Created autostash: 241ff24$
+Current branch topic is up to date, rebase forced.$
+Rebasing (1/1)^MApplied autostash.$
+^M                                                                                ^MSuccessfully rebased and updated refs/heads/topic.$
+dirty$
+f4990b3 HEAD@{0}: rebase (finish): returning to refs/heads/topic$
+f4990b3 HEAD@{1}: rebase (pick): t3$
+4843558 HEAD@{2}: rebase (start): checkout HEAD~1$
+f4990b3 HEAD@{3}: rebase (finish): returning to refs/heads/topic$
+)GIT";
+    for (size_t p; (p = want.find("^M")) != std::string::npos;) want.replace(p, 2, "\r");
+    for (size_t p; (p = want.find("$\n")) != std::string::npos;) want.erase(p, 1);
+    CHECK_EQ(sh(pre + R"GIT(n=0; c() { n=$((n+1)); echo "$1" > "f$n"; git add -A; git commit -q -m "$1"; }
+git init -q r; cd r; c base; git checkout -q -b topic; c t1; c t2; c t3; git checkout -q master; c m1; git checkout -q topic
+git rebase master; git log --oneline --graph -5; git rebase master
+git checkout -q -b c1 master; echo X > f3; git add f3; git commit -qm cx; git checkout -q topic
+git rebase c1; echo rc=$?; git status; echo R > f3; git add f3; GIT_EDITOR=true git rebase --continue; echo rc=$?
+GIT_SEQUENCE_EDITOR="sed -i -e 2s/^pick/squash/ -e 3s/^pick/reword/" GIT_EDITOR="sed -i 1s/\$/!/" git rebase -i master; git log --format='%s|%b' -3
+echo dirty > f2; git rebase --autostash -f HEAD~1; cat f2; git reflog -4
+)GIT"), want);
+}
+
 TEST(nxsh_git_graph) {
     // log --graph (an octopus merge), colors, --parents/--source: as git
     // 2.43 prints them ("^[" stands for ESC; "$" ends each line, to keep

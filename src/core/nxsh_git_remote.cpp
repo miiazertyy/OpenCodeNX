@@ -9,6 +9,7 @@
 // follows and the refs it prunes, push's fast-forward checks and what it
 // reports, and a local repository's receive.denyCurrentBranch.
 #include "nxsh_git.hpp"
+#include "nxsh_git_internal.hpp"
 
 #include <fnmatch.h>
 #include <git2/sys/errors.h>
@@ -2155,9 +2156,16 @@ int Git::cmd_pull(std::vector<std::string> a) {
     FetchOpts o;
     o.update_head_ok = true;
     std::string ff;
-    int rebase = -1;
+    int rebase = -1, autostash = -1;   // rebase: 1 true, 2 interactive, 3 merges
     bool all = false, dashdash = false;
-    std::vector<std::string> pos, margs;
+    std::vector<std::string> pos, margs, rargs;   // rargs: what goes on to git rebase
+    auto rebase_value = [](std::string v) {
+        v = to_lower(v);
+        if (v == "false" || v == "no" || v == "off" || v == "0") return 0;
+        if (v == "interactive" || v == "i") return 2;
+        if (v == "merges" || v == "m") return 3;
+        return 1;
+    };
     std::string rla = c.sh->get("GIT_REFLOG_ACTION");
     if (rla.empty()) {
         rla = "pull";
@@ -2172,17 +2180,22 @@ int Git::cmd_pull(std::vector<std::string> a) {
         else if (s == "-v" || s == "--verbose") o.verbosity = 1;
         else if (s == "--ff-only" || s == "--ff" || s == "--no-ff") ff = s;
         else if (s == "-r" || s == "--rebase") rebase = 1;
-        else if (starts(s, "--rebase=")) rebase = s.substr(9) == "false" ? 0 : 1;
+        else if (starts(s, "--rebase=")) rebase = rebase_value(s.substr(9));
         else if (s == "--no-rebase") rebase = 0;
+        else if (s == "--autostash") autostash = 1, margs.push_back(s);
+        else if (s == "--no-autostash") autostash = 0, margs.push_back(s);
+        else if (s == "--stat" || s == "-n" || s == "--no-stat") margs.push_back(s), rargs.push_back(s);
+        else if (s == "--signoff") margs.push_back(s), rargs.push_back(s);
         else if (s == "--squash" || s == "--no-squash" || s == "--commit" || s == "--no-commit" || s == "-e" ||
                  s == "--edit" || s == "--no-edit" || s == "--stat" || s == "-n" || s == "--no-stat" ||
                  s == "--summary" || s == "--no-summary" || starts(s, "--log") || s == "--no-log" ||
                  s == "--signoff" || s == "--no-signoff" || s == "--verify" || s == "--no-verify" ||
-                 s == "--allow-unrelated-histories" || s == "--autostash" || s == "--no-autostash" ||
+                 s == "--allow-unrelated-histories" ||
                  starts(s, "--cleanup") || s == "--no-gpg-sign")
             margs.push_back(s);
-        else if (take_value(a, i, "-s", "--strategy", v)) margs.insert(margs.end(), {"-s", v});
-        else if (take_value(a, i, "-X", "--strategy-option", v)) margs.insert(margs.end(), {"-X", v});
+        else if (take_value(a, i, "-s", "--strategy", v)) margs.insert(margs.end(), {"-s", v}), rargs.push_back("--strategy=" + v);
+        else if (take_value(a, i, "-X", "--strategy-option", v))
+            margs.insert(margs.end(), {"-X", v}), rargs.push_back("--strategy-option=" + v);
         else if (!fetch_option(*this, a, i, o, all)) return unknown_option(*this, s, usage);
     }
     if (!open()) return 128;
@@ -2209,9 +2222,26 @@ int Git::cmd_pull(std::vector<std::string> a) {
     if (rebase < 0) {
         std::string rv = cur.empty() ? "" : cfg_str("branch." + cur + ".rebase");
         if (rv.empty()) rv = cfg_str("pull.rebase");
-        rv = to_lower(rv);
         if (rv.empty()) rebase_unspecified = true, rebase = 0;
-        else rebase = (rv == "false" || rv == "no" || rv == "off" || rv == "0") ? 0 : 1;
+        else rebase = rebase_value(rv);
+    }
+    if (rebase == 3) return fatal("'git pull --rebase=merges' is not available in OpenCodeNX's git yet");
+    if (autostash < 0) autostash = cfg_bool("rebase.autoStash", false) ? 1 : 0;
+    // A rebase needs a clean tree (unless stashed), and where the branch
+    // forked from its upstream, which the fetch is about to move.
+    git_oid fork_point{};
+    bool have_fork_point = false;
+    if (rebase > 0) {
+        if (!autostash && !clean_work_tree(*this, "pull with rebase", true)) return 128;
+        G<git_commit> h;
+        std::string track;
+        std::string br = cur.empty() ? "" : cfg_str("branch." + cur + ".merge");
+        std::string rem = pos.empty() ? (cur.empty() ? "" : cfg_str("branch." + cur + ".remote")) : pos[0];
+        if (pos.size() > 1) br = pos[1].substr(0, pos[1].find(':'));
+        if (starts(br, "refs/heads/")) br = br.substr(11);
+        if (!br.empty() && !rem.empty() && rem != ".") track = "refs/remotes/" + rem + "/" + br;
+        else if (!br.empty() && rem == ".") track = "refs/heads/" + br;
+        if (!track.empty() && head_commit(h)) have_fork_point = fork_point_of(*this, track, git_commit_id(h.get()), fork_point);
     }
     // The fetch.
     o.rla = rla;
@@ -2300,16 +2330,27 @@ int Git::cmd_pull(std::vector<std::string> a) {
                  "invocation.");
             return fatal("Need to specify how to reconcile divergent branches.");
         }
-        if (rebase > 0) {
-            if (up_to_date) {
-                c.out += "Current branch " + cur + " is up to date.\n";
-                return 0;
-            }
-            if (!can_ff)
-                return fatal("'git pull --rebase' can't replay local commits in OpenCodeNX's git yet; "
-                             "merge them instead with 'git pull --no-rebase'");
-            ff = "--ff-only";
+        if (rebase > 0 && !can_ff) {
+            // git rebase --onto <what was fetched> <the fork point, or it>.
+            std::vector<std::string> ra;
+            if (o.verbosity < 0) ra.push_back("-q");
+            else if (o.verbosity > 0) ra.push_back("-v");
+            if (rebase == 2) ra.push_back("--interactive");
+            ra.insert(ra.end(), rargs.begin(), rargs.end());
+            ra.push_back(autostash ? "--autostash" : "--no-autostash");
+            ra.insert(ra.end(), {"--onto", hex(&theirs), have_fork_point ? hex(&fork_point) : hex(&theirs)});
+            bool had = c.sh->isset("GIT_REFLOG_ACTION");
+            std::string old = c.sh->get("GIT_REFLOG_ACTION");
+            c.sh->setvar("GIT_REFLOG_ACTION", rla);
+            std::string fetched;
+            fetched.swap(c.err);
+            live_err(c, fetched);   // the fetch's report first, as git's own process prints it
+            int rc = cmd_rebase(ra);
+            if (had) c.sh->setvar("GIT_REFLOG_ACTION", old);
+            else c.sh->unsetvar("GIT_REFLOG_ACTION");
+            return rc;
         }
+        if (rebase > 0) ff = "--ff-only";
     }
     std::vector<std::string> args = margs;
     if (!ff.empty()) args.push_back(ff);
