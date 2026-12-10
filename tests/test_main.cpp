@@ -2713,6 +2713,48 @@ chunks true
 )~"));
 }
 
+// Intl for English: NumberFormat (every style, notation, range and part
+// as ICU writes them), PluralRules, tag canonicalization with CLDR's
+// aliases and supportedValuesOf, against Node 22's output.
+TEST(nxsh_node_intl) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [];
+const nf = (o, v, l) => new Intl.NumberFormat(l || "en", o).format(v);
+out.push([nf({}, 1234567.891), nf({ style: "percent", maximumFractionDigits: 1 }, 0.12345), nf({ style: "currency", currency: "EUR" }, -1234.5), nf({ style: "currency", currency: "JPY", currencyDisplay: "name" }, 1), nf({ style: "currency", currency: "USD", currencySign: "accounting" }, -5), nf({ style: "currency", currency: "CHF", currencyDisplay: "code" }, 3)].join(" | "));
+out.push([nf({ style: "unit", unit: "kilometer-per-hour", unitDisplay: "long" }, 1), nf({ style: "unit", unit: "mile-per-gallon" }, 2.5), nf({ notation: "compact" }, 1234567), nf({ notation: "compact", compactDisplay: "long" }, 1500), nf({ notation: "engineering" }, 0.000123), nf({ maximumSignificantDigits: 2, roundingMode: "ceil" }, 1.21), nf({ useGrouping: "min2" }, 1234), nf({}, 12345678901234567890n), nf({}, "1e-7")].join(" | "));
+out.push([nf({ style: "currency", currency: "USD" }, -12.5, "en-u-nu-arab"), nf({ style: "percent" }, 0.5, "en-u-nu-arabext"), nf({}, 1234.5, "en-u-nu-thai"), nf({ signDisplay: "exceptZero" }, 0)].join(" | "));
+const r = new Intl.NumberFormat("en", { style: "currency", currency: "USD", currencyDisplay: "code" });
+out.push([r.formatRange(1, 2), r.formatRange(-1, 2), r.formatRange(3, 3), new Intl.NumberFormat("en", { notation: "compact" }).formatRange(1000, 2000), new Intl.NumberFormat("en", { style: "unit", unit: "kilometer", unitDisplay: "long" }).formatRange(1, 5)].join(" | "));
+out.push(r.formatRangeToParts(1, 2).map((p) => p.type + ":" + p.source + ":" + p.value).join(","));
+out.push(new Intl.NumberFormat("en", { style: "unit", unit: "percent-per-second" }).formatToParts(-1.5).map((p) => p.type + ":" + p.value).join(","));
+const pr = new Intl.PluralRules("en"), po = new Intl.PluralRules("en", { type: "ordinal" });
+out.push([0, 1, 2, 3, 11, 21, 22, 23, 1.5].map((n) => pr.select(n) + "/" + po.select(n)).join(" "));
+out.push(JSON.stringify(Intl.getCanonicalLocales(["EN-us", "iw", "sh-RS", "sgn-GR", "en-SU", "uk-SU", "art-lojban", "en-u-ca-islamicc-ks-primary", "EN-latn-US-POSIX", "en-u-tz-japan", "en-u-rg-cn11"])));
+for (const t of ["en_US", "en-u", "x-private"]) try { Intl.getCanonicalLocales(t) } catch (e) { out.push(e.name + ": " + e.message) }
+out.push(["calendar", "collation", "currency", "numberingSystem", "timeZone", "unit"].map((k) => Intl.supportedValuesOf(k).length).join(" "));
+out.push(JSON.stringify(new Intl.NumberFormat("en-US", { style: "currency", currency: "usd", notation: "scientific" }).resolvedOptions()));
+out.push([(1234.5).toLocaleString(), (5n).toLocaleString("en", { style: "percent" }), Intl.NumberFormat.length, Object.prototype.toString.call(Intl)].join(" | "));
+try { new Intl.NumberFormat("en", { style: "unit", unit: "parsec" }) } catch (e) { out.push(e.name + ": " + e.message) }
+try { new Intl.PluralRules("en").select(1n) } catch (e) { out.push(e.name + ": " + e.message) }
+console.log(out.join("\n"));)~" "'"),
+             std::string(R"~(1,234,567.891 | 12.3% | -€1,234.50 | 1 Japanese yen | ($5.00) | CHF 3.00
+1 kilometer per hour | 2.5 mpg | 1.2M | 1.5 thousand | 123E-6 | 1.3 | 1234 | 12,345,678,901,234,567,890 | 0
+؜-١٢٫٥٠ $ | ۵۰٪ | ๑,๒๓๔.๕ | 0
+USD 1.00–2.00 | -USD 1.00 – USD 2.00 | ~USD 3.00 | 1K – 2K | 1–5 kilometers
+currency:shared:USD,literal:startRange: ,integer:startRange:1,decimal:startRange:.,fraction:shared:00,literal:endRange:–,integer:endRange:2,decimal:endRange:.,fraction:shared:00
+minusSign:-,integer:1,decimal:.,fraction:5,unit:%
+other/other one/one other/two other/few other/other other/one other/two other/few other/other
+["en-US","he","sr-Latn-RS","gss","en-RU","uk-UA","jbo","en-u-ca-islamic-civil-ks-level1","en-Latn-US-u-va-posix","en-u-tz-jptyo","en-u-rg-cnbj"]
+RangeError: Incorrect locale information provided
+RangeError: Invalid language tag: en-u
+RangeError: Incorrect locale information provided
+18 12 162 78 418 45
+{"locale":"en-US","numberingSystem":"latn","style":"currency","currency":"USD","currencyDisplay":"symbol","currencySign":"standard","minimumIntegerDigits":1,"minimumFractionDigits":2,"maximumFractionDigits":2,"useGrouping":"auto","notation":"scientific","signDisplay":"auto","roundingIncrement":1,"roundingMode":"halfExpand","roundingPriority":"auto","trailingZeroDisplay":"auto"}
+1,234.5 | 500% | 0 | [object Intl]
+RangeError: Invalid unit argument for Intl.NumberFormat() 'parsec'
+TypeError: Cannot convert a BigInt value to a number
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

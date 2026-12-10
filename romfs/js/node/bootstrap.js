@@ -1243,6 +1243,28 @@ lazyGlobal('crypto', () => loadBuiltin('internal_crypto_webcrypto').crypto, true
 lazyGlobal('Crypto', () => loadBuiltin('internal_crypto_webcrypto').Crypto);
 lazyGlobal('CryptoKey', () => loadBuiltin('internal_crypto_keys').CryptoKey);
 lazyGlobal('SubtleCrypto', () => loadBuiltin('internal_crypto_webcrypto').SubtleCrypto);
+// Intl, written for English (internal_intl.js), and the toLocaleString
+// methods that use it.
+lazyGlobal('Intl', () => loadBuiltin('internal_intl').Intl);
+{
+  const method = (proto, name, fn) => {
+    Object.defineProperty(fn, 'length', { value: 0 });
+    Object.defineProperty(proto, name, { value: fn, writable: true, configurable: true });
+  };
+  const thisValue = (v, type, Ctor, what) => {
+    if (typeof v === type) return v;
+    if (v instanceof Ctor) return v.valueOf();
+    throw new TypeError(`${what}.prototype.toLocaleString requires that 'this' be a ${what}`);
+  };
+  method(Number.prototype, 'toLocaleString', function toLocaleString(locales, options) {
+    const n = thisValue(this, 'number', Number, 'Number');
+    return new (loadBuiltin('internal_intl').NumberFormat)(locales, options).format(n);
+  });
+  method(BigInt.prototype, 'toLocaleString', function toLocaleString(locales, options) {
+    const n = thisValue(this, 'bigint', BigInt, 'BigInt');
+    return new (loadBuiltin('internal_intl').NumberFormat)(locales, options).format(n);
+  });
+}
 lazyGlobal('navigator', () => loadBuiltin('internal_navigator').navigator, true);
 lazyGlobal('Navigator', () => loadBuiltin('internal_navigator').Navigator);
 for (const n of ['Performance', 'PerformanceEntry', 'PerformanceMark', 'PerformanceMeasure', 'PerformanceObserver',

@@ -378,9 +378,12 @@ chat.
     (`crypto.subtle`, `CryptoKey`). Ed448 and the binary curves are not
     there. Web
     streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
-    `Duplex.toWeb()`), and `CompressionStream` runs on zlib. There is no
-    `Intl` or `WebAssembly`, no PSK or PKCS#12 in `tls`, and
-    no `Worker`: `worker_threads`, `cluster`,
+    `Duplex.toWeb()`), and `CompressionStream` runs on zlib. `Intl`
+    speaks English, as a Node built with small ICU does: `NumberFormat`
+    writes numbers, ranges and their parts as Node 22's does, byte for
+    byte, and `PluralRules`, `getCanonicalLocales` (with CLDR's aliases)
+    and `supportedValuesOf` are there too. There is no `WebAssembly`, no
+    PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
     `inspector`, `trace_events` and `wasi` load and answer like Node's in
     a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
