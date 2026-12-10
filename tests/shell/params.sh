@@ -30,3 +30,9 @@ echo "${s:0:1}${s:1}"
 q="it's"
 echo "${q@Q}"
 echo "${s/o/[&]}"
+# The word of an unquoted ${v-word} or ${v+word} keeps its quotes.
+f() { printf "[%s]" ${2:+-m "$2"} ${2:+"a b" c} ${y:-"u v"} ${y:-""} ${y:-'a b'}; echo; }
+f 1 "two words"
+set -- "1 2" 3
+printf "[%s]" ${y:-"$@"} ${y:-a  b} ${y:-${w:-"k l"} m}; echo
+IFS=:; printf "[%s]" ${y:-a b} ${y:-a:b} ${y:-"a:b"c:d}; echo; IFS=" "

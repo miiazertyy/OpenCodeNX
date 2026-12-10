@@ -240,6 +240,13 @@ struct Expander {
         else a.split(v);
     }
 
+    // Inside an unquoted ${v-word}, the word's unquoted text is split too.
+    bool split_plain = false;
+    void plain(Acc& a, const std::string& t, bool quoted) {
+        if (split_plain && !quoted) a.split(t);
+        else a.lit(t, quoted);
+    }
+
     // Walks the text of an expandable segment.
     void walk(const std::string& s, bool quoted, Acc& a) {
         if (sh.stack_low()) { sh.expand_error = true; return; }
@@ -247,10 +254,10 @@ struct Expander {
         while (i < s.size()) {
             size_t d = s.find('$', i);
             if (d == std::string::npos) {
-                a.lit(s.substr(i), quoted);
+                plain(a, s.substr(i), quoted);
                 return;
             }
-            if (d > i) a.lit(s.substr(i, d - i), quoted);
+            if (d > i) plain(a, s.substr(i, d - i), quoted);
             i = d;
             if (i + 1 >= s.size()) { a.lit("$", quoted); return; }
             char n = s[i + 1];
@@ -278,9 +285,19 @@ struct Expander {
                 size_t m = match_brace(s, i + 1);
                 if (m == std::string::npos) { a.lit("$", quoted); i++; continue; }
                 bool vanish = false;
-                std::string v = param(s.substr(i + 2, m - i - 2), quoted, vanish);
+                // Unquoted, the word of ${v-word} and ${v+word} keeps its own
+                // quotes: ${2:+-m "$2"} is two fields.
+                std::string raw;
+                bool chose = false;
+                std::string v = param(s.substr(i + 2, m - i - 2), quoted, vanish, quoted ? nullptr : &raw, &chose);
                 if (sh.expand_error) return;
-                emit(a, v, quoted, vanish);
+                if (chose) {
+                    bool was = split_plain;
+                    split_plain = true;
+                    walk_word(lex_word(raw, false), a);
+                    split_plain = was;
+                }
+                else emit(a, v, quoted, vanish);
                 i = m + 1;
                 continue;
             }
@@ -844,7 +861,7 @@ struct Expander {
         return from_cps(cps, 0, cps.size());
     }
 
-    std::string param(const std::string& in, bool quoted, bool& vanish) {
+    std::string param(const std::string& in, bool quoted, bool& vanish, std::string* raw_word = nullptr, bool* chose = nullptr) {
         if (in.empty()) { error("${}: bad substitution"); return ""; }
         size_t p = 0;
         bool length = false, indirect = false;
@@ -911,7 +928,7 @@ struct Expander {
             if (has_sub) element(name, sub, target);
             else target = sh.get(name);
             if (target.empty()) return "";
-            return param(target + op, quoted, vanish);
+            return param(target + op, quoted, vanish, raw_word, chose);
         }
 
         bool list = false, star = false, set = false;
@@ -966,6 +983,7 @@ struct Expander {
                 bool use_default = !set || (colon && empty);
                 switch (k) {
                     case '-':
+                        if (use_default && raw_word) { *raw_word = word; *chose = true; return ""; }
                         if (use_default) return wordval(word, quoted);
                         return list ? finish(vals) : val;
                     case '=': {
@@ -984,6 +1002,7 @@ struct Expander {
                     }
                     case '+':
                         if (use_default) return "";
+                        if (raw_word) { *raw_word = word; *chose = true; return ""; }
                         return wordval(word, quoted);
                     case '?':
                         if (use_default) {
