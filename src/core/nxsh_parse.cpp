@@ -1526,7 +1526,7 @@ struct Analyzer {
             if (argv.empty()) return;
             const std::string& c = argv[0];
             if (c == "cd" && argv.size() > 1) cwd = vfs::normalize(cwd, argv[1]);
-            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id", "sshpass", "node", "qjs"};
+            static const char* net[] = {"curl", "wget", "nc", "netcat", "ping", "tcping", "serve", "httpd", "ssh", "scp", "sftp", "ssh-keyscan", "ssh-copy-id", "sshpass", "node", "qjs", "python", "python3", "pip", "pip3"};
             for (auto* x : net)
                 if (c == x) a.network = true;
             if (c == "eval") {

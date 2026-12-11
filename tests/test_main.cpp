@@ -456,7 +456,7 @@ TEST(nxsh_scripts) {
     CHECK_EQ(sh("cd /t && ./s.sh x | tr a-z A-Z"), std::string("HI X (1)\n"));
     vfs::write_file("/t/env.sh", "FOO=bar\n");
     CHECK_EQ(sh(". /t/env.sh; echo $FOO"), std::string("bar\n"));
-    CHECK(sh("python3 x.py").find("Use node (JavaScript) or lua") != std::string::npos);
+    CHECK(sh("perl x.pl").find("Use python3, node (JavaScript) or lua") != std::string::npos);
     CHECK(sh("git --version").find("libgit2 1.9.7") != std::string::npos);
     CHECK(sh("rm -r /").find("--no-preserve-root") != std::string::npos);
     vfs::remove_tree("/t");
@@ -6237,6 +6237,117 @@ TEST(nxsh_stty_tput) {
                          "tput: No value for $TERM and no -T specified\nst=2\n"));
     // Nothing to clear without a terminal.
     CHECK_EQ(sh("clear; reset; echo done"), std::string("done\n"));
+}
+
+// ── WASI (nxsh_wasi.cpp), with modules put together byte by byte ──
+
+namespace wasmb {
+std::string uleb(uint64_t v) {
+    std::string o;
+    do {
+        uint8_t b = v & 0x7f;
+        v >>= 7;
+        o += (char)(v ? b | 0x80 : b);
+    } while (v);
+    return o;
+}
+std::string sleb(int64_t v) {
+    std::string o;
+    while (true) {
+        uint8_t b = v & 0x7f;
+        v >>= 7;
+        bool done = (v == 0 && !(b & 0x40)) || (v == -1 && (b & 0x40));
+        o += (char)(done ? b : b | 0x80);
+        if (done) return o;
+    }
+}
+std::string name(const std::string& s) { return uleb(s.size()) + s; }
+std::string section(int id, const std::string& body) { return std::string(1, (char)id) + uleb(body.size()) + body; }
+// "iiii:i": i32 and (I) i64 parameters, then the results.
+std::string functype(const std::string& sig) {
+    size_t colon = sig.find(':');
+    std::string p = sig.substr(0, colon), r = sig.substr(colon + 1), o = "\x60";
+    auto types = [](const std::string& t) {
+        std::string v = uleb(t.size());
+        for (char ch : t) v += (char)(ch == 'I' ? 0x7e : 0x7f);
+        return v;
+    };
+    return o + types(p) + types(r);
+}
+std::string i32(int32_t v) { return "\x41" + sleb(v); }
+std::string i64(int64_t v) { return "\x42" + sleb(v); }
+std::string call(uint32_t f) { return "\x10" + uleb(f); }
+std::string load(uint32_t off = 0) { return std::string("\x28\x02", 2) + uleb(off); }
+std::string store(uint32_t off = 0) { return std::string("\x36\x02", 2) + uleb(off); }
+const std::string drop = "\x1a";
+std::string le32(uint32_t v) { return std::string((const char*)&v, 4); }
+// A module importing WASI functions (name, signature) in this order, with a
+// memory, data at fixed places and _start's code.
+std::string module(const std::vector<std::pair<std::string, std::string>>& imports, const std::string& code,
+                   const std::vector<std::pair<uint32_t, std::string>>& data) {
+    std::string types = uleb(imports.size() + 1), imps = uleb(imports.size());
+    for (size_t i = 0; i < imports.size(); i++) {
+        types += functype(imports[i].second);
+        imps += name("wasi_snapshot_preview1") + name(imports[i].first) + std::string(1, '\0') + uleb(i);
+    }
+    types += functype(":");
+    std::string funcs = uleb(1) + uleb(imports.size());
+    std::string mem = uleb(1) + std::string(1, '\0') + uleb(1);
+    std::string exps = uleb(2) + name("memory") + std::string("\x02\x00", 2) + name("_start") + std::string(1, '\0') + uleb(imports.size());
+    std::string body = uleb(0) + code + "\x0b";
+    std::string codes = uleb(1) + uleb(body.size()) + body;
+    std::string ds = uleb(data.size());
+    for (auto& d : data) ds += std::string(1, '\0') + i32((int32_t)d.first) + "\x0b" + name(d.second);
+    return std::string("\0asm\x01\0\0\0", 8) + section(1, types) + section(2, imps) + section(3, funcs) + section(5, mem) +
+           section(7, exps) + section(10, codes) + section(11, ds);
+}
+}  // namespace wasmb
+
+TEST(nxsh_wasi_programs) {
+    using namespace wasmb;
+    vfs::mkdirs("/wt");
+    // Its arguments to stdout, NULs between them, then "hello"; argc as its
+    // exit status.
+    std::string t1 = module({{"fd_write", "iiii:i"}, {"proc_exit", "i:"}, {"args_sizes_get", "ii:i"}, {"args_get", "ii:i"}},
+                            i32(200) + i32(204) + call(2) + drop + i32(300) + i32(400) + call(3) + drop +
+                            i32(0) + i32(400) + store() + i32(0) + i32(204) + load() + store(4) +
+                            i32(1) + i32(0) + i32(1) + i32(100) + call(0) + drop +
+                            i32(1) + i32(8) + i32(1) + i32(100) + call(0) + drop +
+                            i32(200) + load() + call(1),
+                            {{8, le32(16) + le32(6)}, {16, "hello\n"}});
+    CHECK(vfs::write_file("/wt/t1.wasm", t1));
+    CHECK_EQ(sh("cd /wt && wasi t1.wasm a 'b c' > o.txt; echo st=$?; tr '\\0' '|' < o.txt"),
+             std::string("st=3\nt1.wasm|a|b c|hello\n"));
+    // What comes on stdin, to stdout and to out.txt (opened under fd 3).
+    std::string t2 = module({{"fd_read", "iiii:i"}, {"fd_write", "iiii:i"}, {"path_open", "iiiiiIIii:i"}, {"fd_close", "i:i"}},
+                            i32(0) + i32(0) + i32(1) + i32(100) + call(0) + drop +
+                            i32(0) + i32(100) + load() + store(4) +
+                            i32(1) + i32(0) + i32(1) + i32(104) + call(1) + drop +
+                            i32(3) + i32(0) + i32(50) + i32(7) + i32(9) + i64(66) + i64(0) + i32(0) + i32(108) + call(2) + drop +
+                            i32(108) + load() + i32(0) + i32(1) + i32(104) + call(1) + drop +
+                            i32(108) + load() + call(3) + drop,
+                            {{0, le32(1000) + le32(64)}, {50, "out.txt"}});
+    CHECK(vfs::write_file("/wt/t2.wasm", t2));
+    CHECK_EQ(sh("cd / && printf 'abc\\n' | wasi /wt/t2.wasm; cat /out.txt"), std::string("abc\nabc\n"));
+    // --dir: the directory the guest sees as /.
+    vfs::mkdirs("/wt/d");
+    CHECK_EQ(sh("cd /wt && echo xyz | wasi --dir d::/ t2.wasm; cat d/out.txt"), std::string("xyz\nxyz\n"));
+    // A trap, a file that isn't a module, and a loop stopped by the time limit.
+    std::string t3 = module({{"proc_exit", "i:"}}, std::string(1, '\0'), {});
+    CHECK(vfs::write_file("/wt/t3.wasm", t3));
+    std::string out = sh("cd /wt && wasi t3.wasm; echo st=$?; wasi o.txt; echo st=$?");
+    CHECK(out.find("wasi: t3.wasm: [trap] unreachable") == 0);
+    CHECK(out.find("st=134\nwasi: o.txt: not a WebAssembly module\nst=1\n") != std::string::npos);
+    std::string t4 = module({{"proc_exit", "i:"}}, std::string("\x03\x40\x0c\x00\x0b", 5), {});
+    CHECK(vfs::write_file("/wt/t4.wasm", t4));
+    nxsh::Options o;
+    o.cwd = "/wt";
+    o.timeout_ms = 300;
+    auto t0 = std::chrono::steady_clock::now();
+    nxsh::Result r = nxsh::run("wasi t4.wasm; echo st=$?", o);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(r.timed_out);
+    CHECK(ms < 3000);
 }
 
 TEST(pty_manager) {

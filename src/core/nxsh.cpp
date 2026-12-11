@@ -61,9 +61,9 @@ static const int kMaxFuncDepth = 100;
 
 // What to do instead when a command is not built in.
 static std::string not_found_hint(const std::string& cmd) {
-    if (cmd == "python" || cmd == "python3" || cmd == "perl" || cmd == "ruby")
-        return "Use node (JavaScript) or lua for scripts, or write the logic as a shell script and run it with bash FILE.";
-    if (cmd == "apt" || cmd == "apt-get" || cmd == "pip" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
+    if (cmd == "perl" || cmd == "ruby")
+        return "Use python3, node (JavaScript) or lua for scripts, or write the logic as a shell script and run it with bash FILE.";
+    if (cmd == "apt" || cmd == "apt-get" || cmd == "npm" || cmd == "pacman" || cmd == "dkp-pacman")
         return "Install Switch homebrew with the appstore or github_install tools, or download files with curl/wget.";
     if (cmd == "7z" || cmd == "rar" || cmd == "unrar")
         return "unzip and tar handle .zip and .tar archives (.tar.gz, .tar.bz2, .tar.xz, .tar.zst); 7z and rar are not available.";

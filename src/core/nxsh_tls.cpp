@@ -29,6 +29,7 @@
 #include "mbedtls/entropy.h"
 #include "mbedtls/error.h"
 #include "mbedtls/net_sockets.h"
+#include "mbedtls/oid.h"
 #include "mbedtls/pk.h"
 #include "mbedtls/platform_time.h"
 #include "mbedtls/ssl.h"
@@ -39,6 +40,7 @@
 #include "mbedtls/x509_crt.h"
 #include "psa/crypto.h"
 
+#include <arpa/inet.h>
 #include <sys/socket.h>
 
 #include <cerrno>
@@ -82,6 +84,8 @@ mbedtls_ms_time_t mbedtls_ms_time(void) {
 }
 
 namespace oc::nxsh {
+
+std::string default_ca_pem();   // nxsh_js.cpp
 
 namespace {
 
@@ -1242,6 +1246,385 @@ void ServerConn::close_notify() {
     Impl& m = *impl_;
     if (m.failed || !handshake_done()) return;
     mbedtls_ssl_close_notify(&m.ssl);   // as much as the socket takes now
+}
+
+}  // namespace tls
+
+// ── the client side (python3's ssl) ──
+
+namespace {
+
+// The default roots, parsed once.
+std::mutex g_roots_mu;
+std::shared_ptr<Chain> g_default_roots;
+
+std::shared_ptr<Chain> default_roots() {
+    std::lock_guard<std::mutex> l(g_roots_mu);
+    if (!g_default_roots) {
+        g_default_roots = std::make_shared<Chain>();
+        std::string pem = default_ca_pem();
+        if (!pem.empty() && parse_certs(&g_default_roots->crt, pem) == 0) g_default_roots->count = 1;
+    }
+    return g_default_roots;
+}
+
+// "TLS-ECDHE-RSA-WITH-AES-128-GCM-SHA256" and "TLS1-3-AES-128-GCM-SHA256",
+// Mbed TLS's names, as IANA writes them.
+std::string iana_name(const char* n) {
+    std::string s = n ? n : "";
+    if (s.compare(0, 7, "TLS1-3-") == 0) s = "TLS-" + s.substr(7);
+    for (char& ch : s)
+        if (ch == '-') ch = '_';
+    return s;
+}
+
+std::string json_str(const std::string& v) {
+    std::string o = "\"";
+    for (unsigned char ch : v) {
+        if (ch == '"' || ch == '\\') {
+            o += '\\';
+            o += (char)ch;
+        } else if (ch < 0x20) {
+            char b[8];
+            snprintf(b, sizeof b, "\\u%04x", ch);
+            o += b;
+        } else {
+            o += (char)ch;
+        }
+    }
+    return o + "\"";
+}
+
+// A name's attributes as Python's getpeercert() lists them:
+// [[["countryName", "US"]], [["commonName", "x"]]].
+std::string dn_json(const mbedtls_x509_name* dn) {
+    std::string o = "[";
+    for (const mbedtls_x509_name* n = dn; n; n = n->next) {
+        if (!n->oid.p) continue;
+        const char* short_name = nullptr;
+        std::string name;
+        if (mbedtls_oid_get_attr_short_name(&n->oid, &short_name) == 0 && short_name) name = short_name;
+        static const std::pair<const char*, const char*> kNames[] = {
+            {"CN", "commonName"}, {"C", "countryName"}, {"O", "organizationName"}, {"OU", "organizationalUnitName"},
+            {"L", "localityName"}, {"ST", "stateOrProvinceName"}, {"emailAddress", "emailAddress"},
+            {"serialNumber", "serialNumber"}, {"DC", "domainComponent"}, {"street", "streetAddress"},
+            {"postalCode", "postalCode"}, {"title", "title"}, {"GN", "givenName"}, {"SN", "surname"}};
+        for (auto& k : kNames)
+            if (name == k.first) name = k.second;
+        if (name.empty()) continue;
+        if (o.size() > 1) o += ",";
+        o += "[[" + json_str(name) + "," + json_str(std::string((const char*)n->val.p, n->val.len)) + "]]";
+    }
+    return o + "]";
+}
+
+// "Jan  5 12:00:00 2026 GMT", as OpenSSL prints a time.
+std::string x509_time(const mbedtls_x509_time& t) {
+    static const char* kMon[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char b[40];
+    snprintf(b, sizeof b, "%s %2d %02d:%02d:%02d %d GMT", kMon[(t.mon >= 1 && t.mon <= 12) ? t.mon - 1 : 0], t.day, t.hour,
+             t.min, t.sec, t.year);
+    return b;
+}
+
+// What the chain's check found, for OpenSSL's words when it fails.
+struct VerifyNote {
+    bool check_hostname = true;
+    int top_depth = -1;         // the deepest certificate seen
+    bool top_self_signed = false;
+};
+
+int verify_note(void* p, mbedtls_x509_crt* crt, int depth, uint32_t* flags) {
+    VerifyNote* n = (VerifyNote*)p;
+    if (!n->check_hostname) *flags &= ~(uint32_t)MBEDTLS_X509_BADCERT_CN_MISMATCH;
+    if (depth >= n->top_depth) {
+        n->top_depth = depth;
+        n->top_self_signed = crt->issuer_raw.len == crt->subject_raw.len &&
+                             memcmp(crt->issuer_raw.p, crt->subject_raw.p, crt->issuer_raw.len) == 0;
+    }
+    return 0;
+}
+
+}  // namespace
+
+namespace tls {
+
+struct ClientConn::Impl {
+    mbedtls_ssl_config conf;
+    mbedtls_ssl_context ssl;
+    std::shared_ptr<Chain> roots;   // the default ones, or a chain of its own
+    std::unique_ptr<Chain> own;
+    std::vector<std::string> alpn_names;
+    std::vector<const char*> alpn;
+    FdBio bio;
+    std::string server_name;
+    bool verify = true;
+    bool failed = false, eof = false, want_write = false;
+    size_t pending_write = 0;
+    std::string error, reason;
+    int verify_code = 0;
+    VerifyNote note;
+    Impl() {
+        mbedtls_ssl_config_init(&conf);
+        mbedtls_ssl_init(&ssl);
+    }
+    ~Impl() {
+        mbedtls_ssl_free(&ssl);
+        mbedtls_ssl_config_free(&conf);
+    }
+    ssize_t result(int r) {
+        want_write = r == MBEDTLS_ERR_SSL_WANT_WRITE;
+        if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+            errno = EAGAIN;
+            return -1;
+        }
+        if (r == 0 || r == MBEDTLS_ERR_SSL_PEER_CLOSE_NOTIFY || r == MBEDTLS_ERR_SSL_CONN_EOF) {
+            eof = true;
+            return 0;
+        }
+        failed = true;
+        errno = r == MBEDTLS_ERR_NET_SEND_FAILED || r == MBEDTLS_ERR_NET_RECV_FAILED ? ECONNRESET : EPROTO;
+        return -1;
+    }
+};
+
+ClientConn::ClientConn(int fd, const Options& o, std::string& err) : impl_(new Impl) {
+    Impl& m = *impl_;
+    m.bio.fd = fd;
+    m.server_name = o.server_name;
+    m.verify = o.verify;
+    if (!global_init()) {
+        err = "no randomness for TLS";
+        return;
+    }
+    mbedtls_ssl_config* conf = &m.conf;
+    int r = mbedtls_ssl_config_defaults(conf, MBEDTLS_SSL_IS_CLIENT, MBEDTLS_SSL_TRANSPORT_STREAM, MBEDTLS_SSL_PRESET_DEFAULT);
+    if (r == 0) {
+        mbedtls_ssl_conf_rng(conf, rng, nullptr);
+        mbedtls_ssl_conf_min_tls_version(conf, o.min_version == 0x0304 ? MBEDTLS_SSL_VERSION_TLS1_3 : MBEDTLS_SSL_VERSION_TLS1_2);
+        mbedtls_ssl_conf_max_tls_version(conf, o.max_version == 0x0303 ? MBEDTLS_SSL_VERSION_TLS1_2 : MBEDTLS_SSL_VERSION_TLS1_3);
+        mbedtls_ssl_conf_authmode(conf, o.verify ? MBEDTLS_SSL_VERIFY_REQUIRED : MBEDTLS_SSL_VERIFY_NONE);
+        if (o.verify) {
+            if (o.default_roots && o.ca_pem.find("-----BEGIN") == std::string::npos) {
+                m.roots = default_roots();
+            } else {
+                m.own = std::make_unique<Chain>();
+                if (o.default_roots) m.own->add_all(&default_roots()->crt);
+                if (!o.ca_pem.empty()) parse_certs(&m.own->crt, o.ca_pem);
+            }
+            mbedtls_x509_crt* ca = m.own ? &m.own->crt : &m.roots->crt;
+            mbedtls_ssl_conf_ca_chain(conf, ca, nullptr);
+            m.note.check_hostname = o.check_hostname;
+            mbedtls_ssl_conf_verify(conf, verify_note, &m.note);
+        }
+        if (!o.alpn.empty()) {
+            m.alpn_names = o.alpn;
+            for (auto& a : m.alpn_names) m.alpn.push_back(a.c_str());
+            m.alpn.push_back(nullptr);
+            r = mbedtls_ssl_conf_alpn_protocols(conf, m.alpn.data());
+        }
+    }
+    if (r == 0) r = mbedtls_ssl_setup(&m.ssl, conf);
+    if (r == 0 && !o.server_name.empty()) r = mbedtls_ssl_set_hostname(&m.ssl, o.server_name.c_str());
+    if (r != 0) {
+        char buf[160];
+        mbedtls_strerror(r, buf, sizeof buf);
+        err = buf;
+        m.failed = true;
+        return;
+    }
+    mbedtls_ssl_set_bio(&m.ssl, &m.bio, fd_send, fd_recv, nullptr);
+}
+
+ClientConn::~ClientConn() = default;
+
+int ClientConn::handshake() {
+    Impl& m = *impl_;
+    if (m.failed) {
+        errno = EPROTO;
+        return -1;
+    }
+    m.bio.want_write = false;
+    int r = mbedtls_ssl_handshake(&m.ssl);
+    if (r == 0) return 0;
+    if (r == MBEDTLS_ERR_SSL_WANT_READ || r == MBEDTLS_ERR_SSL_WANT_WRITE) {
+        m.want_write = r == MBEDTLS_ERR_SSL_WANT_WRITE;
+        errno = EAGAIN;
+        return -1;
+    }
+    m.failed = true;
+    errno = EPROTO;
+    uint32_t flags = m.verify ? mbedtls_ssl_get_verify_result(&m.ssl) : 0;
+    if (r == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED || (flags && flags != (uint32_t)-1)) {
+        m.reason = "CERTIFICATE_VERIFY_FAILED";
+        std::string why;
+        if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
+            m.verify_code = 62;
+            why = "Hostname mismatch, certificate is not valid for '" + m.server_name + "'.";
+        } else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) {
+            m.verify_code = 10;
+            why = "certificate has expired";
+        } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
+            m.verify_code = 9;
+            why = "certificate is not yet valid";
+        } else if (flags & MBEDTLS_X509_BADCERT_REVOKED) {
+            m.verify_code = 23;
+            why = "certificate revoked";
+        } else if ((flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) && m.note.top_self_signed) {
+            m.verify_code = m.note.top_depth == 0 ? 18 : 19;
+            why = m.note.top_depth == 0 ? "self-signed certificate" : "self-signed certificate in certificate chain";
+        } else if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
+            m.verify_code = 20;
+            why = "unable to get local issuer certificate";
+        } else {
+            why = "certificate verify failed";
+        }
+        m.error = "certificate verify failed: " + why;
+        if (why == "certificate verify failed") m.error = why;
+        return -1;
+    }
+    if (r == MBEDTLS_ERR_NET_SEND_FAILED || r == MBEDTLS_ERR_NET_RECV_FAILED || r == MBEDTLS_ERR_SSL_CONN_EOF) {
+        errno = ECONNRESET;
+        m.reason = "UNEXPECTED_EOF_WHILE_READING";
+        m.error = "EOF occurred in violation of protocol";
+        return -1;
+    }
+    char buf[160];
+    mbedtls_strerror(r, buf, sizeof buf);
+    m.error = buf;
+    if (r == MBEDTLS_ERR_SSL_FATAL_ALERT_MESSAGE) m.reason = "TLSV1_ALERT";
+    else if (r == MBEDTLS_ERR_SSL_BAD_PROTOCOL_VERSION) m.reason = "UNSUPPORTED_PROTOCOL";
+    else if (r == MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE) m.reason = "SSLV3_ALERT_HANDSHAKE_FAILURE";
+    else m.reason = "SSL";
+    return -1;
+}
+
+ssize_t ClientConn::read(void* buf, size_t n) {
+    Impl& m = *impl_;
+    if (m.failed) {
+        errno = EPROTO;
+        return -1;
+    }
+    if (m.eof) return 0;
+    m.bio.want_write = false;
+    size_t len = n < (size_t)INT_MAX ? n : (size_t)INT_MAX;
+    int r = mbedtls_ssl_read(&m.ssl, (unsigned char*)buf, len);
+    for (int tries = 0; r == MBEDTLS_ERR_SSL_WANT_READ && oc_tls_post_hs_pending(&m.ssl) && tries < 4; tries++)
+        r = mbedtls_ssl_read(&m.ssl, (unsigned char*)buf, len);
+    // A TLS 1.3 ticket is not data.
+    for (int tries = 0; r == MBEDTLS_ERR_SSL_RECEIVED_NEW_SESSION_TICKET && tries < 8; tries++)
+        r = mbedtls_ssl_read(&m.ssl, (unsigned char*)buf, len);
+    if (r > 0) {
+        m.want_write = false;
+        return r;
+    }
+    return m.result(r);
+}
+
+ssize_t ClientConn::write(const void* buf, size_t n) {
+    Impl& m = *impl_;
+    if (m.failed) {
+        errno = EPROTO;
+        return -1;
+    }
+    size_t len = n < 16384 ? n : 16384;
+    if (m.pending_write && m.pending_write <= len) len = m.pending_write;
+    m.bio.want_write = false;
+    int r = mbedtls_ssl_write(&m.ssl, (const unsigned char*)buf, len);
+    if (r > 0) {
+        m.pending_write = 0;
+        m.want_write = false;
+        return r;
+    }
+    if (r == MBEDTLS_ERR_SSL_WANT_WRITE) m.pending_write = len;
+    return m.result(r);
+}
+
+bool ClientConn::wants_write() const { return impl_->want_write; }
+
+bool ClientConn::pending() const {
+    if (impl_->failed || impl_->eof) return false;
+    return mbedtls_ssl_get_bytes_avail(&impl_->ssl) > 0 || mbedtls_ssl_check_pending(&impl_->ssl) != 0;
+}
+
+void ClientConn::close_notify() {
+    Impl& m = *impl_;
+    if (m.failed || !mbedtls_ssl_is_handshake_over(&m.ssl)) return;
+    mbedtls_ssl_close_notify(&m.ssl);
+}
+
+std::string ClientConn::error() const { return impl_->error; }
+std::string ClientConn::reason() const { return impl_->reason; }
+int ClientConn::verify_code() const { return impl_->verify_code; }
+
+std::string ClientConn::version() const {
+    const char* v = mbedtls_ssl_get_version(&impl_->ssl);
+    return v ? v : "";
+}
+
+std::string ClientConn::cipher() const { return iana_name(mbedtls_ssl_get_ciphersuite(&impl_->ssl)); }
+
+int ClientConn::cipher_bits() const {
+    int id = mbedtls_ssl_get_ciphersuite_id_from_ssl(&impl_->ssl);
+    const mbedtls_ssl_ciphersuite_t* cs = mbedtls_ssl_ciphersuite_from_id(id);
+    return cs ? (int)mbedtls_ssl_ciphersuite_get_cipher_key_bitlen(cs) : 0;
+}
+
+std::string ClientConn::alpn() const {
+    const char* a = mbedtls_ssl_get_alpn_protocol(&impl_->ssl);
+    return a ? a : "";
+}
+
+std::string ClientConn::peer_der() const {
+    const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&impl_->ssl);
+    return c && c->raw.p ? std::string((const char*)c->raw.p, c->raw.len) : std::string();
+}
+
+std::string ClientConn::peer_json() const {
+    const mbedtls_x509_crt* c = mbedtls_ssl_get_peer_cert(&impl_->ssl);
+    if (!c || !c->raw.p) return "{}";
+    std::string serial;
+    for (size_t i = 0; i < c->serial.len; i++) {
+        char b[4];
+        snprintf(b, sizeof b, "%02X", c->serial.p[i]);
+        serial += b;
+    }
+    std::string san = "[";
+    for (const mbedtls_x509_sequence* s = &c->subject_alt_names; s && s->buf.p; s = s->next) {
+        mbedtls_x509_subject_alternative_name n;
+        if (mbedtls_x509_parse_subject_alt_name(&s->buf, &n) != 0) continue;
+        std::string kind, val;
+        if (n.type == MBEDTLS_X509_SAN_DNS_NAME) {
+            kind = "DNS";
+            val.assign((const char*)n.san.unstructured_name.p, n.san.unstructured_name.len);
+        } else if (n.type == MBEDTLS_X509_SAN_IP_ADDRESS) {
+            kind = "IP Address";
+            const unsigned char* p = n.san.unstructured_name.p;
+            char b[64];
+            if (n.san.unstructured_name.len == 4) {
+                snprintf(b, sizeof b, "%u.%u.%u.%u", p[0], p[1], p[2], p[3]);
+                val = b;
+            } else if (n.san.unstructured_name.len == 16) {
+                inet_ntop(AF_INET6, p, b, sizeof b);
+                val = b;
+            }
+        } else if (n.type == MBEDTLS_X509_SAN_RFC822_NAME) {
+            kind = "email";
+            val.assign((const char*)n.san.unstructured_name.p, n.san.unstructured_name.len);
+        } else if (n.type == MBEDTLS_X509_SAN_UNIFORM_RESOURCE_IDENTIFIER) {
+            kind = "URI";
+            val.assign((const char*)n.san.unstructured_name.p, n.san.unstructured_name.len);
+        }
+        mbedtls_x509_free_subject_alt_name(&n);
+        if (kind.empty()) continue;
+        if (san.size() > 1) san += ",";
+        san += "[" + json_str(kind) + "," + json_str(val) + "]";
+    }
+    san += "]";
+    return "{\"subject\":" + dn_json(&c->subject) + ",\"issuer\":" + dn_json(&c->issuer) +
+           ",\"version\":" + std::to_string(c->version) + ",\"serialNumber\":" + json_str(serial) +
+           ",\"notBefore\":" + json_str(x509_time(c->valid_from)) + ",\"notAfter\":" + json_str(x509_time(c->valid_to)) +
+           ",\"subjectAltName\":" + san + "}";
 }
 
 }  // namespace tls

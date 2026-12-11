@@ -38,6 +38,8 @@ int c_tcping(Cmd& c);                                         // nxsh_ping.cpp
 int c_watch(Cmd& c);                                          // nxsh_ping.cpp
 int c_sed(Cmd& c);                                            // nxsh_sed.cpp
 int c_grep(Cmd& c);                                           // nxsh_grep.cpp
+int c_wasi(Cmd& c);                                           // nxsh_wasi.cpp
+int c_python(Cmd& c);                                         // nxsh_python.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -70,6 +72,9 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["grep"] = c_grep;
     m["egrep"] = c_grep;
     m["fgrep"] = c_grep;
+    m["wasi"] = c_wasi;
+    m["python3"] = c_python;
+    m["python"] = c_python;
 }
 
 void util_help(std::map<std::string, std::string>& h) {
@@ -94,6 +99,9 @@ void util_help(std::map<std::string, std::string>& h) {
     h["ping6"] = h["ping"];
     h["tcping"] = "tcping [-c count] [-i secs] [-W secs] [-p port] [-nqD46] host [port]   time TCP connections to a port: open, closed or silent";
     h["watch"] = "watch [-n secs] [-g] [-e] [-q cycles] [-t] [-x] [-p] command   run a command every N seconds; prints each screen that changes (procps watch)";
+    h["python3"] = "python3 [-c CODE | -m MODULE | SCRIPT] [ARGS...]   Python (CPython for WASI, downloaded on first use; python3 --runtime install|remove|version)";
+    h["python"] = "python ...   the same as python3";
+    h["wasi"] = "wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]   run a WebAssembly program built for WASI (preview 1)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
 }
 

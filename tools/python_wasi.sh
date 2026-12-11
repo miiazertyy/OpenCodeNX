@@ -25,7 +25,6 @@ SQLITE_SHA256=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
 
 export TERM="${TERM:-dumb}"   # Platforms/WASI asks tput for colours
 OUT=$(mkdir -p "${1:?usage: python_wasi.sh OUT_DIR}" && cd "$1" && pwd)
-HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
 cd "$WORK"
 
@@ -88,7 +87,7 @@ echo "== Packing"
 PREFIX="$STAGE/usr/local"
 LIB="$PREFIX/lib/python3.15"
 PKG="$WORK/pkg/python"
-mkdir -p "$PKG/lib/python3.15/site-packages"
+mkdir -p "$PKG/lib/python3.15/site-packages" "$PKG/lib/python3.15/lib-dynload"
 WASM=$(ls "$PREFIX"/bin/python3.15*.wasm | head -1)
 cp "$WASM" "$PKG/python.wasm"
 "$SDK/bin/llvm-strip" --strip-debug "$PKG/python.wasm" 2>/dev/null || "$SDK/bin/llvm-objcopy" --strip-debug "$PKG/python.wasm"
@@ -121,7 +120,6 @@ Built by tools/python_wasi.sh in https://github.com/miiazertyy/OpenCodeNX from
 CPython is under the PSF License (LICENSE-CPython.txt), zlib under its own
 licence (LICENSE-zlib.txt).
 EOF
-cp "$HERE/../src/third_party/python/LICENSE" "$PKG/LICENSE-nxsh-python.txt" 2>/dev/null || true
 echo "$PY_VERSION" > "$PKG/VERSION"
 (cd "$WORK/pkg" && zip -q -9 -r -X "$OUT/python-wasi.zip" python)
 sha256sum "$OUT/python-wasi.zip" | cut -d' ' -f1 > "$OUT/python-wasi.zip.sha256"

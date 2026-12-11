@@ -2265,9 +2265,13 @@ std::string default_ca_path() {
     return path;
 }
 
-// caBundle(): the PEM text of the certificates TLS trusts by default: the
-// bundle's, else the system's own (the console's trusted roots).
-NATIVE(n_ca_bundle) {
+}  // namespace
+
+namespace oc::nxsh {
+// The PEM text of the certificates TLS trusts by default: the bundle's,
+// else the system's own (the console's trusted roots). node's tls and
+// python3's ssl (nxsh_tls.cpp) use it.
+std::string default_ca_pem() {
     std::string path = default_ca_path();
     std::string text;
     if (FILE* f = path.empty() ? nullptr : fopen(path.c_str(), "rb")) {
@@ -2283,6 +2287,15 @@ NATIVE(n_ca_bundle) {
             text += "-----END CERTIFICATE-----\n";
         }
     }
+    return text;
+}
+}  // namespace oc::nxsh
+
+namespace {
+
+// caBundle(): default_ca_pem().
+NATIVE(n_ca_bundle) {
+    std::string text = oc::nxsh::default_ca_pem();
     if (text.empty()) return JS_UNDEFINED;
     return JS_NewStringLen(ctx, text.data(), text.size());
 }

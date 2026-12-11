@@ -41,9 +41,6 @@ struct WasiOptions {
     std::vector<std::pair<std::string, std::string>> preopens;
     size_t stack_bytes = 1u << 20;      // wasm3's value stack
     size_t native_stack = 8u << 20;     // the thread the module runs on
-    // What a stdin read at a terminal shows as the prompt (the text since
-    // the last newline it wrote goes there instead).
-    bool line_edit = true;
     // Opens the guest asks for under "/dev/nxsh/" (the path after it) come
     // here: the host's own devices (nxsh_python.cpp's subprocess, sockets
     // and TLS). Returns a new fd's number (wasi_add_stream), or -errno.
@@ -61,6 +58,17 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
 int wasi_add_stream(Wasi& w, std::shared_ptr<WasiStream> s);
 std::shared_ptr<WasiStream> wasi_stream(Wasi& w, int fd);
 Cmd& wasi_cmd(Wasi& w);
+// Runs fn on the thread run_wasi was called on (the shell's) and waits for
+// it: shell commands run there, never on the module's thread. What fn throws
+// is thrown here.
+void wasi_on_shell(Wasi& w, const std::function<void()>& fn);
+// Text the guest printed to the terminal since its last newline (a prompt),
+// which the next line read at the terminal shows again; cleared by it.
+std::string& wasi_term_tail(Wasi& w);
+
+// `wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS]`: a
+// WASI program as a command.
+int c_wasi(Cmd& c);
 
 // Whether wasm3 must stop the module running on this thread (^C, the
 // command's time limit): for m3_Yield (nxsh_wasm.cpp).

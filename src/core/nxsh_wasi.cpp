@@ -133,6 +133,13 @@ struct Wasi {
     std::string term_tail;    // what went to the terminal since its last newline
     Tty* tty = nullptr;
     bool in_tty = false, out_tty = false, err_tty = false;
+    // The module's thread and the shell's (wasi_on_shell).
+    std::mutex m;
+    std::condition_variable cv;
+    bool done = false;
+    const std::function<void()>* task = nullptr;
+    bool task_done = false;
+    std::exception_ptr task_error;
 
     Wasi(Cmd& cmd, const WasiOptions& opts) : c(cmd), o(opts) {}
 
@@ -809,8 +816,8 @@ WASI_FN(path_open) {
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
     // The host's own devices.
-    if (vp.compare(0, 11, "/dev/nxsh/") == 0 && w.o.device) {
-        int r = w.o.device(w, vp.substr(11), (int)oflags);
+    if (starts_with(vp, "/dev/nxsh/") && w.o.device) {
+        int r = w.o.device(w, vp.substr(10), (int)oflags);
         if (r < 0) m3ApiReturn(wasi_errno(-r));
         put32(mem + out, (uint32_t)r);
         m3ApiReturn(E_OK);
@@ -869,7 +876,7 @@ WASI_FN(path_filestat_get) {
     std::string vp;
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
-    if (vp.compare(0, 11, "/dev/nxsh/") == 0 && w.o.device) {
+    if (starts_with(vp, "/dev/nxsh/") && w.o.device) {
         fill_filestat(mem + out, FT_CHAR, 0, 0, inode_of(vp));
         m3ApiReturn(E_OK);
     }
@@ -1265,6 +1272,23 @@ std::shared_ptr<WasiStream> wasi_stream(Wasi& w, int n) {
 
 Cmd& wasi_cmd(Wasi& w) { return w.c; }
 
+std::string& wasi_term_tail(Wasi& w) { return w.term_tail; }
+
+void wasi_on_shell(Wasi& w, const std::function<void()>& fn) {
+    std::unique_lock<std::mutex> l(w.m);
+    w.task = &fn;
+    w.task_done = false;
+    w.task_error = nullptr;
+    w.cv.notify_all();
+    w.cv.wait(l, [&] { return w.task_done; });
+    w.task = nullptr;
+    if (w.task_error) {
+        std::exception_ptr e = w.task_error;
+        w.task_error = nullptr;
+        std::rethrow_exception(e);
+    }
+}
+
 bool wasi_should_stop() { return t_cmd && !t_cmd->alive(); }
 
 int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string* err) {
@@ -1291,9 +1315,7 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
     }
 
     std::string trap;
-    bool done = false;
-    std::mutex m;
-    std::condition_variable cv;
+    bool started = false;
     auto body = [&] {
         t_cmd = &c;
         IM3Environment env = m3_NewEnvironment();
@@ -1317,6 +1339,7 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
             // How deep the module may go on this thread's stack.
             char probe = 0;
             rt->stackLimit = &probe - (o.native_stack - (256u << 10));
+            started = true;
             r = m3_CallV(start);
         }
         if (r == kExit) r = nullptr;
@@ -1329,23 +1352,103 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
         if (rt) m3_FreeRuntime(rt);
         if (env) m3_FreeEnvironment(env);
         t_cmd = nullptr;
-        std::lock_guard<std::mutex> l(m);
-        done = true;
-        cv.notify_all();
+        std::lock_guard<std::mutex> l(w.m);
+        w.done = true;
+        w.cv.notify_all();
     };
     platform::spawn_thread(body, o.native_stack);
     {
-        std::unique_lock<std::mutex> l(m);
-        cv.wait(l, [&] { return done; });
+        // Wait, running what the module asks to run here.
+        std::unique_lock<std::mutex> l(w.m);
+        while (true) {
+            w.cv.wait(l, [&] { return w.done || (w.task && !w.task_done); });
+            if (w.task && !w.task_done) {
+                const std::function<void()>* fn = w.task;
+                l.unlock();
+                std::exception_ptr e;
+                try {
+                    (*fn)();
+                } catch (...) {
+                    e = std::current_exception();
+                }
+                l.lock();
+                w.task_error = e;
+                w.task_done = true;
+                w.cv.notify_all();
+                continue;
+            }
+            if (w.done) break;
+        }
     }
     w.fds.clear();
     if (w.pending) std::rethrow_exception(w.pending);
     if (!trap.empty()) {
-        if (trap == kStopped || trap.compare(0, strlen(kStopped), kStopped) == 0) return c.alive() ? 130 : 130;
+        if (trap.compare(0, strlen(kStopped), kStopped) == 0) return 130;
         if (err) *err = trap;
-        return 134;
+        return started ? 134 : 1;
     }
     return w.exit_code;
+}
+
+int c_wasi(Cmd& c) {
+    WasiOptions o;
+    std::vector<std::pair<std::string, std::string>> extra_env;
+    size_t i = 1;
+    for (; i < c.args.size(); i++) {
+        const std::string& a = c.args[i];
+        auto value = [&](const std::string& name, std::string& out) {
+            if (a.compare(0, name.size() + 1, name + "=") == 0) {
+                out = a.substr(name.size() + 1);
+                return true;
+            }
+            if (a == name && i + 1 < c.args.size()) {
+                out = c.args[++i];
+                return true;
+            }
+            return false;
+        };
+        std::string v;
+        if (a == "--") {
+            i++;
+            break;
+        } else if (value("--dir", v)) {
+            size_t sep = v.find("::");
+            std::string host = sep == std::string::npos ? v : v.substr(0, sep);
+            std::string guest = sep == std::string::npos ? v : v.substr(sep + 2);
+            std::string vp = c.path(host);
+            if (!vfs::is_dir(vp)) return c.fail(host + ": No such directory");
+            o.preopens.push_back({guest, vp});
+        } else if (value("--env", v)) {
+            size_t eq = v.find('=');
+            if (eq == std::string::npos || eq == 0) return c.fail("--env wants NAME=VALUE");
+            extra_env.push_back({v.substr(0, eq), v.substr(eq + 1)});
+        } else if (a == "-h" || a == "--help") {
+            c.out += "usage: wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]\n"
+                     "Runs a WebAssembly program built for WASI (preview 1). It sees the SD card\n"
+                     "as / unless --dir gives the directories it may open.\n";
+            return 0;
+        } else if (a.size() > 1 && a[0] == '-') {
+            return c.fail("unknown option " + a + "\nusage: wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]", 2);
+        } else {
+            break;
+        }
+    }
+    if (i >= c.args.size()) return c.fail("usage: wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]", 2);
+    std::string file = c.args[i], wasm, why;
+    if (!vfs::read_file(c.path(file), wasm, 256u << 20, &why)) return c.fail(file + ": " + why);
+    if (wasm.size() < 8 || wasm.compare(0, 4, std::string("\0asm", 4)) != 0)
+        return c.fail(file + ": not a WebAssembly module");
+    o.args.assign(c.args.begin() + (long)i, c.args.end());
+    std::map<std::string, std::string> env;
+    for (auto& n : c.sh->exported)
+        if (c.sh->vars.count(n)) env[n] = c.sh->vars[n];
+    env["PWD"] = c.sh->cwd;
+    for (auto& kv : extra_env) env[kv.first] = kv.second;
+    for (auto& kv : env) o.env.push_back(kv.first + "=" + kv.second);
+    std::string err;
+    int st = run_wasi(c, wasm, o, &err);
+    if (!err.empty()) live_err(c, "wasi: " + file + ": " + err + "\n");
+    return st;
 }
 
 }  // namespace oc::nxsh
