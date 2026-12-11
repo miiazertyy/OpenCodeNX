@@ -112,12 +112,16 @@ w3_%.o: $(TOPDIR)/$(WASM3)/%.c
 nxsh_wasm.o nxsh_wasi.o: CXXFLAGS += -I$(TOPDIR)/$(WASM3)
 W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c))))
 # Built for size: what isn't on the UI's or the agent's hot path. That is the
-# shell and its commands (git included), the tools, the WebUI server, Lua,
-# and most of the third-party code. The UI, the agent loop, JSON, HTTP,
-# QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers stay -O2.
+# shell and its commands (git included), the tools, the WebUI server, the
+# paired PC, sessions, config, the providers' stream parsers (they wait on
+# the network), Lua, and most of the third-party code. The UI, the agent
+# loop, JSON, HTTP, QuickJS's engine and Mbed TLS's ciphers, hashes and big
+# numbers stay -O2.
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
              server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o \
+             agent.o session.o vfs.o variant.o keyboard.o zip.o updater.o config.o permission.o \
+             llm_anthropic.o llm_openai.o llm_responses.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
              libregexp.o libunicode.o cutils.o dtoa.o tweetnacl.o sfparse.o \
              $(filter-out aes.o aesce.o gcm.o chacha20.o chachapoly.o poly1305.o sha1.o sha256.o \
