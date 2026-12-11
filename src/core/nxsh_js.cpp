@@ -2785,6 +2785,19 @@ namespace oc::nxsh {
 void register_http2(JSContext* ctx, JSValue nx);  // nxsh_http2.cpp
 void register_tls(JSContext* ctx, JSValue nx);    // nxsh_tls.cpp
 void register_crypto(JSContext* ctx, JSValue nx); // nxsh_crypto.cpp
+void register_wasm(JSContext* ctx, JSValue nx);   // nxsh_wasm.cpp
+void wasm_release(JSContext* ctx);                // nxsh_wasm.cpp
+
+// For WebAssembly's interpreter (nxsh_wasm.cpp), which QuickJS's checks do not
+// reach: whether the run must stop now (cancelled, out of time, a refused
+// write), and how far down this thread's stack it may go.
+bool js_wasm_should_stop() { return g_run && interrupt_handler(g_run->rt, g_run); }
+const char* js_wasm_stack_floor() {
+    char probe = 0;
+    Shell* sh = g_run ? g_run->c->sh : nullptr;
+    if (sh && sh->stack_base && sh->stack_limit > (128u << 10)) return sh->stack_base - sh->stack_limit + (64 << 10);
+    return &probe - (192 << 10);
+}
 
 int c_js(Cmd& c) {
     JsRun* outer = g_run;
@@ -2834,6 +2847,7 @@ int c_js(Cmd& c) {
             register_http2(ctx, nx);
             register_tls(ctx, nx);
             register_crypto(ctx, nx);
+            register_wasm(ctx, nx);
             JSValue argv = JS_NewArray(ctx);
             for (size_t i = 0; i < c.args.size(); i++)
                 JS_SetPropertyUint32(ctx, argv, (uint32_t)i, JS_NewStringLen(ctx, c.args[i].data(), c.args[i].size()));
@@ -2896,6 +2910,7 @@ int c_js(Cmd& c) {
         hooks.obj = JS_UNDEFINED;
         JS_FreeValue(ctx, run.local_time);
         run.local_time = JS_UNDEFINED;
+        wasm_release(ctx);   // its memories, before anything that holds their buffers goes
         JS_FreeContext(ctx);
         JS_FreeRuntime(rt);
     }

@@ -102,6 +102,14 @@ $(1)_%.o: $$(TOPDIR)/$$(BROTLI)/$(2)/%.c
 endef
 $(foreach e,$(BR_DIRS),$(eval $(call BR_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 BR_OBJS = $(foreach e,$(BR_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(BROTLI)/$(call git2_split,$(e),2)/*.c)))))
+# wasm3 (src/third_party/wasm3), node's WebAssembly. Its objects get a w3_
+# prefix; nxsh_wasm.cpp uses its headers.
+WASM3     := src/third_party/wasm3/source
+w3_%.o: $(TOPDIR)/$(WASM3)/%.c
+	$(SILENTMSG) $(notdir $<)
+	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/w3_$*.d $(CFLAGS) -w -Os -c $< -o $@ $(ERROR_FILTER)
+nxsh_wasm.o: CXXFLAGS += -I$(TOPDIR)/$(WASM3)
+W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c))))
 # Built for size: what isn't on the UI's or the agent's hot path. That is the
 # shell and its commands (git included), the tools, the WebUI server, Lua,
 # and most of the third-party code. The UI, the agent loop, JSON, HTTP,
@@ -139,7 +147,7 @@ export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
 export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
-                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS)
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS) $(W3_OBJS)
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 

@@ -2928,6 +2928,109 @@ TypeError: Method Intl.Locale.prototype.maximize called on incompatible receiver
 )~"));
 }
 
+TEST(nxsh_node_wasm) {
+    CHECK_EQ(sh("node -e '\n" R"~(const out = [];
+const leb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; o.push(b); } while (n); return o; };
+const vec = (xs) => [...leb(xs.length), ...xs.flat()];
+const sec = (id, b) => [id, ...leb(b.length), ...b];
+const name = (s) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
+const I32 = 0x7f, I64 = 0x7e, F64 = 0x7c, EXT = 0x6f;
+function mod(o) {
+  const b = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0];
+  if (o.types) b.push(...sec(1, vec(o.types.map(([p, r]) => [0x60, ...vec(p), ...vec(r)]))));
+  if (o.imports) b.push(...sec(2, vec(o.imports.map(([m, n, d]) => [...name(m), ...name(n), ...d]))));
+  if (o.funcs) b.push(...sec(3, vec(o.funcs.map((f) => leb(f.type)))));
+  if (o.tables) b.push(...sec(4, vec(o.tables)));
+  if (o.mems) b.push(...sec(5, vec(o.mems)));
+  if (o.tags) b.push(...sec(13, vec(o.tags)));
+  if (o.globals) b.push(...sec(6, vec(o.globals)));
+  if (o.exports) b.push(...sec(7, vec(o.exports.map(([n, k, i]) => [...name(n), k, i]))));
+  if (o.elems) b.push(...sec(9, vec(o.elems)));
+  if (o.funcs) b.push(...sec(10, vec(o.funcs.map((f) => { const c = [0, ...f.code, 0x0b]; return [...leb(c.length), ...c]; }))));
+  if (o.datas) b.push(...sec(11, vec(o.datas)));
+  return new Uint8Array(b);
+}
+const W = WebAssembly;
+const t = (label, f) => { try { const r = f(); out.push(label + " " + (typeof r === "bigint" ? r + "n" : String(r))); } catch (e) { out.push(label + " " + e.name + ": " + e.message); } };
+const m = new W.Module(mod({
+  types: [[[I32, I32], [I32]], [[I64], [I64]], [[I32], []], [[], [I32, F64]], [[EXT], [EXT]]],
+  imports: [["env", "log", [0, 2]]],
+  funcs: [{ type: 0, code: [0x20, 0, 0x20, 1, 0x6a] }, { type: 1, code: [0x20, 0, 0x42, 3, 0x7e] },
+    { type: 0, code: [0x20, 0, 0x20, 1, 0x6d] }, { type: 2, code: [0x20, 0, 0x10, 0] }, { type: 3, code: [0x41, 7, 0x44, 0, 0, 0, 0, 0, 0, 0xf8, 0x3f] },
+    { type: 4, code: [0x20, 0] }, { type: 0, code: [0x00] }],
+  tables: [[0x70, 0, 2]], mems: [[1, 1, 3]], globals: [[I32, 1, 0x41, 5, 0x0b]],
+  exports: [["add", 0, 1], ["mul3", 0, 2], ["div", 0, 3], ["call", 0, 4], ["two", 0, 5], ["id", 0, 6], ["boom", 0, 7], ["mem", 2, 0], ["tab", 1, 0], ["g", 3, 0]],
+  elems: [[0, 0x41, 0, 0x0b, ...vec([[1], [3]])]],
+  datas: [[0, 0x41, 8, 0x0b, ...vec([[104], [105]])]],
+}));
+t("imports", () => JSON.stringify(W.Module.imports(m)));
+t("exports", () => W.Module.exports(m).map((e) => e.name + ":" + e.kind).join(","));
+const logged = [];
+const inst = new W.Instance(m, { env: { log: (x) => logged.push(x) } });
+const e = inst.exports;
+t("add", () => e.add(2, 40) + " " + e.add("5", 1.9) + " " + e.add(2147483647, 1));
+t("mul3", () => e.mul3(-5n) + "n " + e.mul3(2n ** 63n));
+t("mul3 number", () => e.mul3(5));
+t("call", () => (e.call(9), logged.join()));
+t("two", () => JSON.stringify(e.two()));
+t("id", () => { const o = {}; return e.id(o) === o && Object.is(e.id(-0), -0) && e.id(null) === null; });
+t("div", () => e.div(7, 2));
+t("div0", () => e.div(1, 0));
+t("overflow", () => e.div(-2147483648, -1));
+t("boom", () => { try { e.boom(); } catch (x) { return (x instanceof W.RuntimeError) + " " + x.message; } });
+t("names", () => [e.add.name, e.add.length, e.add === inst.exports.add, Object.isFrozen(e), Object.getPrototypeOf(e)].join(" "));
+t("table", () => [e.tab.length, e.tab.get(0) === e.add, e.tab.get(1) === e.div, e.tab.get(1)(6, 3)].join(" "));
+t("table oob", () => e.tab.get(5));
+const b = e.mem.buffer;
+t("memory", () => [b.byteLength, String.fromCharCode(...new Uint8Array(b, 8, 2)), e.mem.grow(1), b.byteLength, e.mem.buffer.byteLength].join(" "));
+t("memory max", () => e.mem.grow(5));
+t("global", () => { e.g.value = 12; return e.g.value + " " + e.g; });
+t("link", () => new W.Instance(m, { env: { log: 5 } }));
+t("link2", () => new W.Instance(m, {}));
+t("compile", () => new W.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 2, 0, 0, 0])));
+t("validate", () => W.validate(mod({})) + " " + W.validate(new Uint8Array(4)));
+const tag = new W.Tag({ parameters: ["i32", "externref"] });
+const ex = new W.Exception(tag, [42, "x"]);
+t("exception", () => [ex.is(tag), ex.getArg(tag, 0), ex.getArg(tag, 1), ex instanceof Error, Object.prototype.toString.call(ex)].join(" "));
+t("rethrow", () => { const i = new W.Instance(new W.Module(mod({ types: [[[], []]], imports: [["m", "f", [0, 0]]], funcs: [{ type: 0, code: [0x10, 0] }], exports: [["f", 0, 1]] })), { m: { f() { throw ex; } } }); try { i.exports.f(); } catch (x) { return x.is(tag) + " " + x.getArg(tag, 0); } });
+t("js error through wasm", () => { const err = new Error("mine"); const i = new W.Instance(new W.Module(mod({ types: [[[], []]], imports: [["m", "f", [0, 0]]], funcs: [{ type: 0, code: [0x10, 0] }], exports: [["f", 0, 1]] })), { m: { f() { throw err; } } }); try { i.exports.f(); } catch (x) { return x === err; } });
+t("ctor", () => W.Memory({ initial: 1 }));
+t("tostring", () => [Object.prototype.toString.call(W), Object.prototype.toString.call(e.mem), Object.keys(W).join()].join(" "));
+W.instantiate(mod({ types: [[[], [I32]]], funcs: [{ type: 0, code: [0x41, 9] }], exports: [["n", 0, 0]] })).then(({ module, instance }) => {
+  out.push("async " + (module instanceof W.Module) + " " + instance.exports.n());
+  console.log(out.join("\n"));
+});)~" "'"),
+             std::string(R"~(imports [{"module":"env","name":"log","kind":"function"}]
+exports add:function,mul3:function,div:function,call:function,two:function,id:function,boom:function,mem:memory,tab:table,g:global
+add 42 6 -2147483648
+mul3 -15n -9223372036854775808
+mul3 number TypeError: Cannot convert 5 to a BigInt
+call 9
+two [7,1.5]
+id true
+div 3
+div0 RuntimeError: divide by zero
+overflow RuntimeError: divide result unrepresentable
+boom true unreachable
+names 1 2 true true 
+table 2 true true 2
+table oob RangeError: WebAssembly.Table.get(): invalid index 5 into funcref table of size 2
+memory 65536 hi 1 0 131072
+memory max RangeError: WebAssembly.Memory.grow(): Maximum memory size exceeded
+global 12 12
+link LinkError: WebAssembly.Instance(): Import #0 module="env" function="log": function import requires a callable
+link2 TypeError: WebAssembly.Instance(): Import #0 module="env": module is not an object or function
+compile CompileError: WebAssembly.Module(): expected version 01 00 00 00, found 02 00 00 00 @+4
+validate true false
+exception true 42 x false [object WebAssembly.Exception]
+rethrow true 42
+js error through wasm true
+ctor TypeError: WebAssembly.Memory(): WebAssembly.Memory must be invoked with 'new'
+tostring [object WebAssembly] [object WebAssembly.Memory] compile,validate,instantiate,compileStreaming,instantiateStreaming
+async true 9
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

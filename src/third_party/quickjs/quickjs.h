@@ -881,6 +881,9 @@ JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
                           JS_BOOL is_shared);
 JSValue JS_NewArrayBufferCopy(JSContext *ctx, const uint8_t *buf, size_t len);
 void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj);
+/* OpenCodeNX: for WebAssembly memories (src/core/nxsh_wasm.cpp) */
+void JS_SetArrayBufferWasmMemory(JSContext *ctx, JSValueConst obj);
+void JS_SetArrayBufferData(JSContext *ctx, JSValueConst obj, uint8_t *data);
 uint8_t *JS_GetArrayBuffer(JSContext *ctx, size_t *psize, JSValueConst obj);
 
 typedef enum JSTypedArrayEnum {

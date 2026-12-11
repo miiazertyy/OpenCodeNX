@@ -393,10 +393,15 @@ chat.
     `minimize()`, and each region's calendars, week and time zones),
     `ListFormat`, `RelativeTimeFormat`, `PluralRules`,
     `getCanonicalLocales` (with CLDR's aliases) and `supportedValuesOf`
-    are there too (not `DisplayNames`). There is no `WebAssembly`, no
-    PSK or PKCS#12 in `tls`, and no `Worker`: `worker_threads`, `cluster`,
-    `inspector`, `trace_events` and `wasi` load and answer like Node's in
-    a program with one thread;
+    are there too (not `DisplayNames`). `WebAssembly` runs on the wasm3
+    interpreter, with V8's checks, traps and messages: modules, instances,
+    memories (shared ones too), tables, globals, tags and exceptions,
+    imports from JavaScript and other instances, WebAssembly 2.0 with
+    memory64, multiple memories, tail calls, atomics, typed function
+    references and `try_table` exceptions (no SIMD, no legacy `try`).
+    There is no PSK or PKCS#12 in `tls`, and no `Worker`:
+    `worker_threads`, `cluster`, `inspector`, `trace_events` and `wasi`
+    load and answer like Node's in a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -623,6 +628,7 @@ touched.
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
+| [wasm3](https://github.com/wasm3/wasm3) | The WebAssembly interpreter under `node`'s `WebAssembly`, by Volodymyr Shymanskyy and Steven Massey, with a few changes marked "OpenCodeNX" (MIT License, see `src/third_party/wasm3/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [Unicode CLDR](https://cldr.unicode.org) and [ICU](https://icu.unicode.org) | `node`'s `Intl` in English: number and date patterns, names and time zones read from Node 22's ICU by `tools/intl_*.js`, the root collation order from CLDR's `allkeys_CLDR.txt`, its likely subtags from `likelySubtags.xml`, and the break properties of the Unicode Character Database (Unicode License v3, see `romfs/js/node/LICENSE-unicode.txt`) |
 | [Brotli](https://github.com/google/brotli) | The Brotli under `node`'s `zlib`, by the Brotli authors, its static tables made at first use (MIT License, see `src/third_party/brotli/LICENSE`) |

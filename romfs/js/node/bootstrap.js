@@ -1246,6 +1246,7 @@ lazyGlobal('SubtleCrypto', () => loadBuiltin('internal_crypto_webcrypto').Subtle
 // Intl, written for English (internal_intl.js), and the toLocaleString
 // methods that use it.
 lazyGlobal('Intl', () => loadBuiltin('internal_intl').Intl);
+lazyGlobal('WebAssembly', () => loadBuiltin('internal_wasm').WebAssembly);
 {
   const method = (proto, name, fn) => {
     Object.defineProperty(fn, 'length', { value: 0 });
@@ -2105,7 +2106,16 @@ function shouldRetryAsESM(err, code, filename) {
 // ES module syntax in a file that could be either (Node's detection).
 function looksLikeEsm(src) {
   const s = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  return /^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s) || /\bimport\.meta\b/.test(s) || /^await\s/m.test(s);   // top-level await: at the start of a line, unindented
+  if (/^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s) || /\bimport\.meta\b/.test(s)) return true;
+  // top-level await: an unindented line that starts with it, in code that
+  // does not compile as a function body (an async function's await does)
+  if (!/^await\s/m.test(s)) return false;
+  try {
+    new Function(src.startsWith('#!') ? src.slice(src.indexOf('\n') + 1) : src);
+    return false;
+  } catch {
+    return true;
+  }
 }
 internal.looksLikeEsm = looksLikeEsm;
 

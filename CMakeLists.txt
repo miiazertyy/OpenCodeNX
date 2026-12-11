@@ -82,11 +82,18 @@ target_include_directories(brotli PRIVATE ${BROTLI_DIR}/include)
 target_compile_definitions(brotli PRIVATE BROTLI_EXTERNAL_DICTIONARY_DATA OC_BROTLI_RUNTIME_TABLES)
 target_compile_options(brotli PRIVATE -w)
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> $<TARGET_OBJECTS:brotli> src/platform/platform_host.cpp)
+# wasm3, node's WebAssembly (src/core/nxsh_wasm.cpp, src/third_party/wasm3/README.md).
+set(WASM3_DIR src/third_party/wasm3/source)
+file(GLOB WASM3_SOURCES CONFIGURE_DEPENDS ${WASM3_DIR}/*.c)
+add_library(wasm3 OBJECT ${WASM3_SOURCES})
+target_compile_options(wasm3 PRIVATE -w)
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> $<TARGET_OBJECTS:brotli> $<TARGET_OBJECTS:wasm3> src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include ${LIBGIT2_DIR}/include ${BROTLI_DIR}/include)
 target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)
 target_compile_definitions(occore PRIVATE OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
+target_include_directories(occore PRIVATE ${WASM3_DIR})
 target_compile_options(occore PRIVATE -Wall -Wextra -Wno-unused-parameter)
 target_link_libraries(occore PUBLIC CURL::libcurl ZLIB::ZLIB Threads::Threads)
 

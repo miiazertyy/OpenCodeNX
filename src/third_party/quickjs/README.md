@@ -38,6 +38,12 @@ each marked `OpenCodeNX` in the source:
     mixing, read-only and non-extensible objects and the built-ins'
     receiver checks use V8's words. `v8_translate()` rewrites the fixed
     messages in one table.
+* `JS_SetArrayBufferWasmMemory()` and `JS_SetArrayBufferData()`, for
+  `WebAssembly.Memory`: its buffer cannot be transferred
+  ("ArrayBuffer is not detachable and could not be cloned."), and a
+  shared memory's `SharedArrayBuffer` follows its bytes when it grows.
+* A native function's source text is on one line, as V8 prints it
+  (`function max() { [native code] }`).
 * `js_malloc_usable_size` returns 0 on the Switch (newlib has no
   `malloc_usable_size()`), as it does under Emscripten.
 * `getTimezoneOffset()` asks the console's time zone setting on the

@@ -777,6 +777,7 @@ typedef struct JSArrayBuffer {
     int max_byte_length; /* -1 if not resizable; >= byte_length otherwise */
     uint8_t detached;
     uint8_t shared; /* if shared, the array buffer cannot be detached */
+    uint8_t wasm_memory; /* OpenCodeNX: a WebAssembly memory's, see JS_SetArrayBufferWasmMemory() */
     uint8_t *data; /* NULL if detached */
     struct list_head array_list;
     void *opaque;
@@ -43229,7 +43230,7 @@ static JSValue js_function_toString(JSContext *ctx, JSValueConst this_val,
             pref = "async function *";
             break;
         }
-        suff = "() {\n    [native code]\n}";
+        suff = "() { [native code] }";   /* OpenCodeNX: on one line, as V8 prints it */
         name = JS_GetProperty(ctx, this_val, JS_ATOM_name);
         if (JS_IsUndefined(name))
             name = JS_AtomToString(ctx, JS_ATOM_empty_string);
@@ -59137,6 +59138,7 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     init_list_head(&abuf->array_list);
     abuf->detached = FALSE;
     abuf->shared = (class_id == JS_CLASS_SHARED_ARRAY_BUFFER);
+    abuf->wasm_memory = FALSE;
     abuf->opaque = opaque;
     abuf->free_func = free_func;
     if (alloc_flag && buf)
@@ -59398,6 +59400,26 @@ static void js_array_buffer_update_typed_arrays(JSArrayBuffer *abuf)
     
 }
 
+/* OpenCodeNX: the buffer of a WebAssembly memory (src/core/nxsh_wasm.cpp),
+   whose bytes the memory owns: transfer() refuses it, as V8 does. */
+void JS_SetArrayBufferWasmMemory(JSContext *ctx, JSValueConst obj)
+{
+    JSArrayBuffer *abuf = js_get_array_buffer(ctx, obj);
+    if (abuf)
+        abuf->wasm_memory = TRUE;
+}
+
+/* OpenCodeNX: a shared WebAssembly memory moved when it grew: its
+   SharedArrayBuffers keep their length and see the bytes where they are now. */
+void JS_SetArrayBufferData(JSContext *ctx, JSValueConst obj, uint8_t *data)
+{
+    JSArrayBuffer *abuf = js_get_array_buffer(ctx, obj);
+    if (!abuf || abuf->detached)
+        return;
+    abuf->data = data;
+    js_array_buffer_update_typed_arrays(abuf);
+}
+
 void JS_DetachArrayBuffer(JSContext *ctx, JSValueConst obj)
 {
     JSArrayBuffer *abuf = JS_GetOpaque(obj, JS_CLASS_ARRAY_BUFFER);
@@ -59466,6 +59488,8 @@ static JSValue js_array_buffer_transfer(JSContext *ctx,
         return JS_EXCEPTION;
     if (abuf->shared)
         return JS_ThrowTypeError(ctx, "cannot transfer a SharedArrayBuffer");
+    if (abuf->wasm_memory)   /* OpenCodeNX: see JS_SetArrayBufferWasmMemory() */
+        return JS_ThrowTypeError(ctx, "ArrayBuffer is not detachable and could not be cloned.");
     if (argc < 1 || JS_IsUndefined(argv[0]))
         new_len = abuf->byte_length;
     else if (JS_ToIndex(ctx, &new_len, argv[0]))
