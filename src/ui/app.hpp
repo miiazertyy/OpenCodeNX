@@ -215,6 +215,8 @@ private:
     void cycle_variant();
     const Engine::VariantState& footer_variants();
     std::atomic<int> variants_gen_{0};
+    std::atomic<int> runners_gen_{0};
+    int runners_seen_ = 0;
     std::string variants_key_;
     Engine::VariantState variants_;
     void open_settings();

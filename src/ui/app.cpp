@@ -15,6 +15,7 @@
 #include "server/server.hpp"
 #include "core/updater.hpp"
 #include "core/permission.hpp"
+#include "core/runner.hpp"
 #include "core/vfs.hpp"
 
 namespace oc::ui {
@@ -123,6 +124,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             toast(shorten(e.properties["error"].str(), 160), th_->error);
         } else if (e.type == "variant.updated") {
             variants_gen_++;   // picked here or in the WebUI
+        } else if (e.type == "runner.updated") {
+            runners_gen_++;   // a PC connected or left: Phone & PC shows it
         }
     });
 }
@@ -153,6 +156,10 @@ void App::update() {
     if (eng_.apply_catalog()) {
         layout_gen_++;
         dirty_ = true;
+    }
+    if (int g = runners_gen_.load(); g != runners_seen_) {
+        runners_seen_ = g;
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "phone") open_phone();
     }
     {
         // Flings and overscrolls.
@@ -765,10 +772,11 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         if (in.has("path")) arg += " in " + in["path"].str();
         if (md.has("count")) extra = std::to_string(md["count"].integer()) + " files";
         if (md.has("matches")) extra = std::to_string(md["matches"].integer()) + " matches";
-    } else if (tool == "shell") {
+    } else if (tool == "shell" || tool == "runner") {
         shell_block = true;
         icon = "$";
         label.clear();
+        if (tool == "runner") label = "PC";   // on the paired PC
         arg = in["command"].str(st.title);
         body_text = md["output"].str();
         if (body_text.empty() && !running) body_text = st.output;
@@ -3646,10 +3654,9 @@ void App::open_phone() {
         l.items.push_back(item("pairing", "Sign in by scanning the QR code", cfg.server_pairing ? "on" : "off (open to the network)"));
         l.items.back().has_color = true;
         l.items.back().color = cfg.server_pairing ? th_->success : th_->warning;
-        if (server_->auth_required()) {
-            l.items.push_back(note("Code to type instead", server_->pairing_code()));
-            l.items.push_back(item("renew", "New code", "the old one stops working"));
-        }
+        // A PC pairs with the code even when browsers need no sign-in.
+        l.items.push_back(note(server_->auth_required() ? "Code to type instead" : "Code for a PC", server_->pairing_code()));
+        l.items.push_back(item("renew", "New code", "the old one stops working"));
         if (!cfg.server_password.empty()) l.items.push_back(note("A password is set (server.password); it works too"));
         auto devs = server_->devices();
         ListItem hd;
@@ -3658,6 +3665,13 @@ void App::open_phone() {
         l.items.push_back(hd);
         if (devs.empty()) l.items.push_back(note("None yet: scan the code with a phone's camera"));
         for (const auto& d : devs) l.items.push_back(item("dev:" + d.id, d.name, "seen " + ago(d.last_seen)));
+        ListItem hp;
+        hp.header = true;
+        hp.label = "Paired PCs";
+        l.items.push_back(hp);
+        auto pcs = runner::hub().list();
+        if (pcs.empty()) l.items.push_back(note("None yet. On a PC with OpenCodeNX:", "opencodenx runner " + server_->pairing_code()));
+        for (const auto& p : pcs) l.items.push_back(item("pc:" + p.id, p.name, p.connected ? "connected · " + p.os : "seen " + ago(p.last_seen)));
         l.qr = [this] { return server_ && server_->running() ? server_->pair_url() : std::string(); };
         l.qr_caption = "Scan with your phone";
     }
@@ -3691,13 +3705,21 @@ void App::open_phone() {
                 open_phone();
             });
             return;
+        } else if (starts_with(it.id, "pc:")) {
+            std::string id = it.id.substr(3);
+            confirm("Remove " + it.label + "?", "The agent stops running commands there; the PC has to be paired again.", [this, id] {
+                runner::hub().remove(id);
+                open_phone();
+            });
+            return;
         }
         open_phone();
     };
-    l.x_label = "Remove device";
+    l.x_label = "Remove";
     l.on_x = [this](const ListItem& it) {
-        if (!starts_with(it.id, "dev:")) return;
-        server_->remove_device(it.id.substr(4));
+        if (starts_with(it.id, "dev:")) server_->remove_device(it.id.substr(4));
+        else if (starts_with(it.id, "pc:")) runner::hub().remove(it.id.substr(3));
+        else return;
         open_phone();
     };
     push_list(std::move(l));

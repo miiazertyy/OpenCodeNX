@@ -1200,8 +1200,8 @@ function toolHTML(p) {
       if (md_.count !== undefined) extra = md_.count + " files";
       if (md_.matches !== undefined) extra = md_.matches + " matches";
       break;
-    case "shell": {
-      ic = "terminal"; label = "Shell"; arg = inp.description || inp.command || st.title || "";
+    case "shell": case "runner": {
+      ic = "terminal"; label = tool === "runner" ? "PC" : "Shell"; arg = inp.description || inp.command || st.title || "";
       const out = md_.output || (!running ? st.output || "" : "");
       const lines = out.replace(/\s+$/, "").split("\n");
       const tail = lines.slice(-60);
@@ -1250,7 +1250,7 @@ function toolHTML(p) {
   const err = failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "";
   const cls = `part tool${running ? " run" : ""}${failed ? " err" : ""}`;
   if (!body) return `<div class="${cls}"><div class="th">${head}</div>${err}</div>`;
-  const open = p.id in S.open ? S.open[p.id] : (details && (tool !== "shell" || running || !!err));
+  const open = p.id in S.open ? S.open[p.id] : (details && ((tool !== "shell" && tool !== "runner") || running || !!err));
   return `<details class="${cls}" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${head}${icon("chevron-right", "chev")}</summary>${err}<div class="tb">${body}</div></details>`;
 }
 
@@ -1679,6 +1679,7 @@ function onEvent(e) {
       loadAll().catch(fail);
       break;
     case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
+    case "runner.updated": if (S.setPage === "devices" && $("#pcs")) settingsPage("devices"); break;
     case "variant.updated": {
       S.config.model_variants = S.config.model_variants || {};
       if (p.variant) S.config.model_variants[p.model] = p.variant; else delete S.config.model_variants[p.model];
@@ -3387,16 +3388,19 @@ async function settingsPage(page) {
       break;
     case "devices": {
       el.innerHTML = `<h2>${title}</h2><p style="color:var(--faint);font-size:13px">Loading…</p>`;
-      let devs = [];
-      try { devs = await api("GET", "/pair/devices"); } catch (e) { el.innerHTML = `<h2>${title}</h2>`; return fail(e); }
+      let devs = [], pcs = [];
+      try { [devs, pcs] = await Promise.all([api("GET", "/pair/devices"), api("GET", "/runner")]); } catch (e) { el.innerHTML = `<h2>${title}</h2>`; return fail(e); }
       if (S.setPage !== "devices") return;
       const ago = t => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago"; };
       el.innerHTML = `<h2>${title}</h2>` +
         srow("The console's address", "Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console.", `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
         `<h3>Signed-in browsers</h3><div class="devs">` +
         (devs.length ? devs.map(d => srow(esc(d.name), "Seen " + ago(d.last_seen), `<button class="btn ghost warn" data-rm="${esc(d.id)}">Remove</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">None.</p>`) +
+        `</div><h3>Paired PCs</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">On a PC, Mac or Linux box with OpenCodeNX, run <code style="font-family:var(--mono)">opencodenx runner CODE</code> with the code shown on the console. The agent then runs commands there in its own shell, and the session's folder goes over and comes back.</p><div class="devs" id="pcs">` +
+        (pcs.length ? pcs.map(p => srow(esc(p.name), p.connected ? "Connected · " + esc(p.os) + " · " + esc(p.workspace) : "Not connected · seen " + ago(p.last_seen), `<button class="btn ghost warn" data-rmpc="${esc(p.id)}">Remove</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">None.</p>`) +
         `</div><div class="btns" style="margin-top:16px"><button class="btn" id="signout">Sign out this browser</button></div>`;
       el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await api("DELETE", "/pair/devices/" + b.dataset.rm).catch(fail); settingsPage("devices"); });
+      el.querySelectorAll("[data-rmpc]").forEach(b => b.onclick = async () => { await api("DELETE", "/runner/" + b.dataset.rmpc).catch(fail); settingsPage("devices"); });
       $("#signout").onclick = () => { PW = ""; localStorage.removeItem("oc.pw"); closeModal(); location.reload(); };
       break;
     }
