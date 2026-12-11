@@ -87,9 +87,10 @@ listen nf.r; curl -s --fail-with-body http://127.0.0.1:$P/missing; echo "rc=$?";
 echo "== 404 without -f"
 listen nf.r; curl -s -w '%{http_code}\n' http://127.0.0.1:$P/missing; echo "rc=$?"; show
 echo "== errors"
+# (-O on a URL with no file name is left out: curl 8.5 stops at once, newer
+# curls connect first.)
 curl -s http://127.0.0.1:1/; echo "rc=$?"
 curl -s; echo "rc=$?"
 curl -s --bogus http://127.0.0.1:1/; echo "rc=$?"
 curl -s -o; echo "rc=$?"
-curl -s -O http://127.0.0.1:1; echo "rc=$?"
 curl -s -w '%{exitcode} %{http_code}\n' http://127.0.0.1:1/; echo "rc=$?"
