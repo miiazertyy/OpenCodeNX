@@ -23,6 +23,7 @@ SQLITE=3550000
 SQLITE_YEAR=2026
 SQLITE_SHA256=c3408626159420e3096ff78825648787eb92e3e1250ecbae1ea096cfeb1fd782
 
+export TERM="${TERM:-dumb}"   # Platforms/WASI asks tput for colours
 OUT=$(mkdir -p "${1:?usage: python_wasi.sh OUT_DIR}" && cd "$1" && pwd)
 HERE=$(cd "$(dirname "$0")" && pwd)
 WORK=$(mktemp -d)
@@ -98,10 +99,14 @@ cp "$WASM" "$PKG/python.wasm"
 (
     cd "$LIB"
     BUILD_PY=$(ls "$WORK/Python-$PY_VERSION"/cross-build/*/python 2>/dev/null | grep -v wasm32 | head -1)
-    "${BUILD_PY:-python3}" -m compileall -q -b --invalidation-mode unchecked-hash . >/dev/null
+    # The test suite holds files that are meant not to compile: it is left out.
+    "${BUILD_PY:-python3}" -m compileall -q -b --invalidation-mode unchecked-hash \
+        -x '(^|/)(test|idlelib|tkinter|turtledemo|ensurepip|site-packages|config-3\.15-[^/]*)/' . >/dev/null
     zip -q -9 -r -X "$PKG/lib/python315.zip" . \
         -x '*/__pycache__/*' 'test/*' 'idlelib/*' 'tkinter/*' 'turtledemo/*' 'ensurepip/*' 'config-3.15-*' \
            'site-packages/*' 'lib-dynload/*' 'ssl.py' 'ssl.pyc' '*/_test*' '_test*'
+    # The test suite on its own, sources only: CI runs part of it with nxsh.
+    zip -q -9 -r -X "$OUT/python-wasi-tests.zip" test -x '*/__pycache__/*'
 )
 cp "$WORK/Python-$PY_VERSION/LICENSE" "$PKG/LICENSE-CPython.txt"
 sed -n '/Copyright/,/jloup@gzip.org/p' "$WORK/zlib-$ZLIB_VERSION/zlib.h" > "$PKG/LICENSE-zlib.txt"

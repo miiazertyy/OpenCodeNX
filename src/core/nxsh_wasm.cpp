@@ -43,6 +43,7 @@
 #include <vector>
 
 #include "../third_party/quickjs/quickjs.h"
+#include "nxsh_wasi.hpp"
 
 #include "m3_env.h"
 #include "m3_compile.h"
@@ -1201,5 +1202,6 @@ void wasm_release(JSContext* ctx) {
 // wasm3 asks here at each call and each turn of a loop whether to go on.
 extern "C" M3Result m3_Yield(void) {
     if (++oc::nxsh::g_ticks & 0x3ff) return m3Err_none;
-    return oc::nxsh::js_wasm_should_stop() ? oc::nxsh::kInterrupted : m3Err_none;
+    // node's WebAssembly, or a WASI program (python3).
+    return oc::nxsh::js_wasm_should_stop() || oc::nxsh::wasi_should_stop() ? oc::nxsh::kInterrupted : m3Err_none;
 }

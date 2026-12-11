@@ -82,7 +82,8 @@ target_include_directories(brotli PRIVATE ${BROTLI_DIR}/include)
 target_compile_definitions(brotli PRIVATE BROTLI_EXTERNAL_DICTIONARY_DATA OC_BROTLI_RUNTIME_TABLES)
 target_compile_options(brotli PRIVATE -w)
 
-# wasm3, node's WebAssembly (src/core/nxsh_wasm.cpp, src/third_party/wasm3/README.md).
+# wasm3, node's WebAssembly and python3's WASI (src/core/nxsh_wasm.cpp, nxsh_wasi.cpp,
+# src/third_party/wasm3/README.md).
 set(WASM3_DIR src/third_party/wasm3/source)
 file(GLOB WASM3_SOURCES CONFIGURE_DEPENDS ${WASM3_DIR}/*.c)
 add_library(wasm3 OBJECT ${WASM3_SOURCES})
