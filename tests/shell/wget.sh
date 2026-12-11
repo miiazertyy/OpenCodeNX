@@ -135,7 +135,8 @@ clean
 echo "== what is sent"
 canned 'HTTP/1.1 200 OK\r\nContent-Disposition: attachment; filename="real name.txt"\r\nContent-Length: 3\r\nConnection: close\r\n\r\nhi\n'
 w -nv --content-disposition --post-data 'a=1&b=2' --header 'X-A: b' -U ua/1 http://127.0.0.1:$N/dl
-req
+# (libcurl 8.13 and later send Connection after the other headers.)
+req | grep -v '^Connection:'
 touch -d @1704164645 work/real\ name.txt
 canned 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi'
 w -nv -N --referer http://r/ --user u --password p --auth-no-challenge -O 'real name.txt' http://127.0.0.1:$N/a.txt
