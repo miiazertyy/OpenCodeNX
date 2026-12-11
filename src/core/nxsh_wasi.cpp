@@ -812,8 +812,8 @@ WASI_FN(path_open) {
     (void)lookup;
     CHECK_RANGE(path_p, path_len);
     CHECK_RANGE(out, 4);
-    std::string vp;
-    uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
+    std::string vp, raw = guest_str(mem, path_p, path_len);
+    uint16_t e = w.resolve(dirfd, raw, vp);
     if (e) m3ApiReturn(e);
     // The host's own devices.
     if (starts_with(vp, "/dev/nxsh/") && w.o.device) {
@@ -837,7 +837,9 @@ WASI_FN(path_open) {
         put32(mem + out, w.add(std::move(f)));
         m3ApiReturn(E_OK);
     }
-    if (oflags & OF_DIRECTORY) m3ApiReturn(st.exists ? E_NOTDIR : E_NOENT);
+    // "name/" is a directory or nothing (as Linux has it: EISDIR to create).
+    bool slash = raw.size() > 1 && raw.back() == '/';
+    if ((oflags & OF_DIRECTORY) || slash) m3ApiReturn(st.exists ? E_NOTDIR : slash && (oflags & OF_CREAT) ? E_ISDIR : E_NOENT);
     if (!st.exists && !(oflags & OF_CREAT)) m3ApiReturn(E_NOENT);
     if (!st.exists && !vfs::is_dir(vfs::dirname(vp))) m3ApiReturn(E_NOENT);
     bool creating = !st.exists, trunc = (oflags & OF_TRUNC) != 0;
@@ -882,6 +884,7 @@ WASI_FN(path_filestat_get) {
     }
     vfs::Stat st = vfs::stat(vp);
     if (!st.exists) m3ApiReturn(E_NOENT);
+    if (!st.is_dir && path_len > 1 && mem[path_p + path_len - 1] == '/') m3ApiReturn(E_NOTDIR);
     fill_filestat(mem + out, st.is_dir ? FT_DIR : FT_FILE, st.is_dir ? 4096 : st.size, st.mtime, inode_of(vp));
     m3ApiReturn(E_OK);
 }

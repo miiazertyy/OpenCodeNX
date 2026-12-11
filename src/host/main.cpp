@@ -575,6 +575,7 @@ int main(int argc, char** argv) {
         so.env["HOME"] = o.data;
         so.on_output = nullptr;
         so.terminal = isatty(1);
+        so.timeout_ms = 0;   // a command on the PC runs until it ends (or ^C)
         nxsh::Result r = nxsh::run(join(o.args, " "), so);
         fwrite(r.output.data(), 1, r.output.size(), stdout);
         return r.exit_code;

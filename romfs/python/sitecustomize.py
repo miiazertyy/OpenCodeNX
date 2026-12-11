@@ -46,15 +46,20 @@ class _NxshFinder:
 
 
 def _nxsh_start():
-    pwd = os.environ.get("PWD")
-    if pwd:
-        try:
-            os.chdir(pwd)
-        except OSError:
-            pass
-    argv0 = os.environ.pop("_NXSH_ARGV0", None)
-    if argv0 is not None and sys.argv:
-        sys.argv[0] = argv0
+    # Once a process: a subinterpreter runs this again, and wasi-libc has one
+    # working directory for them all. putenv marks the process without
+    # putting the mark in os.environ (and in what subprocess passes on).
+    if "_NXSH_STARTED" not in os.environ:
+        os.putenv("_NXSH_STARTED", "1")
+        pwd = os.environ.get("PWD")
+        if pwd:
+            try:
+                os.chdir(pwd)
+            except OSError:
+                pass
+        argv0 = os.environ.pop("_NXSH_ARGV0", None)
+        if argv0 is not None and sys.argv:
+            sys.argv[0] = argv0
     # What subprocess runs as python3 again.
     sys.executable = os.path.join(sys.prefix, "python.wasm")
     sys.meta_path.insert(0, _NxshFinder())
