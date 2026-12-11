@@ -173,6 +173,7 @@ Ruleset default_rules() {
     for (const char* c : {"rm *", "rmdir *", "mv *", "cp *", "sed -i *", "truncate *", "unzip *", "dd *"})
         r.push_back({"shell", c, Effect::Ask});
     r.push_back({"shell", "unzip -l *", Effect::Allow});
+    r.push_back({"runner", "*", Effect::Ask});   // commands on the paired PC
     r.push_back({"install", "*", Effect::Ask});
     r.push_back({"uninstall", "*", Effect::Ask});
     r.push_back({"power", "*", Effect::Ask});

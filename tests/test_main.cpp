@@ -46,6 +46,7 @@
 #include "core/nxsh.hpp"
 #include "core/nxsh_tty.hpp"
 #include "core/pty.hpp"
+#include "core/runner.hpp"
 #include "core/permission.hpp"
 #include "core/tools/tools_internal.hpp"
 #include "core/util.hpp"
@@ -1461,6 +1462,169 @@ TEST(server_pairing) {
     srv.stop();
     vfs::remove_file("/switch/OpenCodeNX/devices.json");
 }
+
+// A PC paired with the console: the PC's side (runner_client.cpp) on a thread
+// of its own, against a real server, with a workspace and a home of its own.
+TEST(runner_pc) {
+    using namespace oc::runner;
+    // The crypto: both sides work out the same key; a wrong code doesn't.
+    std::string a = x25519_private(), b = x25519_private();
+    std::string pa = x25519_public(a), pb = x25519_public(b);
+    CHECK_EQ(pa.size(), (size_t)32);
+    CHECK(x25519_shared(a, pb) == x25519_shared(b, pa) && !x25519_shared(a, pb).empty());
+    CHECK(x25519_shared(a, std::string(32, '\0')).empty());
+    CHECK(pair_proof("abcd-1234", pa) == pair_proof("ABCD1234", pa));
+    CHECK(pair_proof("ABCD1235", pa) != pair_proof("ABCD1234", pa));
+    // RFC 7748's test vector (section 6.1).
+    auto unhex = [](const std::string& h) { std::string s; for (size_t i = 0; i + 1 < h.size(); i += 2) s += (char)strtol(h.substr(i, 2).c_str(), nullptr, 16); return s; };
+    CHECK_EQ(base64_encode(x25519_public(unhex("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a"))),
+             base64_encode(unhex("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a")));
+    CHECK(ignored("node_modules", true, ignore_patterns("")) && !ignored("node_modules", false, ignore_patterns("")));
+    CHECK(ignored("a/b/x.log", false, ignore_patterns("*.log\n# c\n/build/")) && ignored("build", true, ignore_patterns("/build/")));
+    CHECK(!ignored("src/build", true, ignore_patterns("/build/")) && remote_dir("/proj/a/") == "proj/a");
+
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = true;
+    for (const auto& p : hub().list()) hub().remove(p.id);
+    Server srv(e);
+    int port = 0;
+    for (int p = 47461; p < 47481 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    char tmpl[] = "/tmp/oc_runner_XXXXXX";
+    std::string home = mkdtemp(tmpl) ? tmpl : "";
+    CHECK(!home.empty());
+    std::string old_home = getenv("HOME") ? getenv("HOME") : "";
+    setenv("HOME", home.c_str(), 1);
+    unsetenv("XDG_CONFIG_HOME");
+    std::string ws = home + "/ws";
+    int st = 0;
+    // A wrong proof is refused, and doesn't pair anything.
+    http_call(port, "POST", "/runner/pair", "{\"name\":\"x\",\"pub\":\"" + base64_encode(pa) + "\",\"proof\":\"" + base64_encode(std::string(32, 'x')) + "\"}", "", &st);
+    CHECK_EQ(st, 403);
+    CHECK(hub().list().empty());
+    http_call(port, "GET", "/runner", "", "", &st);
+    CHECK_EQ(st, 401);   // the list is for signed-in browsers
+
+    std::atomic<bool> stop{false};
+    int rc = -1;
+    std::string url = "http://127.0.0.1:" + std::to_string(port) + "/#pair=" + srv.pairing_code();
+    std::thread pc([&] { rc = client_main({url, "--workspace", ws, "--name", "Desk"}, &stop); });
+    for (int i = 0; i < 200 && !hub().connected(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(hub().connected());
+    std::vector<Pc> pcs = hub().list();
+    CHECK_EQ(pcs.size(), (size_t)1);
+    if (pcs.size() == 1) {
+        CHECK_EQ(pcs[0].name, std::string("Desk"));
+        CHECK(pcs[0].connected && pcs[0].tools.has("bash") && pcs[0].workspace == ws);
+    }
+    std::string cfg;
+    {
+        std::ifstream f(home + "/.config/opencodenx/runner.json");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        cfg = ss.str();
+        struct stat sb;
+        CHECK(stat((home + "/.config/opencodenx/runner.json").c_str(), &sb) == 0 && (sb.st_mode & 077) == 0);
+    }
+    CHECK(cfg.find("\"key\"") != std::string::npos);
+    http_call(port, "POST", "/runner/pair", "{}", "", &st);
+    CHECK_EQ(st, 403);   // the code was used
+
+    if (hub().connected()) {
+        // A command: its output (stderr too), its exit code.
+        std::string live;
+        ExecResult x = hub().exec("", "echo hi; echo err >&2; exit 3", 10000, nullptr, [&](const std::string& s) { live += s; });
+        CHECK_EQ(x.output, std::string("hi\nerr\n"));
+        CHECK_EQ(live, x.output);
+        CHECK_EQ(x.code, 3);
+        CHECK(x.error.empty());
+        int64_t t0 = now_ms();
+        x = hub().exec("", "sleep 5", 400, nullptr, nullptr);
+        CHECK(x.timed_out && now_ms() - t0 < 4000);
+        t0 = now_ms();
+        x = hub().exec("", "sleep 10", 60000, [&] { return now_ms() - t0 > 300; }, nullptr);
+        CHECK(x.cancelled && now_ms() - t0 < 5000);
+        x = hub().exec("../up", "true", 5000, nullptr, nullptr);
+        CHECK(x.code != 0 && !x.error.empty());
+
+        // A folder synced both ways around a command.
+        vfs::remove_tree("/rproj");
+        vfs::mkdirs("/rproj/sub");
+        vfs::write_file("/rproj/a.txt", "one\n");
+        vfs::write_file("/rproj/sub/b.txt", "bee\n");
+        std::vector<std::string> changed;
+        Hub::Run r;
+        r.folder = r.dir = "/rproj";
+        r.command = "cat a.txt; echo new > c.txt; rm sub/b.txt; echo two > a.txt; mkdir -p node_modules/m && echo 1 > node_modules/m/i.js";
+        r.before_change = [&](const std::string& vp) { changed.push_back(vp); };
+        hub().run(r);
+        CHECK_EQ(r.exec.output, std::string("one\n"));
+        CHECK_EQ(r.before.sent, 2);
+        CHECK_EQ(r.after.fetched, 2);
+        CHECK_EQ(r.after.deleted_here, 1);
+        std::string s;
+        CHECK(vfs::read_file("/rproj/c.txt", s) && s == "new\n");
+        CHECK(vfs::read_file("/rproj/a.txt", s) && s == "two\n");
+        CHECK(!vfs::exists("/rproj/sub/b.txt") && !vfs::exists("/rproj/node_modules"));
+        CHECK(std::find(changed.begin(), changed.end(), "/rproj/sub/b.txt") != changed.end());
+        CHECK(r.notes().find("After: 2 files back, 1 file deleted here.") != std::string::npos);
+        // Changed again at once, keeping its size: the same second, so a hash tells.
+        vfs::write_file("/rproj/a.txt", "TWO\n");
+        r.command = "cat a.txt";
+        hub().run(r);
+        CHECK_EQ(r.exec.output, std::string("TWO\n"));
+        CHECK_EQ(r.before.sent, 1);
+        // Nothing changed: nothing goes over.
+        hub().run(r);
+        CHECK(r.before.summary().empty() && r.after.summary().empty());
+        // Changed on both sides: the console's goes first, and it is told.
+        vfs::write_file("/rproj/c.txt", "console\n");
+        { std::ofstream f(ws + "/rproj/c.txt"); f << "pc\n"; }
+        r.command = "cat c.txt";
+        hub().run(r);
+        CHECK_EQ(r.exec.output, std::string("console\n"));
+        CHECK(r.before.conflicts.size() == 1 && r.notes().find("Changed on both sides") != std::string::npos);
+        // .runnerignore keeps files where they are.
+        vfs::write_file("/rproj/.runnerignore", "*.log\n");
+        vfs::write_file("/rproj/x.log", "log\n");
+        r.command = "test -e x.log && echo there || echo absent";
+        hub().run(r);
+        CHECK_EQ(r.exec.output, std::string("absent\n"));
+        // The shell's runner command, and the tool is offered.
+        nxsh::Options so;
+        so.cwd = "/rproj";
+        nxsh::Result nr = nxsh::run("runner 'echo $((6*7)) > out.txt; cat out.txt'", so);
+        CHECK_EQ(nr.output, std::string("42\nAfter: 1 file back.\n"));   // the note on stderr
+        CHECK(vfs::read_file("/rproj/out.txt", s) && s == "42\n");
+        nr = nxsh::run("runner", so);
+        CHECK(nr.output.find("Desk  connected") != std::string::npos);
+        auto* tool = e.tools().get("runner");
+        CHECK(tool && tool->offered(e));
+        // The WebUI's list.
+        std::string token = srv.pair(srv.pairing_code(), "Browser");
+        Json list = Json::parse_or(http_call(port, "GET", "/runner", "", token, &st));
+        CHECK_EQ(st, 200);
+        CHECK(list.size() == 1 && list[0]["connected"].boolean() && list[0]["name"].str() == "Desk");
+        vfs::remove_tree("/rproj");
+    }
+
+    // Removed on the console: the PC hears it isn't paired any more and stops.
+    if (!pcs.empty()) CHECK(hub().remove(pcs[0].id));
+    for (int i = 0; i < 100 && rc < 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK_EQ(rc, 1);
+    stop = true;
+    pc.join();
+    CHECK(!hub().connected());
+    auto* tool = e.tools().get("runner");
+    CHECK(tool && !tool->offered(e));
+    srv.stop();
+    setenv("HOME", old_home.c_str(), 1);
+    std::filesystem::remove_all(home);
+}
+
 
 // The WebUI is one page inside the .nro (gzipped there, to about a quarter
 // of this): keep it small.

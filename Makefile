@@ -117,7 +117,7 @@ W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c)))
 # QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers stay -O2.
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
-             server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o \
+             server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
              libregexp.o libunicode.o cutils.o dtoa.o tweetnacl.o sfparse.o \
              $(filter-out aes.o aesce.o gcm.o chacha20.o chachapoly.o poly1305.o sha1.o sha256.o \

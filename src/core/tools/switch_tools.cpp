@@ -935,6 +935,7 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_web_tools(reg);
     register_session_tools(reg);
     register_switch_tools(reg);
+    register_runner_tool(reg);
 }
 
 }  // namespace oc

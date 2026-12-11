@@ -71,6 +71,8 @@ public:
     // Hidden from the model unless enabled by the platform (Switch-only tools
     // are still available on the host build, simulated).
     virtual bool available() const { return true; }
+    // Offered to the model right now (the runner tool: while a PC is connected).
+    virtual bool offered(Engine& engine) const { (void)engine; return true; }
 };
 
 class ToolRegistry {

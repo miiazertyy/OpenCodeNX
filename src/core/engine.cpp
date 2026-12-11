@@ -15,6 +15,7 @@
 #include "../platform/platform.hpp"
 #include "http.hpp"
 #include "nxsh.hpp"
+#include "runner.hpp"
 #include "util.hpp"
 #include "variant.hpp"
 #include "vfs.hpp"
@@ -142,6 +143,7 @@ pty::Manager& Engine::terminals() {
 void Engine::shutdown(int timeout_ms) {
     if (shut_down_) return;
     shut_down_ = true;
+    runner::hub().unlisten(this);
     // The terminals hang up; a shell that doesn't end in time is left running.
     {
         std::unique_ptr<pty::Manager> p;
@@ -307,6 +309,8 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
         vfs::mkdirs(data_dir_ + sub);
     if (tools_.all().empty()) register_builtin_tools(tools_);
     store_.set_dir(data_dir_ + "/sessions");
+    runner::hub().init(data_dir_);
+    runner::hub().listen(this, [this] { emit("runner.updated", Json::object()); });
     automations_->load(data_dir_ + "/automations.json", now_ms());
     if (!saver_started_) {
         saver_started_ = true;
@@ -1467,7 +1471,7 @@ std::vector<llm::ToolSpec> Engine::tool_specs(const std::string& session_id, con
     Ruleset rules = rules_for(session_id, agent.name);
     for (const auto& t : tools_.all()) {
         std::string n = t->name();
-        if (!t->available() || !agent.tool_enabled(n)) continue;
+        if (!t->available() || !t->offered(*this) || !agent.tool_enabled(n)) continue;
         if (config_.tools_enabled.is_object() && config_.tools_enabled.has(n) && !config_.tools_enabled[n].boolean(true)) continue;
         const char* a = tool_action(n);
         if (disabled_by_rules(rules, a ? a : n)) continue;

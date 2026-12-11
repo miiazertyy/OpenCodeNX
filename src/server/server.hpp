@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "core/claude_oauth.hpp"
+#include "core/json.hpp"
 
 namespace oc {
 
@@ -46,6 +47,8 @@ public:
     std::vector<PairedDevice> devices();
     bool remove_device(const std::string& id);
     bool token_valid(const std::string& token);
+    // A PC running `opencodenx runner` pairs with the same code (core/runner.hpp).
+    Json pair_runner(const Json& body, std::string* err);
 
 private:
     void accept_loop(int listen_fd);
@@ -65,6 +68,7 @@ private:
 
     Engine& engine_;
     int listen_fd_ = -1;
+    int udp_fd_ = -1;   // answers PCs looking for the console (runner_client.cpp)
     int port_ = 0;
     std::string password_;
     std::atomic<bool> running_{false};

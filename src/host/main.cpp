@@ -9,6 +9,7 @@
 //   opencodenx sessions          saved sessions
 //   opencodenx sh "script"       run nxsh directly
 //   opencodenx term              nxsh's interactive shell on this terminal
+//   opencodenx runner [CODE]     pair this PC with a console and run its agent's commands
 //   opencodenx auth set <provider> <key>
 #include <poll.h>
 #include <signal.h>
@@ -34,6 +35,7 @@
 #include "core/http.hpp"
 #include "core/nxsh.hpp"
 #include "core/nxsh_tty.hpp"
+#include "core/runner.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
@@ -85,6 +87,9 @@ void usage() {
            "  export <session>       print a session as Markdown\n"
            "  sh <script>            run a script in nxsh\n"
            "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
+           "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
+           "                         Phone & PC) and run the commands its agent sends, syncing\n"
+           "                         folders under ~/OpenCodeNX (--workspace DIR, --name NAME, --forget)\n"
            "  auth set <provider> <key> | auth rm <provider>\n\n"
            "Options:\n"
            "  --root DIR             folder used as the SD card (default ./sdcard)\n"
@@ -582,6 +587,7 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "term") return term(o);
+    if (cmd == "runner") return runner::client_main(o.args, &g_interrupt);
 
     Engine eng;
     std::string err;

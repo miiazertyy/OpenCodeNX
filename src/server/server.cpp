@@ -23,6 +23,7 @@
 #include "../core/nxsh_git.hpp"
 #include "../core/permission.hpp"
 #include "../core/pty.hpp"
+#include "../core/runner.hpp"
 #include "../core/updater.hpp"
 #include "../core/variant.hpp"
 #include "../core/util.hpp"
@@ -397,6 +398,18 @@ bool Server::remove_device(const std::string& id) {
     return true;
 }
 
+Json Server::pair_runner(const Json& body, std::string* err) {
+    pairing_code();   // renews an expired code
+    Lock lk(pair_mu_);
+    Json reply = runner::hub().pair(body, pair_code_, err);
+    if (reply.is_null()) {
+        if (++pair_failures_ >= 5) pair_code_.clear();
+        return reply;
+    }
+    pair_code_.clear();   // one use
+    return reply;
+}
+
 bool Server::token_valid(const std::string& token) {
     if (token.size() != 48) return false;
     std::string h = sha256_hex(token);
@@ -432,6 +445,12 @@ bool Server::start(int port, const std::string& password, std::string* err) {
         return false;
     }
     port_ = port;
+    // PCs running `opencodenx runner` find the console by asking on the network.
+    udp_fd_ = socket(AF_INET, SOCK_DGRAM, 0);
+    if (udp_fd_ >= 0 && bind(udp_fd_, (struct sockaddr*)&addr, sizeof addr) < 0) {
+        close(udp_fd_);
+        udp_fd_ = -1;
+    }
     running_ = true;
     accepting_ = true;
     int lfd = listen_fd_;
@@ -450,14 +469,30 @@ void Server::stop() {
         close(listen_fd_);
         listen_fd_ = -1;
     }
+    if (udp_fd_ >= 0) {
+        close(udp_fd_);
+        udp_fd_ = -1;
+    }
+    runner::hub().drop();
     for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
 void Server::accept_loop(int lfd) {
     while (running_) {
-        struct pollfd p{lfd, POLLIN, 0};
-        int pr = poll(&p, 1, 100);
+        struct pollfd p[2] = {{lfd, POLLIN, 0}, {udp_fd_, POLLIN, 0}};
+        int pr = poll(p, udp_fd_ >= 0 ? 2 : 1, 100);
         if (pr <= 0 || !running_) continue;
+        if (udp_fd_ >= 0 && (p[1].revents & POLLIN)) {
+            char msg[64];
+            struct sockaddr_in from;
+            socklen_t flen = sizeof from;
+            ssize_t n = recvfrom(udp_fd_, msg, sizeof msg - 1, 0, (struct sockaddr*)&from, &flen);
+            if (n > 0 && std::string(msg, (size_t)n) == "OpenCodeNX discover 1") {
+                std::string a = "OpenCodeNX console 1 " + std::to_string(port_) + " " + runner::hub().console_id() + " " + platform::name();
+                sendto(udp_fd_, a.data(), a.size(), 0, (struct sockaddr*)&from, flen);
+            }
+        }
+        if (!(p[0].revents & POLLIN)) continue;
         int fd = accept(lfd, nullptr, nullptr);
         if (fd < 0) continue;
         if (connections_.load() >= 12) {
@@ -523,6 +558,30 @@ void Server::handle(int fd) {
         json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()));
         return;
     }
+    // ── A paired PC (core/runner.hpp): it pairs with the code, then its
+    // frames are sealed with the key that gave it ──
+    if (m == "POST" && req.path == "/runner/pair") {
+        std::string err;
+        Json reply = pair_runner(body, &err);
+        if (reply.is_null()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            error(fd, 403, err);
+            return;
+        }
+        json(fd, reply);
+        return;
+    }
+    if (m == "GET" && req.path == "/runner/connect") {
+        std::string id = req.param("id"), pc_nonce = req.param("nonce"), key = runner::hub().key_of(id);
+        if (key.empty() || pc_nonce.size() != 32 || to_lower(req.header("Upgrade")) != "opencodenx-runner") {
+            error(fd, 403, "This PC isn't paired with the console any more. Run `opencodenx runner CODE` with the code in Settings › Phone & PC.");
+            return;
+        }
+        std::string nonce = platform::random_hex(16);
+        if (!send_str(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: opencodenx-runner\r\nConnection: Upgrade\r\nX-Runner-Nonce: " + nonce + "\r\n\r\n")) return;
+        runner::hub().serve(fd, id, runner::session_key(key, pc_nonce, nonce));
+        return;
+    }
     if (auth_required()) {
         std::string auth = req.header("Authorization"), secret;
         if (starts_with(auth, "Basic ")) {
@@ -542,6 +601,31 @@ void Server::handle(int fd) {
     if (m == "GET" && req.path == "/update") { json(fd, updater::status_json()); return; }
     if (m == "POST" && req.path == "/update/check") { updater::start_check(); json(fd, updater::status_json()); return; }
     if (m == "POST" && req.path == "/update/download") { updater::start_download(); json(fd, updater::status_json()); return; }
+
+    // ── Paired PCs (`opencodenx runner`) ──
+    if (m == "GET" && req.path == "/runner") {
+        Json arr = Json::array();
+        for (const auto& p : runner::hub().list()) {
+            Json j = Json::object();
+            j["id"] = p.id;
+            j["name"] = p.name;
+            j["connected"] = p.connected;
+            j["os"] = p.os;
+            j["host"] = p.host;
+            j["workspace"] = p.workspace;
+            j["tools"] = p.tools.is_object() ? p.tools : Json::object();
+            j["created"] = (double)p.created;
+            j["last_seen"] = (double)p.last_seen;
+            arr.push_back(j);
+        }
+        json(fd, arr);
+        return;
+    }
+    if (m == "DELETE" && parts.size() == 2 && parts[0] == "runner") {
+        if (!runner::hub().remove(parts[1])) { error(fd, 404, "no such PC"); return; }
+        json(fd, Json(true));
+        return;
+    }
 
     // ── Paired devices ──
     if (m == "GET" && req.path == "/pair/devices") {

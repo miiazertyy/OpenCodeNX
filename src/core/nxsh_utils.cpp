@@ -41,6 +41,7 @@ int c_grep(Cmd& c);                                           // nxsh_grep.cpp
 int c_wasi(Cmd& c);                                           // nxsh_wasi.cpp
 int c_python(Cmd& c);                                         // nxsh_python.cpp
 int c_pip(Cmd& c);                                            // nxsh_pip.cpp
+int c_runner(Cmd& c);                                         // nxsh_runner.cpp
 
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
@@ -77,6 +78,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["python3"] = c_python;
     m["python"] = c_python;
     m["pip"] = c_pip;
+    m["runner"] = c_runner;
     m["pip3"] = c_pip;
 }
 
@@ -105,6 +107,7 @@ void util_help(std::map<std::string, std::string>& h) {
     h["python3"] = "python3 [-c CODE | -m MODULE | SCRIPT] [ARGS...]   Python (CPython for WASI, downloaded on first use; python3 --runtime install|remove|version)";
     h["python"] = "python ...   the same as python3";
     h["pip"] = "pip install|download|uninstall|list|freeze|show|check|hash ...   Python packages for python3: pure-Python wheels from PyPI (or -i URL, -f DIR); console scripts become commands";
+    h["runner"] = "runner [-n] [--install FILE.nro] [--] COMMAND...   run COMMAND on the paired PC (opencodenx runner) in its copy of this folder, synced both ways; alone: the paired PCs";
     h["pip3"] = "pip3 ...   the same as pip";
     h["wasi"] = "wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]   run a WebAssembly program built for WASI (preview 1)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
