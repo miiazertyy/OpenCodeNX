@@ -131,6 +131,18 @@ struct ZBox {
 
 struct NetSock;
 
+}  // namespace
+namespace oc::nxsh {
+struct Inbox;                                   // nxsh_worker.cpp
+Inbox* inbox_open(Shell* sh);
+void inbox_close(Inbox* in);
+bool inbox_wait(Inbox* in, int ms);
+bool inbox_signaled(Inbox* in);
+bool inbox_output(Inbox* in, int fd, const std::string& data);
+void worker_runtime(JSRuntime* rt);
+}  // namespace oc::nxsh
+namespace {
+
 struct JsRun {
     Cmd* c = nullptr;
     JSRuntime* rt = nullptr;
@@ -155,6 +167,7 @@ struct JsRun {
     int next_sock = 1;
     JSValue local_time = JS_UNDEFINED;     // node's TZ: local time from internal_intl_dtf.js
     bool in_local_time = false;
+    Inbox* inbox = nullptr;                // messages from other threads (nxsh_worker.cpp)
 };
 
 thread_local JsRun* g_run = nullptr;
@@ -442,7 +455,9 @@ NATIVE(n_write) {
     int fd = (int)arg_int(ctx, argc, argv, 0, 1);
     std::string data;
     if (argc < 2 || !to_bytes(ctx, argv[1], data)) return JS_ThrowTypeError(ctx, "write: bad data");
-    if (fd == 1) {
+    if ((fd == 1 || fd == 2) && inbox_output(r->inbox, fd, data)) {
+        // a Worker's: its parent prints it
+    } else if (fd == 1) {
         live_out(*r->c).append(data);
         r->c->flush();
     } else if (fd == 2) {
@@ -2736,11 +2751,11 @@ bool wait_ms(JsRun* r, double ms) {
         ids.clear();
         bool now = false, soon = false;
         if (!r->socks.empty()) sock_pollfds(r, pf, ids, now, soon);
-        if (now) return true;
+        if (now || inbox_signaled(r->inbox)) return true;
         if (soon) left = std::min<std::chrono::steady_clock::duration>(left, std::chrono::milliseconds(10));
         if (pf.empty()) {
-            std::this_thread::sleep_for(left);
-            if (soon) return true;
+            int ms_left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(left).count();
+            if (inbox_wait(r->inbox, std::max(ms_left, 1)) || soon) return true;
             continue;
         }
         int ms_left = (int)std::chrono::duration_cast<std::chrono::milliseconds>(left).count();
@@ -2786,6 +2801,7 @@ void register_http2(JSContext* ctx, JSValue nx);  // nxsh_http2.cpp
 void register_tls(JSContext* ctx, JSValue nx);    // nxsh_tls.cpp
 void register_crypto(JSContext* ctx, JSValue nx); // nxsh_crypto.cpp
 void register_wasm(JSContext* ctx, JSValue nx);   // nxsh_wasm.cpp
+void register_worker(JSContext* ctx, JSValue nx); // nxsh_worker.cpp
 void wasm_release(JSContext* ctx);                // nxsh_wasm.cpp
 
 // For WebAssembly's interpreter (nxsh_wasm.cpp), which QuickJS's checks do not
@@ -2809,9 +2825,11 @@ int c_js(Cmd& c) {
     Hooks hooks;
     g_run = &run;
     g_hooks = &hooks;
+    run.inbox = inbox_open(c.sh);
 
     int status = 1;
     JSRuntime* rt = JS_NewRuntime2(&kMallocFuncs, &run);
+    if (rt) worker_runtime(rt);
     JSContext* ctx = rt ? JS_NewContext(rt) : nullptr;
     if (!rt || !ctx) {
         c.fail("not enough memory to start", 1);
@@ -2848,6 +2866,7 @@ int c_js(Cmd& c) {
             register_tls(ctx, nx);
             register_crypto(ctx, nx);
             register_wasm(ctx, nx);
+            register_worker(ctx, nx);
             JSValue argv = JS_NewArray(ctx);
             for (size_t i = 0; i < c.args.size(); i++)
                 JS_SetPropertyUint32(ctx, argv, (uint32_t)i, JS_NewStringLen(ctx, c.args[i].data(), c.args[i].size()));
@@ -2900,6 +2919,8 @@ int c_js(Cmd& c) {
             JS_FreeValue(ctx, argv);
         }
         status = run.interrupted ? 130 : (run.exit_code & 0xff);
+        inbox_close(run.inbox);   // its Workers stop, and its ports close
+        run.inbox = nullptr;
 
         for (auto& rj : run.rejections) {
             JS_FreeValue(ctx, rj.promise);
@@ -2914,6 +2935,7 @@ int c_js(Cmd& c) {
         JS_FreeContext(ctx);
         JS_FreeRuntime(rt);
     }
+    if (run.inbox) inbox_close(run.inbox);
     for (auto& f : run.fds) ::fclose(f.second);
     free_all_blocks(&run);   // anything QuickJS still held (a cycle, an exit mid-call)
 

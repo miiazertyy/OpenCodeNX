@@ -401,9 +401,13 @@ chat.
     references and `try_table` exceptions (no SIMD, no legacy `try`);
     `wasi` runs WASI programs as Node's uvwasi does, with their
     arguments, environment, clocks and files under the preopened
-    directories. There is no PSK or PKCS#12 in `tls`, and no `Worker`:
-    `worker_threads`, `cluster`, `inspector` and `trace_events` load and
-    answer like Node's in a program with one thread;
+    directories. `worker_threads` runs each `Worker` on a thread of its
+    own, with a copy of the shell: messages, `MessageChannel` ports sent
+    between threads, `BroadcastChannel`, `SharedArrayBuffer` with
+    `Atomics.wait` and `notify`, `workerData`, `terminate()`, and the
+    Worker's output and uncaught errors in its parent. There is no PSK or
+    PKCS#12 in `tls`; `cluster`, `inspector` and `trace_events` load and
+    answer like Node's in a program with one process;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;

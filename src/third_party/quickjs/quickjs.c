@@ -59087,7 +59087,11 @@ static JSValue js_array_buffer_constructor3(JSContext *ctx,
     JSArrayBuffer *abuf = NULL;
     uint64_t sab_alloc_len;
 
-    if (!alloc_flag && buf && max_len && free_func != js_array_buffer_free) {
+    /* OpenCodeNX: a SharedArrayBuffer over memory another runtime shares
+       (JS_NewSharedArrayBufferFrom) may be growable: its memory was
+       allocated at its maximum size */
+    if (!alloc_flag && buf && max_len && free_func != js_array_buffer_free &&
+        class_id != JS_CLASS_SHARED_ARRAY_BUFFER) {
         // not observable from JS land, only through C API misuse;
         // JS code cannot create externally managed buffers directly
         return JS_ThrowInternalError(ctx,
@@ -59182,6 +59186,35 @@ JSValue JS_NewArrayBuffer(JSContext *ctx, uint8_t *buf, size_t len,
         is_shared ? JS_CLASS_SHARED_ARRAY_BUFFER : JS_CLASS_ARRAY_BUFFER;
     return js_array_buffer_constructor3(ctx, JS_UNDEFINED, len, NULL, class_id,
                                         buf, free_func, opaque, FALSE);
+}
+
+/* OpenCodeNX: a SharedArrayBuffer over the memory of one from another
+   runtime (sab_dup takes a reference to it), and the memory, length and
+   maximum length (-1: not growable) of one, for passing it there. */
+JSValue JS_NewSharedArrayBufferFrom(JSContext *ctx, uint8_t *buf, size_t len,
+                                    int64_t max_len)
+{
+    uint64_t m = max_len;
+    return js_array_buffer_constructor3(ctx, JS_UNDEFINED, len,
+                                        max_len >= 0 ? &m : NULL,
+                                        JS_CLASS_SHARED_ARRAY_BUFFER,
+                                        buf, NULL, NULL, FALSE);
+}
+
+uint8_t *JS_GetSharedArrayBuffer(JSContext *ctx, size_t *plen,
+                                 int64_t *pmax_len, JSValueConst obj)
+{
+    JSObject *p;
+    JSArrayBuffer *abuf;
+    if (JS_VALUE_GET_TAG(obj) != JS_TAG_OBJECT)
+        return NULL;
+    p = JS_VALUE_GET_OBJ(obj);
+    if (p->class_id != JS_CLASS_SHARED_ARRAY_BUFFER)
+        return NULL;
+    abuf = p->u.array_buffer;
+    *plen = abuf->byte_length;
+    *pmax_len = abuf->max_byte_length;
+    return abuf->data;
 }
 
 /* create a new ArrayBuffer of length 'len' and copy 'buf' to it */
@@ -63233,9 +63266,9 @@ static JSValue js_atomics_wait(JSContext *ctx,
     uint64_t idx;
     void *ptr;
     int64_t timeout;
-    struct timespec ts;
     JSAtomicsWaiter waiter_s, *waiter;
     int ret, size_log2, res;
+    BOOL interrupted;
     double d;
 
     p = js_atomics_get_buf(ctx, argv[0], argv[1], &idx, 2);
@@ -63285,25 +63318,57 @@ static JSValue js_atomics_wait(JSContext *ctx,
     waiter->linked = TRUE;
     list_add_tail(&waiter->link, &js_atomics_waiter_list);
 
-    if (timeout == INT64_MAX) {
-        pthread_cond_wait(&waiter->cond, &js_atomics_mutex);
-        ret = 0;
-    } else {
-        /* XXX: use clock monotonic */
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_sec += timeout / 1000;
-        ts.tv_nsec += (timeout % 1000) * 1000000;
-        if (ts.tv_nsec >= 1000000000) {
-            ts.tv_nsec -= 1000000000;
-            ts.tv_sec++;
+    /* OpenCodeNX: the wait goes in steps of at most 20 ms, and between
+       them asks the interrupt handler, so that a cancelled run or a
+       terminated Worker stops waiting; it ends when notify() took the
+       waiter off the list (not on a spurious wake-up) or when the time is
+       up. */
+    {
+        struct timespec end, step;
+        int64_t step_ns;
+        clock_gettime(CLOCK_REALTIME, &end);
+        if (timeout != INT64_MAX) {
+            end.tv_sec += timeout / 1000;
+            end.tv_nsec += (timeout % 1000) * 1000000;
+            if (end.tv_nsec >= 1000000000) {
+                end.tv_nsec -= 1000000000;
+                end.tv_sec++;
+            }
         }
-        ret = pthread_cond_timedwait(&waiter->cond, &js_atomics_mutex,
-                                     &ts);
+        interrupted = FALSE;
+        for (;;) {
+            clock_gettime(CLOCK_REALTIME, &step);
+            step_ns = (int64_t)step.tv_nsec + 20000000;
+            step.tv_sec += step_ns / 1000000000;
+            step.tv_nsec = step_ns % 1000000000;
+            if (timeout != INT64_MAX &&
+                (end.tv_sec < step.tv_sec ||
+                 (end.tv_sec == step.tv_sec && end.tv_nsec < step.tv_nsec)))
+                step = end;
+            ret = pthread_cond_timedwait(&waiter->cond, &js_atomics_mutex,
+                                         &step);
+            if (!waiter->linked) {
+                ret = 0;
+                break;
+            }
+            if (ret == ETIMEDOUT && timeout != INT64_MAX &&
+                step.tv_sec == end.tv_sec && step.tv_nsec == end.tv_nsec)
+                break;
+            if (ctx->rt->interrupt_handler &&
+                ctx->rt->interrupt_handler(ctx->rt, ctx->rt->interrupt_opaque)) {
+                interrupted = TRUE;
+                break;
+            }
+        }
     }
     if (waiter->linked)
         list_del(&waiter->link);
     pthread_mutex_unlock(&js_atomics_mutex);
     pthread_cond_destroy(&waiter->cond);
+    if (interrupted) {
+        JS_ThrowInterrupted(ctx);
+        return JS_EXCEPTION;
+    }
     if (ret == ETIMEDOUT) {
         return JS_AtomToString(ctx, JS_ATOM_timed_out);
     } else {

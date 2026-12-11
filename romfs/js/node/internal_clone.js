@@ -100,7 +100,7 @@ function cloneValue(value, transfer, forMessage, moved = undefined) {
       case 'Date': out = new Date(Date.prototype.getTime.call(v)); break;
       case 'RegExp': out = new RegExp(v.source, v.flags); break;
       case 'ArrayBuffer': out = copyBuffer(v); break;
-      case 'SharedArrayBuffer': out = v.slice(0); break;
+      case 'SharedArrayBuffer': out = internal.nx.sabShare(v) || v.slice(0); break;   // the same memory
       case 'DataView': {
         memory.set(v, null);
         out = new DataView(clone(v.buffer), v.byteOffset, v.byteLength);

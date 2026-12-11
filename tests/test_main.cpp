@@ -3063,6 +3063,66 @@ ERR_INVALID_ARG_TYPE "instance.exports.memory" property must be a WebAssembly.Me
 )~"));
 }
 
+// Workers: each on a thread of its own, with messages, ports sent between
+// threads, SharedArrayBuffers, Atomics.wait and notify, uncaught errors,
+// terminate() and BroadcastChannel (expected: host Node 22's output).
+TEST(nxsh_node_worker) {
+    CHECK_EQ(sh("node -e '\n" R"~(const { Worker, MessageChannel, BroadcastChannel, receiveMessageOnPort } = require("worker_threads");
+const once = (e, ev) => new Promise((r) => e.once(ev, r));
+const sab = new SharedArrayBuffer(8);
+const ia = new Int32Array(sab);
+const code = `
+const { parentPort, workerData, threadId, isMainThread } = require("worker_threads");
+Atomics.store(new Int32Array(workerData.sab), 0, 7);
+console.log("worker says hi", isMainThread);
+parentPort.postMessage({ threadId, n: workerData.n * 2, map: new Map([[1, "a"]]) });
+parentPort.once("message", ({ port }) => { port.postMessage("via port"); port.close(); });
+`;
+(async () => {
+  const w = new Worker(code, { eval: true, workerData: { sab, n: 21 }, argv: ["a"] });
+  const exited = once(w, "exit");
+  console.log(await once(w, "message"));
+  const { port1, port2 } = new MessageChannel();
+  w.postMessage({ port: port2 }, [port2]);
+  console.log(await once(port1, "message"));
+  console.log("exit", await exited, Atomics.load(ia, 0), w.threadId);
+  const e = new Worker("const x = 1;\nthrow Object.assign(new RangeError(\"bad\"), { code: \"E_BAD\" })", { eval: true });
+  e.on("error", (err) => console.log(err.name, err.message, err.code, err.stack.split("\n").slice(0, 3)));
+  console.log("exit", await once(e, "exit"));
+  const t = new Worker("Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)", { eval: true });
+  await once(t, "online");
+  console.log("terminated", await t.terminate(), t.threadId);
+  const s = new Int32Array(new SharedArrayBuffer(4));
+  const { port1: a, port2: b } = new MessageChannel();
+  const sy = new Worker("const { workerData: { b, s } } = require(\"worker_threads\"); b.postMessage([1, 2n]); Atomics.store(s, 0, 1); Atomics.notify(s, 0)", { eval: true, workerData: { b, s }, transferList: [b] });
+  console.log(Atomics.wait(s, 0, 0, 5000) !== "timed-out", receiveMessageOnPort(a));
+  await once(sy, "exit");
+  const bc = new BroadcastChannel("ch");
+  const got = new Promise((r) => bc.addEventListener("message", r, { once: true }));
+  new Worker("const c = new BroadcastChannel(\"ch\"); c.postMessage({ hi: 1 }); c.close()", { eval: true }).on("exit", () => {});
+  console.log((await got).data);
+  bc.close();
+  try { new Worker("x.js"); } catch (err) { console.log(err.code); }
+  try { new Worker("1", { eval: true, workerData: Symbol() }); } catch (err) { console.log(err.name, err.message); }
+})();
+)~" "'"), std::string(R"~(worker says hi false
+{ threadId: 1, n: 42, map: Map(1) { 1 => 'a' } }
+via port
+exit 0 7 -1
+RangeError bad E_BAD [
+  '[worker eval]:2',
+  'throw Object.assign(new RangeError("bad"), { code: "E_BAD" })',
+  '^'
+]
+exit 1
+terminated 1 -1
+true { message: [ 1, 2n ] }
+{ hi: 1 }
+ERR_WORKER_PATH
+DataCloneError Symbol() could not be cloned.
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

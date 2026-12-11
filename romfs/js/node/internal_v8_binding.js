@@ -11,6 +11,9 @@ const {
 } = require('internal/errors');
 
 const kLatestVersion = 15;
+// A Serializer with this method writes the objects it picks as host objects
+// (internal/worker_messaging: ports and Blobs on their way to a Worker).
+const kHostObject = Symbol('kHostObject');
 
 // ── The tags of V8's value-serializer.cc ──
 const T = {
@@ -209,6 +212,11 @@ class Serializer {
     }
     this.#ids.set(o, this.#nextId++);
     if (typeof o === 'function' || internal.proxyDetails(o) !== undefined) throw this.#cloneError(o);
+    if (this[kHostObject] !== undefined && this[kHostObject](o)) {
+      this.#byte(T.hostObject);
+      this._writeHostObject(o);
+      return;
+    }
     switch (cls) {
       case 'Array': this.#array(o); return;
       case 'Object': case 'Arguments': this.#object(o); return;
@@ -564,7 +572,8 @@ class Deserializer {
   #value() {
     let v = this.#object(this.#tag());
     // A view reads the buffer before it.
-    if (internal.classOf(v) === 'ArrayBuffer' && this.#peekTag() === T.arrayBufferView) {
+    const cls = internal.classOf(v);
+    if ((cls === 'ArrayBuffer' || cls === 'SharedArrayBuffer') && this.#peekTag() === T.arrayBufferView) {
       this.#tag();
       v = this.#view(v);
     }
@@ -699,8 +708,10 @@ class Deserializer {
         return this.#add(this.#objects.length, this.#transfers.get(id));
       }
       case T.sharedArrayBuffer: {
+        // Node's Deserializer has no SharedArrayBuffers (its delegate gives
+        // none); a Worker's messages (kHostObject) have them
         const id = this.#varint();
-        if (!this.#transfers.has(id)) throw deserializeError();
+        if (this[kHostObject] === undefined || !this.#transfers.has(id)) throw deserializeError();
         return this.#add(this.#objects.length, this.#transfers.get(id));
       }
       case T.error: return this.#error();
@@ -949,6 +960,7 @@ const promiseHooks = {
 
 module.exports = {
   serdes: { Serializer, Deserializer },
+  kHostObject,
   v8,
   heap_utils,
   heapUtils,

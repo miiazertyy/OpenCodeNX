@@ -1377,6 +1377,9 @@ bool Shell::make_local(const std::string& name) {
     return true;
 }
 
+// A Worker's shell (nxsh_worker.cpp) starts as a copy of its parent's.
+void copy_shell_state(Shell& to, const Shell& from) { to.restore(from.save()); }
+
 std::unique_ptr<Shell::State> Shell::save() const {
     auto s = std::make_unique<State>();
     s->cwd = cwd;

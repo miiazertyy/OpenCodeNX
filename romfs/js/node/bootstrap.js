@@ -922,6 +922,7 @@ hrtime.bigint = () => BigInt(Math.floor(nx.monoNs() - hrBase + 1e9));
 Object.assign(process, {
   cwd() { return nx.cwd(); },
   chdir(dir) {
+    if (internal.worker) throw codeError(TypeError, 'ERR_WORKER_UNSUPPORTED_OPERATION', 'process.chdir() is not supported in workers');
     internal.validateString(dir, 'directory');
     try {
       nx.chdir(dir);
@@ -2104,17 +2105,20 @@ function shouldRetryAsESM(err, code, filename) {
 }
 
 // ES module syntax in a file that could be either (Node's detection).
+// Node's detection (--experimental-detect-module, on in Node 22): code with
+// import, export, import.meta or a top-level await that does not compile as
+// CommonJS for that reason is a module. The patterns only say when to try:
+// such a word in a string or a comment leaves the code CommonJS.
+const esmOnlyErrors = /^(?:Cannot use import statement outside a module|Unexpected token 'export'|Cannot use 'import\.meta' outside a module|await is only valid in async functions and the top level bodies of modules)$/;
 function looksLikeEsm(src) {
   const s = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
-  if (/^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s) || /\bimport\.meta\b/.test(s)) return true;
-  // top-level await: an unindented line that starts with it, in code that
-  // does not compile as a function body (an async function's await does)
-  if (!/^await\s/m.test(s)) return false;
+  if (!/^\s*(import\s*[\w{*'"]|import\s*\.\s*meta|export\s+(default|const|let|var|function|class|async|\{|\*))/m.test(s)
+    && !/\bimport\.meta\b/.test(s) && !/^(?:(?:const|let|var)\s+[^=\n]+=\s*)?await\s/m.test(s)) return false;
   try {
     new Function(src.startsWith('#!') ? src.slice(src.indexOf('\n') + 1) : src);
     return false;
-  } catch {
-    return true;
+  } catch (e) {
+    return e instanceof SyntaxError && esmOnlyErrors.test(e.message);
   }
 }
 internal.looksLikeEsm = looksLikeEsm;
@@ -2492,23 +2496,50 @@ function isErrorLike(e) {
   return e instanceof Error || internal.classOf(e) === 'Error';
 }
 
+// Where an uncaught error was thrown: "file:line", the line and an arrow
+// under the place, as Node prints them before the error; or ''.
+function fatalArrow(err) {
+  const loc = err[Symbol.for('nx.noArrow')] ? null : errorLocation(err);
+  if (!loc) return '';
+  const src = sourceLine(loc.file, loc.line);
+  if (src === undefined) return '';
+  let col = Math.max(0, loc.col - 1);
+  // a script's arrow is at the throw; a module's where the error was made
+  const m = loc.parse || loc.file.startsWith('file://') ? null : /\bthrow\b[^;]*$/.exec(src.slice(0, col));
+  if (m) col = m.index;
+  // a syntax error underlines its token
+  const width = loc.parse ? loc.span : 1;
+  const hint = err[Symbol.for('nx.tsHint')];   // -e's: swc's message under the arrow
+  return `${loc.file}:${loc.line}\n${src}\n${' '.repeat(col)}${'^'.repeat(width)}\n${hint ? hint + '\n' : ''}\n`;
+}
+
+// A Worker's uncaught error goes to its parent, as its 'error' event, with
+// the arrow on top of its stack (an uncaught exception's, as Node's).
+function postWorkerError(err, origin) {
+  const { encode } = loadBuiltin('internal_worker_messaging');
+  let payload;
+  if (isErrorLike(err)) {
+    const props = {};
+    for (const k of Object.keys(err)) props[k] = err[k];
+    let stack = err.stack;
+    if (origin === 'uncaughtException') stack = fatalArrow(err) + stack;
+    payload = { error: true, name: err.name, message: err.message, stack, props };
+  } else {
+    payload = { error: false, value: err };
+  }
+  let w;
+  try {
+    w = encode(payload);
+  } catch {
+    w = encode({ error: false, value: isErrorLike(err) ? String(err.stack) : internal.inspect(err) });
+  }
+  nx.portPost(internal.worker.ctrl, 3, w.bytes, w.sabs, w.ports);
+}
+
 function printFatal(err) {
   let out = '';
   if (isErrorLike(err)) {
-    const loc = err[Symbol.for('nx.noArrow')] ? null : errorLocation(err);
-    if (loc) {
-      const src = sourceLine(loc.file, loc.line);
-      if (src !== undefined) {
-        let col = Math.max(0, loc.col - 1);
-        // a script's arrow is at the throw; a module's where the error was made
-        const m = loc.parse || loc.file.startsWith('file://') ? null : /\bthrow\s+$/.exec(src.slice(0, col));
-        if (m) col = m.index;
-        // a syntax error underlines its token
-        const width = loc.parse ? loc.span : 1;
-        const hint = err[Symbol.for('nx.tsHint')];   // -e's: swc's message under the arrow
-        out += `${loc.file}:${loc.line}\n${src}\n${' '.repeat(col)}${'^'.repeat(width)}\n${hint ? hint + '\n' : ''}\n`;
-      }
-    }
+    out += fatalArrow(err);
     let shown;
     try { shown = internal.inspect(err); } catch { shown = String(err); }
     out += shown + '\n';
@@ -2545,7 +2576,8 @@ function fatal(err, origin) {
   if (fatalShown) nx.exit(exitCodeValue ?? 1);
   fatalShown = true;
   if (process.listenerCount('uncaughtExceptionMonitor') > 0) process.emit('uncaughtExceptionMonitor', err, origin);
-  printFatal(err);
+  if (internal.worker) postWorkerError(err, origin);
+  else printFatal(err);
   process.exitCode = err && err.code === 'ERR_UNHANDLED_REJECTION' ? 1 : 1;
   emitExit();
   nx.exit(exitCodeValue ?? 1);
@@ -2855,7 +2887,30 @@ function orderProcessKeys() {
   for (const k of keys) Object.defineProperty(process, k, descs[k]);
 }
 
+// A Worker's thread (worker_threads): what to run is the first message on
+// its control port.
+function workerMain([threadId, ctrl, port]) {
+  const messaging = loadBuiltin('internal_worker_messaging');
+  const m = nx.portTake(ctrl);
+  const init = messaging.decode(m[1], m[2], m[3]).data;
+  internal.worker = { threadId, ctrl, port, init };
+  for (const k of Object.keys(env)) delete env[k];
+  Object.assign(env, init.env);
+  process.execArgv = init.execArgv;
+  process.argv = [EXEC_PATH, init.filename === null ? '[worker eval]' : init.filename, ...init.argv];
+  orderProcessKeys();
+  if (loadBuiltin('internal/options').getOptionValue('--warnings') && process.env.NODE_NO_WARNINGS !== '1') {
+    process.on('warning', lazyWarning().onWarning);
+  }
+  nx.portPost(ctrl, 5);   // 'online'
+  if (init.filename === null) runString(init.code, 'worker eval', init.dataUrl ? 'module' : undefined);
+  else runMainFile(init.filename);
+  drainTicks();
+}
+
 function main() {
+  const self = nx.workerSelf();
+  if (self) return workerMain(self);
   const o = parseArgs(argv);
   for (const [f, strict] of o.envFiles) {
     if (strict || statKind(path.resolve(f)) === 1) loadEnvFile(f, false);

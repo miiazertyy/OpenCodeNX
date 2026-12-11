@@ -42,6 +42,11 @@ each marked `OpenCodeNX` in the source:
   `WebAssembly.Memory`: its buffer cannot be transferred
   ("ArrayBuffer is not detachable and could not be cloned."), and a
   shared memory's `SharedArrayBuffer` follows its bytes when it grows.
+* `JS_NewSharedArrayBufferFrom()` and `JS_GetSharedArrayBuffer()`, so a
+  `SharedArrayBuffer` can be shared with a Worker's runtime (one may be
+  growable when its memory was allocated at its maximum size), and
+  `Atomics.wait()` waits in steps of 20 ms, asking the interrupt handler
+  between them, so a terminated Worker or a cancelled run stops waiting.
 * A native function's source text is on one line, as V8 prints it
   (`function max() { [native code] }`).
 * `js_malloc_usable_size` returns 0 on the Switch (newlib has no
