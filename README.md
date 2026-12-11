@@ -427,6 +427,27 @@ chat.
     Worker's output and uncaught errors in its parent. There is no PSK or
     PKCS#12 in `tls`; `cluster`, `inspector` and `trace_events` load and
     answer like Node's in a program with one process;
+  * `python3` (and `python`): CPython 3.15 built for WASI, on the same
+    wasm3 interpreter. It isn't in the NRO: the first `python3` downloads
+    it (`python-wasi.zip`, about 18 MB, from the newest release that has
+    it, checked against GitHub's digest) into `/switch/OpenCodeNX/python`,
+    or unpacks `/switch/OpenCodeNX/python-wasi.zip` when that is on the SD
+    card; `python3 --runtime install [ZIP]`, `remove` and `version` look
+    after it. Scripts, `-c`, `-m`, the REPL and `#!/usr/bin/env python3`
+    files run in the shell's folder with its variables; `subprocess` and
+    `os.system` run nxsh commands; `socket`, `ssl` (Mbed TLS with the
+    console's roots), `urllib` and `http.client` use the console's
+    network; `zlib`, `bz2`, `lzma`, `compression.zstd`,
+    `sqlite3`, `hashlib`, `decimal`, `zoneinfo` and `pyexpat` are there. **Ctrl C** stops it. WASI has no
+    threads, `ctypes`, `mmap` or `curses`, the SD card has no links, and
+    two `sqlite3` connections to one file block each other;
+  * `pip` (and `pip3`, `python3 -m pip`): `install` (from PyPI or `-i`,
+    `--extra-index-url`, `-f`, `-r` files with hashes, `-c`, extras,
+    markers, `--pre`, `-U`, `--no-deps`, `--target`, `--dry-run`),
+    `download`, `uninstall`, `list` (`-o`, `--format`), `freeze`, `show
+    -f`, `check` and `hash`, with pip's messages. Packages come as wheels
+    that are pure Python (`py3-none-any` and the like); console scripts
+    become commands. Packages that need compiling can't be installed;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -695,6 +716,8 @@ touched.
 | [OpenBSD netcat](https://man.openbsd.org/nc.1) | `nc` is a port of its netcat.c and socks.c, as Debian's netcat-openbsd builds them (BSD licenses, see `src/third_party/netcat/LICENSE`) |
 | [iputils](https://github.com/iputils/iputils) | `ping` follows its ping.c and ping_common.c: options, messages, schedule and statistics (BSD License, notice in `src/core/nxsh_ping.cpp`) |
 | [procps-ng](https://gitlab.com/procps-ng/procps) | `watch` follows its watch.c: options, title line and exit codes (GNU LGPL v2.1+) |
+| [CPython](https://www.python.org) | `python3` is CPython for WASI, built by `tools/python_wasi.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), zlib, bzip2, liblzma, zstd and SQLite, and downloaded on first use (PSF License, `LICENSE-CPython.txt` in the runtime) |
+| [pip](https://pip.pypa.io) | `pip` follows its commands, options and messages, and the version, specifier, marker and wheel rules of the Python packaging standards (MIT License) |
 | [Python's http.server](https://docs.python.org/3/library/http.server.html) | `serve` answers as it does; the MIME table and error page are Python's (PSF License, see `src/third_party/python/LICENSE`) |
 | zlib, bzip2, XZ Utils' liblzma, zstd | The compressors behind `gzip`, `bzip2`, `xz`, `zstd`, `tar` and `zip` |
 | devkitPro, libnx, SDL2, curl | The toolchain and libraries everything runs on |
