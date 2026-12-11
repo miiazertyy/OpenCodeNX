@@ -398,10 +398,12 @@ chat.
     memories (shared ones too), tables, globals, tags and exceptions,
     imports from JavaScript and other instances, WebAssembly 2.0 with
     memory64, multiple memories, tail calls, atomics, typed function
-    references and `try_table` exceptions (no SIMD, no legacy `try`).
-    There is no PSK or PKCS#12 in `tls`, and no `Worker`:
-    `worker_threads`, `cluster`, `inspector`, `trace_events` and `wasi`
-    load and answer like Node's in a program with one thread;
+    references and `try_table` exceptions (no SIMD, no legacy `try`);
+    `wasi` runs WASI programs as Node's uvwasi does, with their
+    arguments, environment, clocks and files under the preopened
+    directories. There is no PSK or PKCS#12 in `tls`, and no `Worker`:
+    `worker_threads`, `cluster`, `inspector` and `trace_events` load and
+    answer like Node's in a program with one thread;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;

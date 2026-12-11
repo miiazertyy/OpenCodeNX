@@ -3031,6 +3031,38 @@ async true 9
 )~"));
 }
 
+TEST(nxsh_node_wasi) {
+    CHECK_EQ(sh("node --no-warnings -e '\n" R"~(const { WASI } = require("wasi");
+const leb = (n) => { const o = []; do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; o.push(b); } while (n); return o; };
+const vec = (xs) => [...leb(xs.length), ...xs.flat()];
+const sec = (id, b) => [id, ...leb(b.length), ...b];
+const name = (s) => [s.length, ...[...s].map((c) => c.charCodeAt(0))];
+const I32 = 0x7f, P = "wasi_snapshot_preview1";
+const code = [0x41, 1, 0x41, 0, 0x41, 1, 0x41, 8, 0x10, 0, 0x1a, 0x41, 32, 0x41, 36, 0x10, 1, 0x1a, 0x41, 32, 0x28, 2, 0, 0x10, 2];
+const body = [0, ...code, 0x0b];
+const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0,
+  ...sec(1, vec([[0x60, ...vec([I32, I32, I32, I32]), ...vec([I32])], [0x60, ...vec([I32, I32]), ...vec([I32])], [0x60, ...vec([I32]), 0], [0x60, 0, 0]])),
+  ...sec(2, vec([[...name(P), ...name("fd_write"), 0, 0], [...name(P), ...name("args_sizes_get"), 0, 1], [...name(P), ...name("proc_exit"), 0, 2]])),
+  ...sec(3, vec([[3]])), ...sec(5, vec([[0, 1]])),
+  ...sec(7, vec([[...name("memory"), 2, 0], [...name("_start"), 0, 3]])),
+  ...sec(10, vec([[...leb(body.length), ...body]])),
+  ...sec(11, vec([[0, 0x41, 0, 0x0b, ...vec([[16], [0], [0], [0], [6], [0], [0], [0]])], [0, 0x41, 16, 0x0b, ...vec([..."hello\n"].map((c) => [c.charCodeAt(0)]))]])),
+]);
+const wasi = new WASI({ version: "preview1", args: ["a", "b", "c"] });
+const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), wasi.getImportObject());
+console.log("exit", wasi.start(instance));
+try { wasi.start(instance); } catch (e) { console.log(e.code, e.message); }
+try { new WASI({ version: "preview1" }).start({ exports: { _start() {} } }); } catch (e) { console.log(e.code, e.message); }
+const w = new WASI({ version: "unstable" });
+console.log(Object.keys(w.getImportObject()), Object.keys(w.wasiImport).length, w.wasiImport.fd_write.name, w.wasiImport.fd_write.length, w.wasiImport.proc_exit.name);)~" "'"),
+             std::string(R"~(hello
+exit 3
+ERR_WASI_ALREADY_STARTED WASI instance has already started
+ERR_INVALID_ARG_TYPE "instance.exports.memory" property must be a WebAssembly.Memory object
+[ 'wasi_unstable' ] 46 bound fd_write 4 bound wasiReturnOnProcExit
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));
