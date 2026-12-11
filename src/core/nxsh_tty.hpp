@@ -75,7 +75,8 @@ private:
 // with history (kept in ~/.bash_history), ~/.bashrc, ^C stopping the
 // command running, background jobs reported when they end, `exit` or ^D to
 // leave. Returns the exit status. It runs on the calling thread, whose stack
-// must be Options::stack_size bytes (1 MB when 0).
-int interactive(Tty& tty, const Options& opt);
+// must be Options::stack_size bytes (1 MB when 0). With a command, that runs
+// once on the terminal instead (as bash -c) and its status is returned.
+int interactive(Tty& tty, const Options& opt, const std::string& command = std::string());
 
 }  // namespace oc::nxsh

@@ -24,6 +24,9 @@
 namespace oc {
 
 class Automations;
+namespace pty {
+class Manager;
+}
 
 // Bus event, shaped like OpenCode's: {"type": "...", "properties": {...}}.
 //   session.created / session.updated / session.deleted
@@ -106,6 +109,9 @@ public:
 
     // Prompts on a schedule (automation.hpp). Set up by init().
     Automations& automations() { return *automations_; }
+
+    // Terminals the WebUI opens (OpenCode's /pty API, pty.hpp), made on first use.
+    pty::Manager& terminals();
 
     // ── Events ──
     int subscribe(std::function<void(const Event&)> fn);
@@ -305,6 +311,8 @@ private:
     std::atomic<bool> shut_down_{false};
     std::atomic<int> helpers_{0};   // title threads still running
     std::unique_ptr<Automations> automations_;
+    std::mutex pty_mu_;
+    std::unique_ptr<pty::Manager> ptys_;
     int64_t automations_tick_ = 0;
     std::atomic<bool> catalog_busy_{false}, catalog_cancel_{false};
     std::mutex catalog_mu_;

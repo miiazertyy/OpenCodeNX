@@ -172,12 +172,13 @@ $(DATA)/webui.bin: data/webui.html
 	@gzip -9 -n -c $< > $@
 
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 2 MB
-# of JavaScript) gzipped, a module inflated when it is first required.
+# of JavaScript) gzipped, a module inflated when it is first required, and
+# the WebUI's code (romfs/web/*.js) gzipped, sent to the browser as it is.
 romfs:
 	@mkdir -p $(DATA)/romfs
-	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz
+	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/web/*.js
 
 $(BUILD): $(DATA)/webui.bin romfs
 	@[ -d $@ ] || mkdir -p $@

@@ -667,6 +667,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
     <button class="ib" id="autobtn" title="Automations" aria-label="Automations"></button>
     <nav id="tabs" aria-label="Open sessions"></nav>
     <button class="ib" id="newtab" title="New session" aria-label="New session"></button>
+    <button class="ib" id="termbtn" title="Terminal (Ctrl+`)" aria-label="Terminal"></button>
     <button class="ib" id="reviewbtn" title="Changes, files and to-dos (Ctrl+Shift+R)" aria-label="Side panel"></button>
   </header>
   <div id="frame">
@@ -737,6 +738,12 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <div id="tip"></div>
           <input id="file" type="file" multiple hidden>
         </div>
+      </section>
+      <section id="termp" hidden aria-label="Terminal">
+        <div id="tdrag"></div>
+        <header class="thead"><div id="ttabs" role="tablist"></div><button class="ib sm" id="tnew" title="New terminal" aria-label="New terminal"></button><span class="sp"></span><button class="ib sm" id="thide" title="Hide the terminal (Ctrl+`)" aria-label="Hide the terminal"></button></header>
+        <div id="tbody"><textarea id="tin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal input"></textarea></div>
+        <div id="tkeys"></div>
       </section>
     </main>
     <aside id="review" hidden>
@@ -1466,6 +1473,7 @@ function setView(v) {
   $("#home").hidden = v !== "home";
   $("#sess").hidden = v !== "session";
   $("#autos").hidden = v !== "automations";
+  if (window.T) { $("#termp").hidden = v !== "session" || !T.open; if (!$("#termp").hidden) setTimeout(() => termFit(T.cur), 0); }
   if (v === "automations") loadAutos();
   renderSessions();
   closeSide();
@@ -1670,6 +1678,7 @@ function onEvent(e) {
       $("#conntext").textContent = "Connected to the console";
       loadAll().catch(fail);
       break;
+    case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
     case "variant.updated": {
       S.config.model_variants = S.config.model_variants || {};
       if (p.variant) S.config.model_variants[p.model] = p.variant; else delete S.config.model_variants[p.model];
@@ -2910,6 +2919,7 @@ $("#msgs").addEventListener("click", e => {
 document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); $("#modal").classList.contains("on") ? closeModal() : openSearch(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) { e.preventDefault(); $("#reviewbtn").click(); return; }
+  if (e.ctrlKey && e.key === "`") { e.preventDefault(); $("#termbtn").click(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "b" || e.key === "B")) { e.preventDefault(); toggleSide(); return; }
   if (e.key === "Escape") {
     if ($("#menu").classList.contains("on")) return closeMenu();
@@ -2918,6 +2928,17 @@ document.addEventListener("keydown", e => {
     if (panelShown() && !docked()) return setPanel(false);
   }
 });
+
+// ─── Terminal: assets/term.js, loaded the first time it opens ────────────────
+function loadTerm() {
+  return loadTerm.p || (loadTerm.p = new Promise((ok, no) => {
+    const s = document.createElement("script");
+    s.src = "/assets/term.js";
+    s.onload = () => { initTerm(); ok(); };
+    s.onerror = () => { loadTerm.p = null; s.remove(); no(new Error("The terminal didn't load. Check the connection to the console.")); };
+    document.head.appendChild(s);
+  }));
+}
 
 // ─── Menus ──────────────────────────────────────────────────────────────────
 function openMenu(anchor, items, alignLeft) {
@@ -3426,6 +3447,9 @@ if (S.view === "home") { $("#home").hidden = false; $("#sess").hidden = true; }
 if (S.view === "automations") { $("#autos").hidden = false; $("#sess").hidden = true; }
 $("#sess").classList.toggle("draft", !S.sid);
 renderPanel();
+$("#termbtn").innerHTML = icon("terminal");
+$("#termbtn").onclick = () => loadTerm().then(() => setTerm(!T.open || S.view !== "session")).catch(fail);
+if (localStorage.getItem("oc.term") === "1") loadTerm().catch(() => {});
 // Links from the console: #pair=CODE signs in, #connect=<provider> or
 // #signin=openrouter opens that page; ?code=&state= is OpenRouter coming back.
 async function handleLinks(first) {

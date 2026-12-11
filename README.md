@@ -69,6 +69,10 @@ permission prompts and model and agent pickers as the console.
   numbers, Tab and auto-indent. **Ctrl S** saves. If the agent changes the
   file while it's open, the editor reloads it, or asks first when you have
   unsaved edits.
+* **Terminal** (**Ctrl `**): nxsh at a terminal, in tabs under the chat,
+  as OpenCode's web app has one. `ssh` from it logs in to other machines
+  with a terminal on the far side, so `top`, `vim` and `less` work there.
+  On a phone, a row of keys gives Esc, Tab, Ctrl, Alt and the arrows.
 * **Open folder**: click the folder in the header or on the new-session
   page, or go to **Settings › Folders**.
 * **Automations**: prompts that run on a schedule, like "every weekday at
@@ -311,6 +315,12 @@ chat.
   here-documents, `<(cmd)`, `${var//a/b}` and the other expansions,
   brace and extended globs, `set -euo pipefail`, `trap`, `getopts`,
   `read`, `printf`, `exec 3>file`, and jobs with `&`, `jobs` and `wait`.
+* **At a terminal** (the WebUI's, or `opencodenx term` on a PC): the
+  prompt from `PS1` and `~/.bashrc`, lines edited as in bash (the arrows,
+  **Ctrl A/E/K/U/W**, Tab completion, history in `~/.bash_history` with
+  **Ctrl R**), `>` for a line that goes on, **Ctrl C** to stop a command,
+  background jobs reported when they end, `read -p`, `-s` and `-n`, and
+  `stty`, `tput`, `clear` and `reset`.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU sed, GNU grep, GNU tar, gzip, xz,
   GNU patch, GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server,
@@ -477,7 +487,11 @@ chat.
     (`-t`, `-b`, `-N`, `-C`), changes passphrases and comments, prints
     fingerprints and their pictures, and does `-y`, `-e`, `-i`, `-F`, `-R`
     and `-H`. `ssh-keyscan`, `ssh-copy-id` and `sshpass` come with them.
-    The console has no terminal to ask on, so a new host is added as with
+    At a terminal, `ssh` gives the far side one too (`-t`, `-T` and
+    `RequestTTY` as OpenSSH decides), passes on its size, takes the `~.`,
+    `~?` and `~~` escapes (`-e`, `EscapeChar`), and asks for passwords,
+    passphrases and new host keys in OpenSSH's words. The agent's commands
+    have no terminal to ask on, so there a new host is added as with
     `accept-new`, and passwords come from `sshpass` or `SSH_ASKPASS`;
   * `git` (git 2.43's commands and messages, on libgit2): `init`,
     `status` (long, short, porcelain v1 and v2), `add` (`--chmod` too), `rm`, `mv`,
@@ -621,7 +635,8 @@ app, the Homebrew Menu and the WebUI all show it) and attaches
 and makes the release itself, with the tag's message as its notes.
 
 The portable core also builds on Linux and macOS. The build gives you the
-`opencodenx` CLI (`run`, an interactive chat, `serve` for the API and WebUI),
+`opencodenx` CLI (`run`, an interactive chat, `serve` for the API and WebUI,
+`sh` for a script and `term` for nxsh at your terminal),
 the unit tests, and `opencodenx-ui`, a desktop preview of the console
 interface. It needs CMake, libcurl, zlib, and optionally SDL2 + SDL2_ttf for
 the preview:

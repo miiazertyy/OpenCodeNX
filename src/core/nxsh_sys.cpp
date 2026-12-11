@@ -12,6 +12,7 @@
 #include "../platform/platform.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_tty.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -902,9 +903,210 @@ int c_arch(Cmd& c) {
 
 int c_tty(Cmd& c) {
     bool silent = c.args.size() > 1 && (c.args[1] == "-s" || c.args[1] == "--silent" || c.args[1] == "--quiet");
+    if (c.sh->opt.tty && !c.has_in) { if (!silent) c.out += "/dev/pts/0\n"; return 0; }
     if (c.tty && c.sh->opt.terminal) { if (!silent) c.out += "/dev/console\n"; return 0; }
     if (!silent) c.out += "not a tty\n";
     return 1;
+}
+
+// ─── stty, tput, reset, clear ────────────────────────────────────────────────
+// The terminal of interactive() (nxsh_tty.hpp): its size, raw or cooked, and
+// the xterm escapes a script asks tput for. Written from the commands' manual
+// pages and checked against GNU coreutils' stty and ncurses' tput.
+
+static const char* kStdinNotTty = "'standard input': Inappropriate ioctl for device";
+
+int c_stty(Cmd& c) {
+    Tty* t = c.sh->opt.tty;
+    std::vector<std::string> a(c.args.begin() + 1, c.args.end());
+    if (!a.empty() && (a[0] == "-F" || a[0] == "--file")) {
+        if (a.size() < 2) { c.err += "stty: option requires an argument -- 'F'\n"; return 1; }
+        if (a[1] != "/dev/tty" && a[1] != "/dev/pts/0") { c.err += "stty: " + a[1] + ": No such file or directory\n"; return 1; }
+        a.erase(a.begin(), a.begin() + 2);
+    } else if (!a.empty() && a[0].compare(0, 7, "--file=") == 0) {
+        a.erase(a.begin());
+    }
+    if (!t || c.has_in) { c.err += std::string("stty: ") + kStdinNotTty + "\n"; return 1; }
+    if (a.empty() || a[0] == "-a" || a[0] == "--all") {
+        bool raw = t->raw();
+        c.out += "speed 38400 baud; rows " + std::to_string(t->rows()) + "; columns " + std::to_string(t->cols()) + "; line = 0;\n";
+        c.out += "intr = ^C; quit = ^\\; erase = ^?; kill = ^U; eof = ^D; eol = <undef>; eol2 = <undef>; swtch = <undef>;\n"
+                 "start = ^Q; stop = ^S; susp = ^Z; rprnt = ^R; werase = ^W; lnext = ^V; discard = ^O; min = 1; time = 0;\n";
+        if (a.empty()) return 0;
+        c.out += std::string(raw ? "-icrnl -opost -onlcr -isig -icanon -iexten -echo" : "icrnl opost onlcr isig icanon iexten echo") + "\n";
+        return 0;
+    }
+    for (size_t i = 0; i < a.size(); i++) {
+        const std::string& w = a[i];
+        if (w == "size") { c.out += std::to_string(t->rows()) + " " + std::to_string(t->cols()) + "\n"; continue; }
+        if (w == "-g" || w == "--save") { c.out += std::string(t->raw() ? "raw" : "sane") + ":" + std::to_string(t->rows()) + ":" + std::to_string(t->cols()) + "\n"; continue; }
+        if (w == "raw" || w == "-cooked") { t->set_raw(true); continue; }
+        if (w == "-raw" || w == "cooked" || w == "sane") { t->set_raw(false); continue; }
+        if (w == "rows" || w == "cols" || w == "columns") {
+            if (i + 1 >= a.size()) { c.err += "stty: missing argument to '" + w + "'\n"; return 1; }
+            const std::string& n = a[++i];
+            char* end = nullptr;
+            long v = strtol(n.c_str(), &end, 10);
+            if (n.empty() || *end || v < 1 || v > 9999) { c.err += "stty: invalid integer argument: '" + n + "'\n"; return 1; }
+            if (w == "rows") t->resize((int)v, t->cols()); else t->resize(t->rows(), (int)v);
+            continue;
+        }
+        // A saved setting (stty -g) put back: "raw:ROWS:COLS".
+        size_t c1 = w.find(':');
+        if (c1 != std::string::npos && (w.compare(0, c1, "raw") == 0 || w.compare(0, c1, "sane") == 0)) {
+            t->set_raw(w.compare(0, c1, "raw") == 0);
+            continue;
+        }
+        // Settings the line discipline here has no switch for: echo is the
+        // line editor's, and the rest belong to a serial line. Taken, so a
+        // script's `stty -echo` ... `stty echo` runs.
+        static const char* known[] = {"echo", "icanon", "isig", "iexten", "icrnl", "onlcr", "opost", "ixon", "ixoff",
+                                      "echoe", "echok", "echoctl", "echoke", "ignbrk", "brkint", "inlcr", "igncr",
+                                      "ocrnl", "onocr", "onlret", "crtscts", "clocal", "cread", "hupcl", "istrip",
+                                      "tostop", "ixany", "imaxbel", "iutf8", "parenb", "cs8", "min", "time",
+                                      "intr", "quit", "erase", "kill", "eof", "susp", "speed", "ispeed", "ospeed", nullptr};
+        std::string base = w[0] == '-' ? w.substr(1) : w;
+        bool ok = false;
+        for (int k = 0; known[k]; k++) if (base == known[k]) { ok = true; break; }
+        if (!ok) { c.err += "stty: invalid argument '" + w + "'\nTry 'stty --help' for more information.\n"; return 1; }
+        if ((base == "min" || base == "time" || base == "intr" || base == "quit" || base == "erase" || base == "kill" ||
+             base == "eof" || base == "susp" || base == "ispeed" || base == "ospeed") && w[0] != '-') {
+            if (i + 1 >= a.size()) { c.err += "stty: missing argument to '" + w + "'\n"; return 1; }
+            i++;
+        }
+        if (base == "speed") c.out += "38400\n";
+    }
+    return 0;
+}
+
+// The xterm escapes ncurses' terminfo gives for xterm-256color; with
+// TERM=dumb only the sizes are there.
+int c_tput(Cmd& c) {
+    std::vector<std::string> a(c.args.begin() + 1, c.args.end());
+    std::string term = c.sh->get("TERM");
+    bool quiet = false;
+    while (!a.empty() && a[0].size() > 1 && a[0][0] == '-') {
+        if (a[0].compare(0, 2, "-T") == 0) {
+            if (a[0].size() > 2) term = a[0].substr(2);
+            else if (a.size() > 1) { term = a[1]; a.erase(a.begin()); }
+            else { c.err += "tput: option requires an argument -- 'T'\n"; return 2; }
+        } else if (a[0] == "-S") {
+            // Capabilities one per line on stdin.
+            std::vector<std::string> lines;
+            std::string l;
+            const std::string empty, &in = c.in ? *c.in : empty;
+            for (char ch : in) { if (ch == '\n') { if (!l.empty()) lines.push_back(l); l.clear(); } else l += ch; }
+            if (!l.empty()) lines.push_back(l);
+            int rc = 0;
+            for (auto& line : lines) {
+                Cmd sub = c;
+                sub.args = {"tput", "-T" + term};
+                std::string w;
+                for (char ch : line) { if (ch == ' ' || ch == '\t') { if (!w.empty()) sub.args.push_back(w); w.clear(); } else w += ch; }
+                if (!w.empty()) sub.args.push_back(w);
+                sub.out.clear(); sub.err.clear(); sub.has_in = false; sub.in = nullptr;
+                int r = c_tput(sub);
+                c.out += sub.out; c.err += sub.err;
+                if (r) rc = r;
+            }
+            return rc;
+        } else if (a[0] == "-x") {
+        } else if (a[0] == "-V") { c.out += "ncurses 6.4.20240113\n"; return 0; }
+        else if (a[0] == "-q") quiet = true;
+        else { c.err += "tput: unknown option -- '" + a[0].substr(1, 1) + "'\nUsage: tput [-T TERM] [-V] [-S] [-x] capname [parm...]\n"; return 2; }
+        a.erase(a.begin());
+    }
+    (void)quiet;
+    if (term.empty()) { c.err += "tput: No value for $TERM and no -T specified\n"; return 2; }
+    if (a.empty()) { c.err += "Usage: tput [-T TERM] [-V] [-S] [-x] capname [parm...]\n"; return 2; }
+    bool xterm = term.compare(0, 5, "xterm") == 0 || term.compare(0, 6, "screen") == 0 || term.compare(0, 4, "tmux") == 0 ||
+                 term == "linux" || term == "vt100" || term == "vt220" || term.compare(0, 4, "rxvt") == 0;
+    if (!xterm && term != "dumb" && term != "unknown") { c.err += "tput: unknown terminal \"" + term + "\"\n"; return 3; }
+    Tty* t = c.sh->opt.tty;
+    std::string cap = a[0];
+    auto num = [&](size_t i, long& v) {
+        if (i >= a.size()) { v = 0; return true; }
+        char* end = nullptr;
+        v = strtol(a[i].c_str(), &end, 10);
+        return !a[i].empty() && !*end;
+    };
+    if (cap == "cols" || cap == "columns") {
+        long v = t ? t->cols() : atol(c.sh->get("COLUMNS").c_str());
+        c.out += std::to_string(v > 0 ? v : 80) + "\n";
+        return 0;
+    }
+    if (cap == "lines") {
+        long v = t ? t->rows() : atol(c.sh->get("LINES").c_str());
+        c.out += std::to_string(v > 0 ? v : xterm ? 24 : -1) + "\n";
+        return 0;
+    }
+    if (cap == "colors") { c.out += std::string(!xterm ? "-1" : term.find("256") != std::string::npos ? "256" : "8") + "\n"; return 0; }
+    if (cap == "longname") { c.out += term == "dumb" ? "80-column dumb tty" : "xterm with 256 colors"; return 0; }
+    if (cap == "init" || cap == "reset") { if (xterm) c.out += cap == "reset" ? "\033c\033]104\007\033[!p\033[?3;4l\033[4l\033>" : "\033[!p\033[?3;4l\033[4l\033>"; return 0; }
+    if (!xterm) return cap == "clear" ? 2 : 1;
+    static const std::map<std::string, std::string> s = {
+        {"clear", "\033[H\033[2J\033[3J"}, {"sgr0", "\033(B\033[m"}, {"bold", "\033[1m"}, {"dim", "\033[2m"},
+        {"sitm", "\033[3m"}, {"ritm", "\033[23m"}, {"smul", "\033[4m"}, {"rmul", "\033[24m"}, {"rev", "\033[7m"},
+        {"blink", "\033[5m"}, {"invis", "\033[8m"}, {"smso", "\033[7m"}, {"rmso", "\033[27m"},
+        {"civis", "\033[?25l"}, {"cnorm", "\033[?12l\033[?25h"}, {"cvvis", "\033[?12;25h"},
+        {"smcup", "\033[?1049h\033[22;0;0t"}, {"rmcup", "\033[?1049l\033[23;0;0t"},
+        {"el", "\033[K"}, {"el1", "\033[1K"}, {"ed", "\033[J"}, {"home", "\033[H"}, {"cr", "\r"},
+        {"cuu1", "\033[A"}, {"cud1", "\n"}, {"cuf1", "\033[C"}, {"cub1", "\b"}, {"bel", "\007"},
+        {"sc", "\0337"}, {"rc", "\0338"}, {"smam", "\033[?7h"}, {"rmam", "\033[?7l"},
+        {"ind", "\n"}, {"ri", "\033M"}, {"il1", "\033[L"}, {"dl1", "\033[M"}, {"dch1", "\033[P"},
+        {"smkx", "\033[?1h\033="}, {"rmkx", "\033[?1l\033>"}, {"op", "\033[39;49m"},
+    };
+    auto it = s.find(cap);
+    if (it != s.end()) { c.out += it->second; return 0; }
+    // Capabilities terminfo knows that xterm doesn't have.
+    if (cap == "tsl" || cap == "fsl" || cap == "dsl" || cap == "hs" || cap == "flash" || cap == "smxon" || cap == "rmxon") return 1;
+    long p1 = 0, p2 = 0;
+    if (!num(1, p1) || !num(2, p2)) { c.err += "tput: invalid parameter for '" + cap + "'\n"; return 1; }
+    auto color = [&](bool fg) {
+        if (p1 < 8) return std::string("\033[") + (fg ? "3" : "4") + std::to_string(p1) + "m";
+        if (p1 < 16) return std::string("\033[") + (fg ? "9" : "10") + std::to_string(p1 - 8) + "m";
+        return std::string("\033[") + (fg ? "38;5;" : "48;5;") + std::to_string(p1) + "m";
+    };
+    if (cap == "setaf") { c.out += color(true); return 0; }
+    if (cap == "setab") { c.out += color(false); return 0; }
+    if (cap == "cup") { c.out += "\033[" + std::to_string(p1 + 1) + ";" + std::to_string(p2 + 1) + "H"; return 0; }
+    if (cap == "hpa") { c.out += "\033[" + std::to_string(p1 + 1) + "G"; return 0; }
+    if (cap == "vpa") { c.out += "\033[" + std::to_string(p1 + 1) + "d"; return 0; }
+    if (cap == "cuu" || cap == "cud" || cap == "cuf" || cap == "cub" || cap == "ich" || cap == "dch" || cap == "il" ||
+        cap == "dl" || cap == "ech" || cap == "indn" || cap == "rin") {
+        static const std::map<std::string, std::string> f = {{"cuu", "A"}, {"cud", "B"}, {"cuf", "C"}, {"cub", "D"},
+            {"ich", "@"}, {"dch", "P"}, {"il", "L"}, {"dl", "M"}, {"ech", "X"}, {"indn", "S"}, {"rin", "T"}};
+        c.out += "\033[" + std::to_string(p1) + f.at(cap);
+        return 0;
+    }
+    if (cap == "csr") { c.out += "\033[" + std::to_string(p1 + 1) + ";" + std::to_string(p2 + 1) + "r"; return 0; }
+    c.err += "tput: unknown terminfo capability '" + cap + "'\n";
+    return 4;
+}
+
+// clear and reset write to the terminal; anywhere else (the agent's shell,
+// a pipe with no terminal behind it) they have nothing to clear.
+int c_clear(Cmd& c) {
+    bool keep = false;
+    for (size_t i = 1; i < c.args.size(); i++) {
+        if (c.args[i] == "-x") keep = true;
+        else if (c.args[i] == "-T" && i + 1 < c.args.size()) i++;
+        else if (c.args[i] == "-V") { c.out += "ncurses 6.4.20240113\n"; return 0; }
+    }
+    if (!c.sh->opt.tty && !(c.tty && c.sh->opt.terminal)) return 0;
+    std::string term = c.sh->get("TERM");
+    if (term.empty() || term == "dumb") return 0;
+    c.out += keep ? "\033[H\033[2J" : "\033[H\033[2J\033[3J";
+    return 0;
+}
+
+int c_reset(Cmd& c) {
+    if (Tty* t = c.sh->opt.tty) t->set_raw(false);
+    if (!c.sh->opt.tty && !(c.tty && c.sh->opt.terminal)) return 0;
+    std::string term = c.sh->get("TERM");
+    if (term.empty() || term == "dumb") return 0;
+    c.out += "\033c\033]104\007\033[!p\033[?3;4l\033[4l\033>";
+    return 0;
 }
 
 // ─── Checksums ───────────────────────────────────────────────────────────────
@@ -1077,6 +1279,10 @@ void sys_builtins(std::map<std::string, Builtin>& m) {
     m["ps"] = c_ps;
     m["arch"] = c_arch;
     m["tty"] = c_tty;
+    m["stty"] = c_stty;
+    m["tput"] = c_tput;
+    m["clear"] = c_clear;
+    m["reset"] = c_reset;
     m["md5sum"] = c_md5sum;
     m["sha1sum"] = c_sha1sum;
     m["sha256sum"] = c_sha256sum;

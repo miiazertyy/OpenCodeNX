@@ -22,6 +22,7 @@
 #include "../core/http.hpp"
 #include "../core/nxsh_git.hpp"
 #include "../core/permission.hpp"
+#include "../core/pty.hpp"
 #include "../core/updater.hpp"
 #include "../core/variant.hpp"
 #include "../core/util.hpp"
@@ -156,6 +157,66 @@ bool read_request(int fd, Request& req) {
     }
     if (req.body.size() > len) req.body.resize(len);
     return true;
+}
+
+// ─── WebSocket (RFC 6455), the server's side: enough for a terminal ─────────
+
+bool ws_handshake(int fd, const Request& req) {
+    std::string key = req.header("Sec-WebSocket-Key");
+    if (to_lower(req.header("Upgrade")) != "websocket" || key.empty()) return false;
+    std::string hex = sha1_hex(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"), raw;
+    for (size_t i = 0; i + 1 < hex.size(); i += 2) raw += (char)strtol(hex.substr(i, 2).c_str(), nullptr, 16);
+    return send_str(fd, "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Accept: " + base64_encode(raw) + "\r\n\r\n");
+}
+
+std::string ws_frame(int op, const std::string& payload) {
+    std::string f(1, (char)(0x80 | op));
+    size_t n = payload.size();
+    if (n < 126) {
+        f += (char)n;
+    } else if (n < 65536) {
+        f += (char)126;
+        f += (char)(n >> 8);
+        f += (char)(n & 255);
+    } else {
+        f += (char)127;
+        for (int i = 7; i >= 0; i--) f += (char)((n >> (8 * i)) & 255);
+    }
+    return f + payload;
+}
+
+// One frame from the start of buf (a client's frames are masked): the bytes
+// it took, 0 when more must come, -1 when it is not a frame.
+long ws_parse(const std::string& buf, int& op, bool& fin, std::string& payload) {
+    if (buf.size() < 2) return 0;
+    unsigned char b0 = buf[0], b1 = buf[1];
+    fin = b0 & 0x80;
+    op = b0 & 0x0f;
+    if (!(b1 & 0x80)) return -1;
+    uint64_t n = b1 & 0x7f;
+    size_t at = 2;
+    if (n == 126 || n == 127) {
+        size_t len = n == 126 ? 2 : 8;
+        if (buf.size() < at + len) return 0;
+        n = 0;
+        for (size_t i = 0; i < len; i++) n = (n << 8) | (unsigned char)buf[at + i];
+        at += len;
+    }
+    if (n > (16u << 20)) return -1;
+    if (buf.size() < at + 4 + n) return 0;
+    const char* mask = buf.data() + at;
+    at += 4;
+    payload.assign(buf, at, (size_t)n);
+    for (size_t i = 0; i < payload.size(); i++) payload[i] ^= mask[i & 3];
+    return (long)(at + n);
+}
+
+// Where a UTF-8 text may be cut into WebSocket messages: before a character.
+size_t utf8_cut(const std::string& s, size_t at) {
+    if (at >= s.size()) return s.size();
+    while (at > 0 && ((unsigned char)s[at] & 0xc0) == 0x80) at--;
+    return at;
 }
 
 Json session_json(Engine& e, const std::string& id, bool messages) {
@@ -429,15 +490,23 @@ void Server::handle(int fd) {
         respond(fd, 200, data, "text/html; charset=utf-8", webui::gzipped() ? "Content-Encoding: gzip\r\n" : "");
         return;
     }
-    // The page's fonts and their licences, from the app's bundle (romfs:/web).
+    // The page's fonts and their licences, and the code it loads when it
+    // needs it (the terminal), from the app's bundle (romfs:/web). The NRO
+    // carries that code gzipped (name.gz), and it goes out as it is.
     if (m == "GET" && parts.size() == 2 && parts[0] == "assets") {
         const std::string& name = parts[1];
         bool ok = !name.empty() && name.size() < 64 && name[0] != '.' &&
                   std::all_of(name.begin(), name.end(), [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-'; });
         std::string data;
-        if (!ok || !vfs::read_file("romfs:/web/" + name, data, 4u << 20)) { error(fd, 404, "not found"); return; }
-        std::string type = ends_with(name, ".woff2") ? "font/woff2" : ends_with(name, ".txt") ? "text/plain; charset=utf-8" : "application/octet-stream";
-        respond(fd, 200, data, type, "Cache-Control: public, max-age=604800\r\n");
+        bool js = ends_with(name, ".js"), gz = false;
+        if (ok && js && vfs::read_file("romfs:/web/" + name + ".gz", data, 4u << 20)) gz = true;
+        else if (!ok || !vfs::read_file("romfs:/web/" + name, data, 4u << 20)) { error(fd, 404, "not found"); return; }
+        std::string type = ends_with(name, ".woff2") ? "font/woff2" : ends_with(name, ".txt") ? "text/plain; charset=utf-8"
+                         : js ? "text/javascript; charset=utf-8" : "application/octet-stream";
+        // The code changes with the app, the fonts don't.
+        std::string headers = js ? "Cache-Control: no-cache\r\n" : "Cache-Control: public, max-age=604800\r\n";
+        if (gz) headers += "Content-Encoding: gzip\r\n";
+        respond(fd, 200, data, type, headers);
         return;
     }
     if (m == "POST" && req.path == "/pair") {
@@ -607,6 +676,124 @@ void Server::handle(int fd) {
             }
         }
         e.unsubscribe(sub);
+        return;
+    }
+
+    // ── Terminals (OpenCode's /pty): nxsh's interactive shell, one per terminal ──
+    if (!parts.empty() && parts[0] == "pty") {
+        pty::Manager& pm = e.terminals();
+        pty::Info info;
+        if (parts.size() == 1 && m == "GET") {
+            Json arr = Json::array();
+            for (auto& t : pm.list()) arr.push_back(t.to_json());
+            json(fd, arr);
+            return;
+        }
+        if (parts.size() == 1 && m == "POST") {
+            json(fd, pm.create(body).to_json());
+            return;
+        }
+        if (parts.size() == 2 && m == "GET") {
+            if (!pm.get(parts[1], info)) { error(fd, 404, "Session not found"); return; }
+            json(fd, info.to_json());
+            return;
+        }
+        if (parts.size() == 2 && m == "PUT") {
+            if (!pm.update(parts[1], body, info)) { error(fd, 404, "Session not found"); return; }
+            json(fd, info.to_json());
+            return;
+        }
+        if (parts.size() == 2 && m == "DELETE") {
+            if (!pm.remove(parts[1])) { error(fd, 404, "Session not found"); return; }
+            json(fd, Json(true));
+            return;
+        }
+        if (parts.size() == 3 && parts[2] == "connect" && m == "GET") {
+            // The keys come in as messages and what the terminal prints goes
+            // out as text messages, starting with what it printed before.
+            struct Out {
+                std::mutex m;
+                std::string text;
+                bool closed = false;
+            };
+            auto out = std::make_shared<Out>();
+            std::string backlog;
+            const std::string id = parts[1];
+            int conn = pm.connect(
+                id,
+                [out](const std::string& s) {
+                    std::lock_guard<std::mutex> g(out->m);
+                    if (out->text.size() < (8u << 20)) out->text += s;
+                },
+                [out] {
+                    std::lock_guard<std::mutex> g(out->m);
+                    out->closed = true;
+                },
+                &backlog);
+            if (!conn) { error(fd, 404, "Session not found"); return; }
+            if (!ws_handshake(fd, req)) {
+                pm.disconnect(id, conn);
+                error(fd, 400, "expected a WebSocket");
+                return;
+            }
+            bool ok = true;
+            auto send_text = [&](const std::string& t) {
+                for (size_t i = 0; ok && i < t.size();) {
+                    size_t e2 = utf8_cut(t, i + 65536);
+                    if (e2 <= i) e2 = std::min(t.size(), i + 65536);
+                    ok = send_str(fd, ws_frame(1, t.substr(i, e2 - i)));
+                    i = e2;
+                }
+            };
+            send_text(backlog);
+            std::string in, msg;
+            char tmp[8192];
+            while (ok && running_) {
+                std::string text;
+                bool closed;
+                {
+                    std::lock_guard<std::mutex> g(out->m);
+                    text.swap(out->text);
+                    closed = out->closed;
+                }
+                if (!text.empty()) send_text(text);
+                if (closed) {
+                    send_str(fd, ws_frame(8, std::string("\x03\xe8", 2)));
+                    break;
+                }
+                struct pollfd p{fd, POLLIN, 0};
+                int r = poll(&p, 1, text.empty() ? 15 : 0);
+                if (r < 0) break;
+                if (r == 0) continue;
+                ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+                if (n <= 0) break;
+                in.append(tmp, (size_t)n);
+                for (;;) {
+                    int op = 0;
+                    bool fin = false;
+                    std::string payload;
+                    long used = ws_parse(in, op, fin, payload);
+                    if (used < 0) { ok = false; break; }
+                    if (used == 0) break;
+                    in.erase(0, (size_t)used);
+                    if (op == 8) {
+                        send_str(fd, ws_frame(8, payload.substr(0, 2)));
+                        ok = false;
+                        break;
+                    }
+                    if (op == 9) { ok = send_str(fd, ws_frame(10, payload)); continue; }
+                    if (op == 10) continue;
+                    msg += payload;
+                    if (fin) {
+                        pm.input(id, msg);
+                        msg.clear();
+                    }
+                }
+            }
+            pm.disconnect(id, conn);
+            return;
+        }
+        error(fd, 404, "not found");
         return;
     }
 

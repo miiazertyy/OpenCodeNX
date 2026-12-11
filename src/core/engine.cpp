@@ -1,5 +1,6 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
+#include "pty.hpp"
 #include "automation.hpp"
 #include "catalog.hpp"
 #include "diff.hpp"
@@ -130,9 +131,26 @@ Engine::Engine() : automations_(std::make_unique<Automations>(*this)) {}
 
 Engine::~Engine() { shutdown(); }
 
+pty::Manager& Engine::terminals() {
+    std::lock_guard<std::mutex> lk(pty_mu_);
+    if (!ptys_)
+        ptys_ = std::make_unique<pty::Manager>([this](const std::string& type, Json props) { emit(type, std::move(props)); },
+                                               project_dir_.empty() ? "/" : project_dir_);
+    return *ptys_;
+}
+
 void Engine::shutdown(int timeout_ms) {
     if (shut_down_) return;
     shut_down_ = true;
+    // The terminals hang up; a shell that doesn't end in time is left running.
+    {
+        std::unique_ptr<pty::Manager> p;
+        {
+            std::lock_guard<std::mutex> lk(pty_mu_);
+            p.swap(ptys_);
+        }
+        if (p && !p->close(timeout_ms)) p.release();
+    }
     // Stop every turn, and what the turns wait on.
     {
         Lock lk(mu_);

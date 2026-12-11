@@ -43,6 +43,8 @@
 #include "core/json.hpp"
 #include "core/llm.hpp"
 #include "core/nxsh.hpp"
+#include "core/nxsh_tty.hpp"
+#include "core/pty.hpp"
 #include "core/permission.hpp"
 #include "core/tools/tools_internal.hpp"
 #include "core/util.hpp"
@@ -5997,6 +5999,278 @@ TEST(nxsh_ssh_forward_specs) {
 
 // ssh-agent and ssh-add, with OpenSSH 9.6's messages; -T has each key sign
 // and checks the signature.
+// ─────────────────────── The terminal and the interactive shell ───────────────────────
+
+// What a terminal shows, without the escapes that move the cursor or colour.
+static std::string tty_plain(const std::string& s) {
+    std::string o;
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '\033' && i + 1 < s.size() && s[i + 1] == '[') {
+            i += 2;
+            while (i < s.size() && !(s[i] >= 0x40 && s[i] <= 0x7e)) i++;
+            continue;
+        }
+        if (s[i] == '\r') continue;
+        o += s[i];
+    }
+    return o;
+}
+
+struct TtyRig {
+    std::mutex m;
+    std::string out;
+    nxsh::Tty tty{[this](const std::string& s) { std::lock_guard<std::mutex> l(m); out += s; }};
+    std::string seen() { std::lock_guard<std::mutex> l(m); return out; }
+    bool wait_for(const std::string& text, int ms = 5000) {
+        for (int i = 0; i < ms / 10; i++) {
+            if (tty_plain(seen()).find(text) != std::string::npos) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    }
+};
+
+TEST(nxsh_tty_line_editing) {
+    TtyRig r;
+    std::vector<std::string> hist = {"echo first", "echo second"};
+    nxsh::Tty::LineOpts lo;
+    lo.history = &hist;
+    std::string line;
+    // Typing, ^A, ^K, the arrows, a word rubbed out with ^W.
+    r.tty.input("world\x01hello \x05!\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("hello world!"));
+    r.tty.input("abc def\x17xyz\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("abc xyz"));
+    r.tty.input("one two\x01\x0b" "three\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("three"));
+    // Up twice walks back through the history; down comes forward again.
+    r.tty.input("\x1b[A\x1b[A\x1b[B\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("echo second"));
+    // ^R finds a line by what it holds.
+    r.tty.input("\x12" "fir\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("echo first"));
+    // Left, then a character put in the middle; Delete.
+    r.tty.input("ac\x1b[Db\x1b[3~\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("ab"));
+    // A password isn't shown.
+    nxsh::Tty::LineOpts hidden;
+    hidden.echo = false;
+    r.out.clear();
+    r.tty.input("s3cret\n");
+    CHECK(r.tty.read_line("Password: ", line, hidden));
+    CHECK_EQ(line, std::string("s3cret"));
+    CHECK_EQ(tty_plain(r.seen()), std::string("Password: \n"));
+    // ^C typed while nothing reads the keys stops what runs and drops the
+    // typeahead; typed at a line being read, it gives an empty line.
+    r.tty.interrupted = false;
+    r.tty.input("abc\x03");
+    CHECK(r.tty.interrupted.load());
+    r.tty.interrupted = false;
+    r.tty.input("ok\n");
+    CHECK(r.tty.read_line("$ ", line, lo));
+    CHECK_EQ(line, std::string("ok"));
+    bool intr = false, done = false;
+    r.out.clear();
+    std::thread rl([&] { done = r.tty.read_line("$ ", line, lo, &intr); });
+    CHECK(r.wait_for("$ "));
+    r.tty.input("abc\x03");
+    rl.join();
+    CHECK(done);
+    CHECK(intr);
+    CHECK_EQ(line, std::string());
+    CHECK(!r.tty.interrupted.load());
+    r.tty.input("\x04");
+    CHECK(!r.tty.read_line("$ ", line, lo));
+    // Cooked output turns \n into \r\n; raw sends it as it is.
+    r.out.clear();
+    r.tty.write("a\nb");
+    r.tty.set_raw(true);
+    r.tty.write("c\nd");
+    r.tty.set_raw(false);
+    CHECK_EQ(r.seen(), std::string("a\r\nbc\nd"));
+    r.tty.resize(30, 100);
+    CHECK_EQ(r.tty.rows(), 30);
+    CHECK_EQ(r.tty.cols(), 100);
+    // read -n takes characters as they come.
+    std::string got;
+    r.tty.input("xyz");
+    CHECK(r.tty.read_chars(2, '\n', true, got));
+    CHECK_EQ(got, std::string("xy"));
+}
+
+TEST(nxsh_tty_interactive_shell) {
+    vfs::mkdirs("/switch/OpenCodeNX");
+    vfs::write_file("/switch/OpenCodeNX/.bashrc", "PS1='$ '\nalias hi='echo hello from bashrc'\n");
+    vfs::remove_file("/switch/OpenCodeNX/.bash_history");
+    TtyRig r;
+    nxsh::Options o;
+    o.cwd = "/";
+    o.env["HOME"] = "/switch/OpenCodeNX";
+    int code = -1;
+    std::thread t([&] { code = nxsh::interactive(r.tty, o); });
+    r.tty.input("hi\n");
+    CHECK(r.wait_for("hello from bashrc\n$ "));
+    // A line that goes on: PS2.
+    r.tty.input("for i in 1 2\ndo echo n=$i\ndone\n");
+    CHECK(r.wait_for("> do echo n=$i\n> done\nn=1\nn=2\n"));
+    // $? stays across lines; the up arrow runs a line again.
+    r.tty.input("false\necho st=$?\n\x1b[A\n");
+    CHECK(r.wait_for("st=1\n"));
+    CHECK(r.wait_for("echo st=$?\nst=0\n"));
+    // read asks at the terminal.
+    r.tty.input("read -p 'Name? ' n; echo \"got $n\"\nbob\n");
+    CHECK(r.wait_for("Name? bob\ngot bob\n"));
+    // The terminal's size, as stty and tput see it, and after a resize.
+    r.tty.resize(30, 100);
+    r.tty.input("stty size; tput cols; echo $COLUMNS; tty\n");
+    CHECK(r.wait_for("30 100\n100\n100\n/dev/pts/0\n"));
+    // ^C stops the command running, and the shell carries on.
+    auto t0 = std::chrono::steady_clock::now();
+    r.tty.input("echo sleeping; sleep 20; echo not-reached\n");
+    CHECK(r.wait_for("sleeping\n"));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    r.tty.input("\x03");
+    r.tty.input("echo after\n");
+    CHECK(r.wait_for("^C\n$ echo after\nafter\n"));
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+    CHECK(tty_plain(r.seen()).find("\nnot-reached") == std::string::npos);
+    // A background job: its number and pid, then Done before a later prompt.
+    r.tty.input("sleep 0.05 &\nsleep 0.3\n");
+    CHECK(r.wait_for("$ sleep 0.05 &\n[1] "));
+    CHECK(r.wait_for("$ sleep 0.3\n[1]+  Done                       sleep 0.05\n$ "));
+    // exit, with its status, and the history kept for next time.
+    r.tty.input("exit 3\n");
+    t.join();
+    CHECK_EQ(code, 3);
+    CHECK(tty_plain(r.seen()).find("$ exit 3\nexit\n") != std::string::npos);
+    std::string hist;
+    CHECK(vfs::read_file("/switch/OpenCodeNX/.bash_history", hist));
+    CHECK(hist.find("echo st=$?\n") != std::string::npos);
+    CHECK(hist.find("exit 3\n") != std::string::npos);
+
+    // ^D at an empty prompt leaves with the last status.
+    TtyRig r2;
+    std::thread t2([&] { code = nxsh::interactive(r2.tty, o); });
+    r2.tty.input("(exit 6)\n\x04");
+    t2.join();
+    CHECK_EQ(code, 6);
+    // As bash 5.2 does: the prompt left as it is, and exit below it.
+    CHECK(tty_plain(r2.seen()).find("(exit 6)\n$ \nexit\n") != std::string::npos);
+    // One command, as bash -c.
+    TtyRig r3;
+    CHECK_EQ(nxsh::interactive(r3.tty, o, "echo once; exit 2"), 2);
+    CHECK_EQ(tty_plain(r3.seen()), std::string("once\n"));
+    vfs::remove_file("/switch/OpenCodeNX/.bashrc");
+    vfs::remove_file("/switch/OpenCodeNX/.bash_history");
+}
+
+TEST(nxsh_stty_tput) {
+    CHECK_EQ(sh("stty size; echo st=$?"), std::string("stty: 'standard input': Inappropriate ioctl for device\nst=1\n"));
+    CHECK_EQ(sh("TERM=xterm-256color; tput setaf 1; tput setaf 12; tput setab 200; tput sgr0; tput cup 4 9; tput colors"),
+             std::string("\033[31m\033[94m\033[48;5;200m\033(B\033[m\033[5;10H256\n"));
+    CHECK_EQ(sh("tput -T dumb cols; tput -T dumb lines; tput -T dumb colors; tput -T dumb bold; echo st=$?; tput -T dumb clear; echo st=$?"),
+             std::string("80\n-1\n-1\nst=1\nst=2\n"));
+    CHECK_EQ(sh("tput -T xterm-256color nosuch; echo st=$?; tput -T foo cols; echo st=$?; TERM= tput cols; echo st=$?"),
+             std::string("tput: unknown terminfo capability 'nosuch'\nst=4\ntput: unknown terminal \"foo\"\nst=3\n"
+                         "tput: No value for $TERM and no -T specified\nst=2\n"));
+    // Nothing to clear without a terminal.
+    CHECK_EQ(sh("clear; reset; echo done"), std::string("done\n"));
+}
+
+TEST(pty_manager) {
+    std::mutex m;
+    std::vector<std::pair<std::string, Json>> events;
+    auto has_event = [&](const std::string& type, const std::string& key, const Json& v) {
+        for (int i = 0; i < 500; i++) {
+            {
+                std::lock_guard<std::mutex> l(m);
+                for (auto& e : events)
+                    if (e.first == type && (key.empty() || static_cast<const Json&>(e.second)[key] == v)) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    pty::Manager mgr([&](const std::string& type, Json p) { std::lock_guard<std::mutex> l(m); events.push_back({type, p}); }, "/");
+    pty::Info info = mgr.create(Json::object());
+    CHECK(info.running);
+    CHECK_EQ(info.command, std::string("/bin/bash"));
+    CHECK_EQ(info.title, "Terminal " + info.id.substr(info.id.size() - 4));
+    CHECK(info.pid >= 4100);
+    CHECK_EQ(mgr.list().size(), (size_t)1);
+    CHECK(has_event("pty.created", "", Json()));
+    Json j = info.to_json();
+    CHECK_EQ(j["status"].str(), std::string("running"));
+    CHECK_EQ(j["cwd"].str(), std::string("/"));
+
+    std::mutex dm;
+    std::string data, backlog;
+    bool closed = false;
+    int conn = mgr.connect(info.id, [&](const std::string& s) { std::lock_guard<std::mutex> l(dm); data += s; },
+                           [&] { std::lock_guard<std::mutex> l(dm); closed = true; }, &backlog);
+    CHECK(conn > 0);
+    auto wait_data = [&](const std::string& text) {
+        for (int i = 0; i < 500; i++) {
+            {
+                std::lock_guard<std::mutex> l(dm);
+                if (tty_plain(backlog + data).find(text) != std::string::npos) return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    mgr.input(info.id, "echo hi $((2+3)) \xc3\xa9\n");
+    CHECK(wait_data("hi 5 \xc3\xa9\n"));
+    Json up = Json::object();
+    up["title"] = "build";
+    Json size = Json::object();
+    size["rows"] = 30;
+    size["cols"] = 100;
+    up["size"] = size;
+    pty::Info after;
+    CHECK(mgr.update(info.id, up, after));
+    CHECK_EQ(after.title, std::string("build"));
+    CHECK(has_event("pty.updated", "", Json()));
+    mgr.input(info.id, "stty size\n");
+    CHECK(wait_data("30 100\n"));
+    // A page that connects later gets what was printed so far.
+    std::string later;
+    int conn2 = mgr.connect(info.id, [](const std::string&) {}, [] {}, &later);
+    CHECK(tty_plain(later).find("hi 5") != std::string::npos);
+    mgr.disconnect(info.id, conn2);
+    mgr.input(info.id, "exit 4\n");
+    CHECK(has_event("pty.exited", "exitCode", Json(4)));
+    for (int i = 0; i < 200 && !closed; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(closed);
+    pty::Info gone;
+    CHECK(!mgr.get(info.id, gone));
+    CHECK_EQ(mgr.list().size(), (size_t)0);
+    CHECK_EQ(mgr.connect("nope", [](const std::string&) {}, [] {}, nullptr), 0);
+
+    // A command that isn't a shell runs once.
+    Json body = Json::object();
+    body["command"] = "echo";
+    Json args = Json::array();
+    args.push_back("once");
+    body["args"] = args;
+    pty::Info one = mgr.create(body);
+    CHECK(has_event("pty.exited", "id", Json(one.id)));
+    // Deleting a terminal hangs it up.
+    pty::Info two = mgr.create(Json::object());
+    CHECK(mgr.remove(two.id));
+    CHECK(has_event("pty.deleted", "id", Json(two.id)));
+    CHECK(!mgr.remove(two.id));
+    pty::Info three = mgr.create(Json::object());
+    (void)three;
+    CHECK(mgr.close(5000));
+}
+
 TEST(nxsh_ssh_agent) {
     vfs::mkdirs("/switch/OpenCodeNX/.ssh");
     for (const char* f : {"id_ed25519", "id_ed25519.pub", "eck", "eck.pub", "rsak", "rsak.pub"})

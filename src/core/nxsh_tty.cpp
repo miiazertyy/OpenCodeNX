@@ -993,7 +993,7 @@ void report_jobs(Shell& sh, Tty& tty) {
 
 }  // namespace
 
-int interactive(Tty& tty, const Options& base) {
+int interactive(Tty& tty, const Options& base, const std::string& command) {
     Options opt = base;
     opt.terminal = true;
     opt.timeout_ms = 0;
@@ -1029,6 +1029,14 @@ int interactive(Tty& tty, const Options& base) {
         sh.vars["LINES"] = std::to_string(tty.rows());
     };
     sizes();
+    if (!command.empty()) {
+        int st = sh.run_line(command);
+        if (sh.exit_requested) st = sh.exit_code;
+        sh.exit_requested = false;
+        sh.run_trap("EXIT");
+        sh.stop_jobs();
+        return st;
+    }
     std::string rc = vfs::join(home, ".bashrc");
     if (vfs::is_file(rc)) {
         std::string q = "'";
@@ -1083,6 +1091,7 @@ int interactive(Tty& tty, const Options& base) {
         }
         tty.interrupted = false;
         sh.cancelled = false;
+        sizes();
         sh.run_line(script);
         if (sh.cancelled || tty.interrupted) {
             if (!tty.hung_up()) tty.write("\n");
