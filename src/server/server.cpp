@@ -633,6 +633,8 @@ void Server::handle(int fd) {
         j["expert_mode"] = e.config().expert_mode;
         j["show_thinking"] = e.config().show_thinking;
         j["show_details"] = e.config().show_details;
+        j["followup"] = e.config().followup;
+        j["language"] = e.config().language;
         Json rm = Json::array();
         for (const auto& r : e.config().recent_models) rm.push_back(r);
         j["recent_models"] = rm;
@@ -657,6 +659,8 @@ void Server::handle(int fd) {
         if (body["expert_mode"].is_bool()) c.expert_mode = body["expert_mode"].boolean();
         if (body["show_thinking"].is_bool()) c.show_thinking = body["show_thinking"].boolean();
         if (body["show_details"].is_bool()) c.show_details = body["show_details"].boolean();
+        if (body["followup"].is_string()) c.followup = body["followup"].str() == "steer" ? "steer" : "queue";
+        if (body["language"].is_string()) c.language = utf8_truncate(trim(body["language"].str()), 40);
         std::string err;
         if (!c.save_state(&err)) { error(fd, 500, err); return; }
         Json j = Json::object();
@@ -666,6 +670,8 @@ void Server::handle(int fd) {
         j["expert_mode"] = c.expert_mode;
         j["show_thinking"] = c.show_thinking;
         j["show_details"] = c.show_details;
+        j["followup"] = c.followup;
+        j["language"] = c.language;
         json(fd, j);
         return;
     }

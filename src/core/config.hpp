@@ -116,6 +116,10 @@ public:
     bool perf_overlay = false;     // frame time, draw calls, CPU and memory on screen
     bool show_thinking = true;
     bool show_details = true;
+    // A prompt sent while the agent works: "queue" waits for the turn to
+    // end, "steer" joins it between two steps.
+    std::string followup = "queue";
+    std::string language;          // the agent answers in it (empty: the one you write in)
     std::vector<std::string> recent_models;
     // The variant picked for each model ("provider/model" -> "high"), as
     // OpenCode remembers it. Missing: the model's default.

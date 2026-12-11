@@ -1979,6 +1979,131 @@ TEST(responses_api_stream) {
     CHECK(body["tools"][0]["name"].str() == "read" && body["tools"][0]["type"].str() == "function");
 }
 
+// A model server that answers each request with the next reply, and calls
+// `hook` with the request's number before it answers.
+struct ScriptedLlm {
+    int fd = -1, port = 0;
+    std::vector<std::string> replies, bodies;
+    std::function<void(size_t)> hook;
+    std::thread th;
+    bool start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        for (int p = 47720; p < 47760 && !port; p++) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+        }
+        if (!port || listen(fd, 4) != 0) return false;
+        th = std::thread([this] {
+            for (size_t k = 0; k < replies.size(); k++) {
+                int c = accept(fd, nullptr, nullptr);
+                if (c < 0) return;
+                std::string req;
+                char buf[8192];
+                size_t want = std::string::npos;
+                while (req.size() < want) {
+                    ssize_t n = recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    req.append(buf, (size_t)n);
+                    size_t h = req.find("\r\n\r\n");
+                    if (h != std::string::npos && want == std::string::npos) {
+                        size_t cl = to_lower(req).find("content-length:");
+                        want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(req.c_str() + cl + 15));
+                    }
+                }
+                size_t h = req.find("\r\n\r\n");
+                std::string body = h == std::string::npos ? "" : req.substr(h + 4), reply;
+                if (contains(body, "Write a title for a conversation")) {
+                    // The session's title, asked in the background: not one of the steps.
+                    reply = "data: {\"choices\":[{\"delta\":{\"content\":\"A title\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    k--;
+                } else {
+                    bodies.push_back(body);
+                    if (hook) hook(k);
+                    reply = replies[k];
+                }
+                std::string out = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: " +
+                                  std::to_string(reply.size()) + "\r\n\r\n" + reply;
+                if (send(c, out.data(), out.size(), 0) < 0) {}
+                close(c);
+            }
+        });
+        return true;
+    }
+    ~ScriptedLlm() {
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
+// A prompt sent while the agent works: "queue" runs it after the turn,
+// "steer" adds it between two steps, so the next call sees it.
+TEST(engine_followup_queue_and_steer) {
+    const std::string tool_reply =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"read\","
+        "\"arguments\":\"{\\\"filePath\\\":\\\"/fup/a.txt\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    for (std::string mode : {"queue", "steer"}) {
+        ScriptedLlm srv;
+        srv.replies = {tool_reply, text_reply("first done"), text_reply("second done")};
+        if (mode == "steer") srv.replies.pop_back();
+        CHECK(srv.start());
+        vfs::mkdirs("/fup/data");
+        vfs::write_file("/fup/a.txt", "hello\n");
+        vfs::write_file("/fup/data/opencodenx.json",
+                        "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                            std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+        Engine e;
+        e.init("/fup/data", "/fup");
+        e.config().followup = mode;
+        e.config().language = mode == "steer" ? "French" : "";   // and the language picked in the settings
+        e.config().auto_approve = true;
+        e.config().auto_compact = false;
+        std::string sid = e.create_session();
+        e.set_session_cwd(sid, "/fup");
+        CHECK(e.set_session_model(sid, "fake/m"));
+        // The follow-up arrives while the first call is answered.
+        srv.hook = [&](size_t k) {
+            if (k != 0) return;
+            PromptInput f;
+            f.session_id = sid;
+            f.text = "and then the other one";
+            e.prompt(f);
+        };
+        PromptInput in;
+        in.session_id = sid;
+        in.text = "read a.txt";
+        std::string err;
+        CHECK(e.prompt(in, &err));
+        e.wait_idle(sid);
+        std::string roles;
+        SessionInfo si;
+        e.session_copy(sid, si);
+        for (const auto& m : si.messages) roles += m.role[0];
+        if (mode == "queue") {
+            CHECK_EQ(srv.bodies.size(), (size_t)3);
+            CHECK_EQ(roles, std::string("uaaua"));   // each step is a message
+            CHECK(srv.bodies.size() == 3 && !contains(srv.bodies[1], "the other one") && contains(srv.bodies[2], "the other one"));
+            CHECK(!contains(srv.bodies[0], "# Language"));
+        } else {
+            CHECK_EQ(srv.bodies.size(), (size_t)2);
+            CHECK_EQ(roles, std::string("uaua"));
+            CHECK(srv.bodies.size() == 2 && contains(srv.bodies[1], "the other one") && contains(srv.bodies[1], "hello"));
+            CHECK(contains(srv.bodies[0], "Always answer the user in French"));
+        }
+        vfs::remove_tree("/fup");
+    }
+}
+
 TEST(responses_api_failure) {
     OneShotServer srv;
     CHECK(srv.start("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Free usage limit reached\"}}}\n\n"));

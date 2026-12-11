@@ -3091,6 +3091,8 @@ void App::open_settings() {
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
                item("thinking", "Show thinking", onoff(cfg.show_thinking)),
                item("details", "Show tool details (diffs, output)", onoff(cfg.show_details)),
+               item("followup", "Follow-up messages", cfg.followup == "steer" ? "steer" : "queue"),
+               item("language", "Language the agent answers in", cfg.language.empty() ? "auto" : cfg.language),
                item("perf", "Performance overlay", onoff(cfg.perf_overlay)),
                item("theme", "Theme", theme_label(th_->name)),
                item("font", "Text size", pct),
@@ -3128,6 +3130,17 @@ void App::open_settings() {
             c.show_details = !c.show_details;
             layout_gen_++;
             save_state();
+        } else if (id == "followup") {
+            // Queue: a message sent while the agent works waits for the turn
+            // to end. Steer: it joins the turn between two steps.
+            c.followup = c.followup == "steer" ? "queue" : "steer";
+            save_state();
+            toast(c.followup == "steer" ? "Steer: a message sent while the agent works is read between two steps"
+                                        : "Queue: a message sent while the agent works waits until it's done",
+                  th_->info);
+        } else if (id == "language") {
+            open_languages();
+            return;
         } else if (id == "perf") {
             c.perf_overlay = !c.perf_overlay;
             save_state();
@@ -3206,6 +3219,40 @@ void App::open_themes() {
     l.on_pick = [this](const ListItem& it) {
         set_theme(it.id);
         // Refresh the menu underneath so it shows the new name.
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "settings") open_settings();
+    };
+    push_list(std::move(l));
+}
+
+// The language the agent answers in (the WebUI's Settings › General too).
+void App::open_languages() {
+    static const char* kLangs[] = {"English", "French", "German", "Spanish", "Italian", "Portuguese", "Brazilian Portuguese",
+                                   "Dutch", "Polish", "Czech", "Swedish", "Danish", "Norwegian", "Finnish", "Greek", "Turkish",
+                                   "Russian", "Ukrainian", "Arabic", "Hebrew", "Hindi", "Indonesian", "Vietnamese", "Thai",
+                                   "Japanese", "Korean", "Simplified Chinese", "Traditional Chinese"};
+    ListModal l;
+    l.title = "Language the agent answers in";
+    l.tag = "languages";
+    const std::string& cur = eng_.config().language;
+    ListItem a;
+    a.id = "";
+    a.label = "Auto";
+    a.detail = "the one you write in";
+    l.items.push_back(a);
+    for (const char* n : kLangs) {
+        ListItem it;
+        it.id = n;
+        it.label = n;
+        if (cur == n) {
+            it.detail = "current";
+            l.sel = (int)l.items.size();
+        }
+        l.items.push_back(it);
+    }
+    if (cur.empty()) l.sel = 0;
+    l.on_pick = [this](const ListItem& it) {
+        eng_.config().language = it.id;
+        save_state();
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "settings") open_settings();
     };
     push_list(std::move(l));

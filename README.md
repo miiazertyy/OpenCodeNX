@@ -76,6 +76,11 @@ permission prompts and model and agent pickers as the console.
   OpenCodeNX is open.
 * **Notifications**: the tab's title, a sound or a browser notification
   when the agent finishes or needs you.
+* **Settings**: as in OpenCode, a message sent while the agent works can
+  wait for it (**Queue**) or reach it between two steps (**Steer**); the
+  agent can answer in a language you pick; and the session tabs, the
+  interface font and the code font are yours to change. The console has
+  the first two in its menu too.
 
 </td>
 <td valign="top">

@@ -853,6 +853,18 @@ const TOKENS = ["--deep","--base","--l1","--l2","--l3","--contrast","--contrast-
 const mix = (a, b, p) => `color-mix(in srgb, ${a} ${p}%, ${b})`;
 const schemeMq = window.matchMedia("(prefers-color-scheme: light)");
 function schemePref() { return localStorage.getItem("oc.scheme") || "system"; }
+// Fonts, in this browser: the bundled ones, the system's, or one installed on this device.
+const UI_FONTS = [["Inter", "Inter"], ["system", "System"]];
+const CODE_FONTS = [["OpenMono", "OpenMono"], ["system", "System"], ["JetBrains Mono", "JetBrains Mono"], ["Fira Code", "Fira Code"], ["Cascadia Code", "Cascadia Code"],
+  ["IBM Plex Mono", "IBM Plex Mono"], ["Source Code Pro", "Source Code Pro"], ["Menlo", "Menlo"], ["Consolas", "Consolas"]];
+function applyFonts() {
+  const root = document.documentElement, ui = localStorage.getItem("oc.font.ui") || "Inter", code = localStorage.getItem("oc.font.code") || "OpenMono";
+  const sans = 'ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif';
+  const mono = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
+  if (ui === "Inter") root.style.removeProperty("--sans"); else root.style.setProperty("--sans", sans);
+  if (code === "OpenMono") root.style.removeProperty("--mono"); else root.style.setProperty("--mono", (code === "system" ? "" : JSON.stringify(code) + ", ") + mono);
+}
+applyFonts();
 function applyTheme(name) {
   S.theme = name in THEMES ? name : "opencode";
   localStorage.setItem("oc.theme", S.theme);
@@ -1421,7 +1433,9 @@ function renderSessions() {
 function saveTabs() { localStorage.setItem("oc.tabs", JSON.stringify(S.tabs)); }
 function renderTabs() {
   if (S.loaded) { const n = S.tabs.length; S.tabs = S.tabs.filter(id => S.sessions.some(s => s.id === id)); if (n !== S.tabs.length) saveTabs(); }
-  let h = S.tabs.map(id => {
+  // Tabs (OpenCode's default) or the sidebar's list alone: then only the open session shows here.
+  const tabs = localStorage.getItem("oc.nav") === "list" ? S.tabs.filter(id => S.view === "session" && id === S.sid) : S.tabs;
+  let h = tabs.map(id => {
     const s = S.sessions.find(s => s.id === id) || { title: "…" };
     const on = S.view === "session" && id === S.sid;
     return `<div class="tab${on ? " on" : ""}" data-id="${esc(id)}"><button class="tl" title="${esc(s.title)}"><span class="tt">${esc(s.title || "Untitled")}</span></button>` +
@@ -3246,6 +3260,12 @@ function openSettings(page) {
   $("#modal").querySelector(".snav").onclick = e => { const b = e.target.closest("[data-page]"); if (b) settingsPage(b.dataset.page); };
   settingsPage(page);
 }
+// The languages the agent can be asked to answer in: the English name goes in its instructions.
+const LANGS = [["", "Auto"], ["English", "English"], ["French", "Français"], ["German", "Deutsch"], ["Spanish", "Español"], ["Italian", "Italiano"],
+  ["Portuguese", "Português"], ["Brazilian Portuguese", "Português (Brasil)"], ["Dutch", "Nederlands"], ["Polish", "Polski"], ["Czech", "Čeština"],
+  ["Swedish", "Svenska"], ["Danish", "Dansk"], ["Norwegian", "Norsk"], ["Finnish", "Suomi"], ["Greek", "Ελληνικά"], ["Turkish", "Türkçe"],
+  ["Russian", "Русский"], ["Ukrainian", "Українська"], ["Arabic", "العربية"], ["Hebrew", "עברית"], ["Hindi", "हिन्दी"], ["Indonesian", "Bahasa Indonesia"],
+  ["Vietnamese", "Tiếng Việt"], ["Thai", "ไทย"], ["Japanese", "日本語"], ["Korean", "한국어"], ["Simplified Chinese", "简体中文"], ["Traditional Chinese", "繁體中文"]];
 const srow = (label, desc, control) => `<div class="srow"><div class="sl"><div>${label}</div>${desc ? `<div class="sd">${desc}</div>` : ""}</div><div class="sc">${control}</div></div>`;
 const tog = (id, on) => `<label class="tog"><input type="checkbox" id="${id}"${on ? " checked" : ""}><span></span></label>`;
 async function settingsPage(page) {
@@ -3261,7 +3281,13 @@ async function settingsPage(page) {
         srow("Expert mode", "Auto-approve also covers system data (backed up first).", tog("sexpert", c.expert_mode)) +
         srow("Show thinking", "Show the model's reasoning, folded, above its answer.", tog("sthink", c.show_thinking !== false)) +
         srow("Show tool details", "Open diffs and command output in the timeline.", tog("sdetail", c.show_details !== false)) +
-        srow("Agent", "For this session and new ones. Tab switches it.", `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`);
+        srow("Agent", "For this session and new ones. Tab switches it.", `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`) +
+        srow("Follow-up messages", "What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course.",
+          `<select class="sel" id="sfollow">${[["queue", "Queue"], ["steer", "Steer"]].map(([v, l]) => `<option value="${v}"${v === (c.followup || "queue") ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow("Language", "The language the agent answers in, on the console too. Auto: the one you write in. The interface itself is in English.",
+          `<select class="sel" id="slang">${LANGS.map(([v, l]) => `<option value="${esc(v)}"${v === (c.language || "") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`);
+      $("#sfollow").onchange = e => setConfig({ followup: e.target.value });
+      $("#slang").onchange = e => setConfig({ language: e.target.value });
       $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked });
       $("#sexpert").onchange = e => setConfig({ expert_mode: e.target.checked });
       $("#sthink").onchange = e => setConfig({ show_thinking: e.target.checked });
@@ -3297,8 +3323,15 @@ async function settingsPage(page) {
         srow("Theme", "Shared with the console.", `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`);
       $("#sscheme").onchange = e => { localStorage.setItem("oc.scheme", e.target.value); applyTheme(S.theme); };
       $("#stheme").onchange = e => setConfig({ theme: e.target.value });
-      el.insertAdjacentHTML("beforeend", srow("Side panel", "Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).", tog("spanel", R.open)));
+      el.insertAdjacentHTML("beforeend", srow("Side panel", "Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).", tog("spanel", R.open)) +
+        srow("Session tabs", "Keep the sessions you open as tabs at the top. Off: switch from the sidebar's list, and only the open session shows there.", tog("snav", localStorage.getItem("oc.nav") !== "list")) +
+        srow("Interface font", "In this browser.", `<select class="sel" id="sfui">${UI_FONTS.map(([v, l]) => `<option value="${esc(v)}"${v === (localStorage.getItem("oc.font.ui") || "Inter") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`) +
+        srow("Code font", "For code, diffs and the terminal, in this browser. A font other than OpenMono and System has to be installed on this device.",
+          `<select class="sel" id="sfcode">${CODE_FONTS.map(([v, l]) => `<option value="${esc(v)}"${v === (localStorage.getItem("oc.font.code") || "OpenMono") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`));
       $("#spanel").onchange = e => setPanel(e.target.checked);
+      $("#snav").onchange = e => { localStorage.setItem("oc.nav", e.target.checked ? "tabs" : "list"); renderTabs(); };
+      $("#sfui").onchange = e => { localStorage.setItem("oc.font.ui", e.target.value); applyFonts(); };
+      $("#sfcode").onchange = e => { localStorage.setItem("oc.font.code", e.target.value); applyFonts(); };
       break;
     }
     case "notifications": {

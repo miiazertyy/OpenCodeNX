@@ -861,13 +861,52 @@ void Engine::wait_idle(const std::string& id) {
 }
 
 bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string* out_text, std::string* err) {
-    std::string user_msg_id;
+    if (!push_user_message(id, in, false, err)) return false;
+
+    // Title in the background (first prompt only).
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (r && !r->info.title_generated && r->info.parent_id.empty()) {
+            r->info.title_generated = true;   // claimed
+            helpers_++;
+            platform::spawn_thread([this, id] {
+                maybe_title(id);
+                helpers_--;
+            });
+        }
+    }
+
+    bool ok = run_loop(id, err);
+
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return ok;
+    r->busy = false;
+    r->abort = false;
+    touch(*r);
+    if (out_text) {
+        const MessageInfo* last = r->info.last_assistant();
+        *out_text = last ? last->plain_text() : "";
+    }
+    Json st = Json::object();
+    st["sessionID"] = id;
+    st["status"] = "idle";
+    emit("session.status", st);
+    emit("session.idle", Json::object().set("sessionID", id));
+    cv_.notify_all();
+    return ok;
+}
+
+bool Engine::push_user_message(const std::string& id, const PromptInput& in, bool steer, std::string* err) {
     {
         Lock lk(mu_);
         SessionRt* r = rt(id);
         if (!r) { if (err) *err = "unknown session"; return false; }
-        r->abort = false;
-        r->busy = true;
+        if (!steer) {
+            r->abort = false;
+            r->busy = true;
+        }
         SessionInfo& s = r->info;
         // A new prompt makes the undone turns unreachable.
         s.redo.clear();
@@ -968,51 +1007,19 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
             if (p.type.empty()) p.type = "file";
             u.parts.push_back(p);
         }
-        user_msg_id = u.id;
         s.messages.push_back(u);
         touch(*r);
         emit_session(s);
         emit_message(s, s.messages.back());
         for (const auto& p : s.messages.back().parts) emit_part(s, s.messages.back(), p);
-        Json st = Json::object();
-        st["sessionID"] = id;
-        st["status"] = "busy";
-        emit("session.status", st);
-    }
-
-    // Title in the background (first prompt only).
-    {
-        Lock lk(mu_);
-        SessionRt* r = rt(id);
-        if (r && !r->info.title_generated && r->info.parent_id.empty()) {
-            r->info.title_generated = true;   // claimed
-            helpers_++;
-            platform::spawn_thread([this, id] {
-                maybe_title(id);
-                helpers_--;
-            });
+        if (!steer) {
+            Json st = Json::object();
+            st["sessionID"] = id;
+            st["status"] = "busy";
+            emit("session.status", st);
         }
     }
-
-    bool ok = run_loop(id, err);
-
-    Lock lk(mu_);
-    SessionRt* r = rt(id);
-    if (!r) return ok;
-    r->busy = false;
-    r->abort = false;
-    touch(*r);
-    if (out_text) {
-        const MessageInfo* last = r->info.last_assistant();
-        *out_text = last ? last->plain_text() : "";
-    }
-    Json st = Json::object();
-    st["sessionID"] = id;
-    st["status"] = "idle";
-    emit("session.status", st);
-    emit("session.idle", Json::object().set("sessionID", id));
-    cv_.notify_all();
-    return ok;
+    return true;
 }
 
 bool Engine::run_loop(const std::string& id, std::string* err) {
@@ -1075,6 +1082,20 @@ bool Engine::run_loop(const std::string& id, std::string* err) {
             return false;
         }
         if (!keep_going) return true;
+        // Follow-ups sent while the agent works: with "steer" they join the
+        // turn here, between two steps, so the next call sees them (OpenCode's
+        // follow-up setting); with "queue" they wait for the turn to end.
+        for (;;) {
+            PromptInput next;
+            {
+                Lock lk(mu_);
+                SessionRt* r = rt(id);
+                if (!r || r->abort || config_.followup != "steer" || r->queue.empty()) break;
+                next = r->queue.front();
+                r->queue.pop_front();
+            }
+            push_user_message(id, next, true, nullptr);
+        }
     }
 }
 
@@ -1987,7 +2008,10 @@ std::string Engine::instructions_text(const SessionInfo& s) {
 
 std::string Engine::system_prompt(const SessionInfo& s, const AgentInfo& agent, const ModelInfo& model) {
     std::string sys = agent.prompt.empty() ? default_system_prompt() : agent.prompt;
-    if (agent.no_tools) return sys;
+    // The language picked in the settings.
+    std::string lang = config_.language.empty() ? "" : "\n\n# Language\nAlways answer the user in " + config_.language +
+                                                         ", whatever language the files, tools and earlier messages use.";
+    if (agent.no_tools) return sys + lang;
     sys += "\n\n<env>\n";
     sys += "Working folder: " + s.cwd + "\n";
     sys += "OpenCodeNX folder: " + data_dir_ + "\n";
@@ -1997,7 +2021,7 @@ std::string Engine::system_prompt(const SessionInfo& s, const AgentInfo& agent, 
     if (vfs::has_places()) sys += places_prompt(platform::storage_kind());
     sys += "</env>";
     sys += instructions_text(s);
-    return sys;
+    return sys + lang;
 }
 
 // ─────────────────────────────── titles / compaction ───────────────────────────────

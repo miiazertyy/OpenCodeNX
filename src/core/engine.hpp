@@ -253,6 +253,9 @@ private:
 
     void worker(const std::string& session_id);
     bool run_loop(const std::string& session_id, std::string* err);
+    // Adds the user's message (its @mentions read) to the session. `steer`:
+    // it joins the running turn, between two steps.
+    bool push_user_message(const std::string& session_id, const PromptInput& in, bool steer, std::string* err);
     bool run_turn(const std::string& session_id, const PromptInput& in, std::string* out_text, std::string* err);
     bool step(const std::string& session_id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model,
               int step_no, bool last_step, bool& keep_going, std::string* err);

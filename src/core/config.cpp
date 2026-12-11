@@ -468,6 +468,8 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         server_pairing = st["server_pairing"].boolean(server_pairing);
         show_thinking = st["show_thinking"].boolean(show_thinking);
         show_details = st["show_details"].boolean(show_details);
+        followup = st["followup"].str(followup) == "steer" ? "steer" : "queue";
+        language = utf8_truncate(st["language"].str(language), 40);
         font_scale = st["font_scale"].number(font_scale);
         keyboard = st["keyboard"].str(keyboard) == "nintendo" ? "nintendo" : "builtin";
         if (st["kb_layouts"].is_array()) {
@@ -621,6 +623,8 @@ bool Config::save_state(std::string* err) const {
     st["server_pairing"] = server_pairing;
     st["show_thinking"] = show_thinking;
     st["show_details"] = show_details;
+    st["followup"] = followup;
+    st["language"] = language;
     st["font_scale"] = font_scale;
     st["show_deprecated"] = show_deprecated;
     st["keyboard"] = keyboard;
