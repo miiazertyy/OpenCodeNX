@@ -1232,13 +1232,10 @@ NATIVE(n_set_async_context) {
     return JS_UNDEFINED;
 }
 
-// A file of Node's library: romfs/js/node/<name>.js, or the NRO's gzipped
-// copy of it (<name>.js.gz, see the Makefile).
+// A file of Node's library: romfs/js/node/<name>.js, or the NRO's packed
+// copy of it (<name>.js.br or .js.gz, see the Makefile).
 bool read_node_lib(const std::string& name, std::string& out) {
-    if (vfs::read_file("romfs:/js/node/" + name + ".js", out)) return true;
-    std::string gz;
-    if (!vfs::read_file("romfs:/js/node/" + name + ".js.gz", gz)) return false;
-    return zip::gunzip(gz, out);
+    return zip::read_bundled("romfs:/js/node/" + name + ".js", out);
 }
 
 // loadBuiltin(name): the source of romfs/js/node/<name>.js, or undefined.

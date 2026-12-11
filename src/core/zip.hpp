@@ -59,5 +59,10 @@ std::string sanitize_entry_path(const std::string& name);
 // gzip a buffer, or unpack a gzip (or zlib) buffer up to max_out bytes.
 bool gzip(std::string_view in, std::string& out);
 bool gunzip(std::string_view in, std::string& out, size_t max_out = 64u << 20);
+// Unpack a Brotli stream (RFC 7932) up to max_out bytes.
+bool unbrotli(std::string_view in, std::string& out, size_t max_out = 64u << 20);
+// A file the app carries packed (the Makefile's romfs rule): vpath itself,
+// or vpath.br (Brotli) or vpath.gz (gzip), unpacked.
+bool read_bundled(const std::string& vpath, std::string& out, size_t max_out = 64u << 20);
 
 }  // namespace oc::zip

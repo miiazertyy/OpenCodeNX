@@ -81,7 +81,7 @@ bool decode(std::string_view text, Data& out, std::string* err = nullptr);
 
 // Files: the SD card copy, else the built-in one in romfs.
 std::string cache_path();        // ~/cache/models.tsv.gz
-std::string builtin_path();      // romfs:/models.tsv.gz
+std::string builtin_path();      // romfs:/models.tsv, packed (.br or .gz)
 bool load(Data& out, std::string* err = nullptr);
 bool save(const Data& d, std::string* err = nullptr);
 

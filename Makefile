@@ -116,7 +116,7 @@ W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c)))
 # QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers stay -O2.
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
-             server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o \
+             server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
              libregexp.o libunicode.o cutils.o dtoa.o tweetnacl.o sfparse.o \
              $(filter-out aes.o aesce.o gcm.o chacha20.o chachapoly.o poly1305.o sha1.o sha256.o \
@@ -171,14 +171,26 @@ $(DATA)/webui.bin: data/webui.html
 	@mkdir -p $(DATA)
 	@gzip -9 -n -c $< > $@
 
-# The romfs as the NRO carries it: Node's library (romfs/js/node, about 2 MB
-# of JavaScript) gzipped, a module inflated when it is first required, and
-# the WebUI's code (romfs/web/*.js) gzipped, sent to the browser as it is.
+# The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
+# of JavaScript), the console's fonts and the built-in model list packed with
+# Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
+# (zip::read_bundled); gzip where there is no brotli tool. The WebUI's code
+# (romfs/web/*.js) is gzipped, as browsers take that over plain HTTP.
+BROTLI := $(shell command -v brotli 2>/dev/null)
 romfs:
 	@mkdir -p $(DATA)/romfs
-	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz
+	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/js/node/*.js.br \
+	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
+	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/web/*.js
+ifneq ($(BROTLI),)
+	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
+	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/models.tsv
+else
+	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js
+endif
+	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 
 $(BUILD): $(DATA)/webui.bin romfs
 	@[ -d $@ ] || mkdir -p $@

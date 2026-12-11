@@ -3,6 +3,7 @@
 // "every hour", "every 30 minutes" or once. They run while OpenCodeNX is
 // open; a run missed while it was closed is skipped, not caught up.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -62,8 +63,10 @@ public:
     bool run_now(const std::string& id, std::string* session_id, std::string* err, int64_t now);
     // Starts what is due. Called every few seconds.
     void tick(int64_t now);
-    // For tests: the time zone (defaults to the platform's).
+    // For tests: the time zone (defaults to the platform's), and the engine's
+    // own ticks by the clock turned off, so that only the test's ticks run.
     std::function<int(int64_t)> offset;
+    std::atomic<bool> clock_ticks{true};
 
 private:
     bool apply(Automation& a, const Json& f, std::string* err, int64_t now);

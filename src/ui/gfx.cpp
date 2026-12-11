@@ -63,17 +63,19 @@ static void set_color(SDL_Renderer* r, uint32_t c, uint8_t a = 255) {
 TTF_Font* Gfx::open(const FontSource& s, int px) {
     if (s.data) return TTF_OpenFontRW(SDL_RWFromConstMem(s.data, (int)s.size), 1, px);
     if (s.path.empty()) return nullptr;
-    if (s.path.size() < 3 || s.path.compare(s.path.size() - 3, 3, ".gz") != 0) return TTF_OpenFont(s.path.c_str(), px);
+    auto packed = [&](const char* ext) { return s.path.size() > 3 && s.path.compare(s.path.size() - 3, 3, ext) == 0; };
+    bool br = packed(".br");
+    if (!br && !packed(".gz")) return TTF_OpenFont(s.path.c_str(), px);
     auto it = unpacked_.find(s.path);
     if (it == unpacked_.end()) {
-        std::string gz, ttf;
+        std::string z, ttf;
         if (FILE* f = fopen(s.path.c_str(), "rb")) {
             char buf[64 * 1024];
             size_t n;
-            while ((n = fread(buf, 1, sizeof buf, f)) > 0) gz.append(buf, n);
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0) z.append(buf, n);
             fclose(f);
         }
-        if (gz.empty() || !zip::gunzip(gz, ttf, 32u << 20)) return nullptr;
+        if (z.empty() || !(br ? zip::unbrotli(z, ttf, 32u << 20) : zip::gunzip(z, ttf, 32u << 20))) return nullptr;
         it = unpacked_.emplace(s.path, std::move(ttf)).first;
     }
     return TTF_OpenFontRW(SDL_RWFromConstMem(it->second.data(), (int)it->second.size()), 1, px);

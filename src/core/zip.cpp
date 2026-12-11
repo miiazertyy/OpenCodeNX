@@ -3,6 +3,7 @@
 #include "zip.hpp"
 
 #include <zlib.h>
+#include <brotli/decode.h>
 
 #include <cstdio>
 #include <cstring>
@@ -279,6 +280,33 @@ bool gzip(std::string_view in, std::string& out) {
     out.resize(zs.total_out);
     deflateEnd(&zs);
     return r == Z_STREAM_END;
+}
+
+bool unbrotli(std::string_view in, std::string& out, size_t max_out) {
+    BrotliDecoderState* d = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
+    if (!d) return false;
+    out.clear();
+    const uint8_t* ip = (const uint8_t*)in.data();
+    size_t ai = in.size();
+    BrotliDecoderResult r;
+    do {
+        char buf[64 * 1024];
+        uint8_t* op = (uint8_t*)buf;
+        size_t ao = sizeof buf;
+        r = BrotliDecoderDecompressStream(d, &ai, &ip, &ao, &op, nullptr);
+        out.append(buf, sizeof buf - ao);
+        if (out.size() > max_out) r = BROTLI_DECODER_RESULT_ERROR;
+    } while (r == BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT);
+    BrotliDecoderDestroyInstance(d);
+    return r == BROTLI_DECODER_RESULT_SUCCESS && ai == 0;
+}
+
+bool read_bundled(const std::string& vpath, std::string& out, size_t max_out) {
+    if (vfs::read_file(vpath, out, max_out)) return true;
+    std::string packed;
+    if (vfs::read_file(vpath + ".br", packed)) return unbrotli(packed, out, max_out);
+    if (vfs::read_file(vpath + ".gz", packed)) return gunzip(packed, out, max_out);
+    return false;
 }
 
 bool gunzip(std::string_view in, std::string& out, size_t max_out) {

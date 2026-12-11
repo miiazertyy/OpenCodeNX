@@ -166,8 +166,10 @@ int main(int argc, char** argv) {
         if (eng.config().autoupdate && platform::online()) updater::start_check();
         if (eng.config().models_refresh && platform::online()) eng.start_catalog_refresh();
 
-        FontSource regular{"romfs:/fonts/JetBrainsMono-Regular.ttf.gz"}, bold{"romfs:/fonts/JetBrainsMono-Bold.ttf.gz"},
-            italic{"romfs:/fonts/JetBrainsMono-Italic.ttf.gz"};
+        // Packed with Brotli, or gzip where the build had no brotli tool.
+        auto bundled = [](const std::string& p) { return FontSource{vfs::is_file(p + ".br") ? p + ".br" : p + ".gz"}; };
+        FontSource regular = bundled("romfs:/fonts/JetBrainsMono-Regular.ttf"), bold = bundled("romfs:/fonts/JetBrainsMono-Bold.ttf"),
+                   italic = bundled("romfs:/fonts/JetBrainsMono-Italic.ttf");
         std::vector<FontSource> fallbacks;
         const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
                                           PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,

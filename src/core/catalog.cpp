@@ -500,7 +500,7 @@ bool decode(std::string_view text, Data& out, std::string* err) {
 // ─────────────────────────────── files ───────────────────────────────
 
 std::string cache_path() { return vfs::join(vfs::home(), "cache/models.tsv.gz"); }
-std::string builtin_path() { return "romfs:/models.tsv.gz"; }
+std::string builtin_path() { return "romfs:/models.tsv"; }
 
 static bool load_file(const std::string& path, Data& out, std::string* err) {
     std::string gz, text;
@@ -516,7 +516,9 @@ bool load(Data& out, std::string* err) {
     std::string e1, e2;
     Data sd, built;
     bool have_sd = vfs::is_file(cache_path()) && load_file(cache_path(), sd, &e1);
-    bool have_built = load_file(builtin_path(), built, &e2);
+    std::string text;
+    bool have_built = zip::read_bundled(builtin_path(), text, 16u << 20) && decode(text, built, &e2);
+    if (!have_built && e2.empty()) e2 = builtin_path() + ": not found";
     // The newer of the two: an old SD copy loses to a newer app's built-in one.
     if (have_sd && (!have_built || sd.updated_ms >= built.updated_ms)) {
         out = std::move(sd);

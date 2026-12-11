@@ -42,6 +42,7 @@
 #include "core/syntax.hpp"
 #include "core/json.hpp"
 #include "core/llm.hpp"
+#include <brotli/encode.h>
 #include "core/nxsh.hpp"
 #include "core/nxsh_tty.hpp"
 #include "core/pty.hpp"
@@ -575,6 +576,7 @@ TEST(automation_schedules) {
         e.init("/switch/OpenCodeNX", "/");
         Automations& au = e.automations();
         au.offset = plus1;
+        au.clock_ticks = false;
         Automation a;
         CHECK(!au.create(Json::parse_or(R"({"prompt":"  ","schedule":{"kind":"daily"}})"), a, &err, mon0730));
         CHECK(!au.create(Json::parse_or(R"({"prompt":"x","schedule":{"kind":"yearly"}})"), a, &err, mon0730));
@@ -5999,6 +6001,60 @@ TEST(nxsh_ssh_forward_specs) {
 
 // ssh-agent and ssh-add, with OpenSSH 9.6's messages; -T has each key sign
 // and checks the signature.
+// The romfs files the NRO carries packed: as they are, Brotli or gzip.
+TEST(zip_bundled_files) {
+    std::string text;
+    for (int i = 0; i < 2000; i++) text += "line " + std::to_string(i) + ": the quick brown fox\n";
+    size_t n = BrotliEncoderMaxCompressedSize(text.size());
+    std::string br(n, '\0');
+    CHECK(BrotliEncoderCompress(11, 22, BROTLI_MODE_TEXT, text.size(), (const uint8_t*)text.data(), &n, (uint8_t*)&br[0]));
+    br.resize(n);
+    std::string back;
+    CHECK(zip::unbrotli(br, back) && back == text);
+    CHECK(!zip::unbrotli(br.substr(0, br.size() / 2), back));
+    CHECK(!zip::unbrotli(br, back, 1000));
+    std::string gz;
+    CHECK(zip::gzip(text, gz));
+    vfs::mkdirs("/bundled");
+    CHECK(vfs::write_file("/bundled/a.js.br", br));
+    CHECK(vfs::write_file("/bundled/b.js.gz", gz));
+    CHECK(vfs::write_file("/bundled/c.js", "plain"));
+    CHECK(vfs::write_file("/bundled/c.js.br", br));
+    CHECK(zip::read_bundled("/bundled/a.js", back) && back == text);
+    CHECK(zip::read_bundled("/bundled/b.js", back) && back == text);
+    CHECK(zip::read_bundled("/bundled/c.js", back) && back == "plain");
+    CHECK(!zip::read_bundled("/bundled/d.js", back));
+    for (const char* f : {"a.js.br", "b.js.gz", "c.js", "c.js.br"}) vfs::remove_file(std::string("/bundled/") + f);
+
+    // node runs from a romfs packed as the NRO's is: only .js.br files.
+    char tmpl[] = "/tmp/oc_romfs_XXXXXX";
+    const char* dir = mkdtemp(tmpl);
+    CHECK(dir != nullptr);
+    if (!dir) return;
+    std::filesystem::path src = std::filesystem::path(OC_SOURCE_DIR) / "romfs/js/node";
+    std::filesystem::create_directories(std::filesystem::path(dir) / "js/node");
+    int packed = 0;
+    for (auto& e : std::filesystem::directory_iterator(src)) {
+        if (e.path().extension() != ".js") continue;
+        std::ifstream in(e.path(), std::ios::binary);
+        std::stringstream ss;
+        ss << in.rdbuf();
+        std::string js = ss.str();
+        size_t m = BrotliEncoderMaxCompressedSize(js.size());
+        std::string out(m, '\0');
+        if (!BrotliEncoderCompress(5, 22, BROTLI_MODE_TEXT, js.size(), (const uint8_t*)js.data(), &m, (uint8_t*)&out[0])) continue;
+        out.resize(m);
+        std::ofstream(std::filesystem::path(dir) / "js/node" / (e.path().filename().string() + ".br"), std::ios::binary) << out;
+        packed++;
+    }
+    CHECK(packed > 100);
+    vfs::set_romfs(dir);
+    CHECK_EQ(sh("node -e 'console.log(require(\"util\").format(\"%s=%d\", \"a\", 1), require(\"path\").join(\"x\", \"y\"))'"),
+             std::string("a=1 x/y\n"));
+    vfs::set_romfs(OC_SOURCE_DIR "/romfs");
+    std::filesystem::remove_all(dir);
+}
+
 // ─────────────────────── The terminal and the interactive shell ───────────────────────
 
 // What a terminal shows, without the escapes that move the cursor or colour.

@@ -616,11 +616,13 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 The NRO is built with devkitPro's official Docker image:
 
 ```bash
-docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64:latest make -j8
+docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64:latest sh -c "apt-get update && apt-get install -y brotli && make -j8"
 ```
 
 Or natively with devkitA64, libnx and the `switch-sdl2`, `switch-sdl2_ttf`,
-`switch-curl` and `switch-zlib` portlibs:
+`switch-curl` and `switch-zlib` portlibs. With the `brotli` tool installed,
+the files in the NRO's romfs are packed with Brotli; without it, with gzip,
+and the NRO is about 270 KB bigger:
 
 ```bash
 make -j8

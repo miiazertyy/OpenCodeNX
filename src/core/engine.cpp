@@ -204,7 +204,7 @@ void Engine::saver_loop() {
         if (stop) break;
         // Automations that are due start from here, every 10 s.
         int64_t now = now_ms();
-        if (now - automations_tick_ >= 10000 && !shut_down_) {
+        if (now - automations_tick_ >= 10000 && !shut_down_ && automations_->clock_ticks) {
             automations_tick_ = now;
             automations_->tick(now);
         }
