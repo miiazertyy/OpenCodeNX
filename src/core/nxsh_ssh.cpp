@@ -45,6 +45,7 @@
 #include <set>
 
 #include "nxsh_cmd.hpp"
+#include "nxsh_tty.hpp"
 #include "platform/platform.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
@@ -542,17 +543,21 @@ Client::~Client() {
     if (fd >= 0 && own_fd) close(fd);
 }
 
+// While the terminal is raw (a session with a terminal on the far side),
+// messages end their lines with \r\n themselves, as ssh's log does.
+static std::string eol(Cmd& c) { return c.sh->opt.tty && c.sh->opt.tty->raw() ? "\r\n" : "\n"; }
+
 void Client::debug(int level, const std::string& msg) {
-    if (st.verbose >= level) live_err(c, "debug" + std::to_string(level) + ": " + msg + "\n");
+    if (st.verbose >= level) live_err(c, "debug" + std::to_string(level) + ": " + msg + eol(c));
 }
 
 void Client::say(const std::string& msg) {
     std::string ll = lower(cfg.get("loglevel"));
-    if (!st.quiet && ll != "quiet" && ll != "fatal" && ll != "error") live_err(c, msg + "\n");
+    if (!st.quiet && ll != "quiet" && ll != "fatal" && ll != "error") live_err(c, msg + eol(c));
 }
 
 void Client::error(const std::string& msg) {
-    if (lower(cfg.get("loglevel")) != "quiet") live_err(c, msg + "\n");
+    if (lower(cfg.get("loglevel")) != "quiet") live_err(c, msg + eol(c));
 }
 
 std::string Client::last_error() {
@@ -904,6 +909,45 @@ bool Client::check_host_key() {
             error("No " + label + " host key is known for " + name + " and you have requested strict checking.");
         return false;
     }
+    if (strict == "ask" && c.sh->opt.tty) {
+        // At a terminal, ssh asks; elsewhere a new host is added as with
+        // accept-new, as no one could answer.
+        std::string addr = ip.empty() || ip == "UNKNOWN" ? "<no hostip for proxy command>"
+                         : port == 22 ? ip : "[" + ip + "]:" + std::to_string(port);
+        std::vector<std::string> others;
+        for (auto& f : files) {
+            std::string data;
+            if (!vfs::read_file(f, data)) continue;
+            int n = 0;
+            for (auto& raw : split(data, '\n')) {
+                n++;
+                std::vector<std::string> w;
+                split_args(trim(raw), w);
+                if (!w.empty() && w[0][0] == '@') w.erase(w.begin());
+                if (w.size() < 3 || base64_decode(w[2]) != blob) continue;
+                others.push_back(f + ":" + std::to_string(n) + ": " + (w[0][0] == '|' ? "[hashed name]" : w[0]));
+            }
+        }
+        std::string msg = "The authenticity of host '" + name + " (" + addr + ")' can't be established.\n" + label +
+                          " key fingerprint is " + fp + ".\n";
+        if (others.empty()) {
+            msg += "This key is not known by any other names.\n";
+        } else {
+            msg += "This host key is known by the following other names/addresses:\n";
+            for (size_t i = 0; i < others.size() && i < 8; i++) msg += "    " + others[i] + "\n";
+            if (others.size() > 8) msg += "    (" + std::to_string(others.size() - 8) + " additional names omitted)\n";
+        }
+        msg += "Are you sure you want to continue connecting (yes/no/[fingerprint])? ";
+        for (;;) {
+            std::string a;
+            if (!ask(msg, false, a, true)) return false;
+            a = trim(a);
+            a = a.substr(0, a.find_first_of(" \t"));
+            if (a.empty() || lower(a) == "no") return false;
+            if (lower(a) == "yes" || a == fp) break;
+            msg = "Please type 'yes', 'no' or the fingerprint: ";
+        }
+    }
     if (files.empty()) return true;
     std::string entry = yesno(cfg.get("hashknownhosts", "no"), false) ? hash_known_host(name) : name;
     std::string line = entry + " " + ktype + " " + base64_encode(blob) + "\n";
@@ -924,15 +968,33 @@ bool Client::check_host_key() {
     return true;
 }
 
-bool Client::ask(const std::string& prompt, bool passphrase, std::string& answer) {
+bool Client::ask(const std::string& prompt, bool passphrase, std::string& answer, bool echo) {
     (void)passphrase;
     PassGiver& g = pass_giver();
-    if (g.active && prompt.find(g.prompt) != std::string::npos) {
+    if (!echo && g.active && prompt.find(g.prompt) != std::string::npos) {
         answer = g.password;
         return true;
     }
     std::string askpass = c.sh->get("SSH_ASKPASS"), req = c.sh->get("SSH_ASKPASS_REQUIRE");
-    if (!askpass.empty() && req != "never" && (req == "force" || req == "prefer" || !c.sh->get("DISPLAY").empty())) {
+    bool display = !c.sh->get("DISPLAY").empty();
+    if (Tty* t = c.sh->opt.tty) {
+        // A person at the terminal answers, unless SSH_ASKPASS_REQUIRE says
+        // otherwise (read_passphrase()).
+        if (askpass.empty() || req == "never" || !(req == "force" || (req == "prefer" && display))) {
+            live_out(c);
+            Tty::LineOpts lo;
+            lo.echo = echo;
+            bool intr = false;
+            std::string a;
+            if (!t->read_line(prompt, a, lo, &intr) || intr) {
+                t->interrupted = true;   // as SIGINT: ssh stops
+                return false;
+            }
+            answer = a;
+            return true;
+        }
+    }
+    if (!askpass.empty() && req != "never" && (req == "force" || req == "prefer" || display)) {
         std::string out;
         int stt = c.sh->run_argv({askpass, prompt}, nullptr, false, out);
         if (stt != 0) return false;
@@ -1204,6 +1266,14 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
                     }
                     break;
                 case 'Q': a.query = val; break;
+                case 'e':
+                    if (!(val.size() == 1 || val == "none" ||
+                          (val.size() == 2 && val[0] == '^' && (unsigned char)val[1] >= 64 && (unsigned char)val[1] < 128))) {
+                        live_err(c, "Bad escape character '" + val + "'.\n");
+                        return 255;
+                    }
+                    a.st.cfg.put("escapechar", {val});
+                    break;
                 case 'J': a.st.cfg.put("proxyjump", {val}); break;
                 case 'L': case 'R': case 'D': {
                     Forward f;
@@ -1239,7 +1309,7 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
                 case 'O':
                     live_err(c, "No ControlPath specified for \"-O\" command\n");
                     return 255;
-                default: break;   // -b -B -e -E -S -P: nothing to do here
+                default: break;   // -b -B -E -S -P: nothing to do here
                 }
                 continue;
             }
@@ -2054,6 +2124,118 @@ std::vector<Forward> wanted_forwards(Client& cl) {
     return list;
 }
 
+// The escape character (EscapeChar, -e): a key, ^X, or -1 for none.
+int escape_char(const std::string& v) {
+    if (v == "none") return -1;
+    if (v.size() == 2 && v[0] == '^') return v[1] & 31;
+    return v.size() == 1 ? (unsigned char)v[0] : '~';
+}
+
+// The session of ssh with a terminal on the far side: keys go up as typed
+// (ssh's escapes taken out: ~. ends it, ~? lists them, ~~ sends a ~), the
+// output comes back to the terminal unchanged, and a new size of the
+// terminal goes along. Returns the exit status, -1 for ~., or -2 when the
+// connection was lost.
+int tty_session(Client& cl, Cmd& c, LIBSSH2_CHANNEL* ch, Forwarder& fw, Tty& t) {
+    int esc = escape_char(cl.cfg.get("escapechar", "~"));
+    std::string e = esc < 0 ? "" : esc < 32 ? std::string("^") + (char)(esc + 64) : std::string(1, (char)esc);
+    live_out(c);
+    t.set_raw(true);
+    struct Cooked {
+        Tty& t;
+        ~Cooked() { t.set_raw(false); }
+    } cooked{t};
+    unsigned seen = t.resizes();
+    bool line_start = true, escaped = false, lost = false;
+    std::string up;
+    std::vector<char> buf(32768);
+    for (;;) {
+        bool progress = false;
+        std::string keys;
+        if (t.read(keys, 0)) {
+            progress = true;
+            for (char k : keys) {
+                if (escaped) {
+                    escaped = false;
+                    if (k == '.') return -1;
+                    if (k == '?') {
+                        live_err(c, e + "?\r\nSupported escape sequences:\r\n"
+                                    " " + e + ".   - terminate connection (and any multiplexed sessions)\r\n"
+                                    " " + e + "?   - this message\r\n"
+                                    " " + e + e + "   - send the escape character by typing it twice\r\n"
+                                    "(Note that escapes are only recognized immediately after newline.)\r\n");
+                        continue;
+                    }
+                    if ((unsigned char)k != esc) up += (char)esc;
+                    up += k;
+                    line_start = false;
+                    continue;
+                }
+                if (line_start && esc >= 0 && (unsigned char)k == esc) {
+                    escaped = true;
+                    continue;
+                }
+                line_start = k == '\r' || k == '\n';
+                up += k;
+            }
+        } else if (t.hung_up()) {
+            return -1;
+        }
+        if (!up.empty()) {
+            ssize_t w = libssh2_channel_write(ch, up.data(), up.size());
+            if (w > 0) {
+                up.erase(0, (size_t)w);
+                progress = true;
+            } else if (w != LIBSSH2_ERROR_EAGAIN) {
+                up.clear();
+            }
+        }
+        if (t.resizes() != seen) {
+            seen = t.resizes();
+            int cols = t.cols(), rows = t.rows();
+            cl.call([&] { return libssh2_channel_request_pty_size(ch, cols, rows); });
+        }
+        ssize_t n = libssh2_channel_read(ch, buf.data(), buf.size());
+        if (n > 0) {
+            live_out(c).append(buf.data(), (size_t)n);
+            live_out(c);
+            progress = true;
+        } else if (n < 0 && n != LIBSSH2_ERROR_EAGAIN) {
+            lost = true;
+            break;
+        }
+        ssize_t er = libssh2_channel_read_stderr(ch, buf.data(), buf.size());
+        if (er > 0) {
+            live_err(c, std::string(buf.data(), (size_t)er));
+            progress = true;
+        }
+        if (fw.pump()) progress = true;
+        if (fw.lost) {
+            lost = true;
+            break;
+        }
+        if (!progress && libssh2_channel_eof(ch)) break;
+        if (!progress) {
+            int seconds = 0;
+            libssh2_keepalive_send(cl.s, &seconds);
+            fw.wait(10);
+        }
+    }
+    if (lost) return -2;
+    t.set_raw(false);
+    cl.call([&] { return libssh2_channel_close(ch); });
+    cl.call([&] { return libssh2_channel_wait_closed(ch); });
+    int status = libssh2_channel_get_exit_status(ch);
+    char* sig = nullptr;
+    size_t siglen = 0;
+    libssh2_channel_get_exit_signal(ch, &sig, &siglen, nullptr, nullptr, nullptr, nullptr);
+    if (sig) {
+        libssh2_free(cl.s, sig);
+        status = 255;
+    }
+    return status;
+}
+
 // One ssh connection, from reading the config to the command's exit status.
 // ready() runs once it is logged in and the forwards listen (ssh -f goes to
 // the background there).
@@ -2175,15 +2357,27 @@ int ssh_session(Cmd& c, SshArgs& a, const Dest& d, const std::function<void()>& 
                 if (cl.call([&] { return libssh2_channel_request_auth_agent(ch); }) == 0) cl.forward_agent = sock;
             }
         }
-        // A terminal: -tt (or RequestTTY force) only, as ssh's stdin is never one here.
+        // A terminal on the far side: when stdin is the terminal (the shell
+        // of interactive()) and no command is given, with -t, or -tt.
         std::string rt = lower(cl.cfg.get("requesttty", "auto"));
-        bool want_tty = !a.no_tty && (a.tflag >= 2 || rt == "force");
-        if (!want_tty && !a.no_tty && (a.tflag == 1 || rt == "yes"))
+        Tty* tty = c.sh->opt.tty;
+        bool stdin_tty = tty && !c.has_in && !no_stdin && !a.fork_bg;
+        bool want_tty;
+        if (a.no_tty || rt == "no") want_tty = false;
+        else if (a.tflag || rt == "yes" || rt == "force") want_tty = true;
+        else want_tty = cmd.empty() && !a.subsystem;
+        if (want_tty && !stdin_tty && a.tflag < 2 && rt != "force") {
             cl.say("Pseudo-terminal will not be allocated because stdin is not a terminal.");
+            want_tty = false;
+        }
         if (want_tty) {
             std::string term = c.sh->get("TERM");
             if (term.empty()) term = "xterm";
             int cols = atoi(c.sh->get("COLUMNS").c_str()), rows = atoi(c.sh->get("LINES").c_str());
+            if (stdin_tty) {
+                cols = tty->cols();
+                rows = tty->rows();
+            }
             int rc = cl.call([&] {
                 return libssh2_channel_request_pty_ex(ch, term.c_str(), (unsigned)term.size(), nullptr, 0,
                                                       cols > 0 ? cols : 80, rows > 0 ? rows : 24, 0, 0);
@@ -2203,6 +2397,24 @@ int ssh_session(Cmd& c, SshArgs& a, const Dest& d, const std::function<void()>& 
         if (rc) {
             cl.error("exec request failed on channel " + std::to_string(fw.session_no));
             return 255;
+        }
+        if (want_tty && stdin_tty) {
+            // The keys go up as they are typed and what comes back goes to
+            // the terminal as it is: the far side's terminal does the rest.
+            int status = tty_session(cl, c, ch, fw, *tty);
+            if (status == -2) {
+                cl.error("Connection to " + cl.hostname + " closed by remote host.");
+                libssh2_channel_free(ch);
+                return 255;
+            }
+            if (status == -1) {   // ~.
+                libssh2_channel_free(ch);
+                cl.say("Connection to " + cl.hostname + " closed.");
+                return 255;
+            }
+            libssh2_channel_free(ch);
+            cl.say("Connection to " + cl.hostname + " closed.");
+            return status;
         }
         // Stdin goes up while stdout and stderr come down, as they arrive.
         static const std::string empty;

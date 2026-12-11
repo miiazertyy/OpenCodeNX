@@ -646,7 +646,7 @@ struct Editor {
         } else {
             return 0;
         }
-        refresh();
+        if (o.echo) refresh();   // a password shows nothing that could change
         return 0;
     }
 
@@ -815,14 +815,19 @@ std::string prompt_string(Shell& sh, const std::string& ps, size_t histno) {
                 }
         }
     }
-    if (out.find_first_of("$`") == std::string::npos) return out;
+    bool expands = out.find('`') != std::string::npos;
+    for (size_t i = 0; i + 1 < out.size() && !expands; i++)
+        expands = out[i] == '$' && (isalnum((unsigned char)out[i + 1]) || strchr("_{(?!#@*-$", out[i + 1]));
+    if (!expands) return out;
     std::string q;
     for (char c : out) {
         if (c == '"' || c == '\\') q += '\\';
         q += c;
     }
     std::string res;
+    int st = sh.last_status;   // $? is the last command's, not the prompt's
     sh.subshell("printf '%s' \"" + q + "\"", nullptr, false, res);
+    sh.last_status = st;
     return res;
 }
 

@@ -139,7 +139,8 @@ private:
     // The agent's keys (IdentityAgent, SSH_AUTH_SOCK): true once logged in
     // with one; tried gets the keys offered.
     bool agent_auth(const std::vector<std::string>& only, std::vector<std::string>& tried);
-    bool ask(const std::string& prompt, bool passphrase, std::string& answer);
+    // A password, passphrase or (echo) a yes/no: from sshpass, the terminal or SSH_ASKPASS.
+    bool ask(const std::string& prompt, bool passphrase, std::string& answer, bool echo = false);
     std::vector<std::string> known_files() const;
     friend void kbd_callback(const char*, int, const char*, int, int, const LIBSSH2_USERAUTH_KBDINT_PROMPT*,
                              LIBSSH2_USERAUTH_KBDINT_RESPONSE*, void**);
