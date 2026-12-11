@@ -464,8 +464,20 @@ std::vector<SessionSummary> SessionStore::list() const {
     if (!vfs::list_dir(dir_, entries)) return out;
     std::lock_guard<std::mutex> lk(idx_mu_);
     load_index();
-    std::set<std::string> seen;
+    std::set<std::string> seen, names;
+    for (const auto& e : entries) names.insert(e.name);
     for (const auto& e : entries) {
+        // Caught being saved on a card where the old file goes before the
+        // new one takes its name: the session is still there.
+        if (!e.is_dir && ends_with(e.name, ".json.tmp") && !names.count(e.name.substr(0, e.name.size() - 4))) {
+            std::string key = e.name.substr(0, e.name.size() - 9);
+            auto it = index_.find(key);
+            if (it != index_.end()) {
+                seen.insert(key);
+                out.push_back(it->second.s);
+            }
+            continue;
+        }
         if (e.is_dir || !ends_with(e.name, ".json")) continue;
         std::string key = e.name.substr(0, e.name.size() - 5);
         seen.insert(key);

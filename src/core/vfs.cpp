@@ -256,8 +256,11 @@ bool write_file_atomic(const std::string& vpath, std::string_view data, std::str
     if (!l.device.empty()) return write_file(vpath, data, false, err);
     std::string tmp = vpath + ".tmp";
     if (!write_file(tmp, data, false, err)) return false;
-    // exFAT/FAT: rename fails if the target exists.
+    // The rename replaces the file in one step where it can; on exFAT/FAT it
+    // fails while the target exists, and the old file goes first (readers
+    // then look for the .tmp, see SessionStore::list).
     std::string rt = real(tmp);
+    if (::rename(rt.c_str(), l.real.c_str()) == 0) return true;
     ::remove(l.real.c_str());
     if (::rename(rt.c_str(), l.real.c_str()) != 0) {
         if (err) *err = errno_string();
