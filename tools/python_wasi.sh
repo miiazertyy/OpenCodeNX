@@ -44,7 +44,10 @@ fetch "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-$WASI_
       wasi-sdk.tar.gz "$WASI_SDK_SHA256"
 tar -xzf wasi-sdk.tar.gz
 SDK="$WORK/wasi-sdk-$WASI_SDK.0-x86_64-linux"
-CC="$SDK/bin/clang --target=wasm32-wasip1"
+# CPython's wasi-threads build (threads are wasm32-wasip1-threads instances on
+# one shared memory, started through wasi's thread-spawn): every library it
+# links is built for that target too.
+CC="$SDK/bin/clang --target=wasm32-wasip1-threads -pthread"
 AR="$SDK/bin/llvm-ar"
 DEPS="$WORK/deps"
 mkdir -p "$DEPS/include" "$DEPS/lib"
@@ -119,6 +122,11 @@ tar -xJf Python.tar.xz
 cd "Python-$PY_VERSION"
 export WASI_SDK_PATH="$SDK"
 python3 Platforms/WASI build-python --quiet
+# --enable-wasm-pthreads links with --max-memory=10485760, under the 40 MiB the
+# memory starts with: the memory may grow to 2 GiB (nxsh decides how much of
+# it is really there).
+sed -i 's/--max-memory=10485760/--max-memory=2147483648/' configure
+grep -q -- '--max-memory=2147483648' configure
 # The extension modules are linked in (Modules/Setup.local, made by the
 # step above); zlib, _bz2, _lzma, _zstd and _sqlite3 find their libraries here.
 ZLIB_CFLAGS="-I$DEPS/include" ZLIB_LIBS="-L$DEPS/lib -lz" \
@@ -126,7 +134,7 @@ BZIP2_CFLAGS="-I$DEPS/include" BZIP2_LIBS="-L$DEPS/lib -lbz2" \
 LIBLZMA_CFLAGS="-I$DEPS/include" LIBLZMA_LIBS="-L$DEPS/lib -llzma" \
 LIBZSTD_CFLAGS="-I$DEPS/include" LIBZSTD_LIBS="-L$DEPS/lib -lzstd" \
 LIBSQLITE3_CFLAGS="-I$DEPS/include" LIBSQLITE3_LIBS="-L$DEPS/lib -lsqlite3 -lwasi-emulated-getpid -lwasi-emulated-mman" \
-    python3 Platforms/WASI build-host --quiet --host-runner true
+    python3 Platforms/WASI build-host --quiet --host-runner true -- --enable-wasm-pthreads
 HOSTDIR=cross-build/wasm32-wasip1
 grep -E "^(zlib|_sqlite3|_decimal|pyexpat|_hashlib|_ssl|_ctypes|_bz2|_lzma|_zstd|_socket|select)" "$HOSTDIR/Modules/Setup.stdlib" || true
 STAGE="$WORK/stage"
@@ -165,7 +173,7 @@ cp "$WORK/bzip2-$BZIP2_VERSION/LICENSE" "$PKG/LICENSE-bzip2.txt"
 cp "$WORK/xz-$XZ_VERSION/COPYING.0BSD" "$PKG/LICENSE-liblzma.txt"
 cp "$WORK/zstd-$ZSTD_VERSION/LICENSE" "$PKG/LICENSE-zstd.txt"
 cat > "$PKG/README.txt" <<EOF
-CPython $PY_VERSION for WASI (wasm32-wasip1), as OpenCodeNX's python3 runs it.
+CPython $PY_VERSION for WASI (wasm32-wasip1-threads), as OpenCodeNX's python3 runs it.
 
 Built by tools/python_wasi.sh in https://github.com/miiazertyy/OpenCodeNX from
   Python-$PY_VERSION.tar.xz          sha256 $PY_SHA256
