@@ -2221,6 +2221,94 @@ int Git::run() {
     return 1;
 }
 
+// ── For the explorer and the WebUI's Files tab ──
+
+namespace {
+
+std::string to_gpath(const std::string& v) {
+    std::string r = vfs::real(v);
+#ifdef __SWITCH__
+    if (r.compare(0, 5, "sdmc:") == 0) r.erase(0, 5);
+#endif
+    return r;
+}
+
+std::string to_vpath(std::string g) {
+    while (g.size() > 1 && g.back() == '/') g.pop_back();
+#ifndef __SWITCH__
+    const std::string& root = vfs::root();
+    if (!root.empty() && g.compare(0, root.size(), root) == 0 && (g.size() == root.size() || g[root.size()] == '/'))
+        return g.size() == root.size() ? "/" : g.substr(root.size());
+#endif
+    return g;
+}
+
+// The repository whose work tree holds vdir, and that work tree (virtual).
+bool open_work(const std::string& vdir, G<git_repository>& repo, std::string& work) {
+    lib_init();
+    if (git_repository_open_ext(repo.out(), to_gpath(vdir).c_str(), 0, nullptr) != 0) return false;
+    const char* wd = git_repository_workdir(repo.get());
+    if (!wd) return false;
+    work = to_vpath(wd);
+    return true;
+}
+
+}   // namespace
+
+bool work_status(const std::string& vdir, std::vector<WorkFile>& out, std::string* workdir, bool lines) {
+    G<git_repository> repo;
+    std::string work;
+    if (!open_work(vdir, repo, work)) return false;
+    if (workdir) *workdir = work;
+    // As `git diff HEAD` with the untracked files: what differs from the
+    // last commit, staged or not.
+    G<git_object> head;
+    G<git_tree> tree;
+    if (git_revparse_single(head.out(), repo.get(), "HEAD^{tree}") == 0) tree = G<git_tree>((git_tree*)head.release());
+    git_diff_options o = GIT_DIFF_OPTIONS_INIT;
+    o.flags = GIT_DIFF_INCLUDE_UNTRACKED | GIT_DIFF_RECURSE_UNTRACKED_DIRS | (lines ? GIT_DIFF_SHOW_UNTRACKED_CONTENT : 0);
+    G<git_diff> d;
+    if (git_diff_tree_to_workdir_with_index(d.out(), repo.get(), tree.get(), &o) != 0) return false;
+    size_t n = git_diff_num_deltas(d.get());
+    std::string base = work == "/" ? "" : work;
+    for (size_t i = 0; i < n; i++) {
+        const git_diff_delta* dl = git_diff_get_delta(d.get(), i);
+        WorkFile f;
+        f.status = dl->status == GIT_DELTA_ADDED || dl->status == GIT_DELTA_UNTRACKED ? 'A'
+                   : dl->status == GIT_DELTA_DELETED                                   ? 'D'
+                                                                                        : 'M';
+        f.path = base + "/" + (dl->status == GIT_DELTA_DELETED ? dl->old_file.path : dl->new_file.path);
+        // Lines added and removed, for a few thousand files at most.
+        if (lines && i < 2000) {
+            G<git_patch> p;
+            size_t ctx = 0;
+            if (git_patch_from_diff(p.out(), d.get(), i) == 0 && p)
+                git_patch_line_stats(&ctx, &f.added, &f.removed, p.get());
+        }
+        out.push_back(std::move(f));
+    }
+    return true;
+}
+
+std::vector<bool> ignored_paths(const std::vector<std::string>& vpaths) {
+    std::vector<bool> out(vpaths.size(), false);
+    if (vpaths.empty()) return out;
+    G<git_repository> repo;
+    std::string work;
+    std::string dir = vpaths[0].substr(0, vpaths[0].rfind('/'));
+    if (!open_work(dir.empty() ? "/" : dir, repo, work)) return out;
+    std::string base = work == "/" ? "/" : work + "/";
+    for (size_t i = 0; i < vpaths.size(); i++) {
+        const std::string& p = vpaths[i];
+        if (p.compare(0, base.size(), base) != 0) continue;
+        std::string rel = p.substr(base.size());
+        if (rel.empty() || rel == ".git" || rel.compare(0, 5, ".git/") == 0) continue;
+        int ign = 0;
+        if (git_ignore_path_is_ignored(&ign, repo.get(), rel.c_str()) == 0) out[i] = ign != 0;
+    }
+    return out;
+}
+
 }   // namespace git
 
 int c_git(Cmd& c) {

@@ -1339,6 +1339,43 @@ TEST(server_file_routes) {
     srv.stop();
 }
 
+// The Files tab colours what git says changed, and dims what it ignores.
+TEST(server_file_status) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47481; p < 47501 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    vfs::remove_tree("/fstat");
+    sh("mkdir -p /fstat/src && cd /fstat && git init -q && git config user.name t && git config user.email t@t"
+       " && printf 'a\nb\nc\n' > src/a.txt && echo gone > old.txt && echo '*.log' > .gitignore"
+       " && git add . && git commit -qm one"
+       " && printf 'a\nB\nc\nd\n' > src/a.txt && rm old.txt && printf 'x\ny\n' > src/new.txt && echo l > run.log");
+    int st = 0;
+    Json r = Json::parse_or(http_call(port, "GET", "/file/status?path=/fstat/src", "", "", &st));
+    CHECK_EQ(st, 200);
+    std::string got;
+    for (size_t i = 0; i < r.size(); i++)
+        got += r[i]["path"].str() + " " + r[i]["status"].str() + " +" + std::to_string((int)r[i]["added"].number()) + " -" +
+               std::to_string((int)r[i]["removed"].number()) + "\n";
+    CHECK_EQ(got, std::string("/fstat/old.txt deleted +0 -1\n/fstat/src/a.txt modified +2 -1\n/fstat/src/new.txt added +2 -0\n"));
+    // Outside a work tree: nothing.
+    r = Json::parse_or(http_call(port, "GET", "/file/status?path=/switch", "", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK_EQ(r.size(), (size_t)0);
+    r = Json::parse_or(http_call(port, "GET", "/file/list?path=/fstat", "", "", &st));
+    std::string ign;
+    for (size_t i = 0; i < r.size(); i++)
+        if (r[i]["ignored"].boolean()) ign += r[i]["name"].str() + " ";
+    CHECK_EQ(ign, std::string("run.log "));
+    vfs::remove_tree("/fstat");
+    srv.stop();
+}
+
 // Scanning the QR code signs a browser in with a one-time code.
 TEST(server_pairing) {
     Engine e;

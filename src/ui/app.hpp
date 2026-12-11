@@ -35,6 +35,7 @@ struct ListItem {
     bool note = false;     // a non-selectable line of explanation
     std::string badge;     // a small tag after the label ("Free")
     int indent = 0;        // levels in a tree (the explorer)
+    bool dim = false;      // drawn faint (what git ignores)
     bool fixed() const { return header || note; }
 };
 
@@ -295,7 +296,9 @@ private:
     std::string find_;                   // what the editor highlights and jumps to
     std::set<std::string> expanded_;     // folders open in the explorer
     std::string explorer_root_;
-    std::map<std::string, char> explorer_changed_;   // path → A, M or D (this session)
+    std::map<std::string, char> explorer_changed_;   // path → A, M or D (this session, then git)
+    std::set<std::string> explorer_git_;              // the work trees whose status is in it
+    void explorer_git(const std::string& dir);
     int64_t files_checked_ = 0;          // the last look at open files on disk
     bool check_files_now_ = false;       // look now, contents too (a turn ended)
     int changed_files_ = 0;              // files the session changed (status bar)

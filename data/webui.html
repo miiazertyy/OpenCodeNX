@@ -276,6 +276,10 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .frow > svg { width: 16px; height: 16px; flex: none; color: var(--icon-muted); }
 .frow .fnm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .frow .fsz { color: var(--faint); font-size: 12px; flex: none; font-variant-numeric: tabular-nums; }
+.frow.g-modified .fnm { color: var(--warn); }
+.frow.g-added .fnm { color: var(--ok); }
+.frow.g-deleted .fnm { color: var(--bad); }
+.frow.ign { opacity: 0.55; }
 .frow.note { cursor: default; color: var(--faint); padding-left: calc(26px + var(--d, 0) * 16px); }
 .frow.note:hover { background: none; }
 .tdl { display: flex; flex-direction: column; gap: 2px; }
@@ -2060,8 +2064,9 @@ async function refreshPanel() {
       R.todos = t; R.todosFor = sid;
     } else {
       const root = (cur() && cur().cwd) || S.workspace || "/";
-      if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); }
+      if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); R.git = null; }
       await Promise.all([R.root, ...R.openDirs].filter(p => !R.dirs[p] || R.dirs[p].stale).map(loadDir));
+      await syncGit();
       if (seq !== panelSeq) return;
     }
     // The other tabs' counts.
@@ -2083,6 +2088,7 @@ let panelTimer = 0;
 function panelSoon() {
   R.stale = true;
   for (const k in R.dirs) R.dirs[k].stale = true;
+  if (R.git) R.git.stale = true;
   if (!panelShown()) return;
   clearTimeout(panelTimer);
   panelTimer = setTimeout(refreshPanel, 500);
@@ -2116,6 +2122,25 @@ async function loadDir(path) {
     R.dirs[path] = list;
   } catch (e) { R.dirs[path] = { error: e.message }; }
 }
+// What git says changed in the work trees shown (the session's folder and
+// the open folders that hold a .git), as OpenCode's file tree shows it:
+// files by their status, folders by what they hold.
+async function syncGit() {
+  const roots = [R.root, ...[...R.openDirs].filter(p => Array.isArray(R.dirs[p]) && R.dirs[p].some(en => en.name === ".git"))];
+  const key = roots.join("\n");
+  if (R.git && !R.git.stale && R.git.key === key) return;
+  const lists = await Promise.all(roots.map(r => api("GET", "/file/status?path=" + encodeURIComponent(r)).catch(() => [])));
+  const map = new Map();
+  for (const f of lists.flat()) {
+    if (map.has(f.path) && !map.get(f.path).dir) continue;
+    map.set(f.path, { s: f.status });
+    for (let d = f.path.slice(0, f.path.lastIndexOf("/")); d; d = d.slice(0, d.lastIndexOf("/"))) {
+      const was = map.get(d);
+      map.set(d, { dir: true, s: f.status === "added" && (!was || was.s === "added") ? "added" : "modified" });
+    }
+  }
+  R.git = { key, map };
+}
 function treeHTML(path, depth) {
   const list = R.dirs[path];
   const note = t => `<div class="frow note" style="--d:${depth}">${esc(t)}</div>`;
@@ -2125,7 +2150,8 @@ function treeHTML(path, depth) {
   const MAX = 400;
   return list.slice(0, MAX).map(en => {
     const dir = en.type === "directory", open = dir && R.openDirs.has(en.path);
-    return `<div class="frow${dir ? " dir" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="${esc(disp(en.path))}">` +
+    const g = R.git && R.git.map.has(en.path) ? R.git.map.get(en.path).s : "";
+    return `<div class="frow${dir ? " dir" : ""}${g ? " g-" + g : ""}${en.ignored ? " ign" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="${esc(disp(en.path) + (g ? " · " + cap(g) : "") + (en.ignored ? " · Ignored by git" : ""))}">` +
       `<span class="chev">${dir ? icon(open ? "chevron-down" : "chevron-right") : ""}</span>${icon(dir ? "folder" : "file-document")}` +
       `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}` +
       `<button class="ib sm fmenu" data-fmenu="${esc(en.path)}" title="More" aria-label="More">${icon("outline-dots")}</button></div>` + (open ? treeHTML(en.path, depth + 1) : "");
@@ -2811,7 +2837,7 @@ $("#rbody").onclick = async e => {
     R.openFiles = all ? new Set() : new Set((R.diff || []).map(f => f.file));
     return renderPanel();
   }
-  if (a && a.dataset.ract === "reload") { R.dirs = {}; return refreshPanel(); }
+  if (a && a.dataset.ract === "reload") { R.dirs = {}; R.git = null; return refreshPanel(); }
   if (a && a.dataset.ract === "folder") return openFolders();
   if (a && (a.dataset.ract === "newfile" || a.dataset.ract === "newdir")) return newFile(R.root || "/", a.dataset.ract === "newdir");
   const row = e.target.closest(".frow[data-path]");
@@ -2822,6 +2848,7 @@ $("#rbody").onclick = async e => {
   R.openDirs.add(path);
   renderPanel();
   if (!R.dirs[path] || R.dirs[path].stale) { await loadDir(path); renderPanel(); }
+  if (R.dirs[path].some && R.dirs[path].some(en => en.name === ".git")) { await syncGit(); renderPanel(); }
 };
 window.matchMedia("(min-width: 1200px)").addEventListener("change", () => renderPanel());
 $("#title").onclick = () => rename(S.sid);

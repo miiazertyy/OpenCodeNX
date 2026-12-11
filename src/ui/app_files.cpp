@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "app.hpp"
+#include "core/nxsh_git.hpp"
 #include "core/permission.hpp"
 #include "core/syntax.hpp"
 #include "core/util.hpp"
@@ -274,11 +275,14 @@ void App::browse_folder(const std::string& dir_in) {
 void App::open_explorer(const std::string& select) {
     if (explorer_root_.empty() || !vfs::is_dir(explorer_root_)) explorer_root_ = cwd_;
     if (!starts_with(explorer_root_ + "/", cwd_ + "/") && explorer_root_ != cwd_) explorer_root_ = cwd_;
-    // The files this session changed, coloured like git's status.
+    // The files this session changed, coloured like git's status, then what
+    // git says of the work tree around the folder, as OpenCode's file tree.
     explorer_changed_.clear();
+    explorer_git_.clear();
     if (!sid_.empty())
         for (const auto& f : eng_.session_diff(sid_, false))
             explorer_changed_[f.path] = f.status == "added" ? 'A' : f.status == "deleted" ? 'D' : 'M';
+    explorer_git(explorer_root_);
     // Open the folders down to the file to select.
     if (!select.empty())
         for (std::string d = vfs::dirname(select); d.size() > explorer_root_.size(); d = vfs::dirname(d))
@@ -322,6 +326,24 @@ void App::open_explorer(const std::string& select) {
     push_list(std::move(l));
 }
 
+void App::explorer_git(const std::string& dir) {
+    if (explorer_git_.count(dir)) return;
+    explorer_git_.insert(dir);
+    std::vector<nxsh::git::WorkFile> files;
+    std::string work;
+    if (!nxsh::git::work_status(dir, files, &work, false)) return;
+    explorer_git_.insert(work);
+    for (const auto& f : files) {
+        explorer_changed_[f.path] = f.status;
+        // A folder shows what it holds: new if all of it is.
+        for (std::string d = vfs::dirname(f.path); d.size() > 1 && d != f.path; d = vfs::dirname(d)) {
+            auto it = explorer_changed_.find(d);
+            explorer_changed_[d] = f.status == 'A' && (it == explorer_changed_.end() || it->second == 'A') ? 'A' : 'M';
+            if (d == work) break;
+        }
+    }
+}
+
 void App::explorer_items(ListModal& l) {
     std::string keep = l.sel >= 0 && l.sel < (int)l.items.size() ? l.items[(size_t)l.sel].id : "";
     l.items.clear();
@@ -358,13 +380,23 @@ void App::explorer_items(ListModal& l) {
             std::vector<vfs::Entry> entries;
             if (!vfs::list_dir(dir, entries)) return;
             std::sort(entries.begin(), entries.end(), entry_less);
+            // A work tree opened in the tree gets its colours too; what its
+            // .gitignore leaves out is drawn faint.
+            std::vector<std::string> paths;
             for (const auto& e : entries) {
+                paths.push_back(vfs::join(dir, e.name));
+                if (e.is_dir && e.name == ".git") explorer_git(dir);
+            }
+            std::vector<bool> ign = nxsh::git::ignored_paths(paths);
+            for (size_t i = 0; i < entries.size(); i++) {
+                const auto& e = entries[i];
                 if (l.items.size() >= budget) return;
-                std::string p = vfs::join(dir, e.name);
+                const std::string& p = paths[i];
                 bool open = e.is_dir && expanded_.count(p);
                 ListItem it = row(p, std::string(e.is_dir ? (open ? "▾ " : "▸ ") : "  ") + e.name,
                                   e.is_dir ? "" : human_bytes(e.size));
                 it.indent = depth;
+                it.dim = ign[i];
                 mark(it);
                 l.items.push_back(it);
                 if (open) add(p, depth + 1);

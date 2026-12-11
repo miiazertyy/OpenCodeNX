@@ -1519,7 +1519,8 @@ void App::draw_list(ListModal& l) {
         }
         int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), inner / 2);
         int bw = it.badge.empty() ? 0 : g_.width(it.badge) + 12;
-        int lx = g_.text(tx, ry + 4, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), sel ? kBold : kRegular,
+        uint32_t lc = it.dim ? blend(th.muted, th.bg, 0.3f) : sel ? th.text : blend(th.text, th.muted, 0.25f);
+        int lx = g_.text(tx, ry + 4, it.label, lc, sel ? kBold : kRegular,
                          inner - (tx - x) - dw - bw - 24);
         if (bw) {
             // A square tag, as OpenCode marks free models.

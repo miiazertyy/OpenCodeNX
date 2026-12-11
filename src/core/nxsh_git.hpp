@@ -367,6 +367,22 @@ struct Git {
     void remove_git_file(const std::string& name);
 };
 
+// The files of the work tree holding vdir (a virtual path) that differ from
+// HEAD, staged or not, and the untracked ones: for the explorer and the
+// WebUI's Files tab (OpenCode's /file/status). Status 'A' (new or
+// untracked), 'M' or 'D'; paths virtual. False outside a work tree.
+struct WorkFile {
+    std::string path;
+    char status = 'M';
+    size_t added = 0, removed = 0;
+};
+// Without lines, the added and removed counts stay 0 (faster on the console).
+bool work_status(const std::string& vdir, std::vector<WorkFile>& out, std::string* workdir = nullptr, bool lines = true);
+
+// Which of these paths (virtual, in one folder) the work tree's .gitignore
+// rules leave out; all false outside a work tree.
+std::vector<bool> ignored_paths(const std::vector<std::string>& vpaths);
+
 // A submodule's change as git diff --submodule=log (fmt 1) or =diff (fmt 2)
 // prints it; "" when the change isn't one between two submodule commits.
 std::string submodule_diff_text(Git& g, const git_diff_delta* dl, const LogOpts& lo, bool color);

@@ -20,6 +20,7 @@
 #include "../core/catalog.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
+#include "../core/nxsh_git.hpp"
 #include "../core/permission.hpp"
 #include "../core/updater.hpp"
 #include "../core/variant.hpp"
@@ -975,16 +976,39 @@ void Server::handle(int fd) {
             std::vector<vfs::Entry> entries;
             std::string err;
             if (!vfs::list_dir(path, entries, &err)) { error(fd, 404, err); return; }
+            // What the work tree's .gitignore leaves out, as OpenCode's list says.
+            std::vector<std::string> paths;
+            for (const auto& en : entries) paths.push_back(vfs::join(path, en.name));
+            std::vector<bool> ign = nxsh::git::ignored_paths(paths);
             Json arr = Json::array();
-            for (const auto& en : entries) {
+            for (size_t i = 0; i < entries.size(); i++) {
+                const auto& en = entries[i];
                 Json j = Json::object();
                 j["name"] = en.name;
-                j["path"] = vfs::join(path, en.name);
+                j["path"] = paths[i];
                 j["type"] = en.is_dir ? "directory" : "file";
                 j["size"] = (double)en.size;
                 j["mtime"] = (double)en.mtime;
+                j["ignored"] = (bool)ign[i];
                 arr.push_back(j);
             }
+            json(fd, arr);
+            return;
+        }
+        if (m == "GET" && parts.size() == 2 && parts[1] == "status") {
+            // The files of the folder's git work tree that differ from the
+            // last commit, as OpenCode's /file/status: empty outside one.
+            std::vector<nxsh::git::WorkFile> files;
+            Json arr = Json::array();
+            if (nxsh::git::work_status(path, files))
+                for (const auto& f : files) {
+                    Json j = Json::object();
+                    j["path"] = f.path;
+                    j["added"] = (double)f.added;
+                    j["removed"] = (double)f.removed;
+                    j["status"] = f.status == 'A' ? "added" : f.status == 'D' ? "deleted" : "modified";
+                    arr.push_back(j);
+                }
             json(fd, arr);
             return;
         }

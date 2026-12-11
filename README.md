@@ -245,7 +245,9 @@ Like VS Code, OpenCodeNX works in a folder of your SD card.
   folder or a file, **X** creates, renames, duplicates and deletes, **Y**
   attaches the file to your prompt as `@path`, and **−** searches every
   file name in the folder. The files the agent changed in this session are
-  marked: green for new, orange for changed, red for deleted.
+  marked: green for new, orange for changed, red for deleted. In a git
+  repository the marks follow `git status` instead (a folder shows what it
+  holds), and what `.gitignore` leaves out is drawn faint.
 * **Editor** (`/edit path`, or **A** on a file): tabs, line numbers, and
   colours for JSON, INI and TOML, YAML, Lua, Python, JavaScript, C and C++,
   Markdown, shell scripts and diffs.
@@ -270,8 +272,8 @@ Like VS Code, OpenCodeNX works in a folder of your SD card.
   undoes one file and leaves the rest, like OpenCode's list of modified
   files.
 
-The WebUI has all of this too: the side panel's **Files** and **Changes**
-tabs, the editor, and **Settings › Folders**.
+The WebUI has all of this too: the side panel's **Files** (with the same
+git colours) and **Changes** tabs, the editor, and **Settings › Folders**.
 
 #### Beyond the SD card
 
