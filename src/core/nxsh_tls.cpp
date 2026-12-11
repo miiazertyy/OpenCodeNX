@@ -59,6 +59,8 @@ int oc_tls_hs_group(mbedtls_ssl_context* ssl);
 int oc_tls_last_alert(mbedtls_ssl_context* ssl);
 int oc_tls_post_hs_pending(mbedtls_ssl_context* ssl);
 int oc_tls_sent_alert(mbedtls_ssl_context* ssl);
+size_t oc_tls_finished(mbedtls_ssl_context* ssl, int peer, const unsigned char** data);
+int oc_tls_session_version(const mbedtls_ssl_session* s);
 
 // Mbed TLS's entropy source (MBEDTLS_ENTROPY_HARDWARE_ALT): the console's
 // csrng, or the host's.
@@ -309,6 +311,8 @@ struct Conn {
     };
     std::vector<Verified> verified;
     bool required = false;     // the peer's certificate is required (and checked)
+    mbedtls_ssl_ticket_context* ticket = nullptr;   // a server's ticket keys
+    std::vector<std::string> new_sessions;          // a server's TLS 1.3 tickets: 32-byte id, then the session
 
     Conn() {
         mbedtls_ssl_config_init(&conf);
@@ -597,6 +601,28 @@ std::vector<int> prop_ints(JSContext* ctx, JSValueConst o, const char* name) {
     return out;
 }
 
+// A server's tickets go through these, so that each TLS 1.3 ticket written
+// is also a session for node's 'newSession' (OpenSSL's new-session callback).
+int conn_ticket_write(void* p, const mbedtls_ssl_session* s, unsigned char* start, const unsigned char* end,
+                      size_t* tlen, uint32_t* lifetime) {
+    Conn* c = (Conn*)p;
+    int r = mbedtls_ssl_ticket_write(c->ticket, s, start, end, tlen, lifetime);
+    if (r || mbedtls_ssl_get_version_number(&c->ssl) != MBEDTLS_SSL_VERSION_TLS1_3) return r;
+    std::string e(32, '\0');
+    oc::platform::random_bytes((unsigned char*)e.data(), e.size());
+    size_t n = 0;
+    mbedtls_ssl_session_save(s, nullptr, 0, &n);
+    std::string data(n, '\0');
+    if (n && mbedtls_ssl_session_save(s, (unsigned char*)data.data(), n, &n) == 0) e += data;
+    else e.append((const char*)start, *tlen);
+    c->new_sessions.push_back(std::move(e));
+    return 0;
+}
+
+int conn_ticket_parse(void* p, mbedtls_ssl_session* s, unsigned char* buf, size_t len) {
+    return mbedtls_ssl_ticket_parse(((Conn*)p)->ticket, s, buf, len);
+}
+
 // setup({verify, servername, alpn, suites, groups, minVersion, maxVersion,
 // serverPreference, session, sniContext, caList, tickets}): 0, or an error.
 //   verify: 0 none, 1 look and go on, 2 a server that wants a certificate
@@ -666,7 +692,8 @@ TLS_FN(conn_setup) {
                                                                       : MBEDTLS_SSL_SRV_CIPHERSUITE_ORDER_CLIENT);
         JS_FreeValue(ctx, pref);
         if (src->server_state()) {
-            mbedtls_ssl_conf_session_tickets_cb(conf, mbedtls_ssl_ticket_write, mbedtls_ssl_ticket_parse, &src->ticket);
+            c->ticket = &src->ticket;
+            mbedtls_ssl_conf_session_tickets_cb(conf, conn_ticket_write, conn_ticket_parse, c);
             mbedtls_ssl_conf_session_cache(conf, &src->cache, mbedtls_ssl_cache_get, mbedtls_ssl_cache_set);
         }
         mbedtls_ssl_conf_new_session_tickets(conf, (uint16_t)prop_int(ctx, o, "tickets", 2));
@@ -696,8 +723,12 @@ TLS_FN(conn_setup) {
             Bytes sb = bytes_of(ctx, sv);
             mbedtls_ssl_session sess;
             mbedtls_ssl_session_init(&sess);
-            if (sb.ok && mbedtls_ssl_session_load(&sess, (const unsigned char*)sb.data.data(), sb.data.size()) == 0)
-                mbedtls_ssl_set_session(&c->ssl, &sess);
+            // A session of a version this client no longer allows is not
+            // offered (Mbed TLS would offer that version alone), as OpenSSL.
+            if (sb.ok && mbedtls_ssl_session_load(&sess, (const unsigned char*)sb.data.data(), sb.data.size()) == 0) {
+                int v = oc_tls_session_version(&sess);
+                if (v >= minv && v <= maxv) mbedtls_ssl_set_session(&c->ssl, &sess);
+            }
             mbedtls_ssl_session_free(&sess);
         }
         JS_FreeValue(ctx, sv);
@@ -874,6 +905,33 @@ TLS_FN(conn_session) {
     return out;
 }
 
+// finished(peer): the verify_data of the last Finished message this side
+// sent (peer false) or received (peer true), or null before there is one.
+TLS_FN(conn_finished) {
+    Conn* c = conn_of(this_val);
+    if (!c || !c->setup_done) return JS_NULL;
+    const unsigned char* d = nullptr;
+    size_t n = oc_tls_finished(&c->ssl, JS_ToBool(ctx, ARG(0)), &d);
+    return n ? u8(ctx, d, n) : JS_NULL;
+}
+
+// takeSessions(): the TLS 1.3 sessions a server made since the last call,
+// as [id, session] pairs, or null.
+TLS_FN(conn_take_sessions) {
+    Conn* c = conn_of(this_val);
+    if (!c || c->new_sessions.empty()) return JS_NULL;
+    JSValue arr = JS_NewArray(ctx);
+    uint32_t i = 0;
+    for (auto& e : c->new_sessions) {
+        JSValue pair = JS_NewArray(ctx);
+        JS_SetPropertyUint32(ctx, pair, 0, u8(ctx, (const unsigned char*)e.data(), 32));
+        JS_SetPropertyUint32(ctx, pair, 1, u8(ctx, (const unsigned char*)e.data() + 32, e.size() - 32));
+        JS_SetPropertyUint32(ctx, arr, i++, pair);
+    }
+    c->new_sessions.clear();
+    return arr;
+}
+
 // exportKeyingMaterial(length, label, context|undefined): bytes, or an error.
 TLS_FN(conn_export_keying_material) {
     Conn* c = conn_of(this_val);
@@ -948,7 +1006,8 @@ const Method kConnProto[] = {
     {"pendingIn", 0, conn_pending_in},  {"shutdown", 0, conn_shutdown},
     {"info", 0, conn_info},             {"peerChain", 0, conn_peer_chain},
     {"verified", 0, conn_verified},     {"session", 0, conn_session},
-    {"exportKeyingMaterial", 3, conn_export_keying_material},
+    {"exportKeyingMaterial", 3, conn_export_keying_material}, {"finished", 1, conn_finished},
+    {"takeSessions", 0, conn_take_sessions},
     {"lastError", 0, conn_last_error},  {"destroy", 0, conn_destroy},
 };
 

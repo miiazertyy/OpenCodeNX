@@ -1161,6 +1161,11 @@ static int ssl_tls13_parse_finished_message(mbedtls_ssl_context *ssl,
                                      MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE);
         return MBEDTLS_ERR_SSL_HANDSHAKE_FAILURE;
     }
+    /* OpenCodeNX: kept for node's getPeerFinished() */
+    if (expected_verify_data_len <= sizeof(ssl->oc_finished[1])) {
+        memcpy(ssl->oc_finished[1], buf, expected_verify_data_len);
+        ssl->oc_finished_len[1] = expected_verify_data_len;
+    }
     return 0;
 }
 
@@ -1236,6 +1241,11 @@ static int ssl_tls13_write_finished_message_body(mbedtls_ssl_context *ssl,
 
     memcpy(buf, ssl->handshake->state_local.finished_out.digest,
            verify_data_len);
+    /* OpenCodeNX: kept for node's getFinished() */
+    if (verify_data_len <= sizeof(ssl->oc_finished[0])) {
+        memcpy(ssl->oc_finished[0], buf, verify_data_len);
+        ssl->oc_finished_len[0] = verify_data_len;
+    }
 
     *out_len = verify_data_len;
     return 0;

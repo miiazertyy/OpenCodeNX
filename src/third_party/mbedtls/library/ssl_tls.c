@@ -8526,6 +8526,9 @@ int mbedtls_ssl_write_finished(mbedtls_ssl_context *ssl)
     ssl->verify_data_len = hash_len;
     memcpy(ssl->own_verify_data, ssl->out_msg + 4, hash_len);
 #endif
+    /* OpenCodeNX: kept for node's getFinished() */
+    memcpy(ssl->oc_finished[0], ssl->out_msg + 4, hash_len);
+    ssl->oc_finished_len[0] = hash_len;
 
     ssl->out_msglen  = 4 + hash_len;
     ssl->out_msgtype = MBEDTLS_SSL_MSG_HANDSHAKE;
@@ -8669,6 +8672,9 @@ int mbedtls_ssl_parse_finished(mbedtls_ssl_context *ssl)
     ssl->verify_data_len = hash_len;
     memcpy(ssl->peer_verify_data, buf, hash_len);
 #endif
+    /* OpenCodeNX: kept for node's getPeerFinished() */
+    memcpy(ssl->oc_finished[1], buf, hash_len);
+    ssl->oc_finished_len[1] = hash_len;
 
     if (ssl->handshake->resume != 0) {
 #if defined(MBEDTLS_SSL_CLI_C)

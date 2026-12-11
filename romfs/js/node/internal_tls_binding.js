@@ -513,7 +513,8 @@ function parseClientHello(buf) {
 }
 
 function helloBody(b) {
-  const out = { servername: '', alpn: null, sessionId: Buffer.alloc(0), ticket: false, ocsp: false, badName: false };
+  const out = { servername: '', alpn: null, sessionId: Buffer.alloc(0), ticket: false, ocsp: false, badName: false,
+                sigalgs: [] };
   let p = 34;
   if (p >= b.length) return out;
   const sidLen = b[p];
@@ -547,7 +548,34 @@ function helloBody(b) {
       out.ticket = d.length > 0;
     } else if (type === 5) {
       out.ocsp = d.length > 0 && d[0] === 1;
+    } else if (type === 13 && d.length >= 2) {
+      const n = Math.min(d.length, 2 + ((d[0] << 8) | d[1]));
+      for (let i = 2; i + 1 < n; i += 2) out.sigalgs.push((d[i] << 8) | d[i + 1]);
     }
+  }
+  return out;
+}
+
+// The signature algorithms a client offered that OpenSSL would share, by
+// the names its getSharedSigalgs() gives them (SHA-1 ones are below its
+// default security level). 3: any version, 2: TLS 1.2 only, 1: TLS 1.3 only.
+const kSigalgs = new Map([
+  [0x0904, ['id-ml-dsa-44+UNDEF', 1]], [0x0905, ['id-ml-dsa-65+UNDEF', 1]], [0x0906, ['id-ml-dsa-87+UNDEF', 1]],
+  [0x0403, ['ECDSA+SHA256', 3]], [0x0503, ['ECDSA+SHA384', 3]], [0x0603, ['ECDSA+SHA512', 3]],
+  [0x0807, ['Ed25519+UNDEF', 3]], [0x0808, ['Ed448+UNDEF', 3]],
+  [0x081a, ['ECDSA+SHA256', 1]], [0x081b, ['ECDSA+SHA384', 1]], [0x081c, ['ECDSA+SHA512', 1]],
+  [0x0804, ['RSA-PSS+SHA256', 3]], [0x0805, ['RSA-PSS+SHA384', 3]], [0x0806, ['RSA-PSS+SHA512', 3]],
+  [0x0809, ['RSA-PSS+SHA256', 3]], [0x080a, ['RSA-PSS+SHA384', 3]], [0x080b, ['RSA-PSS+SHA512', 3]],
+  [0x0401, ['RSA+SHA256', 3]], [0x0501, ['RSA+SHA384', 3]], [0x0601, ['RSA+SHA512', 3]],
+  [0x0303, ['ECDSA+SHA224', 3]], [0x0301, ['RSA+SHA224', 3]],
+  [0x0302, ['DSA+SHA224', 2]], [0x0402, ['DSA+SHA256', 2]], [0x0502, ['DSA+SHA384', 2]], [0x0602, ['DSA+SHA512', 2]],
+]);
+
+function sharedSigalgs(codes, tls13) {
+  const out = [];
+  for (const code of codes) {
+    const e = kSigalgs.get(code);
+    if (e && (e[1] & (tls13 ? 1 : 2))) out.push(e[0]);
   }
   return out;
 }
@@ -662,6 +690,7 @@ class TLSWrap {
     this._alpnCb = false;
     this._certCb = false;
     this._sessionCallbacks = false;
+    this._awaitingNewSession = false;
     this._session = null;           // a client's session to resume
     this._lastSession = null;
     this._sniContext = null;        // what certCbDone or setKeyCert chose
@@ -726,7 +755,10 @@ class TLSWrap {
     if (!(context instanceof SecureContext)) throw new TypeError('Must give a SecureContext as first argument');
     if (this._server) this._sniContext = context;
   }
-  newSessionDone() { this._cycle(); }
+  newSessionDone() {
+    this._awaitingNewSession = false;
+    this._cycle();
+  }
   loadSession() {}
   writesIssuedByPrevListenerDone() {
     this._activeWriteByPrev = false;
@@ -885,6 +917,20 @@ class TLSWrap {
     mc(this.onhandshakedone, this);
   }
 
+  // A server's TLS 1.3 tickets, each a session for 'newSession'; what is to
+  // go out waits for the script's answer, as with Node's.
+  _onNewSessionsServer() {
+    const list = this._conn.takeSessions();
+    // OpenSSL makes no new session of a resumed one.
+    if (!list || !this._sessionCallbacks || this._conn.info().resumed) return;
+    for (const [id, data] of list) {
+      if (this._destroyed) return;
+      this._awaitingNewSession = true;
+      mc(this.onnewsession, this, Buffer.from(id.buffer, id.byteOffset, id.length),
+         Buffer.from(data.buffer, data.byteOffset, data.length));
+    }
+  }
+
   _onNewSessionClient() {
     const s = this._conn.session();
     if (!s) return;
@@ -913,6 +959,10 @@ class TLSWrap {
     if (!this._setup()) return this._fail(this._setupError);
     for (;;) {
       const r = this._conn.read();
+      if (this._server && this._established) {
+        this._onNewSessionsServer();
+        if (this._destroyed) return;
+      }
       if (typeof r === 'object' && r !== null) {
         this._emitRead(r.length, r);
         if (this._destroyed) return;
@@ -962,7 +1012,7 @@ class TLSWrap {
   }
 
   _encOut() {
-    if (!this._helloDone()) return;
+    if (!this._helloDone() || this._awaitingNewSession) return;
     if (this._writeSize !== 0) return;
     if (this._activeWriteByPrev) return;
     if (this._destroyed) return;
@@ -1264,9 +1314,19 @@ class TLSWrap {
   }
   isSessionReused() { return !this._destroyed && this._established && this._conn.info().resumed; }
   getTLSTicket() { return undefined; }
-  getFinished() { return undefined; }
-  getPeerFinished() { return undefined; }
-  getSharedSigalgs() { return []; }
+  getFinished() { return this._finished(false); }
+  getPeerFinished() { return this._finished(true); }
+  _finished(peer) {
+    if (this._destroyed) return undefined;
+    const f = this._conn.finished(peer);
+    return f ? Buffer.from(f.buffer, f.byteOffset, f.length) : undefined;
+  }
+  getSharedSigalgs() {
+    if (this._destroyed || !this._server || !this._established || !this._hello) return [];
+    const info = this._conn.info();
+    if (info.resumed) return [];
+    return sharedSigalgs(this._hello.sigalgs, info.protocol === 'TLSv1.3');
+  }
   exportKeyingMaterial(length, label, context) {
     const r = this._conn.exportKeyingMaterial(length, label, context);
     if (typeof r === 'number') throw cryptoError('0A000044', 'SSL routines', 'internal error', undefined, 'SSL');

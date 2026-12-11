@@ -3123,6 +3123,70 @@ DataCloneError Symbol() could not be cloned.
 )~"));
 }
 
+// tls: the Finished messages, the signature algorithms a server shares with
+// its client (OpenSSL's names), a server's TLS 1.3 sessions ('newSession'),
+// and a session of a version the client no longer allows left out.
+TEST(nxsh_node_tls_handshake_details) {
+    CHECK_EQ(sh("node -e '\n" R"~(const tls = require("tls");
+const key = `-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgpt+JtDDmTRrz6txg
+D2h6t3pwO9AkLVz8iukTgFLQMpChRANCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+
+W2/VvLuJnxGXQc5op240yUGYMh5jtb5EoUYtL+CBnpWrvMA5fDEghCSb
+-----END PRIVATE KEY-----`, cert = `-----BEGIN CERTIFICATE-----
+MIIBmzCCAUGgAwIBAgIUCEu88S7pqPu/BhUB+pa/RMzBYLAwCgYIKoZIzj0EAwIw
+FDESMBAGA1UEAwwJbG9jYWxob3N0MCAXDTI2MTIwOTA1MDY1N1oYDzIxMjYxMTE1
+MDUwNjU3WjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggqhkjO
+PQMBBwNCAATh2/rpwFKhMUlkJc1lxjrJlbretX3+W2/VvLuJnxGXQc5op240yUGY
+Mh5jtb5EoUYtL+CBnpWrvMA5fDEghCSbo28wbTAdBgNVHQ4EFgQUA6AO5aXivNtN
+G1qVNzt6nWXYH9AwHwYDVR0jBBgwFoAUA6AO5aXivNtNG1qVNzt6nWXYH9AwDwYD
+VR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwCgYIKoZI
+zj0EAwIDSAAwRQIgUUXuIOejiFve+PlEw4pUVnKtzp7IPFwy9wvzDRfVkF0CIQCF
+zUCok8YvMVIrJ5uYA0I9WGZ6bZt+D5hXR6ydDoqSfw==
+-----END CERTIFICATE-----`;
+const out = [];
+const sessions = new Map();
+const server = tls.createServer({ key, cert });
+server.on("newSession", (id, data, cb) => { out.push("newSession " + id.length + " " + (data.length > 0)); sessions.set(id.toString("hex"), data); cb(); });
+server.on("resumeSession", (id, cb) => cb(null, sessions.get(id.toString("hex")) || null));
+let peer;
+server.on("secureConnection", (s) => {
+  out.push("server " + s.getFinished().length + " " + s.getPeerFinished().length + " " + s.isSessionReused() + " " + s.getSharedSigalgs().join());
+  peer = s;
+  s.end("hi");
+});
+server.listen(0, () => {
+  const port = server.address().port;
+  const c = tls.connect({ port, ca: cert, servername: "localhost" }, () => {
+    out.push("client " + c.getFinished().length + " " + c.getSharedSigalgs().length);
+  });
+  let session;
+  c.on("session", (s) => { session = s; });
+  c.on("data", () => {});
+  c.on("end", () => {
+    out.push("same " + c.getFinished().equals(peer.getPeerFinished()) + " " + c.getPeerFinished().equals(peer.getFinished()));
+    const c2 = tls.connect({ port, ca: cert, servername: "localhost", session, maxVersion: "TLSv1.2" }, () => {
+      out.push("tls12 " + c2.getFinished().length + " " + c2.getPeerFinished().length);
+    });
+    c2.on("data", () => {});
+    c2.on("end", () => {
+      const c3 = tls.connect({ port, ca: cert, servername: "localhost", session }, () => out.push("resumed " + c3.isSessionReused()));
+      c3.on("data", () => {});
+      c3.on("end", () => setTimeout(() => { server.close(); console.log(out.join("\n")); }, 50));
+    });
+  });
+});)~" "'"),
+             std::string(R"~(client 48 0
+server 48 48 false ECDSA+SHA256,ECDSA+SHA384,ECDSA+SHA512,RSA-PSS+SHA512,RSA-PSS+SHA384,RSA-PSS+SHA256,RSA+SHA512,RSA+SHA384,RSA+SHA256
+newSession 32 true
+newSession 32 true
+same true true
+server 12 12 false ECDSA+SHA256,ECDSA+SHA384,ECDSA+SHA512,RSA+SHA512,RSA+SHA384,RSA+SHA256
+tls12 12 12
+resumed true
+server 48 48 true 
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));

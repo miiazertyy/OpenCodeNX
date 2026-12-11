@@ -2053,6 +2053,12 @@ struct mbedtls_ssl_context {
      *          does not currently restore the user data.
      */
     mbedtls_ssl_user_data_t MBEDTLS_PRIVATE(user_data);
+
+    /* OpenCodeNX: the verify_data of the last Finished message sent ([0])
+     * and received ([1]), kept for node's getFinished() and
+     * getPeerFinished() (Mbed TLS keeps them only for renegotiation). */
+    unsigned char MBEDTLS_PRIVATE(oc_finished)[2][64];
+    size_t MBEDTLS_PRIVATE(oc_finished_len)[2];
 };
 
 /**

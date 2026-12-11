@@ -357,8 +357,10 @@ chat.
     record type, over TCP when a reply is too big), `http`, `https` and
     `tls` run on the console's sockets. `tls` and `https` are clients and
     servers on Mbed TLS (TLS 1.2 and 1.3): ALPN, SNI (`SNICallback`,
-    `addContext`), client certificates, session resumption, TLS over any
-    stream, and Node's checks and errors, worded as OpenSSL words them;
+    `addContext`), client certificates, session resumption (a server's
+    `newSession` and `resumeSession` too), the Finished messages and the
+    shared signature algorithms, TLS over any stream, and Node's checks
+    and errors, worded as OpenSSL words them;
     the trusted roots are the console's own. `http2` runs on nghttp2:
     clients and servers over TLS (h2, `createSecureServer`) or h2c (plain
     TCP or any socket you give it), the compat API, trailers, server push,

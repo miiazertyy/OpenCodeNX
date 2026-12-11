@@ -73,4 +73,19 @@ int oc_tls_post_hs_pending(mbedtls_ssl_context *ssl)
     return ssl->state > MBEDTLS_SSL_HANDSHAKE_OVER;
 }
 
+/* The verify_data of the last Finished message sent (peer 0) or received
+ * (peer 1): its length, 0 before there is one. */
+size_t oc_tls_finished(mbedtls_ssl_context *ssl, int peer, const unsigned char **data)
+{
+    peer = peer ? 1 : 0;
+    *data = ssl->oc_finished[peer];
+    return ssl->oc_finished_len[peer];
+}
+
+/* The protocol version of a session (0x0303 TLS 1.2, 0x0304 TLS 1.3). */
+int oc_tls_session_version(const mbedtls_ssl_session *s)
+{
+    return (int) s->tls_version;
+}
+
 #endif /* MBEDTLS_SSL_TLS_C */
