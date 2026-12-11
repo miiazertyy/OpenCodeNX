@@ -556,6 +556,14 @@ int main(int argc, char** argv) {
         if (g_interrupt.exchange(true)) _exit(130);
     });
 
+    // The PC's side of a paired PC needs no SD card folder.
+    if (cmd == "runner") {
+        http::global_init();
+        http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
+        if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);
+        return runner::client_main(o.args, &g_interrupt);
+    }
+
     std::string root = o.root;
     if (root.empty()) root = ".";
     if (system(("mkdir -p '" + root + "'").c_str()) != 0) {}
@@ -587,7 +595,6 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "term") return term(o);
-    if (cmd == "runner") return runner::client_main(o.args, &g_interrupt);
 
     Engine eng;
     std::string err;

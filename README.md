@@ -109,7 +109,7 @@ Nothing else needed, and nothing else on the network.
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
-<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices, and a big QR code"></td>
+<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices, a paired PC that is connected, and a big QR code"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: sessions, undo and redo, compact, export, models and agents"></td>
@@ -580,6 +580,38 @@ chat.
 * **Safe:** a script that nests too deeply stops with an error instead of
   crashing the app.
 
+### A paired PC
+
+For what the console has no tools for (a compiler, `npm install` with
+native modules, a devkitPro build), pair a PC and the agent sends that work
+there.
+
+1. Build `opencodenx` on the PC (see **Building**).
+2. Run `opencodenx runner CODE` with the code from **+ › Phone & PC**. It
+   finds the console on the network by itself; or give it the address under
+   the QR code, `opencodenx runner http://192.168.1.20:4096/#pair=CODE`.
+3. Leave it running. It connects again by itself, and the PC shows up
+   under **Paired PCs** on the console and in the WebUI's settings.
+
+* **The runner tool:** while a PC is connected, the agent has a tool that
+  runs a command there, with the output as it comes. It asks first, like
+  the shell, and the session's folder goes with it: the files are copied
+  to `~/OpenCodeNX/` on the PC before the command and the changes come
+  back after, so they are in the session's undo like any other edit.
+  A file changed on both sides is kept as the console has it before the
+  command, and as the PC has it after. `node_modules/`, `__pycache__/`, `.venv/` and the
+  folders and patterns in a `.runnerignore` stay where they are.
+* **From the shell:** `runner make` does the same from nxsh (`-n` without
+  copying the folder), and `runner` alone lists the PCs.
+* **Homebrew:** `--install FILE.nro` (and the tool's `install`) puts a
+  built `.nro` in its `/switch/` folder on the SD card, after asking.
+* **Options:** `--workspace DIR` for another folder on the PC, `--name NAME`
+  for the name the console shows, and `--forget` to unpair.
+* **Safe:** the code works once. The PC and the console agree on a key
+  from it (X25519), and everything between them is encrypted and checked
+  (ChaCha20-Poly1305). Commands run on the PC as you, in its workspace.
+  Remove the PC on the console and it is cut off.
+
 ---
 
 ## Install
@@ -619,6 +651,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
+| `runners.json` | The paired PCs, each with the key it connects with |
 | `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |
 | `cache/models.tsv.gz` | The model catalog from models.dev and OpenCode Zen, refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
 

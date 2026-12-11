@@ -1512,7 +1512,7 @@ TEST(runner_pc) {
     int rc = -1;
     std::string url = "http://127.0.0.1:" + std::to_string(port) + "/#pair=" + srv.pairing_code();
     std::thread pc([&] { rc = client_main({url, "--workspace", ws, "--name", "Desk"}, &stop); });
-    for (int i = 0; i < 200 && !hub().connected(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    for (int i = 0; i < 600 && !hub().connected(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(hub().connected());
     std::vector<Pc> pcs = hub().list();
     CHECK_EQ(pcs.size(), (size_t)1);

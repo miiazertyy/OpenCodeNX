@@ -111,7 +111,8 @@ std::vector<Saved> load_saved() {
     std::vector<Saved> out;
     std::string text;
     if (!read_all(config_path(), text)) return out;
-    for (const auto& c : Json::parse_or(text, Json::object())["consoles"].elements()) {
+    Json j = Json::parse_or(text, Json::object());   // kept: a loop over a temporary's member reads freed memory
+    for (const auto& c : j["consoles"].elements()) {
         Saved s{c["url"].str(), c["console"].str(), c["id"].str(), base64_decode(c["key"].str()), c["name"].str()};
         if (!s.url.empty() && !s.id.empty() && s.key.size() == 32) out.push_back(s);
     }
@@ -295,28 +296,87 @@ int dial(const std::string& host, int port, int timeout_ms) {
 }
 
 // What the agent may want to know the PC has.
+// The program NAME on PATH, or "".
+std::string in_path(const std::string& name) {
+    const char* path = getenv("PATH");
+    for (const auto& d : split(path && *path ? path : "/usr/local/bin:/usr/bin:/bin", ':', false)) {
+        if (d.empty()) continue;
+        std::string f = d + "/" + name;
+        struct stat st;
+        if (stat(f.c_str(), &st) == 0 && S_ISREG(st.st_mode) && access(f.c_str(), X_OK) == 0) return f;
+    }
+    return "";
+}
+
+// The first line `EXE ARG` prints, given 3 s at most.
+std::string version_line(const std::string& exe, const char* arg) {
+    int fds[2];
+    if (pipe(fds) != 0) return "";
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+        return "";
+    }
+    if (pid == 0) {
+        setpgid(0, 0);
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) dup2(nul, 0);
+        dup2(fds[1], 1);
+        dup2(fds[1], 2);
+        close(fds[0]);
+        close(fds[1]);
+        execl(exe.c_str(), exe.c_str(), arg, (char*)nullptr);
+        _exit(127);
+    }
+    setpgid(pid, pid);
+    close(fds[1]);
+    std::string out;
+    int64_t end = now_ms() + 3000;
+    while (out.find('\n') == std::string::npos && out.size() < 4096) {
+        int left = (int)(end - now_ms());
+        if (left <= 0) break;
+        pollfd pfd{fds[0], POLLIN, 0};
+        if (poll(&pfd, 1, left) <= 0) break;
+        char buf[512];
+        ssize_t n = read(fds[0], buf, sizeof buf);
+        if (n <= 0) break;
+        out.append(buf, (size_t)n);
+    }
+    close(fds[0]);
+    kill(-pid, SIGKILL);   // only the first line is wanted
+    waitpid(pid, nullptr, 0);
+    return utf8_truncate(trim(out.substr(0, out.find('\n'))), 80);
+}
+
+// What the PC has, for the agent: each tool asked for its version, all at once.
 Json find_tools() {
+    struct Probe {
+        const char* name;
+        const char* arg;
+        std::string exe, line;
+    };
+    std::vector<Probe> probes = {{"bash", "--version"},   {"python3", "--version"}, {"git", "--version"},   {"node", "--version"},
+                                 {"npm", "--version"},    {"gcc", "--version"},     {"clang", "--version"}, {"make", "--version"},
+                                 {"cmake", "--version"},  {"cargo", "--version"},   {"go", "version"},      {"docker", "--version"}};
+    std::vector<std::thread> threads;
+    for (auto& p : probes) {
+        p.exe = in_path(p.name);
+        if (!p.exe.empty()) threads.emplace_back([&p] { p.line = version_line(p.exe, p.arg); });
+    }
+    for (auto& t : threads) t.join();
     Json t = Json::object();
-    auto first_line = [](const std::string& cmd) {
-        std::string out;
-        if (FILE* p = popen((cmd + " 2>&1").c_str(), "r")) {
-            char buf[256];
-            if (fgets(buf, sizeof buf, p)) out = trim(buf);
-            pclose(p);
-        }
-        return utf8_truncate(out, 80);
-    };
-    auto have = [](const std::string& name) {
-        return system(("command -v " + name + " >/dev/null 2>&1").c_str()) == 0;
-    };
-    for (const char* n : {"bash", "python3", "git", "node", "npm", "gcc", "clang", "make", "cmake", "cargo", "go", "docker"})
-        if (have(n)) t[n] = first_line(std::string(n) + " --version");
+    for (const auto& p : probes)
+        if (!p.exe.empty()) t[p.name] = p.line;
     std::string dkp = getenv("DEVKITPRO") ? getenv("DEVKITPRO") : "";
     struct stat st;
     if (dkp.empty() && stat("/opt/devkitpro", &st) == 0) dkp = "/opt/devkitpro";
     if (!dkp.empty()) t["devkitpro"] = dkp;
     for (const char* b : {"chromium", "chromium-browser", "google-chrome", "firefox"})
-        if (have(b)) { t["browser"] = b; break; }
+        if (!in_path(b).empty()) {
+            t["browser"] = b;
+            break;
+        }
     return t;
 }
 
