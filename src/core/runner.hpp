@@ -120,6 +120,18 @@ public:
                     const std::function<void(const std::string&)>& before_change, const Cancelled& cancelled);
     bool fetch(const std::string& rpath, std::string& data, std::string* err);
 
+    // A terminal on the PC: cmd (a login bash when empty) runs there in rdir
+    // with a terminal of its own, as over ssh -t. keys() waits a little for
+    // what is typed and returns false once the terminal is gone; size() gives
+    // the terminal's size, which the PC follows. Returns the exit status, or
+    // -1 with *err.
+    struct Term {
+        std::function<bool(std::string& keys)> keys;
+        std::function<void(int& rows, int& cols)> size;
+        std::function<void(const std::string&)> output;
+    };
+    int terminal(const std::string& rdir, const std::string& cmd, const Term& t, std::string* err);
+
     // What the runner tool and nxsh's runner command do: sync the console's
     // folder to the PC (unless it is the SD card's root), run the command in
     // dir (a console path), and sync back what it changed.
@@ -130,6 +142,7 @@ public:
         bool sync = true;
         Cancelled cancelled;
         std::function<void(const std::string&)> on_output, before_change;
+        const Term* term = nullptr;   // the command runs at this terminal instead
         ExecResult exec;
         SyncResult before, after;
         std::string installed;   // what happened to the .nro

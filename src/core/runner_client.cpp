@@ -16,11 +16,13 @@
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -356,9 +358,9 @@ Json find_tools() {
         const char* arg;
         std::string exe, line;
     };
-    std::vector<Probe> probes = {{"bash", "--version"},   {"python3", "--version"}, {"git", "--version"},   {"node", "--version"},
-                                 {"npm", "--version"},    {"gcc", "--version"},     {"clang", "--version"}, {"make", "--version"},
-                                 {"cmake", "--version"},  {"cargo", "--version"},   {"go", "version"},      {"docker", "--version"}};
+    std::vector<Probe> probes;
+    for (const char* n : {"bash", "python3", "git", "node", "npm", "gcc", "clang", "make", "cmake", "cargo", "go", "docker"})
+        probes.push_back(Probe{n, strcmp(n, "go") == 0 ? "version" : "--version", "", ""});
     std::vector<std::thread> threads;
     for (auto& p : probes) {
         p.exe = in_path(p.name);
@@ -399,6 +401,7 @@ std::string os_name() {
 struct Job {
     pid_t pid = 0;
     std::atomic<bool> kill{false};
+    std::atomic<int> master{-1};   // a terminal's: what is typed goes there
 };
 
 struct Session {
@@ -526,6 +529,97 @@ void run_job(std::shared_ptr<Session> s, std::shared_ptr<Job> job, int64_t rid, 
     fflush(stdout);
 }
 
+// A command with a terminal of its own (bash -l when there is none), as
+// sshd runs one: its output goes to the console as it comes.
+void run_term(std::shared_ptr<Session> s, std::shared_ptr<Job> job, int64_t rid, std::string dir, std::string cmd, int rows, int cols) {
+    auto reply = [&](Json h, std::string_view data = {}) {
+        h["re"] = (double)rid;
+        s->conn->send(h, data);
+    };
+    std::string cwd = inside(s->ws, dir);
+    int m = cwd.empty() || !mkdirs(cwd) ? -1 : posix_openpt(O_RDWR | O_NOCTTY);
+    const char* name = m >= 0 && grantpt(m) == 0 && unlockpt(m) == 0 ? ptsname(m) : nullptr;
+    if (!name) {
+        std::string why = cwd.empty() ? "not a folder in the workspace: " + dir : std::string("no terminal: ") + strerror(errno);
+        if (m >= 0) close(m);
+        reply(Json::object().set("done", true).set("error", why));
+        return;
+    }
+    std::string slave = name;
+    struct winsize wsz{};
+    wsz.ws_row = (unsigned short)std::clamp(rows, 2, 1000);
+    wsz.ws_col = (unsigned short)std::clamp(cols, 10, 1000);
+    ioctl(m, TIOCSWINSZ, &wsz);
+    const char* sh = access("/bin/bash", X_OK) == 0 ? "/bin/bash" : "/bin/sh";
+    printf("$ %s   (a terminal%s)\n", cmd.empty() ? "bash" : utf8_truncate(cmd, 200).c_str(), dir.empty() ? "" : (", in " + dir).c_str());
+    fflush(stdout);
+    int64_t t0 = now_ms();
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        int fd = open(slave.c_str(), O_RDWR);
+        if (fd < 0) _exit(127);
+        ioctl(fd, TIOCSCTTY, 0);
+        dup2(fd, 0);
+        dup2(fd, 1);
+        dup2(fd, 2);
+        for (int i = 3; i < 1024; i++) close(i);
+        for (int sig : {SIGPIPE, SIGINT, SIGQUIT, SIGTERM, SIGHUP, SIGCHLD}) signal(sig, SIG_DFL);
+        setenv("TERM", "xterm-256color", 1);
+        if (chdir(cwd.c_str()) != 0) _exit(126);
+        if (cmd.empty()) execl(sh, sh, "-l", (char*)nullptr);
+        else execl(sh, sh, "-lc", cmd.c_str(), (char*)nullptr);
+        _exit(127);
+    }
+    if (pid < 0) {
+        close(m);
+        reply(Json::object().set("done", true).set("error", std::string("fork: ") + strerror(errno)));
+        return;
+    }
+    job->pid = pid;
+    job->master = m;
+    int status = 0;
+    pid_t done = 0;
+    int64_t hup_at = 0, eof_at = 0, exit_at = 0;
+    for (;;) {
+        int64_t now = now_ms();
+        if (job->kill && !hup_at) {
+            kill(-pid, SIGHUP);   // the terminal was closed
+            hup_at = now;
+        }
+        if (!done && (done = waitpid(pid, &status, WNOHANG)) != 0) exit_at = now;
+        if (done && (eof_at || now - exit_at > 300)) break;   // something it started may hold the terminal
+        if ((eof_at && now - eof_at > 2000) || (hup_at && now - hup_at > 2000)) {
+            kill(-pid, SIGKILL);
+            if (!done) waitpid(pid, &status, 0);
+            break;
+        }
+        struct pollfd pf{m, POLLIN, 0};
+        if (!eof_at && poll(&pf, 1, 20) > 0) {
+            char buf[32768];
+            ssize_t n = read(m, buf, sizeof buf);
+            if (n > 0) reply(Json::object().set("out", true), std::string_view(buf, (size_t)n));
+            else if (n == 0 || (errno != EINTR && errno != EAGAIN)) eof_at = now;   // EIO: the last one left the terminal
+        } else if (eof_at) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
+    job->master = -1;
+    // What it wrote just before it ended.
+    for (;;) {
+        struct pollfd pf{m, POLLIN, 0};
+        char buf[32768];
+        ssize_t n = poll(&pf, 1, 0) > 0 ? read(m, buf, sizeof buf) : 0;
+        if (n <= 0) break;
+        reply(Json::object().set("out", true), std::string_view(buf, (size_t)n));
+    }
+    close(m);
+    int code = WIFEXITED(status) ? WEXITSTATUS(status) : WIFSIGNALED(status) ? 128 + WTERMSIG(status) : -1;
+    reply(Json::object().set("done", true).set("code", code));
+    printf("  exit %d, %.1f s\n", code, (now_ms() - t0) / 1000.0);
+    fflush(stdout);
+}
+
 void handle(std::shared_ptr<Session> s, const Json& h, std::string& data) {
     std::string op = h["op"].str();
     int64_t rid = h["rid"].integer();
@@ -589,10 +683,47 @@ void handle(std::shared_ptr<Session> s, const Json& h, std::string& data) {
             }
             s->running--;
         }).detach();
-    } else if (op == "kill") {
-        Lock lk(s->mu);
-        auto it = s->jobs.find(h["target"].integer());
-        if (it != s->jobs.end()) it->second->kill = true;
+    } else if (op == "term") {
+        auto job = std::make_shared<Job>();
+        {
+            Lock lk(s->mu);
+            s->jobs[rid] = job;
+        }
+        s->running++;
+        std::string dir = h["dir"].str(), cmd = h["cmd"].str();
+        int rows = (int)h["rows"].integer(24), cols = (int)h["cols"].integer(80);
+        std::thread([s, job, rid, dir, cmd, rows, cols] {
+            run_term(s, job, rid, dir, cmd, rows, cols);
+            {
+                Lock lk(s->mu);
+                s->jobs.erase(rid);
+            }
+            s->running--;
+        }).detach();
+    } else if (op == "kill" || op == "term_in" || op == "term_size") {
+        std::shared_ptr<Job> job;
+        {
+            Lock lk(s->mu);
+            auto it = s->jobs.find(h["target"].integer());
+            if (it != s->jobs.end()) job = it->second;
+        }
+        if (!job) return;
+        int m = job->master;
+        if (op == "kill") {
+            job->kill = true;
+        } else if (m >= 0 && op == "term_in") {
+            for (size_t off = 0; off < data.size();) {
+                ssize_t n = write(m, data.data() + off, data.size() - off);
+                if (n > 0) off += (size_t)n;
+                else if (n < 0 && errno == EAGAIN) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                else if (n < 0 && errno != EINTR) break;
+            }
+        } else if (m >= 0) {
+            struct winsize wsz{};
+            wsz.ws_row = (unsigned short)std::clamp((int)h["rows"].integer(24), 2, 1000);
+            wsz.ws_col = (unsigned short)std::clamp((int)h["cols"].integer(80), 10, 1000);
+            ioctl(m, TIOCSWINSZ, &wsz);   // the program hears SIGWINCH
+        }
     } else if (rid) {
         fail("this runner doesn't know \"" + op + "\": update OpenCodeNX on the PC");
     }

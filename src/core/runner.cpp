@@ -14,6 +14,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <thread>
 
 #include <mbedtls/chachapoly.h>
 #include <mbedtls/ecp.h>
@@ -657,6 +658,79 @@ ExecResult Hub::exec(const std::string& rdir, const std::string& command, int64_
     return res;
 }
 
+int Hub::terminal(const std::string& rdir, const std::string& cmd, const Term& t, std::string* err) {
+    Impl* d = impl();
+    std::shared_ptr<Link> link;
+    auto w = std::make_shared<Waiter>();
+    int64_t rid;
+    {
+        Lock lk(d->mu);
+        if (d->links.empty()) {
+            *err = "no PC is connected: run `opencodenx runner` on it";
+            return -1;
+        }
+        link = d->links.back();
+        rid = d->next_rid++;
+        link->waiters[rid] = w;
+    }
+    auto leave = [&](int code) {
+        Lock lk(d->mu);
+        link->waiters.erase(rid);
+        return code;
+    };
+    int rows = 24, cols = 80;
+    if (t.size) t.size(rows, cols);
+    Json req = Json::object().set("op", "term").set("rid", (double)rid).set("dir", rdir).set("cmd", cmd);
+    if (!link->conn->send(req.set("rows", rows).set("cols", cols))) {
+        *err = "the PC left";
+        return leave(-1);
+    }
+    auto to_pc = [&](const char* op) { return Json::object().set("op", op).set("target", (double)rid); };
+    int64_t gone_at = 0;
+    for (;;) {
+        std::deque<std::pair<Json, std::string>> got;
+        bool closed;
+        {
+            Lock lk(d->mu);
+            got.swap(w->q);
+            closed = w->closed;
+        }
+        for (auto& m : got) {
+            if (m.first.has("done")) {
+                if (m.first.has("error")) {
+                    *err = m.first["error"].str();
+                    return leave(-1);
+                }
+                return leave((int)m.first["code"].integer(-1));
+            }
+            if (t.output) t.output(m.second);
+        }
+        if (closed) {
+            *err = "the PC left";
+            return leave(-1);
+        }
+        if (gone_at) {   // the terminal went away: the PC hangs up its side
+            if (now_ms() - gone_at > 5000) return leave(-1);
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        std::string keys;
+        bool alive = t.keys(keys);
+        if (!keys.empty()) link->conn->send(to_pc("term_in"), keys);
+        int r = rows, c = cols;
+        if (t.size) t.size(r, c);
+        if (r != rows || c != cols) {
+            rows = r;
+            cols = c;
+            link->conn->send(to_pc("term_size").set("rows", rows).set("cols", cols));
+        }
+        if (!alive) {
+            gone_at = now_ms();
+            link->conn->send(to_pc("kill"));
+        }
+    }
+}
+
 bool Hub::fetch(const std::string& rpath, std::string& data, std::string* err) {
     Json reply;
     return impl()->call(Json::object().set("op", "get").set("path", rpath), {}, reply, &data, err);
@@ -672,7 +746,8 @@ void Hub::run(Run& r) {
             return;
         }
     }
-    r.exec = exec(remote_dir(r.dir), r.command, r.timeout_ms, r.cancelled, r.on_output);
+    if (r.term) r.exec.code = terminal(remote_dir(r.dir), r.command, *r.term, &r.exec.error);
+    else r.exec = exec(remote_dir(r.dir), r.command, r.timeout_ms, r.cancelled, r.on_output);
     // What it changed comes back even when it failed or was stopped.
     if (sync && r.exec.error.empty()) {
         r.after = this->sync(r.folder, rf, false, r.before_change, nullptr);

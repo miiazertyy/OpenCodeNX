@@ -603,6 +603,10 @@ there.
   folders and patterns in a `.runnerignore` stay where they are.
 * **From the shell:** `runner make` does the same from nxsh (`-n` without
   copying the folder), and `runner` alone lists the PCs.
+* **A terminal on the PC:** the screen button in the WebUI's terminal
+  panel opens bash on the PC in a tab, in its copy of the session's folder
+  (`vim`, `top` and the rest work, and the changes come back when it
+  ends). `runner -t` does the same at any nxsh terminal.
 * **Homebrew:** `--install FILE.nro` (and the tool's `install`) puts a
   built `.nro` in its `/switch/` folder on the SD card, after asking.
 * **Options:** `--workspace DIR` for another folder on the PC, `--name NAME`

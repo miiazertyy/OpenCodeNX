@@ -423,6 +423,22 @@ async function termNew() {
   const info = await api("POST", "/pty", {});
   termShow(termAdd(info));
 }
+// A terminal on the paired PC: bash there, with the session's folder copied
+// over and its changes brought back when it ends (nxsh's runner -t).
+async function termPc() {
+  let pc = null;
+  try { pc = (await api("GET", "/runner")).find(p => p.connected); } catch (e) {}
+  T.pc = pc ? pc.name : "";
+  const b = $("#tpc");
+  b.hidden = !T.pc;
+  b.title = "Terminal on " + T.pc;
+  b.setAttribute("aria-label", b.title);
+}
+async function termNewPc() {
+  const cwd = (cur() && cur().cwd) || S.workspace || "/";
+  const info = await api("POST", "/pty", { command: "runner", args: ["-t"], cwd, title: T.pc || "PC" });
+  termShow(termAdd(info));
+}
 async function setTerm(open) {
   T.open = open;
   localStorage.setItem("oc.term", open ? "1" : "0");
@@ -519,6 +535,9 @@ function initTerm() {
     $("#tin").focus();
   });
   $("#tnew").onclick = () => termNew().catch(fail);
+  $("#tpc").innerHTML = icon("monitor");
+  $("#tpc").onclick = () => termNewPc().catch(fail);
+  termPc();
   $("#thide").onclick = () => setTerm(false);
   $("#ttabs").addEventListener("click", e => {
     const x = e.target.closest("[data-tclose]");

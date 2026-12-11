@@ -741,7 +741,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
       </section>
       <section id="termp" hidden aria-label="Terminal">
         <div id="tdrag"></div>
-        <header class="thead"><div id="ttabs" role="tablist"></div><button class="ib sm" id="tnew" title="New terminal" aria-label="New terminal"></button><span class="sp"></span><button class="ib sm" id="thide" title="Hide the terminal (Ctrl+`)" aria-label="Hide the terminal"></button></header>
+        <header class="thead"><div id="ttabs" role="tablist"></div><button class="ib sm" id="tnew" title="New terminal" aria-label="New terminal"></button><button class="ib sm" id="tpc" hidden></button><span class="sp"></span><button class="ib sm" id="thide" title="Hide the terminal (Ctrl+`)" aria-label="Hide the terminal"></button></header>
         <div id="tbody"><textarea id="tin" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal input"></textarea></div>
         <div id="tkeys"></div>
       </section>
@@ -1679,7 +1679,7 @@ function onEvent(e) {
       loadAll().catch(fail);
       break;
     case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
-    case "runner.updated": if (S.setPage === "devices" && $("#pcs")) settingsPage("devices"); break;
+    case "runner.updated": if (window.termPc) termPc(); if (S.setPage === "devices" && $("#pcs")) settingsPage("devices"); break;
     case "variant.updated": {
       S.config.model_variants = S.config.model_variants || {};
       if (p.variant) S.config.model_variants[p.model] = p.variant; else delete S.config.model_variants[p.model];

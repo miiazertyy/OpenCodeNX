@@ -107,7 +107,7 @@ void util_help(std::map<std::string, std::string>& h) {
     h["python3"] = "python3 [-c CODE | -m MODULE | SCRIPT] [ARGS...]   Python (CPython for WASI, downloaded on first use; python3 --runtime install|remove|version)";
     h["python"] = "python ...   the same as python3";
     h["pip"] = "pip install|download|uninstall|list|freeze|show|check|hash ...   Python packages for python3: pure-Python wheels from PyPI (or -i URL, -f DIR); console scripts become commands";
-    h["runner"] = "runner [-n] [--install FILE.nro] [--] COMMAND...   run COMMAND on the paired PC (opencodenx runner) in its copy of this folder, synced both ways; alone: the paired PCs";
+    h["runner"] = "runner [-n] [-t] [--install FILE.nro] [--] COMMAND...   run COMMAND on the paired PC (opencodenx runner) in its copy of this folder, synced both ways; -t: at a terminal there (bash with no COMMAND); alone: the paired PCs";
     h["pip3"] = "pip3 ...   the same as pip";
     h["wasi"] = "wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]   run a WebAssembly program built for WASI (preview 1)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";

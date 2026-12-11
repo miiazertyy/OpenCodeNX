@@ -1603,6 +1603,64 @@ TEST(runner_pc) {
         CHECK(nr.output.find("Desk  connected") != std::string::npos);
         auto* tool = e.tools().get("runner");
         CHECK(tool && tool->offered(e));
+        // A terminal on the PC: its size, its output and its exit status, and
+        // the size it follows when the terminal changes.
+        {
+            std::string out, err;
+            int calls = 0;
+            Hub::Term t;
+            t.keys = [](std::string&) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                return true;
+            };
+            t.size = [&](int& rows, int& cols) {
+                bool later = ++calls > 1;
+                rows = later ? 40 : 30;
+                cols = later ? 120 : 100;
+            };
+            t.output = [&](const std::string& o) { out += o; };
+            int code = hub().terminal("", "stty size; test -t 0 && echo T$((1+1)); sleep 0.5; stty size; exit 3", t, &err);
+            CHECK_EQ(code, 3);
+            CHECK(out.find("30 100\r\nT2\r\n40 120\r\n") != std::string::npos);
+            // bash with nothing given, typed at.
+            out.clear();
+            std::vector<std::string> typed = {"echo X$((6*7))\r", "exit 5\r"};
+            size_t next = 0;
+            t.keys = [&](std::string& k) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                if (next < typed.size() && (next == 0 || out.find("X42") != std::string::npos)) k = typed[next++];
+                return true;
+            };
+            code = hub().terminal("", "", t, &err);
+            CHECK_EQ(code, 5);
+            CHECK(out.find("X42") != std::string::npos);
+            // Closing the terminal hangs up what runs there.
+            int64_t t0 = now_ms();
+            int64_t gone = t0 + 300;
+            t.keys = [&](std::string&) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                return now_ms() < gone;
+            };
+            code = hub().terminal("", "sleep 30", t, &err);
+            CHECK(code == 129 && now_ms() - t0 < 5000);
+            CHECK(hub().terminal("../up", "", t, &err) == -1 && err.find("not a folder") != std::string::npos);
+        }
+        // nxsh's runner -t: at a terminal only.
+        nr = nxsh::run("runner -t", so);
+        CHECK(nr.exit_code == 2 && nr.output.find("-t needs a terminal") != std::string::npos);
+        {
+            std::string seen;
+            std::mutex sm;
+            nxsh::Tty tty([&](const std::string& o) {
+                std::lock_guard<std::mutex> lk(sm);
+                seen += o;
+            }, 24, 80);
+            nxsh::Options to = so;
+            to.tty = &tty;
+            CHECK_EQ(nxsh::interactive(tty, to, "runner -t 'echo T$((2+3)) > t.txt; cat t.txt; exit 4'"), 4);
+            CHECK(seen.find("T5\r\n") != std::string::npos && seen.find("After: 1 file back.") != std::string::npos);
+            CHECK(vfs::read_file("/rproj/t.txt", s) && s == "T5\n");
+        }
         // The WebUI's list.
         std::string token = srv.pair(srv.pairing_code(), "Browser");
         Json list = Json::parse_or(http_call(port, "GET", "/runner", "", token, &st));
