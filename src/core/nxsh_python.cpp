@@ -780,6 +780,8 @@ int c_python(Cmd& c) {
     vfs::mkdirs(env["TMPDIR"]);
     if (!env.count("HOME")) env["HOME"] = vfs::home();
     if (c.sh->opt.tty && !env.count("TERM")) env["TERM"] = "xterm-256color";
+    // WASI has no termios for the new REPL: the basic one, without saying so.
+    if (!env.count("PYTHON_BASIC_REPL")) env["PYTHON_BASIC_REPL"] = "1";
     // wasi-libc starts in "/": the script's path is made absolute here, and
     // sitecustomize goes to $PWD and gives sys.argv[0] back as it was typed.
     size_t si = script_index(o.args);
