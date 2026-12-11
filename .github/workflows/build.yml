@@ -157,11 +157,47 @@ jobs:
           path: python-wasi/
           if-no-files-found: error
 
+  # CPython's own tests, run by python3 in nxsh on the CPython above: the
+  # WASI layer (files, folders, clocks, stdin, sockets) and nxsh's modules
+  # (subprocess, socket, ssl) under CPython's checks. Left out: what needs
+  # links (the SD card has none) or two SQLite connections at once (SQLite
+  # locks with a lock file on WASI).
+  python-tests:
+    name: CPython's tests through nxsh
+    needs: python
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libsdl2-dev libsdl2-ttf-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)" --target opencodenx
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-wasi
+          path: python-wasi
+      - name: Install CPython where python3 looks for it
+        run: |
+          mkdir -p root/switch/OpenCodeNX root/w
+          cp python-wasi/python-wasi.zip root/switch/OpenCodeNX/
+          ./build/opencodenx --root root sh 'python3 --runtime install /switch/OpenCodeNX/python-wasi.zip && python3 --runtime version'
+          unzip -q python-wasi/python-wasi-tests.zip -d root/switch/OpenCodeNX/python/lib/python3.15
+      - name: Run them
+        run: |
+          tests=$(grep -v '^#' tools/python_tests.txt | tr '\n' ' ')
+          ./build/opencodenx --root root sh "cd /w && python3 -m test $tests"
+
   release:
     name: Publish release
     # Only for a version tag: a development build is never published.
     if: startsWith(github.ref, 'refs/tags/') && needs.switch.outputs.version != '0.0.0-dev'
-    needs: [switch, host]
+    needs: [switch, host, python, python-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -174,6 +210,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: OpenCodeNX-${{ needs.switch.outputs.version }}
+      # python-wasi.zip: what python3 downloads the first time it runs.
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-wasi
       # A release made on GitHub gets the NRO attached. For a pushed tag the
       # release is made here, named like the tag (0.2.0), and published
       # straight away (the updater only sees published releases). GitHub adds
@@ -183,7 +223,7 @@ jobs:
       - name: Publish the release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" OpenCodeNX.nro --clobber
+            gh release upload "$TAG" OpenCodeNX.nro python-wasi.zip --clobber
             exit 0
           fi
           ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' || true)
@@ -191,9 +231,9 @@ jobs:
             gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > notes.md || true
           fi
           if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
-            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --notes-file notes.md
+            gh release create "$TAG" OpenCodeNX.nro python-wasi.zip --title "$VERSION" --notes-file notes.md
           else
-            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --generate-notes
+            gh release create "$TAG" OpenCodeNX.nro python-wasi.zip --title "$VERSION" --generate-notes
           fi
       # What the app reads when it checks: the newest release, its tag, and
       # OpenCodeNX.nro with its size and SHA-256.

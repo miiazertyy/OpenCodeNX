@@ -1,0 +1,21 @@
+# CPython's tests that CI runs with python3 in nxsh (.github/workflows/build.yml),
+# a name a line. Left out: test_os, test_posix, test_pathlib, test_shutil and
+# test_tarfile (links, which the SD card has none of), test_sqlite3 (two
+# connections to one file at once: SQLite locks with a lock file on WASI).
+test_json
+test_math
+test_re
+test_functools
+test_pickle
+test_copy
+test_tempfile
+test_glob
+test_zlib
+test_time
+test_gzip
+test_csv
+test_struct
+test_collections
+test_itertools
+test_datetime
+test_zipfile

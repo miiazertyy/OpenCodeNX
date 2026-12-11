@@ -795,6 +795,16 @@ WASI_FN(fd_readdir) {
 
 // ── paths ──
 
+// What Linux says of a path that isn't there: ENOTDIR when a file stands
+// where a folder on the way should be, else ENOENT.
+uint16_t missing(const std::string& vp) {
+    for (std::string d = vfs::dirname(vp); !d.empty() && d != "/"; d = vfs::dirname(d)) {
+        vfs::Stat st = vfs::stat(d);
+        if (st.exists) return st.is_dir ? E_NOENT : E_NOTDIR;
+    }
+    return E_NOENT;
+}
+
 std::string guest_str(uint8_t* mem, uint32_t p, uint32_t len) { return std::string((const char*)mem + p, len); }
 
 WASI_FN(path_open) {
@@ -839,9 +849,9 @@ WASI_FN(path_open) {
     }
     // "name/" is a directory or nothing (as Linux has it: EISDIR to create).
     bool slash = raw.size() > 1 && raw.back() == '/';
-    if ((oflags & OF_DIRECTORY) || slash) m3ApiReturn(st.exists ? E_NOTDIR : slash && (oflags & OF_CREAT) ? E_ISDIR : E_NOENT);
-    if (!st.exists && !(oflags & OF_CREAT)) m3ApiReturn(E_NOENT);
-    if (!st.exists && !vfs::is_dir(vfs::dirname(vp))) m3ApiReturn(E_NOENT);
+    if ((oflags & OF_DIRECTORY) || slash) m3ApiReturn(st.exists ? (uint16_t)E_NOTDIR : slash && (oflags & OF_CREAT) ? (uint16_t)E_ISDIR : missing(vp));
+    if (!st.exists && !(oflags & OF_CREAT)) m3ApiReturn(missing(vp));
+    if (!st.exists && !vfs::is_dir(vfs::dirname(vp))) m3ApiReturn(missing(vp));
     bool creating = !st.exists, trunc = (oflags & OF_TRUNC) != 0;
     if (creating || trunc || want_write) {
         if (creating || trunc) want_write = true;
@@ -883,7 +893,7 @@ WASI_FN(path_filestat_get) {
         m3ApiReturn(E_OK);
     }
     vfs::Stat st = vfs::stat(vp);
-    if (!st.exists) m3ApiReturn(E_NOENT);
+    if (!st.exists) m3ApiReturn(missing(vp));
     if (!st.is_dir && path_len > 1 && mem[path_p + path_len - 1] == '/') m3ApiReturn(E_NOTDIR);
     fill_filestat(mem + out, st.is_dir ? FT_DIR : FT_FILE, st.is_dir ? 4096 : st.size, st.mtime, inode_of(vp));
     m3ApiReturn(E_OK);
@@ -903,7 +913,7 @@ WASI_FN(path_filestat_set_times) {
     std::string vp;
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
-    if (!vfs::exists(vp)) m3ApiReturn(E_NOENT);
+    if (!vfs::exists(vp)) m3ApiReturn(missing(vp));
     if (fst & 0xc) {
         e = w.may_write(vp);
         if (e) m3ApiReturn(e);
@@ -922,7 +932,7 @@ WASI_FN(path_create_directory) {
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
     if (vfs::exists(vp)) m3ApiReturn(E_EXIST);
-    if (!vfs::is_dir(vfs::dirname(vp))) m3ApiReturn(E_NOENT);
+    if (!vfs::is_dir(vfs::dirname(vp))) m3ApiReturn(missing(vp));
     e = w.may_write(vp);
     if (e) m3ApiReturn(e);
     if (::mkdir(vfs::real(vp).c_str(), 0777) != 0) m3ApiReturn(wasi_errno(errno));
@@ -939,7 +949,7 @@ WASI_FN(path_remove_directory) {
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
     vfs::Stat st = vfs::stat(vp);
-    if (!st.exists) m3ApiReturn(E_NOENT);
+    if (!st.exists) m3ApiReturn(missing(vp));
     if (!st.is_dir) m3ApiReturn(E_NOTDIR);
     std::vector<vfs::Entry> list;
     vfs::list_dir(vp, list);
@@ -960,7 +970,7 @@ WASI_FN(path_unlink_file) {
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
     vfs::Stat st = vfs::stat(vp);
-    if (!st.exists) m3ApiReturn(E_NOENT);
+    if (!st.exists) m3ApiReturn(missing(vp));
     if (st.is_dir) m3ApiReturn(E_ISDIR);
     e = w.may_write(vp);
     if (e) m3ApiReturn(e);
@@ -983,8 +993,8 @@ WASI_FN(path_rename) {
     if (!e) e = w.resolve(fd2, guest_str(mem, p2, l2), b);
     if (e) m3ApiReturn(e);
     vfs::Stat sa = vfs::stat(a), sb = vfs::stat(b);
-    if (!sa.exists) m3ApiReturn(E_NOENT);
-    if (!vfs::is_dir(vfs::dirname(b))) m3ApiReturn(E_NOENT);
+    if (!sa.exists) m3ApiReturn(missing(a));
+    if (!vfs::is_dir(vfs::dirname(b))) m3ApiReturn(missing(b));
     if (sb.exists && sb.is_dir && !sa.is_dir) m3ApiReturn(E_ISDIR);
     if (sb.exists && !sb.is_dir && sa.is_dir) m3ApiReturn(E_NOTDIR);
     if ((e = w.may_write(a)) || (e = w.may_write(b))) m3ApiReturn(e);
@@ -1018,7 +1028,7 @@ WASI_FN(path_readlink) {
     uint16_t e = w.resolve(dirfd, guest_str(mem, path_p, path_len), vp);
     if (e) m3ApiReturn(e);
     // The SD card has no links.
-    m3ApiReturn(vfs::exists(vp) ? E_INVAL : E_NOENT);
+    m3ApiReturn(vfs::exists(vp) ? (uint16_t)E_INVAL : missing(vp));
 }
 
 // ── poll_oneoff: clocks to sleep on, and fds to wait for ──

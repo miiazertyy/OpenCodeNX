@@ -99,7 +99,10 @@ cp "$WASM" "$PKG/python.wasm"
     cd "$LIB"
     BUILD_PY=$(ls "$WORK/Python-$PY_VERSION"/cross-build/*/python 2>/dev/null | grep -v wasm32 | head -1)
     # The test suite holds files that are meant not to compile: it is left out.
+    # -d: the code names its file as the zip does (zipimport keeps the name the
+    # bytecode has), so tracebacks and warnings point at python315.zip/...
     "${BUILD_PY:-python3}" -m compileall -q -b --invalidation-mode unchecked-hash \
+        -d /switch/OpenCodeNX/python/lib/python315.zip \
         -x '(^|/)(test|idlelib|tkinter|turtledemo|ensurepip|site-packages|config-3\.15-[^/]*)/' . >/dev/null
     zip -q -9 -r -X "$PKG/lib/python315.zip" . \
         -x '*/__pycache__/*' 'test/*' 'idlelib/*' 'tkinter/*' 'turtledemo/*' 'ensurepip/*' 'config-3.15-*' \
