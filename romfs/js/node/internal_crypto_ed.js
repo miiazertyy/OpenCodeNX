@@ -1,5 +1,6 @@
-// Ed25519 (RFC 8032) for the crypto binding: Mbed TLS has no EdDSA, so it
-// is done here on BigInt, with SHA-512 from Mbed TLS. Ed448 is not here.
+// Ed25519 and Ed448 (RFC 8032) for the crypto binding: Mbed TLS has no
+// EdDSA, so it is done here on BigInt, with SHA-512 from Mbed TLS and
+// SHAKE256 (for Ed448) from the JavaScript digests.
 'use strict';
 
 const nx = internal.nx;
@@ -153,7 +154,121 @@ function ed25519Verify(pub, msg, sig) {
   return Buffer.compare(left, right) === 0;
 }
 
+// ── Ed448: x^2 + y^2 = 1 + d x^2 y^2 over 2^448 - 2^224 - 1, points in
+// projective coordinates (X, Y, Z), x = X/Z, y = Y/Z (RFC 8032 5.2) ──
+
+const P4 = (1n << 448n) - (1n << 224n) - 1n;
+const L4 = (1n << 446n) - 13818066809895115352007386748515426880336692474882178609894547503885n;
+const D4 = P4 - 39081n;
+const m4 = (a) => mod(a, P4);
+const G4 = [
+  224580040295924300187604334099896036246789641632564134246125461686950415467406032909029192869357953282578032075146446173674602635247710n,
+  298819210078481492676017930443930673437544040154080242095928241372331506189835876003536878655418784733982303233503462500531545062832660n,
+  1n,
+];
+const ZERO4 = [0n, 1n, 1n];
+
+function add4(p, q) {
+  const A = m4(p[2] * q[2]);
+  const B = m4(A * A);
+  const C = m4(p[0] * q[0]);
+  const Dd = m4(p[1] * q[1]);
+  const E = m4(D4 * C * Dd);
+  const F = B - E, Gg = B + E;
+  const H = m4((p[0] + p[1]) * (q[0] + q[1]));
+  return [m4(A * F * (H - C - Dd)), m4(A * Gg * (Dd - C)), m4(F * Gg)];
+}
+
+function double4(p) {
+  const B = m4((p[0] + p[1]) * (p[0] + p[1]));
+  const C = m4(p[0] * p[0]);
+  const Dd = m4(p[1] * p[1]);
+  const E = C + Dd;
+  const H = m4(p[2] * p[2]);
+  const J = E - 2n * H;
+  return [m4((B - E) * J), m4(E * (C - Dd)), m4(E * J)];
+}
+
+function mul4(s, p) {
+  let r = ZERO4, q = p;
+  while (s > 0n) {
+    if (s & 1n) r = add4(r, q);
+    q = double4(q);
+    s >>= 1n;
+  }
+  return r;
+}
+
+function encode4(p) {
+  const zi = pow(p[2], P4 - 2n, P4);
+  const x = m4(p[0] * zi), y = m4(p[1] * zi);
+  const out = toLe(y, 57);
+  out[56] = Number(x & 1n) << 7;
+  return out;
+}
+
+function decode4(b) {
+  if (b.length !== 57 || (b[56] & 0x7f) !== 0) return null;
+  const sign = b[56] >> 7;
+  const y = le(b.subarray(0, 56));
+  if (y >= P4) return null;
+  const u = m4(y * y - 1n), v = m4(D4 * y * y - 1n);
+  const x2 = m4(u * pow(v, P4 - 2n, P4));
+  let x = pow(x2, (P4 + 1n) / 4n, P4);
+  if (m4(x * x - x2) !== 0n) return null;
+  if (x === 0n && sign) return null;
+  if (Number(x & 1n) !== sign) x = P4 - x;
+  return [x, y, 1n];
+}
+
+// SHAKE256 of dom4(0, empty context) and the parts, 114 bytes.
+let jsHash;
+function shake114(...parts) {
+  jsHash ??= require('internal/crypto_jshash');
+  const h = jsHash.makers.shake256(114);
+  h.update(Buffer.from('SigEd448\0\0', 'latin1'));
+  for (const p of parts) h.update(p);
+  return h.digest();
+}
+
+function expand4(seed) {
+  jsHash ??= require('internal/crypto_jshash');
+  const h = jsHash.makers.shake256(114);
+  h.update(seed);
+  const d = h.digest();
+  const a = Buffer.from(d.subarray(0, 57));
+  a[0] &= 252;
+  a[55] |= 128;
+  a[56] = 0;
+  return { a: le(a), prefix: d.subarray(57) };
+}
+
+function ed448Public(seed) {
+  if (seed.length !== 57) return null;
+  return encode4(mul4(expand4(seed).a, G4));
+}
+
+function ed448Sign(seed, msg) {
+  const { a, prefix } = expand4(seed);
+  const A = encode4(mul4(a, G4));
+  const r = mod(le(shake114(prefix, msg)), L4);
+  const R = encode4(mul4(r, G4));
+  const k = mod(le(shake114(R, A, msg)), L4);
+  return Buffer.concat([R, toLe(mod(r + k * a, L4), 57)]);
+}
+
+function ed448Verify(pub, msg, sig) {
+  if (sig.length !== 114) return false;
+  const A = decode4(pub);
+  const R = decode4(sig.subarray(0, 57));
+  if (!A || !R) return false;
+  const S = le(sig.subarray(57));
+  if (S >= L4) return false;
+  const k = mod(le(shake114(sig.subarray(0, 57), pub, msg)), L4);
+  return Buffer.compare(encode4(mul4(S, G4)), encode4(add4(R, mul4(k, A)))) === 0;
+}
+
 module.exports = {
   ed25519Public, ed25519Sign, ed25519Verify,
-  ed448Public: () => null,
+  ed448Public, ed448Sign, ed448Verify,
 };

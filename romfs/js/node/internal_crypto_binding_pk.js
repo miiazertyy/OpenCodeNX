@@ -577,14 +577,12 @@ function dsaVerify(d, hash, sig) {
 const isEd = (d) => d.kind === 'ed25519' || d.kind === 'ed448';
 
 function edSign(d, msg) {
-  const r = d.kind === 'ed25519' ? edwards().ed25519Sign(d.raw.priv, msg) : null;
-  if (!r) throw errKeyType();
-  return r;
+  if (!d.raw.priv) throw errKeyType();
+  return d.kind === 'ed25519' ? edwards().ed25519Sign(d.raw.priv, msg) : edwards().ed448Sign(d.raw.priv, msg);
 }
 
 function edVerify(d, msg, sig) {
-  if (d.kind !== 'ed25519') throw errKeyType();
-  return edwards().ed25519Verify(d.raw.pub, msg, sig);
+  return d.kind === 'ed25519' ? edwards().ed25519Verify(d.raw.pub, msg, sig) : edwards().ed448Verify(d.raw.pub, msg, sig);
 }
 
 class SignBase {
@@ -1311,6 +1309,7 @@ const sigAlgs = {
   '1.2.840.10045.4.1': ['sha1', 'ecdsa'], '1.2.840.10045.4.3.1': ['sha224', 'ecdsa'],
   '1.2.840.10045.4.3.2': ['sha256', 'ecdsa'], '1.2.840.10045.4.3.3': ['sha384', 'ecdsa'],
   '1.2.840.10045.4.3.4': ['sha512', 'ecdsa'], '1.3.101.112': [null, 'ed25519'],
+  '1.3.101.113': [null, 'ed448'],
   '1.2.840.10040.4.3': ['sha1', 'dsa'], '2.16.840.1.101.3.4.3.2': ['sha256', 'dsa'],
 };
 
@@ -1327,7 +1326,7 @@ function verifySigned(d, buf, algEl, tbs, sig) {
   }
   const a = sigAlgs[oid];
   if (!a) return false;
-  if (a[1] === 'ed25519') return d.kind === 'ed25519' && edVerify(d, tbs, sig);
+  if (a[1] === 'ed25519' || a[1] === 'ed448') return d.kind === a[1] && edVerify(d, tbs, sig);
   const info = digestInfo(a[0]);
   try {
     return verifyHash(d, info, digestOnce(info, tbs), sig, RSA_PKCS1_PADDING, undefined, 0);

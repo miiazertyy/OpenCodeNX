@@ -60,8 +60,14 @@ function setOwnProperty(obj, key, value) {
   return Object.defineProperty(obj, key, { value, writable: true, configurable: true, enumerable: true });
 }
 
-function emitExperimentalWarning(feature) {
-  internal.process.emitWarning(`${feature} is an experimental feature and might change at any time`, 'ExperimentalWarning');
+// Once for each feature, as Node's.
+const experimentalWarnings = new Set();
+function emitExperimentalWarning(feature, messagePrefix) {
+  if (experimentalWarnings.has(feature)) return;
+  experimentalWarnings.add(feature);
+  let msg = `${feature} is an experimental feature and might change at any time`;
+  if (messagePrefix) msg = messagePrefix + msg;
+  internal.process.emitWarning(msg, 'ExperimentalWarning');
 }
 
 function lazyDOMException(message, name) {

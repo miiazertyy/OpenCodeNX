@@ -3187,6 +3187,27 @@ server 48 48 true
 )~"));
 }
 
+// crypto: Ed448 (RFC 8032's test vector for a one-byte message).
+TEST(nxsh_node_crypto_ed448) {
+    CHECK_EQ(sh("node -e '\n" R"~(const crypto = require("crypto");
+const seed = Buffer.from("c4eab05d357007c632f3dbb48489924d552b08fe0c353a0d4a1f00acda2c463afbea67c5e8d2877c5e3bc397a659949ef8021e954e0a12274e", "hex");
+const key = crypto.createPrivateKey({ key: Buffer.concat([Buffer.from("3047020100300506032b6571043b0439", "hex"), seed]), format: "der", type: "pkcs8" });
+const pub = crypto.createPublicKey(key);
+console.log(pub.export({ format: "jwk" }).x);
+const msg = Buffer.from("03", "hex");
+const sig = crypto.sign(null, msg, key);
+console.log(sig.toString("hex"));
+console.log(crypto.verify(null, msg, pub, sig), crypto.verify(null, Buffer.from("04", "hex"), pub, sig), crypto.verify(null, msg, pub, sig.subarray(1)));
+const { publicKey, privateKey } = crypto.generateKeyPairSync("ed448");
+const s = crypto.sign(null, Buffer.from("hi"), privateKey);
+console.log(s.length, crypto.verify(null, Buffer.from("hi"), publicKey, s), privateKey.asymmetricKeyType);)~" "'"),
+             std::string(R"~(Q7oo9DDN_0Vq5TFUX37NCsg0pV2TWMA3K_oMbGeYwIZq6gHrAHQoArhDjqTLghacI1FgYntMOpSA
+26b8f91727bd62897af15e41eb43c377efb9c610d48f2335cb0bd0087810f4352541b143c4b981b7e18f62de8ccdf633fc1bf037ab7cd779805e0dbcc0aae1cbcee1afb2e027df36bc04dcecbf154336c19f0af7e0a6472905e799f1953d2a0ff3348ab21aa4adafd1d234441cf807c03a00
+true false false
+114 true ed448
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));
