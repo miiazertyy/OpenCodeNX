@@ -263,6 +263,7 @@ uint64_t parse_size(const std::string& s) {
 }
 
 int c_curl(Cmd& c);   // nxsh_curl.cpp
+int c_wget(Cmd& c);   // nxsh_wget.cpp
 
 namespace {
 
@@ -735,33 +736,6 @@ int c_base64(Cmd& c) {
     return 0;
 }
 
-int c_wget(Cmd& c) {
-    Opts o = getopts(c.args, "OP");
-    if (o.ops.empty()) return c.fail("usage: wget [-q] [-O FILE] [-P DIR] URL", 2);
-    std::string url = o.ops[0];
-    std::string name = o.val('O');
-    if (name == "-") {
-        http::Request req;
-        req.url = url;
-        req.cancel = c.sh->opt.cancel;
-        http::Response r = http::perform(req);
-        if (!r.ok()) return c.fail(r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error, 8);
-        c.out += r.body;
-        return 0;
-    }
-    if (name.empty()) {
-        name = vfs::basename(url.substr(0, url.find('?')));
-        if (name.empty()) name = "index.html";
-    }
-    std::string dir = o.vals.count('P') ? c.path(o.val('P')) : c.sh->cwd;
-    std::string p = vfs::normalize(dir, name);
-    c.before_write(p);
-    http::Response r = http::download(url, p, nullptr, c.sh->opt.cancel);
-    if (!r.ok()) return c.fail(r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error, 8);
-    if (!o.has('q')) c.err += "saved '" + p + "' (" + human_bytes(vfs::stat(p).size) + ")\n";
-    return 0;
-}
-
 int c_tee(Cmd& c) {
     Opts o = getopts(c.args, "");
     for (auto& f : o.ops) c.write_file(c.path(f), *c.in, o.has('a'));
@@ -981,7 +955,7 @@ const std::map<std::string, std::string>& help_table() {
         {"uniq", "uniq [-cdui] [FILE]                collapse repeated lines"},
         {"unset", "unset NAME...                      remove variables"},
         {"wc", "wc [-lwc] [FILE...]                count lines/words/bytes"},
-        {"wget", "wget [-q] [-O FILE|-] [-P DIR] URL download a file"},
+        {"wget", "wget [-qcNrkpE] [-nv] [-O F|-] [-P DIR] [-l N] [-A L] [-R L] [-np] [-nd] [-nH] URL...   downloads, as GNU Wget"},
         {"which", "which NAME...                      is it a built-in?"},
         };
         lang_help(m);

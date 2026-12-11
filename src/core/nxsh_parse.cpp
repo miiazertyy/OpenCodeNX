@@ -1647,8 +1647,49 @@ struct Analyzer {
                     }
                 }
             } else if (c == "wget") {
-                for (size_t i = 1; i + 1 < argv.size(); i++)
-                    if (argv[i] == "-O" || argv[i] == "--output") add(argv[i + 1]);
+                // -O FILE alone, else what the URLs name under -P DIR (or
+                // here), recursion included; -o and -a logs; --spider keeps
+                // nothing. Short options cluster (-qO-, -nvP dl).
+                std::string doc, prefix;
+                bool has_doc = false, spider = false;
+                auto took = [&](char o, const std::string& v) {
+                    if (o == 'O') has_doc = true, doc = v;
+                    else if (o == 'P') prefix = v;
+                    else if ((o == 'o' || o == 'a') && !v.empty()) add(v);
+                };
+                for (size_t i = 1; i < argv.size(); i++) {
+                    const std::string& w = argv[i];
+                    std::string next = i + 1 < argv.size() ? argv[i + 1] : "";
+                    if (w == "--") break;
+                    if (starts_with(w, "--")) {
+                        size_t eq = w.find('=');
+                        std::string name = w.substr(2, eq == std::string::npos ? std::string::npos : eq - 2);
+                        bool inl = eq != std::string::npos;
+                        std::string v = inl ? w.substr(eq + 1) : next;
+                        char o = name == "output-document" ? 'O' : name == "directory-prefix" ? 'P' : name == "output-file" ? 'o'
+                               : name == "append-output" ? 'a' : 0;
+                        if (name == "spider") spider = true;
+                        if (o) {
+                            took(o, v);
+                            if (!inl) i++;
+                        }
+                    } else if (w.size() > 1 && w[0] == '-') {
+                        static const std::string with_value = "eoaiBtOTwQPUlARDIX";
+                        for (size_t j = 1; j < w.size(); j++) {
+                            if (w[j] == 'n') break;   // -nv -nc -nd -nH -np
+                            if (with_value.find(w[j]) == std::string::npos) continue;
+                            std::string v = j + 1 < w.size() ? w.substr(j + 1) : next;
+                            if (j + 1 >= w.size()) i++;
+                            took(w[j], v);
+                            break;
+                        }
+                    }
+                }
+                if (has_doc) {
+                    if (doc != "-" && doc != "/dev/null" && !doc.empty()) add(doc);
+                } else if (!spider) {
+                    add(vfs::normalize(cwd, prefix.empty() ? "." : prefix) + "/*");
+                }
             } else if (c == "find") {
                 for (size_t i = 1; i < argv.size(); i++)
                     if (argv[i] == "-delete") add(cwd + "/*");

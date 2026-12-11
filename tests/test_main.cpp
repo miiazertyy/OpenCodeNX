@@ -204,6 +204,11 @@ TEST(nxsh_analyze) {
         std::sort(w.begin(), w.end());
         return join(w, " ");
     };
+    CHECK_EQ(writes("wget https://x/f.zip"), std::string("/w/*"));
+    CHECK_EQ(writes("wget -qO- https://x/ | jq . && wget -O /dev/null https://x/"), std::string());
+    CHECK_EQ(writes("wget -nv -O got.bin https://x/f && wget --spider https://x/"), std::string("/w/got.bin"));
+    CHECK_EQ(writes("wget -r -np -P mirror -o log.txt https://x/docs/"), std::string("/w/log.txt /w/mirror/*"));
+    CHECK_EQ(writes("wget --directory-prefix=dl --output-document out https://x/a"), std::string("/w/out"));
     CHECK_EQ(writes("curl -sSo out.bin -H 'A: b' https://x/"), std::string("/w/out.bin"));
     CHECK_EQ(writes("curl -oa.txt -D h.txt -c jar https://x/"), std::string("/w/a.txt /w/h.txt /w/jar"));
     CHECK_EQ(writes("curl -sLO https://x/f.zip"), std::string("/w/*"));
@@ -4891,6 +4896,27 @@ TEST(nxsh_tcping_watch) {
     CHECK(contains(run("watch; echo \"st=$?\""), " watch [options] command\n"));
     CHECK_EQ(run("watch -n abc true; echo \"st=$?\""), std::string("watch: failed to parse argument: 'abc'\nst=1\n"));
     CHECK(starts_with(run("watch --bogus true"), "watch: unrecognized option '--bogus'\n"));
+}
+
+TEST(nxsh_wget_bar) {
+    // At a terminal, with --progress=bar or with -q --show-progress, wget
+    // draws Wget's bar (redrawn with \r) instead of its dots.
+    vfs::mkdirs("/wgetbar/s");
+    vfs::write_file("/wgetbar/s/f.bin", std::string(300000, 'x'));
+    nxsh::Options o;
+    o.cwd = "/wgetbar";
+    const std::string script =
+        "serve -b 127.0.0.1 -d s 39561 > /dev/null 2>&1 & S=$!\n"
+        "for i in $(seq 50); do nc -z 127.0.0.1 39561 2>/dev/null && break; sleep 0.1; done\n"
+        "wget --progress=bar --limit-rate=1m -O got.bin http://127.0.0.1:39561/f.bin 2>&1 | tr '\\r' '\\n' > bar.txt\n"
+        "grep -q '^got.bin  *100%\\[=*>]  *293K' bar.txt && echo bar\n"
+        "grep -c '\\.\\.\\.\\.' bar.txt\n"
+        "wget -q --show-progress -O got2.bin http://127.0.0.1:39561/f.bin 2>&1 | tr '\\r' '\\n' | grep -q '^got2.bin  *100%\\[' && echo shown\n"
+        "wget -q -O got3.bin http://127.0.0.1:39561/f.bin 2>&1 | wc -c\n"
+        "kill $S; wait $S\n"
+        "cmp got.bin s/f.bin && cmp got2.bin s/f.bin && echo same\n";
+    nxsh::Result r = nxsh::run(script, o);
+    CHECK_EQ(r.output, std::string("bar\n0\nshown\n0\nsame\n"));
 }
 
 TEST(nxsh_bash_compat) {

@@ -110,7 +110,8 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libsdl2-dev libsdl2-ttf-dev bc dc netcat-openbsd iputils-ping lua5.4
+          sudo apt-get install -y cmake g++ pkg-config libcurl4-openssl-dev zlib1g-dev libbz2-dev liblzma-dev libzstd-dev libsdl2-dev libsdl2-ttf-dev bc dc netcat-openbsd iputils-ping lua5.4 wget
+          wget --version | sed -n 1p
           # tests/shell/lua.sh runs `lua`: the real one is lua5.4.
           command -v lua >/dev/null || sudo ln -s "$(command -v lua5.4)" /usr/local/bin/lua
       - name: Configure
