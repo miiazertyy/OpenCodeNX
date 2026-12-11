@@ -434,13 +434,15 @@ chat.
     or unpacks `/switch/OpenCodeNX/python-wasi.zip` when that is on the SD
     card; `python3 --runtime install [ZIP]`, `remove` and `version` look
     after it. Scripts, `-c`, `-m`, the REPL and `#!/usr/bin/env python3`
-    files run in the shell's folder with its variables; `subprocess` and
-    `os.system` run nxsh commands; `socket`, `ssl` (Mbed TLS with the
-    console's roots), `urllib` and `http.client` use the console's
-    network; `zlib`, `bz2`, `lzma`, `compression.zstd`,
-    `sqlite3`, `hashlib`, `decimal`, `zoneinfo` and `pyexpat` are there. **Ctrl C** stops it. WASI has no
-    threads, `ctypes`, `mmap` or `curses`, the SD card has no links, and
-    two `sqlite3` connections to one file block each other;
+    files run in the shell's folder with its variables; `threading` runs
+    each thread on a thread of its own (wasi-threads: wasm3 instances on
+    one shared memory); `subprocess` and `os.system` run nxsh commands;
+    `socket`, `ssl` (Mbed TLS with the console's roots), `urllib` and
+    `http.client` use the console's network; `zlib`, `bz2`, `lzma`,
+    `compression.zstd`, `sqlite3`, `hashlib`, `decimal`, `zoneinfo` and
+    `pyexpat` are there. **Ctrl C** stops it. There is no `ctypes`, `mmap`
+    or `curses`, the SD card has no links, and two `sqlite3` connections
+    to one file block each other;
   * `pip` (and `pip3`, `python3 -m pip`): `install` (from PyPI or `-i`,
     `--extra-index-url`, `-f`, `-r` files with hashes, `-c`, extras,
     markers, `--pre`, `-U`, `--no-deps`, `--target`, `--dry-run`),

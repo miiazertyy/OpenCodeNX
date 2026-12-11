@@ -49,7 +49,7 @@ enum : uint16_t {
     E_OK = 0, E_2BIG = 1, E_ACCES = 2, E_AGAIN = 6, E_BADF = 8, E_CONNREFUSED = 14, E_CONNRESET = 15,
     E_EXIST = 20, E_FAULT = 21, E_HOSTUNREACH = 23, E_INTR = 27, E_INVAL = 28, E_IO = 29, E_ISDIR = 31,
     E_MFILE = 33, E_NAMETOOLONG = 37, E_NETUNREACH = 40, E_NOENT = 44, E_NOSPC = 51, E_NOSYS = 52,
-    E_NOTCONN = 53, E_NOTDIR = 54, E_NOTEMPTY = 55, E_NOTSOCK = 57, E_NOTSUP = 58, E_NOTTY = 59,
+    E_ILSEQ = 25, E_NOTCONN = 53, E_NOTDIR = 54, E_NOTEMPTY = 55, E_NOTSOCK = 57, E_NOTSUP = 58, E_NOTTY = 59,
     E_NXIO = 60, E_PERM = 63, E_PIPE = 64, E_ROFS = 69, E_SPIPE = 70, E_TIMEDOUT = 73, E_XDEV = 75,
     E_NOTCAPABLE = 76,
 };
@@ -105,6 +105,8 @@ struct Fd {
     std::string preopen;   // a preopened directory's name for the guest
     FILE* f = nullptr;
     bool can_read = false, can_write = false;
+    // What the FILE last did: C wants a seek between a write and a read.
+    enum { Neither, Read, Wrote } last = Neither;
     uint16_t flags = 0;
     uint64_t rights = R_ALL, inherit = R_ALL;
     std::shared_ptr<WasiStream> stream;
@@ -199,6 +201,7 @@ struct Wasi {
         if (!d) return E_BADF;
         if (d->kind != Fd::Dir) return E_NOTDIR;
         if (path.find('\0') != std::string::npos) return E_INVAL;
+        if (!utf8_valid(path)) return E_ILSEQ;   // a WASI path is a string
         if (!path.empty() && path[0] == '/') return E_NOTCAPABLE;
         out = vfs::normalize(d->vpath, path.empty() ? "." : path);
         // A preopened directory is as far up as the guest goes.
@@ -612,6 +615,8 @@ uint16_t do_read(Wasi& w, Fd& f, uint8_t* mem, size_t msize, uint32_t iovs, uint
         if (!len) continue;
         long k = 0;
         if (f.kind == Fd::File) {
+            if (f.last == Fd::Wrote) fseek(f.f, 0, SEEK_CUR);
+            f.last = Fd::Read;
             k = (long)fread(mem + buf, 1, len, f.f);
             if (k == 0 && ferror(f.f)) {
                 clearerr(f.f);
@@ -677,7 +682,10 @@ uint16_t do_write(Wasi& w, Fd& f, uint8_t* mem, size_t msize, uint32_t iovs, uin
                 if (fseek(f.f, (long)pos, SEEK_SET) != 0) return wasi_errno(errno);
             } else if (f.flags & FDF_APPEND) {
                 fseek(f.f, 0, SEEK_END);
+            } else if (f.last == Fd::Read) {
+                fseek(f.f, 0, SEEK_CUR);
             }
+            f.last = Fd::Wrote;
             size_t k = fwrite(data.data(), 1, data.size(), f.f);
             if (saved >= 0) fseek(f.f, saved, SEEK_SET);
             if (k < data.size()) {
@@ -774,6 +782,7 @@ WASI_FN(fd_seek) {
     if (whence > 2) m3ApiReturn(E_INVAL);
     int wh = whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END;
     if (fseek(f->f, (long)off, wh) != 0) m3ApiReturn(wasi_errno(errno));
+    f->last = Fd::Neither;
     put64(mem + out, (uint64_t)ftell(f->f));
     m3ApiReturn(E_OK);
 }
@@ -917,6 +926,9 @@ WASI_FN(path_open) {
     const char* mode = want_write ? ((creating || trunc) ? "w+b" : "r+b") : "rb";
     FILE* fp = fopen(vfs::real(vp).c_str(), mode);
     if (!fp) m3ApiReturn(wasi_errno(errno));
+    // A write is the file's at once, as a write(2) is: another fd (or the
+    // shell) reading the file sees it. The guest buffers for itself.
+    setvbuf(fp, nullptr, _IONBF, 0);
     auto f = std::make_unique<Fd>();
     f->kind = Fd::File;
     f->vpath = vp;

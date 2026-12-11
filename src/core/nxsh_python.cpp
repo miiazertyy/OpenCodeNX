@@ -23,6 +23,7 @@
 //                       a server: accept's fd is the new connection's
 //   addr/FD             "PEERHOST PEERPORT LOCALHOST LOCALPORT"
 //   resolve/HOST        the addresses, a line each: "4 1.2.3.4" or "6 ::1"
+//   name/ADDRESS        the name of an IPv4 or IPv6 address (reverse DNS)
 //   tls/FD              TLS on FD's connection: the guest writes the settings
 //                       (JSON, a line) and reads how the handshake went
 
@@ -624,6 +625,24 @@ int device(PyRun& run, Wasi& w, const std::string& path, int oflags) {
         }
         freeaddrinfo(res);
         return wasi_add_stream(w, std::make_shared<TextStream>(text));
+    }
+    if (kind == "name" && parts.size() == 2) {
+        sockaddr_storage sa{};
+        socklen_t len = 0;
+        auto* v4 = (sockaddr_in*)&sa;
+        auto* v6 = (sockaddr_in6*)&sa;
+        if (inet_pton(AF_INET, parts[1].c_str(), &v4->sin_addr) == 1) {
+            v4->sin_family = AF_INET;
+            len = sizeof *v4;
+        } else if (inet_pton(AF_INET6, parts[1].c_str(), &v6->sin6_addr) == 1) {
+            v6->sin6_family = AF_INET6;
+            len = sizeof *v6;
+        } else {
+            return -EINVAL;
+        }
+        char host[1025];
+        if (getnameinfo((sockaddr*)&sa, len, host, sizeof host, nullptr, 0, NI_NAMEREQD) != 0) return -ENOENT;
+        return wasi_add_stream(w, std::make_shared<TextStream>(std::string(host) + "\n"));
     }
     if (parts.size() < 2) return -ENOENT;
     TcpStream* s = sock_of(parts[1]);

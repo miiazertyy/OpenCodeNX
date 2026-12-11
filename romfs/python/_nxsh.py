@@ -481,7 +481,40 @@ def patch_socket(mod):
     def gethostname():
         return os.environ.get("HOSTNAME") or "localhost"
 
+    herror = getattr(mod, "herror", OSError)
+
+    def gethostbyaddr(ip):
+        if isinstance(ip, bytes):
+            ip = ip.decode()
+        try:
+            addr = _resolve(ip)[0][1]
+        except (OSError, IndexError):
+            raise herror(1, "Unknown host") from None
+        try:
+            fd = _dev("name/" + _quote(addr))
+        except OSError:
+            raise herror(1, "Unknown host") from None
+        try:
+            name = os.read(fd, 2048).decode().strip()
+        finally:
+            os.close(fd)
+        return name, [], [addr]
+
+    def getnameinfo(sockaddr, flags):
+        host, port = sockaddr[0], sockaddr[1]
+        name = host
+        if not flags & getattr(mod, "NI_NUMERICHOST", 1):
+            try:
+                name = gethostbyaddr(host)[0]
+            except OSError:
+                if flags & getattr(mod, "NI_NAMEREQD", 8):
+                    raise mod.gaierror(getattr(mod, "EAI_NONAME", -2), "Name or service not known") from None
+        serv = str(port)
+        if not flags & getattr(mod, "NI_NUMERICSERV", 2):
+            serv = {v: k for k, v in services.items()}.get(int(port), serv)
+        return name, serv
+
     _socket.getaddrinfo = getaddrinfo
-    for f in (gethostbyname, gethostbyname_ex, gethostname):
+    for f in (gethostbyname, gethostbyname_ex, gethostname, gethostbyaddr, getnameinfo):
         setattr(_socket, f.__name__, f)
         setattr(mod, f.__name__, f)
