@@ -132,6 +132,31 @@ jobs:
           npm install --no-save --silent jsqr pngjs
           node tests/qr_check.js phone.png "#pair="
 
+  # The CPython python3 runs (tools/python_wasi.sh): CPython built for WASI,
+  # which nxsh runs on its WebAssembly interpreter. Kept between runs while
+  # the script is unchanged; a release attaches python-wasi.zip, which the
+  # app downloads the first time python3 runs.
+  python:
+    name: CPython for WASI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: python-wasi
+          key: python-wasi-${{ hashFiles('tools/python_wasi.sh') }}
+      - name: Build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash tools/python_wasi.sh python-wasi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-wasi
+          path: python-wasi/
+          if-no-files-found: error
+
   release:
     name: Publish release
     # Only for a version tag: a development build is never published.
