@@ -47,6 +47,7 @@
 #include "http.hpp"
 #include "json.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_python.hpp"
 #include "nxsh_tls.hpp"
 #include "nxsh_wasi.hpp"
 #include "updater.hpp"
@@ -731,7 +732,18 @@ size_t script_index(const std::vector<std::string>& a) {
 
 }  // namespace
 
+std::string python_home() { return py_home(); }
+std::string python_version() { return runtime_version(); }
+std::string python_site_packages() { return vfs::join(py_home(), "lib/python" + stdlib_version() + "/site-packages"); }
+bool python_ensure_runtime(Cmd& c) { return ensure_runtime(c); }
+
 int c_python(Cmd& c) {
+    // python3 -m pip: nxsh's pip (nxsh_pip.cpp), as CPython here has none.
+    if (c.args.size() >= 3 && c.args[1] == "-m" && c.args[2] == "pip") {
+        c.args.erase(c.args.begin(), c.args.begin() + 2);
+        c.args[0] = "pip";
+        return c_pip(c);
+    }
     // python3 --runtime install [ZIP] | remove | version
     if (c.args.size() >= 2 && c.args[1] == "--runtime") {
         std::string what = c.args.size() > 2 ? c.args[2] : "version";

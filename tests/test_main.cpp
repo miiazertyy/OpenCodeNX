@@ -6350,6 +6350,223 @@ TEST(nxsh_wasi_programs) {
     CHECK(ms < 3000);
 }
 
+namespace oc::nxsh {
+int pip_selftest_compare(const std::string& a, const std::string& b);
+int pip_selftest_contains(const std::string& specs, const std::string& v, bool pre);
+int pip_selftest_marker(const std::string& m, const std::string& extra);
+std::string pip_selftest_normalize(const std::string& v);
+}  // namespace oc::nxsh
+
+TEST(pip_versions_specifiers_markers) {
+    using namespace oc::nxsh;
+    // PEP 440's order and spellings (as packaging has them).
+    CHECK_EQ(pip_selftest_compare("1.0", "1.0.0"), 0);
+    CHECK_EQ(pip_selftest_compare("1.0a1", "1.0"), -1);
+    CHECK_EQ(pip_selftest_compare("1.0.dev1", "1.0a1"), -1);
+    CHECK_EQ(pip_selftest_compare("1.0a1.dev1", "1.0a1"), -1);
+    CHECK_EQ(pip_selftest_compare("1.0rc1", "1.0b2"), 1);
+    CHECK_EQ(pip_selftest_compare("1.0", "1.0.post1"), -1);
+    CHECK_EQ(pip_selftest_compare("1.0.post1.dev1", "1.0.post1"), -1);
+    CHECK_EQ(pip_selftest_compare("1.0+local", "1.0"), 1);
+    CHECK_EQ(pip_selftest_compare("1.0+abc", "1.0+1"), -1);
+    CHECK_EQ(pip_selftest_compare("1!0.1", "2.0"), 1);
+    CHECK_EQ(pip_selftest_compare("1.10", "1.9"), 1);
+    CHECK_EQ(pip_selftest_normalize("1.0-1"), std::string("1.0.post1"));
+    CHECK_EQ(pip_selftest_normalize("v1.0ALPHA2"), std::string("1.0a2"));
+    CHECK_EQ(pip_selftest_normalize("1.0.0-preview.3"), std::string("1.0.0rc3"));
+    CHECK_EQ(pip_selftest_normalize("1.0_dev7"), std::string("1.0.dev7"));
+    CHECK_EQ(pip_selftest_normalize("1.0+Ubuntu-1"), std::string("1.0+ubuntu.1"));
+    CHECK_EQ(pip_selftest_normalize("1.0-r4"), std::string("1.0.post4"));
+    CHECK_EQ(pip_selftest_normalize("01.002"), std::string("1.2"));
+    CHECK_EQ(pip_selftest_normalize("1.0x"), std::string(""));
+    struct C {
+        const char *spec, *v;
+        bool pre;
+        int want;
+    };
+    const C cs[] = {
+        {"~=2.2", "2.3", false, 1},       {"~=2.2", "3.0", false, 0},        {"~=1.4.5", "1.4.9", false, 1},
+        {"~=1.4.5", "1.5.0", false, 0},   {"==1.1.*", "1.1.5", false, 1},    {"==1.1.*", "1.2", false, 0},
+        {"!=1.1.*", "1.2", false, 1},     {"<2", "2.0a1", true, 0},          {"<2.0a2", "2.0a1", false, 0},
+        {">1.0", "1.0.post1", false, 0},  {">1.0", "1.0.1", false, 1},       {">=1.0,<2", "1.5", false, 1},
+        {">=1.0,<2", "2.0", false, 0},    {"==1.0", "1.0+local", false, 1},  {"==1.0+local", "1.0", false, 0},
+        {">=2.0rc1", "2.0rc2", false, 1}, {">=2.0", "2.1b1", false, 0},      {">=2.0", "2.1b1", true, 1},
+        {"<=1.0", "1.0+x", false, 1},     {"===1.0", "1.0", false, 1},       {">1.0", "1.0+x", false, 0},
+        {"", "3.0", false, 1},            {"==1.0.0", "1.0", false, 1},      {">=1.0 , < 3", "2", false, 1},
+    };
+    for (auto& c : cs) CHECK_EQ(pip_selftest_contains(c.spec, c.v, c.pre), c.want);
+    // Markers, with CPython 3.15.3 on WASI.
+    CHECK_EQ(pip_selftest_marker("python_version >= \"3.8\"", ""), 1);
+    CHECK_EQ(pip_selftest_marker("python_version < '3.11'", ""), 0);
+    CHECK_EQ(pip_selftest_marker("sys_platform == \"win32\"", ""), 0);
+    CHECK_EQ(pip_selftest_marker("sys_platform == \"wasi\" and os_name == \"posix\"", ""), 1);
+    CHECK_EQ(pip_selftest_marker("extra == \"Socks\"", "socks"), 1);
+    CHECK_EQ(pip_selftest_marker("extra == \"socks\"", ""), 0);
+    CHECK_EQ(pip_selftest_marker("platform_machine in \"x86_64 wasm32\"", ""), 1);
+    CHECK_EQ(pip_selftest_marker("\"wasm\" not in platform_machine", ""), 0);
+    CHECK_EQ(pip_selftest_marker("(python_version < \"3\" or implementation_name == \"cpython\") and platform_system != \"Windows\"", ""), 1);
+    CHECK_EQ(pip_selftest_marker("python_full_version >= '3.15.0'", ""), 1);
+    CHECK_EQ(pip_selftest_marker("os.name == 'posix'", ""), 1);
+    CHECK_EQ(pip_selftest_marker("python_version >> '3'", ""), -1);
+    CHECK_EQ(pip_selftest_marker("nonsense == '1'", ""), -1);
+}
+
+TEST(nxsh_pip) {
+    // A runtime that is there as far as pip looks (nothing runs Python here).
+    vfs::mkdirs("/switch/OpenCodeNX/python/lib");
+    CHECK(vfs::write_file("/switch/OpenCodeNX/python/python.wasm", "\0asm"));
+    CHECK(vfs::write_file("/switch/OpenCodeNX/python/VERSION", "3.15.3\n"));
+    CHECK(vfs::write_file("/switch/OpenCodeNX/python/lib/python315.zip", ""));
+    // Wheels, put together with zip.
+    auto wheel = [](const std::string& name, const std::string& ver, const std::map<std::string, std::string>& files,
+                    const std::string& meta_extra, const std::string& tag = "py3-none-any") {
+        std::string dir = "/pw/src/" + name + "-" + ver, di = name + "-" + ver + ".dist-info";
+        std::map<std::string, std::string> all = files;
+        all[di + "/METADATA"] = "Metadata-Version: 2.1\nName: " + name + "\nVersion: " + ver + "\nSummary: " + name + " for tests\n" + meta_extra;
+        all[di + "/WHEEL"] = "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: " + tag + "\n";
+        std::string rec;
+        for (auto& [p, d] : all) rec += p + ",,\n";
+        if (!all.count(di + "/RECORD")) all[di + "/RECORD"] = rec + di + "/RECORD,,\n";
+        for (auto& [p, d] : all) {
+            vfs::mkdirs(vfs::dirname(dir + "/" + p));
+            CHECK(vfs::write_file(dir + "/" + p, d));
+        }
+        sh("mkdir -p /pw/wheels && cd " + dir + " && zip -qr /pw/wheels/" + name + "-" + ver + "-" + tag + ".whl .");
+    };
+    wheel("alpha", "1.0", {{"alpha/__init__.py", "def main():\n    return 0\n"}},
+          "Provides-Extra: fast\nRequires-Dist: beta>=2.0\nRequires-Dist: gamma; extra == 'fast'\n"
+          "Requires-Dist: epsilon; python_version < '3.8'\nRequires-Dist: zeta; sys_platform == 'wasi'\n");
+    CHECK(vfs::write_file("/pw/src/alpha-1.0/alpha-1.0.dist-info/entry_points.txt", "[console_scripts]\nalpha-cli = alpha:main\n"));
+    sh("cd /pw/src/alpha-1.0 && zip -q /pw/wheels/alpha-1.0-py3-none-any.whl alpha-1.0.dist-info/entry_points.txt");
+    wheel("beta", "1.0", {{"beta.py", "V = 1\n"}}, "");
+    wheel("beta", "2.0", {{"beta.py", "V = 2\n"}}, "");
+    wheel("beta", "2.1b1", {{"beta.py", "V = 3\n"}}, "");
+    wheel("beta", "3.0", {{"beta.py", "V = 4\n"}}, "", "cp27-cp27mu-linux_x86_64");
+    wheel("zeta", "0.1", {{"zeta/__init__.py", "Z = 1\n"}, {"zeta/sub/m.py", "M = 1\n"}}, "");
+    wheel("bad", "1.0", {{"bad.py", "B = 1\n"}, {"bad-1.0.dist-info/RECORD", "bad.py,sha256=AAAA,6\n"}}, "");
+    CHECK(vfs::write_file("/pw/wheels/gamma-0.5.tar.gz", "x"));
+
+    CHECK_EQ(sh("cd /pw && pip install --no-index -f wheels alpha 2>&1; echo st=$?"),
+             std::string("Looking in links: wheels\n"
+                         "Processing ./wheels/alpha-1.0-py3-none-any.whl\n"
+                         "Processing ./wheels/beta-2.0-py3-none-any.whl (from alpha)\n"
+                         "Processing ./wheels/zeta-0.1-py3-none-any.whl (from alpha)\n"
+                         "Installing collected packages: beta, zeta, alpha\n"
+                         "Successfully installed alpha-1.0 beta-2.0 zeta-0.1\n"
+                         "st=0\n"));
+    const std::string site = "/switch/OpenCodeNX/python/lib/python3.15/site-packages";
+    CHECK(vfs::is_file(site + "/zeta/sub/m.py"));
+    CHECK(vfs::is_file(site + "/alpha-1.0.dist-info/REQUESTED"));
+    CHECK(!vfs::exists(site + "/beta-2.0.dist-info/REQUESTED"));
+    std::string inst;
+    CHECK(vfs::read_file(site + "/alpha-1.0.dist-info/INSTALLER", inst) && inst == "nxsh\n");
+    std::string rec;
+    CHECK(vfs::read_file(site + "/alpha-1.0.dist-info/RECORD", rec));
+    CHECK(contains(rec, "../../../bin/alpha-cli,sha256=") && contains(rec, "alpha/__init__.py,sha256=") &&
+          contains(rec, "alpha-1.0.dist-info/RECORD,,\n"));
+    std::string cli;
+    CHECK(vfs::read_file("/switch/OpenCodeNX/python/bin/alpha-cli", cli) && starts_with(cli, "#!/usr/bin/env python3\n") &&
+          contains(cli, "from alpha import main\n") && contains(cli, "sys.exit(main())"));
+    CHECK_EQ(sh("pip list; pip freeze; pip show alpha | sed -n '1p;9,10p'; pip check"),
+             std::string("Package Version\n------- -------\nalpha   1.0\nbeta    2.0\nzeta    0.1\n"
+                         "alpha==1.0\nbeta==2.0\nzeta==0.1\n"
+                         "Name: alpha\nRequires: beta, zeta\nRequired-by: \n"
+                         "No broken requirements found.\n"));
+    // Installed already; an extra brings what it asks for.
+    CHECK_EQ(sh("cd /pw && pip install --no-index -f wheels 'beta>=1' 2>&1"),
+             std::string("Looking in links: wheels\nRequirement already satisfied: beta>=1 in " + site + " (2.0)\n"));
+    CHECK_EQ(sh("cd /pw && pip install --no-index -f wheels 'alpha[fast]' 2>&1; echo st=$?"),
+             std::string("Looking in links: wheels\nRequirement already satisfied: alpha[fast] in " + site + " (1.0)\n"
+                         "Requirement already satisfied: beta>=2.0 in " + site + " (from alpha[fast]) (2.0)\n"
+                         "ERROR: Could not find a version that satisfies the requirement gamma (from versions: none)\n"
+                         "ERROR: No matching distribution found for gamma\n"
+                         "nxsh's pip installs pure-Python wheels (py3-none-any) only, and gamma has no such wheel for version 0.5 "
+                         "(a source distribution needs building, or a wheel is for another system)\n"
+                         "st=1\n"));
+    // Pre-releases only when asked; versions that suit; wheels for elsewhere.
+    CHECK_EQ(sh("cd /pw && pip install --no-index -f wheels -U --pre beta 2>&1 | tail -1; pip install --no-index -f wheels 'beta>3' 2>&1"),
+             std::string("Successfully installed beta-2.1b1\n"
+                         "Looking in links: wheels\n"
+                         "ERROR: Could not find a version that satisfies the requirement beta>3 (from versions: 1.0, 2.0, 2.1b1)\n"
+                         "ERROR: No matching distribution found for beta>3\n"
+                         "nxsh's pip installs pure-Python wheels (py3-none-any) only, and beta has no such wheel for version 3.0 "
+                         "(a source distribution needs building, or a wheel is for another system)\n"));
+    // A wheel whose RECORD doesn't match leaves nothing behind.
+    CHECK_EQ(sh("cd /pw && pip install -q --no-index -f wheels bad 2>&1; echo st=$?; pip list | grep -c bad"),
+             std::string("ERROR: Could not install bad: the wheel's RECORD doesn't match bad.py\nst=1\n0\n"));
+    CHECK(!vfs::exists(site + "/bad-1.0.dist-info"));
+    // Uninstall, asked first.
+    CHECK_EQ(sh("echo n | pip uninstall zeta; pip list | grep -c zeta"),
+             std::string("Found existing installation: zeta 0.1\nUninstalling zeta-0.1:\n  Would remove:\n"
+                         "    " + site + "/zeta-0.1.dist-info/*\n    " + site + "/zeta/*\nProceed (Y/n)? n\n1\n"));
+    CHECK_EQ(sh("pip uninstall -y alpha zeta nothere 2>&1; echo st=$?; pip list"),
+             std::string("Found existing installation: alpha 1.0\nUninstalling alpha-1.0:\n  Successfully uninstalled alpha-1.0\n"
+                         "Found existing installation: zeta 0.1\nUninstalling zeta-0.1:\n  Successfully uninstalled zeta-0.1\n"
+                         "WARNING: Skipping nothere as it is not installed.\nst=0\n"
+                         "Package Version\n------- -------\nbeta    2.1b1\n"));
+    CHECK(!vfs::exists(site + "/zeta") && !vfs::exists(site + "/alpha") && !vfs::exists("/switch/OpenCodeNX/python/bin/alpha-cli"));
+    // An index page (PEP 503) from serve, with hashes; requirement files.
+    std::string idx = "<!DOCTYPE html><html><body>\n";
+    for (const char* f : {"beta-1.0-py3-none-any.whl", "beta-2.0-py3-none-any.whl", "zeta-0.1-py3-none-any.whl"}) {
+        std::string d;
+        CHECK(vfs::read_file(std::string("/pw/wheels/") + f, d));
+        std::string sha = std::string(f).substr(0, 4) == "zeta" ? std::string(64, '0') : sha256_hex(d);
+        idx += std::string("<a href=\"../../wheels/") + f + "#sha256=" + sha + "\" data-requires-python=\"&gt;=3.6\">" + f + "</a><br/>\n";
+    }
+    vfs::mkdirs("/pw/simple/beta");
+    vfs::mkdirs("/pw/simple/zeta");
+    CHECK(vfs::write_file("/pw/simple/beta/index.html", idx));
+    CHECK(vfs::write_file("/pw/simple/zeta/index.html", idx));
+    CHECK(vfs::write_file("/pw/req.txt", "# pinned\nbeta==1.0 \\\n  --hash=sha256:" + sha256_hex([] {
+        std::string d;
+        vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
+        return d;
+    }()) + "\nzeta ; python_version < '3'\n"));
+    CHECK_EQ(sh("cd /pw && serve -b 127.0.0.1 39197 > /dev/null 2>&1 & sleep 0.3; cd /pw;"
+                "pip install -i http://127.0.0.1:39197/simple -r req.txt 2>&1;"
+                "pip install -q -i http://127.0.0.1:39197/simple zeta 2>&1; echo st=$?;"
+                "pip download -i http://127.0.0.1:39197/simple -d dl 'beta<2' 2>&1; ls dl; kill %1"),
+             std::string("Looking in indexes: http://127.0.0.1:39197/simple\n"
+                         "Collecting beta==1.0\n"
+                         "  Downloading http://127.0.0.1:39197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
+                             std::string d;
+                             vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
+                             return d.size();
+                         }()) + " bytes)\n"
+                         "Ignoring zeta: markers 'python_version < '3'' don't match your environment\n"
+                         "Installing collected packages: beta\n"
+                         "  Attempting uninstall: beta\n    Found existing installation: beta 2.1b1\n    Uninstalling beta-2.1b1:\n"
+                         "      Successfully uninstalled beta-2.1b1\n"
+                         "Successfully installed beta-1.0\n"
+                         "ERROR: the file zeta-0.1-py3-none-any.whl doesn't match its sha256 on the index (expected " + std::string(64, '0') +
+                         ", got " + [] {
+                             std::string d;
+                             vfs::read_file("/pw/wheels/zeta-0.1-py3-none-any.whl", d);
+                             return sha256_hex(d);
+                         }() + ")\nst=1\n"
+                         "Looking in indexes: http://127.0.0.1:39197/simple\n"
+                         "Collecting beta<2\n"
+                         "  Downloading http://127.0.0.1:39197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
+                             std::string d;
+                             vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
+                             return d.size();
+                         }()) + " bytes)\n"
+                         "Saved ./dl/beta-1.0-py3-none-any.whl\n"
+                         "Successfully downloaded beta\n"
+                         "beta-1.0-py3-none-any.whl\n"));
+    // What pip can't do here, and what it says it is.
+    CHECK_EQ(sh("cd /pw && pip install ./src 2>&1; pip install -e . 2>&1; pip wheel x 2>&1; echo st=$?"),
+             std::string("ERROR: ./src: nxsh's pip installs wheels (.whl) only; it can't build a source tree or archive here\n"
+                         "ERROR: editable installs (-e) need a source tree built here, and nxsh's pip installs wheels only\n"
+                         "ERROR: unknown command \"wheel\" (nxsh's pip has install, download, uninstall, list, freeze, show, check and hash)\n"
+                         "st=1\n"));
+    CHECK(starts_with(sh("pip --version"), "pip (nxsh, OpenCodeNX "));
+    CHECK(contains(sh("python3 -m pip --version"), " from " + site + " (python 3.15)\n"));
+    CHECK_EQ(sh("pip hash /pw/wheels/gamma-0.5.tar.gz"),
+             std::string("/pw/wheels/gamma-0.5.tar.gz:\n--hash=sha256:" + sha256_hex("x") + "\n"));
+    sh("pip uninstall -qy beta; rm -r /pw /switch/OpenCodeNX/python");
+}
+
 TEST(pty_manager) {
     std::mutex m;
     std::vector<std::pair<std::string, Json>> events;

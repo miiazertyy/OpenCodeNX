@@ -2414,8 +2414,15 @@ struct Exec {
         c.has_in = has_in;
         c.tty = tty;
         c.sink = &out;
-        if (it == bi.end() && name.find('/') != std::string::npos) {
-            std::string p = vfs::normalize(sh.cwd, name);
+        // What pip installed as a command (python/bin) runs as a script.
+        std::string pip_script;
+        if (it == bi.end() && name.find('/') == std::string::npos && !name.empty() && name[0] != '.') {
+            std::string p = vfs::join(vfs::join(vfs::home(), "python/bin"), name);
+            if (vfs::is_file(p)) pip_script = p;
+        }
+        if (it == bi.end() && (name.find('/') != std::string::npos || !pip_script.empty())) {
+            std::string p = pip_script.empty() ? vfs::normalize(sh.cwd, name) : pip_script;
+            if (!pip_script.empty()) c.args[0] = p;
             if (vfs::is_file(p)) {
                 // ./script: the #! line picks the interpreter.
                 std::string head;
