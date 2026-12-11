@@ -2518,6 +2518,11 @@ struct Exec {
         js->opt.on_output = nullptr;
         js->opt.timeout_ms = 0;
         js->opt.stack_size = kJobStack;
+        if (js->opt.tty) {
+            // Not the foreground job: ^C doesn't stop it and it can't ask.
+            js->opt.tty = nullptr;
+            js->opt.cancel = nullptr;
+        }
         auto bw = sh.opt.before_write;
         auto mu = sh.write_mu;
         if (bw) js->opt.before_write = [bw, mu](const std::string& p) { std::lock_guard<std::mutex> lk(*mu); bw(p); };
@@ -2536,6 +2541,8 @@ struct Exec {
         j.st = js;
         sh.last_bg_pid = j.pid;
         sh.add_job(j);
+        if (sh.interactive && sh.sub_level == 0)
+            sh.errout_msg("[" + std::to_string(sh.jobs.back().id) + "] " + std::to_string(j.pid) + "\n");
         platform::spawn_thread(
             [js] {
                 char base = 0;
@@ -2832,6 +2839,7 @@ int Shell::start_job(const std::string& desc, std::function<int(Shell&)> fn, boo
     js->opt.on_output = nullptr;
     js->opt.timeout_ms = 0;
     js->opt.stack_size = kJobStack;
+    if (js->opt.tty) js->opt.cancel = nullptr;   // ssh -f asks on the terminal, but ^C doesn't stop it
     auto bw = opt.before_write;
     auto mu = write_mu;
     if (bw) js->opt.before_write = [bw, mu](const std::string& p) { std::lock_guard<std::mutex> lk(*mu); bw(p); };
@@ -3326,6 +3334,37 @@ Result Shell::run(const std::string& script) {
     r.cancelled = cancelled;
     r.cwd = cwd;
     return r;
+}
+
+// A line typed at the prompt: as run(), but the shell goes on afterwards
+// (its jobs, traps and variables stay) and what it printed is not kept.
+int Shell::run_line(const std::string& script) {
+    std::string err;
+    auto n = parse_script(script, err);
+    if (!n) {
+        terminal("nxsh: " + err + "\n");
+        term.clear();
+        return last_status = 2;
+    }
+    Exec ex(*this);
+    ex.tree = n;
+    std::string out;
+    top_out = &out;
+    int st = 0;
+    try {
+        st = ex.run(n.get(), nullptr, false, out);
+        finish_procsubs(0, out);
+    } catch (const Denied& d) {
+        stdout_write(out);
+        out.clear();
+        terminal("nxsh: " + d.message + "\n");
+        st = 126;
+    }
+    stdout_write(out);
+    top_out = nullptr;
+    term.clear();
+    truncated = false;
+    return last_status = st;
 }
 
 Result run(const std::string& script, const Options& opt) {

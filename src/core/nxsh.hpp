@@ -18,6 +18,8 @@
 
 namespace oc::nxsh {
 
+class Tty;   // nxsh_tty.hpp
+
 struct Options {
     std::string cwd = "/";
     std::map<std::string, std::string> env;
@@ -39,6 +41,10 @@ struct Options {
     bool terminal = false;
     // Commands run before (for `history`), oldest first.
     std::vector<std::string> history;
+    // The terminal a person types on (interactive(), nxsh_tty.hpp): ssh asks
+    // for passwords there and gives it to the far side's shell. Null for
+    // scripts and the agent.
+    Tty* tty = nullptr;
 };
 
 struct Denied {
@@ -196,6 +202,10 @@ public:
     std::atomic<bool> killed{false};   // `kill` of a background job
 
     bool alive();
+    // A person types the commands (interactive()): run_line() runs each one,
+    // and a background job says its number and pid when it starts.
+    bool interactive = false;
+    int run_line(const std::string& script);
 
     // ── Variables ──
     std::string get(const std::string& name);

@@ -8,8 +8,12 @@
 //   opencodenx models            providers and models
 //   opencodenx sessions          saved sessions
 //   opencodenx sh "script"       run nxsh directly
+//   opencodenx term              nxsh's interactive shell on this terminal
 //   opencodenx auth set <provider> <key>
+#include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <termios.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -29,6 +33,7 @@
 #include "core/engine.hpp"
 #include "core/http.hpp"
 #include "core/nxsh.hpp"
+#include "core/nxsh_tty.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
@@ -79,6 +84,7 @@ void usage() {
            "  sessions               list saved sessions\n"
            "  export <session>       print a session as Markdown\n"
            "  sh <script>            run a script in nxsh\n"
+           "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
            "  auth set <provider> <key> | auth rm <provider>\n\n"
            "Options:\n"
            "  --root DIR             folder used as the SD card (default ./sdcard)\n"
@@ -444,6 +450,73 @@ void chat(Engine& eng, Printer& pr, Options& o) {
     }
 }
 
+std::atomic<bool> g_winch{false};
+
+// `opencodenx term`: this terminal in raw mode, its keys going to an nxsh
+// Tty as the WebUI's terminal panel sends them.
+int term(const Options& o) {
+    struct termios old;
+    bool tty = isatty(0) && tcgetattr(0, &old) == 0;
+    if (tty) {
+        struct termios raw = old;
+        cfmakeraw(&raw);
+        tcsetattr(0, TCSANOW, &raw);
+    }
+    auto size = [](int& r, int& c) {
+        struct winsize ws;
+        if (ioctl(1, TIOCGWINSZ, &ws) == 0 && ws.ws_col) {
+            r = ws.ws_row;
+            c = ws.ws_col;
+        }
+    };
+    int rows = 24, cols = 80;
+    size(rows, cols);
+    signal(SIGWINCH, [](int) { g_winch = true; });
+    nxsh::Tty t(
+        [](const std::string& s) {
+            fwrite(s.data(), 1, s.size(), stdout);
+            fflush(stdout);
+        },
+        rows, cols);
+    std::atomic<bool> done{false};
+    int code = 0;
+    nxsh::Options so;
+    so.cwd = "/";
+    so.env["HOME"] = o.data;
+    platform::spawn_thread(
+        [&] {
+            code = nxsh::interactive(t, so);
+            done = true;
+        },
+        1024 * 1024);
+    bool eof = false;
+    while (!done) {
+        if (g_winch.exchange(false)) {
+            size(rows, cols);
+            t.resize(rows, cols);
+        }
+        if (eof) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            continue;
+        }
+        struct pollfd p{0, POLLIN, 0};
+        if (poll(&p, 1, 100) <= 0) continue;
+        char b[4096];
+        ssize_t n = read(0, b, sizeof b);
+        if (n > 0) {
+            t.input(std::string(b, (size_t)n));
+        } else if (tty) {
+            t.hangup();
+            eof = true;
+        } else {
+            t.input("\x04");   // a pipe ended: ^D once the shell has read the rest
+            eof = true;
+        }
+    }
+    if (tty) tcsetattr(0, TCSANOW, &old);
+    return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -506,6 +579,8 @@ int main(int argc, char** argv) {
         fwrite(r.output.data(), 1, r.output.size(), stdout);
         return r.exit_code;
     }
+
+    if (cmd == "term") return term(o);
 
     Engine eng;
     std::string err;

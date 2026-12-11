@@ -8,6 +8,8 @@
 
 #include "nxsh.hpp"
 #include "nxsh_ast.hpp"
+#include "nxsh_cmd.hpp"
+#include "nxsh_tty.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -1083,11 +1085,11 @@ int c_fg(Cmd& c) {
 
 int c_read(Cmd& c) {
     Shell& sh = *c.sh;
-    bool raw = false, have_delim = false;
+    bool raw = false, have_delim = false, silent = false;
     char delim = '\n';
     long nchars = -1;
     bool exact = false;
-    std::string array;
+    std::string array, prompt;
     std::vector<std::string> names;
     size_t i = 1;
     for (; i < c.args.size(); i++) {
@@ -1099,6 +1101,7 @@ int c_read(Cmd& c) {
             if (strchr("adnNptu", o)) {
                 std::string v = k + 1 < a.size() ? a.substr(k + 1) : (i + 1 < c.args.size() ? c.args[++i] : "");
                 if (o == 'a') array = v;
+                else if (o == 'p') prompt = v;
                 else if (o == 'd') { delim = v.empty() ? '\0' : v[0]; have_delim = true; }
                 else if (o == 'n' || o == 'N') {
                     if (v.empty() || !std::all_of(v.begin(), v.end(), ::isdigit)) return c.fail(v + ": invalid number");
@@ -1115,13 +1118,40 @@ int c_read(Cmd& c) {
                 break;
             }
             if (o == 'r') raw = true;
+            if (o == 's') silent = true;
         }
     }
     (void)have_delim;
     for (; i < c.args.size(); i++) names.push_back(c.args[i]);
-    if (!c.has_in) return 1;
-    size_t& pos = sh.read_pos[c.in];
-    const std::string& data = *c.in;
+    // At a terminal (interactive()), the line is typed now: -p's prompt
+    // first, -s for no echo, -n without waiting for Enter.
+    std::string typed;
+    size_t typed_pos = 0;
+    if (!c.has_in) {
+        Tty* t = sh.opt.tty;
+        if (!t) return 1;
+        live_out(c);
+        bool intr = false, ok;
+        std::string line;
+        if (nchars >= 0) {
+            if (!prompt.empty()) t->write(prompt);
+            ok = t->read_chars((size_t)nchars, exact ? '\0' : delim, !silent, line, &intr);
+            if (ok && !intr && (size_t)nchars > 0) line += exact ? "" : std::string(1, delim);
+        } else {
+            Tty::LineOpts lo;
+            lo.echo = !silent;
+            ok = t->read_line(prompt, line, lo, &intr);
+            if (ok && !intr) line += delim;
+        }
+        if (intr) {
+            t->interrupted = true;   // as SIGINT: the command line stops
+            return 130;
+        }
+        if (!ok) return 1;
+        typed = line;
+    }
+    size_t& pos = c.has_in ? sh.read_pos[c.in] : typed_pos;
+    const std::string& data = c.has_in ? *c.in : typed;
     std::string line, mask;   // mask: 1 = escaped (not split)
     bool found = false;
     bool eof_at_start = pos >= data.size();
