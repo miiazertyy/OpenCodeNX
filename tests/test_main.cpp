@@ -5995,6 +5995,63 @@ TEST(nxsh_ssh_forward_specs) {
              std::string("Cannot fork into background without a command to execute.\nst=255\n"));
 }
 
+// ssh-agent and ssh-add, with OpenSSH 9.6's messages; -T has each key sign
+// and checks the signature.
+TEST(nxsh_ssh_agent) {
+    vfs::mkdirs("/switch/OpenCodeNX/.ssh");
+    for (const char* f : {"id_ed25519", "id_ed25519.pub", "eck", "eck.pub", "rsak", "rsak.pub"})
+        vfs::remove_file(std::string("/switch/OpenCodeNX/.ssh/") + f);
+    CHECK_EQ(sh("unset SSH_AUTH_SOCK; ssh-add -l; echo st=$?"),
+             std::string("Could not open a connection to your authentication agent.\nst=2\n"));
+    CHECK_EQ(sh("SSH_AUTH_SOCK=/nope ssh-add -l; echo st=$?"),
+             std::string("Error connecting to agent: No such file or directory\nst=2\n"));
+    std::string out = sh(
+        "cd ~/.ssh && ssh-keygen -q -t ed25519 -N '' -C edkey -f id_ed25519 && "
+        "ssh-keygen -q -t ecdsa -N pw -C eckey -f eck && ssh-keygen -q -t rsa -b 1024 -N '' -C rsakey -f rsak\n"
+        "eval \"$(ssh-agent -s)\" >/dev/null\n"
+        "ssh-add -l; echo st=$?\n"
+        "ssh-add; echo st=$?\n"
+        "echo pw | ssh-add eck; echo st=$?\n"
+        "printf 'bad\\n' | ssh-add eck; echo st=$?\n"
+        "ssh-add -t 1m rsak; echo st=$?\n"
+        "ssh-add -l | sed 's/SHA256:[^ ]*/FP/'\n"
+        "ssh-add -L | cut -d' ' -f1,3\n"
+        "ssh-add -T id_ed25519.pub eck.pub rsak.pub; echo T=$?\n"
+        "ssh-add -d rsak; ssh-add -d rsak; echo st=$?\n"
+        "printf 'lk\\nlk\\n' | ssh-add -x; ssh-add -l; printf 'no\\n' | ssh-add -X; printf 'lk\\n' | ssh-add -X\n"
+        "ssh-add -D\n"
+        "ps | grep -c ssh-agent\n"
+        "ssh-agent -k | sed 's/[0-9][0-9]*/N/'\n"
+        "ssh-add -l; echo st=$?\n"
+        "ssh-agent sh -c 'ssh-add -q ~/.ssh/id_ed25519; ssh-add -l | wc -l; exit 3'; echo st=$?\n");
+    CHECK_EQ(out, std::string("The agent has no identities.\nst=1\n"
+                              "Identity added: /switch/OpenCodeNX/.ssh/id_ed25519 (edkey)\nst=0\n"
+                              "Enter passphrase for eck: Identity added: eck (eckey)\nst=0\n"
+                              "Enter passphrase for eck: Bad passphrase, try again for eck: st=1\n"
+                              "Identity added: rsak (rsakey)\nLifetime set to 60 seconds\nst=0\n"
+                              "256 FP edkey (ED25519)\n256 FP eckey (ECDSA)\n1024 FP rsakey (RSA)\n"
+                              "ssh-ed25519 edkey\necdsa-sha2-nistp256 eckey\nssh-rsa rsakey\n"
+                              "T=0\n"
+                              "Identity removed: rsak RSA (rsakey)\n"
+                              "Could not remove identity \"rsak\": agent refused operation\nst=1\n"
+                              "Enter lock password: Again: Agent locked.\nThe agent has no identities.\n"
+                              "Enter lock password: Failed to unlock agent: agent refused operation\n"
+                              "Enter lock password: Agent unlocked.\n"
+                              "All identities removed.\n"
+                              "1\n"
+                              "unset SSH_AUTH_SOCK;\nunset SSH_AGENT_PID;\necho Agent pid N killed;\n"
+                              "Error connecting to agent: No such file or directory\nst=2\n"
+                              "1\nst=3\n"));
+    CHECK_EQ(sh("ssh-agent -k; echo st=$?"), std::string("SSH_AGENT_PID not set, cannot kill agent\nst=1\n"));
+    CHECK_EQ(sh("ssh-agent -t 5x; echo st=$?"), std::string("Invalid lifetime\nst=1\n"));
+    // kill PID stops an agent too, and its socket goes.
+    CHECK_EQ(sh("eval \"$(ssh-agent)\" >/dev/null; s=$SSH_AUTH_SOCK; kill $SSH_AGENT_PID; ssh-add -l; echo st=$?; "
+                "test -e $s || echo gone"),
+             std::string("Error connecting to agent: No such file or directory\nst=2\ngone\n"));
+    for (const char* f : {"id_ed25519", "id_ed25519.pub", "eck", "eck.pub", "rsak", "rsak.pub"})
+        vfs::remove_file(std::string("/switch/OpenCodeNX/.ssh/") + f);
+}
+
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);

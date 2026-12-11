@@ -100,6 +100,13 @@ struct Cmd {
 using Builtin = int (*)(Cmd&);
 const std::map<std::string, Builtin>& builtins();
 
+// Daemons: what a command leaves running in the app after the script ends
+// (ssh-agent). ps lists them and kill PID stops them, as with processes.
+int add_daemon(const std::string& cmd, std::function<void()> stop);   // its pid
+void remove_daemon(int pid);
+bool stop_daemon(int pid);   // false: no such daemon
+std::vector<std::pair<int, std::string>> daemons();
+
 // Indexed (sparse) or associative array.
 struct Array {
     bool assoc = false;

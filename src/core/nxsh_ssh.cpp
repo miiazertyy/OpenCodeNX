@@ -18,7 +18,9 @@
 // made for it are done in place: ssh -W, and nc, ncat, connect-proxy and
 // socat with their SOCKS4, SOCKS5 and HTTP CONNECT proxies. Port forwarding
 // (-L, -R, -D) is in src/core/nxsh_sshfwd.cpp; ssh -f runs the connection
-// on as a background process of the shell's.
+// on as a background process of the shell's. ssh-agent and ssh-add are in
+// src/core/nxsh_sshagent.cpp: logins try the agent's keys first, and -A
+// forwards the agent to the far side.
 #include "nxsh_ssh.hpp"
 
 #include <arpa/inet.h>
@@ -988,7 +990,28 @@ bool Client::authenticate() {
                 for (const char* n : {"id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"})
                     ids.push_back(std::string("~/.ssh/") + n);
             }
+            // The agent's keys first (with IdentitiesOnly, those of the
+            // identity files only), then the files it doesn't hold.
+            auto pub_of = [&](const std::string& id) {
+                std::string p = id, text, blob, comment;
+                if (p == "~" || p.compare(0, 2, "~/") == 0) p = home_dir(c) + p.substr(1);
+                std::string vp = vfs::normalize(c.sh->cwd, p);
+                if ((vfs::read_file(vp + ".pub", text) || vfs::read_file(vp, text)) && public_key_of(text, blob, comment))
+                    return blob;
+                return std::string();
+            };
+            std::vector<std::string> only, tried;
+            if (yesno(cfg.get("identitiesonly", "no"), false) && given)
+                for (auto& id : ids) {
+                    std::string b = pub_of(id);
+                    if (!b.empty()) only.push_back(b);
+                }
+            if (agent_auth(only, tried)) return true;
             for (auto& id : ids) {
+                if (!tried.empty()) {
+                    std::string b = pub_of(id);
+                    if (!b.empty() && std::find(tried.begin(), tried.end(), b) != tried.end()) continue;
+                }
                 std::string p;
                 for (size_t i = 0; i < id.size(); i++) {
                     if (id[i] == '%' && i + 1 < id.size()) {
@@ -1253,6 +1276,61 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
 // ─── Jump hosts and proxies ──────────────────────────────────────────────────
 
 namespace {
+
+// The server opened a channel to the agent ssh -A forwards: the Forwarder
+// serves it (or closes it, when no agent was forwarded).
+void authagent_open(LIBSSH2_SESSION*, LIBSSH2_CHANNEL* ch, void** abstract) {
+    Client* cl = (Client*)*abstract;
+    cl->agent_channels.push_back(ch);
+}
+
+// What the server signs for a public key login names the algorithm: it
+// tells the agent which RSA signature to make.
+struct AgentSign {
+    Agent* agent;
+    std::string blob;
+};
+
+int agent_sign_cb(LIBSSH2_SESSION*, unsigned char** sig, size_t* sig_len, const unsigned char* data, size_t data_len,
+                  void** abstract) {
+    AgentSign* as = (AgentSign*)*abstract;
+    std::string d((const char*)data, data_len);
+    size_t p = 0;
+    auto str = [&](std::string& out) {
+        if (p + 4 > d.size()) return false;
+        uint32_t n = (uint32_t)(unsigned char)d[p] << 24 | (uint32_t)(unsigned char)d[p + 1] << 16 |
+                     (uint32_t)(unsigned char)d[p + 2] << 8 | (unsigned char)d[p + 3];
+        if (p + 4 + n > d.size()) return false;
+        out = d.substr(p + 4, n);
+        p += 4 + n;
+        return true;
+    };
+    std::string sid, u, svc, method, algo;
+    if (!str(sid) || ++p > d.size() || !str(u) || !str(svc) || !str(method) || ++p > d.size() || !str(algo)) return -1;
+    uint32_t flags = algo == "rsa-sha2-512" ? 4 : algo == "rsa-sha2-256" ? 2 : 0;
+    std::string req(1, (char)13);
+    auto put = [&](const std::string& x) {
+        for (int sh = 24; sh >= 0; sh -= 8) req += (char)((x.size() >> sh) & 0xff);
+        req += x;
+    };
+    put(as->blob);
+    put(d);
+    for (int sh = 24; sh >= 0; sh -= 8) req += (char)((flags >> sh) & 0xff);
+    std::string ans = agent_request(*as->agent, req);
+    // SIGN_RESPONSE: string(string algorithm, string signature)
+    p = 1;
+    std::string outer, inner_algo, raw;
+    d = ans;
+    if (ans.empty() || (unsigned char)ans[0] != 14 || !str(outer)) return -1;
+    d = outer;
+    p = 0;
+    if (!str(inner_algo) || !str(raw) || inner_algo != algo) return -1;
+    *sig = (unsigned char*)malloc(raw.size());
+    if (!*sig) return -1;
+    memcpy(*sig, raw.data(), raw.size());
+    *sig_len = raw.size();
+    return 0;
+}
 
 // This session's bytes go through the jump host's channel (libssh2's socket
 // callbacks; `abstract` is the Client).
@@ -1752,6 +1830,59 @@ bool Client::proxy_command(const std::string& spec) {
     return true;
 }
 
+bool Client::agent_auth(const std::vector<std::string>& only, std::vector<std::string>& tried) {
+    std::string sock = agent_socket(c, cfg.get("identityagent", "SSH_AUTH_SOCK"));
+    if (sock.empty()) return false;
+    std::string err;
+    auto ag = agent_at(c, sock, err);
+    if (!ag) {
+        debug(1, "get_agent_identities: ssh_get_authentication_socket: " + err.substr(err.find(": ") + 2));
+        return false;
+    }
+    std::string ans = agent_request(*ag, std::string(1, (char)11));
+    std::vector<std::pair<std::string, std::string>> keys;   // blob, comment
+    size_t p = 1;
+    auto str = [&](std::string& out) {
+        if (p + 4 > ans.size()) return false;
+        uint32_t n = (uint32_t)(unsigned char)ans[p] << 24 | (uint32_t)(unsigned char)ans[p + 1] << 16 |
+                     (uint32_t)(unsigned char)ans[p + 2] << 8 | (unsigned char)ans[p + 3];
+        if (p + 4 + n > ans.size()) return false;
+        out = ans.substr(p + 4, n);
+        p += 4 + n;
+        return true;
+    };
+    if (ans.size() >= 5 && (unsigned char)ans[0] == 12) {
+        uint32_t n = (uint32_t)(unsigned char)ans[1] << 24 | (uint32_t)(unsigned char)ans[2] << 16 |
+                     (uint32_t)(unsigned char)ans[3] << 8 | (unsigned char)ans[4];
+        p = 5;
+        for (uint32_t i = 0; i < n; i++) {
+            std::string b, cm;
+            if (!str(b) || !str(cm)) break;
+            keys.push_back({b, cm});
+        }
+    }
+    debug(1, "get_agent_identities: agent returned " + std::to_string(keys.size()) + " keys");
+    for (auto& k : keys) {
+        if (!only.empty() && std::find(only.begin(), only.end(), k.first) == only.end()) continue;
+        std::string desc = k.second + " " + key_type_label(blob_type(k.first)) + " " + fingerprint_sha256(k.first) +
+                           " agent";
+        debug(1, "Offering public key: " + desc);
+        tried.push_back(k.first);
+        AgentSign as{ag.get(), k.first};
+        void* abstract = &as;
+        int rc = call([&] {
+            return libssh2_userauth_publickey(s, user.c_str(), (const unsigned char*)k.first.data(), k.first.size(),
+                                              agent_sign_cb, &abstract);
+        });
+        if (rc == 0) {
+            debug(1, "Server accepts key: " + desc);
+            debug(1, "Authenticated to " + hostname + " " + auth_where() + " using \"publickey\".");
+            return true;
+        }
+    }
+    return false;
+}
+
 bool Client::handshake() {
     if (!connect_transport()) return false;
     s = libssh2_session_init_ex(nullptr, nullptr, nullptr, this);
@@ -1760,6 +1891,7 @@ bool Client::handshake() {
         return false;
     }
     libssh2_session_set_blocking(s, 0);
+    libssh2_session_callback_set2(s, LIBSSH2_CALLBACK_AUTHAGENT, (libssh2_cb_generic*)authagent_open);
     if (tunnel) {
         libssh2_session_callback_set2(s, LIBSSH2_CALLBACK_SEND, (libssh2_cb_generic*)tunnel_send);
         libssh2_session_callback_set2(s, LIBSSH2_CALLBACK_RECV, (libssh2_cb_generic*)tunnel_recv);
@@ -2032,6 +2164,15 @@ int ssh_session(Cmd& c, SshArgs& a, const Dest& d, const std::function<void()>& 
                     return libssh2_channel_setenv_ex(ch, name.c_str(), (unsigned)name.size(), v.c_str(),
                                                      (unsigned)v.size());
                 });
+            }
+        }
+        // -A: the server's auth-agent channels reach the agent here.
+        std::string fa = cl.cfg.get("forwardagent", "no");
+        if (lower(fa) != "no") {
+            std::string sock = agent_socket(c, lower(fa) == "yes" ? "SSH_AUTH_SOCK" : fa), why;
+            if (!sock.empty() && agent_at(c, sock, why)) {
+                cl.debug(1, "Requesting authentication agent forwarding.");
+                if (cl.call([&] { return libssh2_channel_request_auth_agent(ch); }) == 0) cl.forward_agent = sock;
             }
         }
         // A terminal: -tt (or RequestTTY force) only, as ssh's stdin is never one here.
@@ -2648,6 +2789,7 @@ void ssh_builtins(std::map<std::string, Builtin>& m) {
     m["scp"] = c_scp;
     m["sftp"] = c_sftp;
     m["ssh-keygen"] = c_ssh_keygen;
+    ssh::agent_builtins(m);
 }
 
 void ssh_help(std::map<std::string, std::string>& h) {
@@ -2656,6 +2798,10 @@ void ssh_help(std::map<std::string, std::string>& h) {
                "[user@]host [COMMAND...]   OpenSSH's client (libssh2): ~/.ssh/config, known_hosts, Ed25519/ECDSA/RSA "
                "keys, passwords via sshpass, jump hosts, port forwarding";
     h["sshpass"] = "sshpass [-p PASS | -f FILE | -e[VAR]] [-P PROMPT] COMMAND...   give ssh, scp, sftp a password";
+    h["ssh-agent"] = "ssh-agent [-c | -s] [-Dd] [-a SOCKET] [-t LIFE] [COMMAND...] | ssh-agent -k   "
+                     "hold keys in memory for ssh (eval \"$(ssh-agent)\"), until -k, kill PID or the app ends";
+    h["ssh-add"] = "ssh-add [-cDdLlqXx] [-E HASH] [-t LIFE] [FILE...] | ssh-add -T PUBKEY...   add keys to ssh-agent, "
+                   "list (-l, -L), remove (-d, -D), lock (-x, -X)";
     h["ssh-keyscan"] = "ssh-keyscan [-46Hqv] [-f FILE] [-p PORT] [-T SECS] [-t TYPES] HOST...   print hosts' public keys";
     h["ssh-copy-id"] = "ssh-copy-id [-fn] [-i KEY] [-p PORT] [-o OPTION] [user@]host   add your public key to a host's authorized_keys";
     h["scp"] = "scp [-346BCOpqRrv] [-F CONFIG] [-i KEY] [-l LIMIT] [-o OPTION] [-P PORT] SOURCE... TARGET   copy files over SSH (SFTP)";

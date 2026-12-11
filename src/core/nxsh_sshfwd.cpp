@@ -302,6 +302,7 @@ struct Forwarder::Relay {
     // A SOCKS request still being read: from the socket (-D), or from the
     // channel (-R port).
     bool socks = false, remote_socks = false;
+    bool agent = false;                   // an auth-agent channel (ssh -A)
     int socks_version = 0;
     bool socks_greeted = false;
     bool socks_decoding = false;          // "decode socksN" not said yet
@@ -716,7 +717,49 @@ bool Forwarder::socks_step(Relay& r) {
     return true;
 }
 
+// The forwarded agent: requests come in on the channel, each answered by
+// the agent ssh -A named.
+bool Forwarder::agent_step(Relay& r) {
+    char buf[8192];
+    bool moved = false;
+    for (;;) {
+        ssize_t n = libssh2_channel_read(r.ch, buf, sizeof buf);
+        if (n > 0) {
+            r.socks_in.append(buf, (size_t)n);
+            moved = true;
+            continue;
+        }
+        if (n == LIBSSH2_ERROR_EAGAIN && !libssh2_channel_eof(r.ch)) break;
+        if (n < 0 && n != LIBSSH2_ERROR_EAGAIN) r.dead = true;
+        else if (libssh2_channel_eof(r.ch)) r.dead = true;
+        break;
+    }
+    while (r.socks_in.size() >= 4) {
+        const unsigned char* b = (const unsigned char*)r.socks_in.data();
+        uint32_t len = (uint32_t)b[0] << 24 | (uint32_t)b[1] << 16 | (uint32_t)b[2] << 8 | b[3];
+        if (len > 256 * 1024) {
+            r.dead = true;
+            break;
+        }
+        if (r.socks_in.size() < 4 + (size_t)len) break;
+        std::string msg = r.socks_in.substr(4, len);
+        r.socks_in.erase(0, 4 + (size_t)len);
+        std::string err, ans = "\x05";
+        if (auto a = agent_at(cl.c, cl.forward_agent, err)) ans = agent_request(*a, msg);
+        std::string out;
+        for (int sh = 24; sh >= 0; sh -= 8) out += (char)((ans.size() >> sh) & 0xff);
+        out += ans;
+        if (!ch_write_all(r.ch, out)) {
+            r.dead = true;
+            break;
+        }
+        moved = true;
+    }
+    return moved;
+}
+
 bool Forwarder::move(Relay& r) {
+    if (r.agent) return agent_step(r);
     if (r.socks) return socks_step(r);
     bool moved = false;
     char buf[16384];
@@ -790,7 +833,10 @@ bool Forwarder::move(Relay& r) {
 }
 
 void Forwarder::close_relay(Relay& r) {
-    std::string what = r.f.host.empty() ? "dynamic-tcpip" : r.f.kind == 'R' ? "forwarded-tcpip" : "direct-tcpip";
+    std::string what = r.agent           ? "authentication agent connection"
+                       : r.f.host.empty() ? "dynamic-tcpip"
+                       : r.f.kind == 'R'  ? "forwarded-tcpip"
+                                          : "direct-tcpip";
     if (r.f.kind == 'L')
         what += ": listening port " + port_s(r.listen_port) + " for " + r.f.host + " port " + port_s(r.f.hostport) +
                 ", connect from " + r.from_ip + " port " + port_s(r.from_port) + " to " + r.to_ip + " port " +
@@ -816,6 +862,25 @@ bool Forwarder::pump() {
         lost = true;
         return false;
     }
+    for (auto* ch : cl.agent_channels) {
+        cl.debug(1, "client_input_channel_open: ctype auth-agent@openssh.com");
+        if (cl.forward_agent.empty()) {   // not asked for: refused
+            cl.error("Warning: ssh server tried agent forwarding.");
+            cl.error("Warning: this is probably a break-in attempt by a malicious server.");
+            if (libssh2_channel_free(ch) == LIBSSH2_ERROR_EAGAIN) closing.push_back(ch);
+            continue;
+        }
+        auto r = std::make_unique<Relay>();
+        r->ch = ch;
+        r->agent = true;
+        r->f.kind = 'A';
+        r->no = take_no();
+        cl.debug(1, "channel " + port_s(r->no) +
+                        ": new authentication agent connection [authentication agent connection] (inactive timeout: 0)");
+        relays.push_back(std::move(r));
+        moved = true;
+    }
+    cl.agent_channels.clear();
     for (auto& l : listeners) {
         for (int k = 0; k < 16; k++) {
             bool got = l->fd >= 0 ? accept_local(*l) : accept_remote(*l);

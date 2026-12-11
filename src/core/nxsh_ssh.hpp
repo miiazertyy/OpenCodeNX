@@ -112,6 +112,10 @@ public:
     bool have_password = false;
     // ProxyJump (or a ProxyCommand of ssh -W): the host in between, and its
     // channel to this one, which this session runs over.
+    // Agent forwarding (-A): the agent the server's channels reach, and the
+    // auth-agent channels it has opened, for the Forwarder to serve.
+    std::string forward_agent;
+    std::vector<LIBSSH2_CHANNEL*> agent_channels;
     std::unique_ptr<Client> jump;
     LIBSSH2_CHANNEL* tunnel = nullptr;
     int peer_port = 22;          // in messages: "UNKNOWN port 65535" through a proxy
@@ -132,6 +136,9 @@ private:
     std::string auth_where() const;   // "([ip]:port)", or "(via proxy)"
     bool check_host_key();
     bool authenticate();
+    // The agent's keys (IdentityAgent, SSH_AUTH_SOCK): true once logged in
+    // with one; tried gets the keys offered.
+    bool agent_auth(const std::vector<std::string>& only, std::vector<std::string>& tried);
     bool ask(const std::string& prompt, bool passphrase, std::string& answer);
     std::vector<std::string> known_files() const;
     friend void kbd_callback(const char*, int, const char*, int, int, const LIBSSH2_USERAUTH_KBDINT_PROMPT*,
@@ -194,9 +201,48 @@ private:
     bool accept_local(Listener& l);
     bool accept_remote(Listener& l);
     bool socks_step(Relay& r);
+    bool agent_step(Relay& r);
     bool ch_write_all(LIBSSH2_CHANNEL* ch, const std::string& data);
     bool move(Relay& r);
 };
+
+// ─── Keys in memory (src/core/nxsh_sshkey.cpp) ───────────────────────────────
+
+// A private key: its type, public key blob, the private fields as OpenSSH's
+// format and the agent protocol carry them after the type, and comment.
+struct PrivateKey {
+    std::string type, pub, priv, comment;
+};
+enum class KeyLoad { ok, need_pass, wrong_pass, bad };
+// A private key file's text (OpenSSH's format, PEM or PKCS#8); err says why
+// not ("invalid format", ...). encrypted: it has a passphrase.
+KeyLoad load_private_key(const std::string& text, const std::string& pass, bool have_pass, PrivateKey& k,
+                         bool& encrypted, std::string& err);
+// The public key of a .pub file or a private key file (without its
+// passphrase); the comment when the file says it.
+bool public_key_of(const std::string& text, std::string& blob, std::string& comment);
+// The key of an agent's add request (type, private fields, comment) at pos.
+bool agent_key_read(const std::string& msg, size_t& pos, PrivateKey& k);
+// Signs data as ssh does: the algorithm name and the signature. flags are the
+// agent protocol's (2: rsa-sha2-256, 4: rsa-sha2-512). False for keys this
+// can't sign with (DSA, security keys).
+bool sign_data(const PrivateKey& k, const std::string& data, uint32_t flags, std::string& algo, std::string& sig);
+// Checks a signature sign_data made against the public key blob.
+bool verify_sig(const std::string& blob, const std::string& data, const std::string& algo, const std::string& sig);
+
+// ─── ssh-agent (src/core/nxsh_sshagent.cpp) ──────────────────────────────────
+
+// Agents live in the app, found by the path SSH_AUTH_SOCK names.
+struct Agent;
+// The agent at a socket path, or null with ssh-add's message in err
+// ("Error connecting to agent: No such file or directory").
+std::shared_ptr<Agent> agent_at(Cmd& c, const std::string& sock, std::string& err);
+// One request of the agent protocol (the message without its length) and
+// the agent's answer, for ssh, ssh-add and forwarded agents (-A).
+std::string agent_request(Agent& a, const std::string& msg);
+// The socket ssh's IdentityAgent (or ForwardAgent) setting names: "" for none.
+std::string agent_socket(Cmd& c, const std::string& setting);
+void agent_builtins(std::map<std::string, Builtin>& m);   // ssh-agent, ssh-add
 
 // SHA256:base64 (no padding) of a key blob, as ssh prints fingerprints.
 std::string fingerprint_sha256(const std::string& blob);

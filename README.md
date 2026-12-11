@@ -464,7 +464,13 @@ chat.
     on either side) or `LocalForward`, `RemoteForward` and
     `DynamicForward`, with `GatewayPorts` and `ExitOnForwardFailure`, and
     `-f` keeps the connection going in the background (`ps` lists it,
-    `kill` stops it). `scp` and `sftp` go through them too. `scp` copies files and
+    `kill` stops it). `ssh-agent` keeps keys in the app (`-t`, `-a`,
+    `-k`, a command to run under it) and `ssh-add` adds, lists (`-l`,
+    `-L`), tests (`-T`), removes and locks them; `ssh` logs in with the
+    agent's keys and forwards it with `-A`, so the far side's `ssh` and
+    `git` sign with them. Security keys (`-sk` types) need a USB device
+    the console doesn't have, so they say so. `scp` and `sftp` go through
+    all of this too. `scp` copies files and
     folders over SFTP (`-r`, `-p`, globs, `-O` for the old protocol, and
     remote to remote through the console) and `sftp` runs its commands
     from `-b` or stdin. `ssh-keygen` makes keys in OpenSSH's format
@@ -661,7 +667,7 @@ touched.
 | [libgit2](https://libgit2.org) | The Git library under `git`, by the libgit2 contributors, on Mbed TLS and libssh2, with a few changes marked "OpenCodeNX" (GNU GPL v2 with a linking exception; its xdiff is GNU LGPL v2.1+; see `src/third_party/libgit2/COPYING`) |
 | [llhttp](https://github.com/nodejs/llhttp) | The HTTP parser under `git`'s HTTPS, by Fedor Indutny and its contributors (MIT License, see `src/third_party/libgit2/deps/llhttp/LICENSE`) |
 | [TweetNaCl](https://tweetnacl.cr.yp.to) | Ed25519 and curve25519 for libssh2 and `ssh-keygen`, by Daniel J. Bernstein, Wesley Janssen, Tanja Lange, Peter Schwabe, Matthew Dempsky and Sjaak Smetsers (public domain) |
-| [OpenSSH](https://www.openssh.com) | `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan` and `ssh-copy-id` follow its options, messages, `ssh_config` and file formats (BSD licenses) |
+| [OpenSSH](https://www.openssh.com) | `ssh`, `scp`, `sftp`, `ssh-keygen`, `ssh-keyscan`, `ssh-copy-id`, `ssh-agent` and `ssh-add` follow its options, messages, `ssh_config`, agent protocol and file formats (BSD licenses) |
 | [sshpass](https://sourceforge.net/projects/sshpass/) | `sshpass` takes its options, messages and exit codes (GNU GPL v2+) |
 | [undici](https://github.com/nodejs/undici) and [ws](https://github.com/websockets/ws) | `node`'s `WebSocket` client is ported from undici's, whose frames follow ws (MIT License, see `romfs/js/node/LICENSE`) |
 | [amaro](https://github.com/nodejs/amaro) and [swc](https://swc.rs) | `node`'s TypeScript type stripping follows amaro's strip-only mode and swc's fast strip: what is blanked and the errors (MIT License and Apache License 2.0, see `romfs/js/node/LICENSE`) |

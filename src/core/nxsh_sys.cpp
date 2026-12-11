@@ -6,6 +6,7 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <mutex>
 #include <string>
 
 #include "../platform/platform.hpp"
@@ -808,6 +809,50 @@ int c_uptime(Cmd& c) {
     return 0;
 }
 
+struct Daemon {
+    std::string cmd;
+    std::function<void()> stop;
+};
+std::mutex g_daemon_mu;
+std::map<int, Daemon> g_daemons;
+int g_next_daemon = 4100;
+
+}  // namespace
+
+int add_daemon(const std::string& cmd, std::function<void()> stop) {
+    std::lock_guard<std::mutex> lk(g_daemon_mu);
+    int pid = g_next_daemon++;
+    g_daemons[pid] = Daemon{cmd, std::move(stop)};
+    return pid;
+}
+
+void remove_daemon(int pid) {
+    std::lock_guard<std::mutex> lk(g_daemon_mu);
+    g_daemons.erase(pid);
+}
+
+bool stop_daemon(int pid) {
+    std::function<void()> stop;
+    {
+        std::lock_guard<std::mutex> lk(g_daemon_mu);
+        auto it = g_daemons.find(pid);
+        if (it == g_daemons.end()) return false;
+        stop = it->second.stop;
+        g_daemons.erase(it);
+    }
+    if (stop) stop();
+    return true;
+}
+
+std::vector<std::pair<int, std::string>> daemons() {
+    std::lock_guard<std::mutex> lk(g_daemon_mu);
+    std::vector<std::pair<int, std::string>> out;
+    for (auto& kv : g_daemons) out.push_back({kv.first, kv.second.cmd});
+    return out;
+}
+
+namespace {
+
 int c_ps(Cmd& c) {
     bool full = false, bsd = false;
     for (size_t i = 1; i < c.args.size(); i++) {
@@ -821,6 +866,7 @@ int c_ps(Cmd& c) {
     for (auto* list : {&c.sh->jobs, &c.sh->orphans})
         for (auto& j : *list)
             if (!c.sh->job_done(j)) procs.push_back({j.pid, j.cmd});
+    for (auto& d : daemons()) procs.push_back({d.first, d.second});
     std::sort(procs.begin() + 2, procs.end(), [](const P& x, const P& y) { return x.pid < y.pid; });
     procs.push_back({3, c.args[0]});
     char buf[512];

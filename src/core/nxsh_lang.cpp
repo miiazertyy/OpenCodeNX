@@ -995,6 +995,12 @@ int c_kill(Cmd& c) {
             for (auto& o : sh.orphans)
                 if (!j && o.pid == atoi(t.c_str())) j = &o;
         }
+        if (!j && t[0] != '%' && (check ? [&] {
+                for (auto& d : daemons())
+                    if (d.first == atoi(t.c_str())) return true;
+                return false;
+            }() : stop_daemon(atoi(t.c_str()))))
+            continue;   // a daemon (ssh-agent)
         if (!j || sh.job_done(*j)) {
             c.fail("(" + (j ? std::to_string(j->pid) : t) + ") - No such process");
             st = 1;

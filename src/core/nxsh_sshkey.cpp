@@ -9,6 +9,7 @@
 // default file, no passphrase, and no to overwriting.
 #include <mbedtls/aes.h>
 #include <mbedtls/bignum.h>
+#include <mbedtls/ecdsa.h>
 #include <mbedtls/ecp.h>
 #include <mbedtls/md.h>
 #include <mbedtls/pk.h>
@@ -27,6 +28,10 @@ extern "C" {
 int _libssh2_bcrypt_pbkdf(const char* pass, size_t passlen, const uint8_t* salt, size_t saltlen, uint8_t* key,
                           size_t keylen, unsigned int rounds);
 int oc_ed25519_public_key(const unsigned char seed[32], unsigned char pub[32]);
+int crypto_sign_ed25519_tweet(unsigned char*, unsigned long long*, const unsigned char*, unsigned long long,
+                              const unsigned char*);
+int crypto_sign_ed25519_tweet_open(unsigned char*, unsigned long long*, const unsigned char*, unsigned long long,
+                                   const unsigned char*);
 }
 
 namespace oc::nxsh {
@@ -1157,5 +1162,218 @@ int c_ssh_keygen(Cmd& c) {
         return 1;
     }
 }
+
+// ─── Keys for ssh-agent and ssh-add (src/core/nxsh_sshagent.cpp) ─────────────
+
+namespace ssh {
+
+KeyLoad load_private_key(const std::string& text, const std::string& pass, bool have_pass, PrivateKey& out,
+                         bool& encrypted, std::string& err) {
+    Key k;
+    Load l = read_private(text, pass, have_pass, k, encrypted, err);
+    switch (l) {
+    case Load::ok: break;
+    case Load::need_pass: return KeyLoad::need_pass;
+    case Load::wrong_pass: return KeyLoad::wrong_pass;
+    case Load::not_key: err = "invalid format"; return KeyLoad::bad;
+    default: return KeyLoad::bad;
+    }
+    out.type = k.type;
+    out.pub = k.pub;
+    out.priv = k.priv;
+    out.comment = k.comment;
+    return KeyLoad::ok;
+}
+
+bool public_key_of(const std::string& text, std::string& blob, std::string& comment) {
+    // A .pub line, or the public half an OpenSSH private key file keeps in
+    // the clear.
+    PubLine pl;
+    std::string first = text.substr(0, text.find('\n'));
+    if (parse_pub_line(first, pl)) {
+        blob = pl.blob;
+        comment = pl.comment;
+        return true;
+    }
+    std::string raw;
+    if (!unarmor(text, kArmorBegin, kArmorEnd, raw)) {
+        Key k;
+        bool enc = false;
+        std::string err;
+        if (read_pem(text, "", false, k, enc, err) != Load::ok) return false;
+        blob = k.pub;
+        comment.clear();
+        return true;
+    }
+    const std::string magic = std::string("openssh-key-v1") + '\0';
+    if (raw.compare(0, magic.size(), magic) != 0) return false;
+    Reader r(raw);
+    r.p = magic.size();
+    r.str();
+    r.str();
+    r.str();
+    uint32_t n = r.u32();
+    blob = r.str();
+    comment.clear();
+    return r.ok && n == 1;
+}
+
+bool agent_key_read(const std::string& msg, size_t& pos, PrivateKey& k) {
+    Reader r(msg);
+    r.p = pos;
+    k.type = r.str();
+    size_t start = r.p;
+    if (!r.ok || !read_priv_fields(r, k.type, k.pub)) return false;
+    k.priv = msg.substr(start, r.p - start);
+    k.comment = r.str();
+    pos = r.p;
+    return r.ok;
+}
+
+std::string agent_key_fields(const PrivateKey& k) {
+    std::string o;
+    put_str(o, k.type);
+    return o + k.priv;
+}
+
+bool sign_data(const PrivateKey& k, const std::string& data, uint32_t flags, std::string& algo, std::string& sig) {
+    Reader r(k.priv);
+    if (k.type == "ssh-ed25519") {
+        r.str();
+        std::string sk = r.str();
+        if (!r.ok || sk.size() != 64) return false;
+        std::string sm(data.size() + 64, '\0');
+        unsigned long long smlen = 0;
+        crypto_sign_ed25519_tweet((unsigned char*)&sm[0], &smlen, (const unsigned char*)data.data(), data.size(),
+                                  (const unsigned char*)sk.data());
+        algo = k.type;
+        sig = sm.substr(0, 64);
+        return true;
+    }
+    if (k.type.compare(0, 11, "ecdsa-sha2-") == 0) {
+        std::string cn = r.str();
+        r.str();
+        std::string d = r.str();
+        if (!r.ok) return false;
+        mbedtls_ecp_group_id g = cn == "nistp256"   ? MBEDTLS_ECP_DP_SECP256R1
+                                 : cn == "nistp384" ? MBEDTLS_ECP_DP_SECP384R1
+                                 : cn == "nistp521" ? MBEDTLS_ECP_DP_SECP521R1
+                                                    : MBEDTLS_ECP_DP_NONE;
+        mbedtls_md_type_t mdt = cn == "nistp256" ? MBEDTLS_MD_SHA256 : cn == "nistp384" ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512;
+        if (g == MBEDTLS_ECP_DP_NONE) return false;
+        std::string h = md_raw(mdt, data);
+        mbedtls_ecp_group grp;
+        mbedtls_mpi md, mr, ms;
+        mbedtls_ecp_group_init(&grp);
+        mbedtls_mpi_init(&md);
+        mbedtls_mpi_init(&mr);
+        mbedtls_mpi_init(&ms);
+        bool ok = mbedtls_ecp_group_load(&grp, g) == 0 &&
+                  mbedtls_mpi_read_binary(&md, (const unsigned char*)d.data(), d.size()) == 0 &&
+                  mbedtls_ecdsa_sign(&grp, &mr, &ms, &md, (const unsigned char*)h.data(), h.size(), rng, nullptr) == 0;
+        if (ok) {
+            sig.clear();
+            put_mpint(sig, mpi_bytes(mr));
+            put_mpint(sig, mpi_bytes(ms));
+            algo = k.type;
+        }
+        mbedtls_ecp_group_free(&grp);
+        mbedtls_mpi_free(&md);
+        mbedtls_mpi_free(&mr);
+        mbedtls_mpi_free(&ms);
+        return ok;
+    }
+    if (k.type == "ssh-rsa") {
+        std::string n = r.str(), e = r.str(), d = r.str();
+        r.str();
+        std::string p = r.str(), q = r.str();
+        if (!r.ok) return false;
+        // The agent protocol's flags: 2 asks for rsa-sha2-256, 4 for rsa-sha2-512.
+        mbedtls_md_type_t mdt = (flags & 4) ? MBEDTLS_MD_SHA512 : (flags & 2) ? MBEDTLS_MD_SHA256 : MBEDTLS_MD_SHA1;
+        algo = (flags & 4) ? "rsa-sha2-512" : (flags & 2) ? "rsa-sha2-256" : "ssh-rsa";
+        std::string h = md_raw(mdt, data);
+        mbedtls_rsa_context rsa;
+        mbedtls_rsa_init(&rsa);
+        auto u = [](const std::string& x) { return (const unsigned char*)x.data(); };
+        bool ok = mbedtls_rsa_import_raw(&rsa, u(n), n.size(), u(p), p.size(), u(q), q.size(), u(d), d.size(), u(e),
+                                         e.size()) == 0 &&
+                  mbedtls_rsa_complete(&rsa) == 0 &&
+                  mbedtls_rsa_set_padding(&rsa, MBEDTLS_RSA_PKCS_V15, MBEDTLS_MD_NONE) == 0;
+        if (ok) {
+            std::string out(mbedtls_rsa_get_len(&rsa), '\0');
+            ok = mbedtls_rsa_pkcs1_sign(&rsa, rng, nullptr, mdt, (unsigned)h.size(), (const unsigned char*)h.data(),
+                                        (unsigned char*)&out[0]) == 0;
+            sig = out;
+        }
+        mbedtls_rsa_free(&rsa);
+        return ok;
+    }
+    return false;   // DSA and security keys: not here
+}
+
+bool verify_sig(const std::string& blob, const std::string& data, const std::string& algo, const std::string& sig) {
+    Reader r(blob);
+    std::string type = r.str();
+    if (type == "ssh-ed25519" && algo == type) {
+        std::string pk = r.str();
+        if (!r.ok || pk.size() != 32 || sig.size() != 64) return false;
+        std::string sm = sig + data, m(sm.size(), '\0');
+        unsigned long long mlen = 0;
+        return crypto_sign_ed25519_tweet_open((unsigned char*)&m[0], &mlen, (const unsigned char*)sm.data(), sm.size(),
+                                              (const unsigned char*)pk.data()) == 0;
+    }
+    if (type.compare(0, 11, "ecdsa-sha2-") == 0 && algo == type) {
+        std::string cn = r.str(), q = r.str();
+        Reader sr(sig);
+        std::string rs = sr.str(), ss = sr.str();
+        if (!r.ok || !sr.ok) return false;
+        mbedtls_ecp_group_id g = cn == "nistp256"   ? MBEDTLS_ECP_DP_SECP256R1
+                                 : cn == "nistp384" ? MBEDTLS_ECP_DP_SECP384R1
+                                 : cn == "nistp521" ? MBEDTLS_ECP_DP_SECP521R1
+                                                    : MBEDTLS_ECP_DP_NONE;
+        mbedtls_md_type_t mdt = cn == "nistp256" ? MBEDTLS_MD_SHA256 : cn == "nistp384" ? MBEDTLS_MD_SHA384 : MBEDTLS_MD_SHA512;
+        if (g == MBEDTLS_ECP_DP_NONE) return false;
+        std::string h = md_raw(mdt, data);
+        mbedtls_ecp_group grp;
+        mbedtls_ecp_point Q;
+        mbedtls_mpi mr, ms;
+        mbedtls_ecp_group_init(&grp);
+        mbedtls_ecp_point_init(&Q);
+        mbedtls_mpi_init(&mr);
+        mbedtls_mpi_init(&ms);
+        bool ok = mbedtls_ecp_group_load(&grp, g) == 0 &&
+                  mbedtls_ecp_point_read_binary(&grp, &Q, (const unsigned char*)q.data(), q.size()) == 0 &&
+                  mbedtls_mpi_read_binary(&mr, (const unsigned char*)rs.data(), rs.size()) == 0 &&
+                  mbedtls_mpi_read_binary(&ms, (const unsigned char*)ss.data(), ss.size()) == 0 &&
+                  mbedtls_ecdsa_verify(&grp, (const unsigned char*)h.data(), h.size(), &Q, &mr, &ms) == 0;
+        mbedtls_ecp_group_free(&grp);
+        mbedtls_ecp_point_free(&Q);
+        mbedtls_mpi_free(&mr);
+        mbedtls_mpi_free(&ms);
+        return ok;
+    }
+    if (type == "ssh-rsa") {
+        std::string e = r.str(), n = r.str();
+        if (!r.ok) return false;
+        mbedtls_md_type_t mdt = algo == "rsa-sha2-512"   ? MBEDTLS_MD_SHA512
+                                : algo == "rsa-sha2-256" ? MBEDTLS_MD_SHA256
+                                : algo == "ssh-rsa"      ? MBEDTLS_MD_SHA1
+                                                         : MBEDTLS_MD_NONE;
+        if (mdt == MBEDTLS_MD_NONE) return false;
+        std::string h = md_raw(mdt, data);
+        mbedtls_rsa_context rsa;
+        mbedtls_rsa_init(&rsa);
+        auto u = [](const std::string& x) { return (const unsigned char*)x.data(); };
+        bool ok = mbedtls_rsa_import_raw(&rsa, u(n), n.size(), nullptr, 0, nullptr, 0, nullptr, 0, u(e), e.size()) == 0 &&
+                  mbedtls_rsa_complete(&rsa) == 0 && sig.size() == mbedtls_rsa_get_len(&rsa) &&
+                  mbedtls_rsa_pkcs1_verify(&rsa, mdt, (unsigned)h.size(), (const unsigned char*)h.data(),
+                                           (const unsigned char*)sig.data()) == 0;
+        mbedtls_rsa_free(&rsa);
+        return ok;
+    }
+    return false;
+}
+
+}  // namespace ssh
 
 }  // namespace oc::nxsh
