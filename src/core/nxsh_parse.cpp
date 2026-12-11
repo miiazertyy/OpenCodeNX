@@ -1620,9 +1620,35 @@ struct Analyzer {
                        c == "bzip2" || c == "bunzip2" || c == "dd" || c == "split" || c == "patch" || c == "mktemp") {
                 for (auto& p : operands(1)) add(p.find('=') != std::string::npos ? p.substr(p.find('=') + 1) : p);
                 if (c == "patch" || c == "mktemp") add(cwd + "/*");
-            } else if (c == "curl" || c == "wget") {
+            } else if (c == "curl") {
+                // -o FILE, -D FILE, -c JAR (also as -sSo FILE or -oFILE), and -O
+                // or --output-dir: a name the server or the URL picks.
+                for (size_t i = 1; i < argv.size(); i++) {
+                    const std::string& w = argv[i];
+                    std::string next = i + 1 < argv.size() ? argv[i + 1] : "";
+                    if (w == "--output" || w == "--dump-header" || w == "--cookie-jar") {
+                        if (!next.empty() && next != "-") add(next);
+                        i++;
+                    } else if (w == "--output-dir") {
+                        if (!next.empty()) add(vfs::normalize(cwd, next) + "/*");
+                        i++;
+                    } else if (w == "--remote-name" || w == "--remote-name-all") {
+                        add(cwd + "/*");
+                    } else if (w.size() > 1 && w[0] == '-' && w[1] != '-') {
+                        static const std::string with_value = "XHdFouAbcwemCrTDxUYyzK";
+                        for (size_t j = 1; j < w.size(); j++) {
+                            if (w[j] == 'O') add(cwd + "/*");
+                            if (with_value.find(w[j]) == std::string::npos) continue;
+                            std::string v = j + 1 < w.size() ? w.substr(j + 1) : next;
+                            if (j + 1 >= w.size()) i++;
+                            if ((w[j] == 'o' || w[j] == 'D' || w[j] == 'c') && !v.empty() && v != "-" && v != "/dev/null") add(v);
+                            break;
+                        }
+                    }
+                }
+            } else if (c == "wget") {
                 for (size_t i = 1; i + 1 < argv.size(); i++)
-                    if (argv[i] == "-o" || argv[i] == "-O" || argv[i] == "--output") add(argv[i + 1]);
+                    if (argv[i] == "-O" || argv[i] == "--output") add(argv[i + 1]);
             } else if (c == "find") {
                 for (size_t i = 1; i < argv.size(); i++)
                     if (argv[i] == "-delete") add(cwd + "/*");

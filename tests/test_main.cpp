@@ -198,6 +198,17 @@ TEST(nxsh_analyze) {
     CHECK(std::find(a.write_paths.begin(), a.write_paths.end(), "/switch/old") != a.write_paths.end());
     nxsh::Analysis b = nxsh::analyze("echo $(rm /x)", "/");
     CHECK(std::find(b.write_paths.begin(), b.write_paths.end(), "/x") != b.write_paths.end());
+    // curl's files: -o (also inside -sSo and as -oFILE), -D, -c, and -O's name from the URL.
+    auto writes = [](const std::string& cmd) {
+        std::vector<std::string> w = nxsh::analyze(cmd, "/w").write_paths;
+        std::sort(w.begin(), w.end());
+        return join(w, " ");
+    };
+    CHECK_EQ(writes("curl -sSo out.bin -H 'A: b' https://x/"), std::string("/w/out.bin"));
+    CHECK_EQ(writes("curl -oa.txt -D h.txt -c jar https://x/"), std::string("/w/a.txt /w/h.txt /w/jar"));
+    CHECK_EQ(writes("curl -sLO https://x/f.zip"), std::string("/w/*"));
+    CHECK_EQ(writes("curl -s -o /dev/null -w '%{http_code}' https://x/ && curl -d @in.json https://x/"), std::string());
+    CHECK_EQ(writes("curl --output-dir dl -O https://x/f"), std::string("/w/* /w/dl/*"));
 }
 
 TEST(nxsh_denied_write) {

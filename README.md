@@ -324,7 +324,7 @@ chat.
 * **Checked against Linux:** the scripts in `tests/shell/` run in nxsh
   and in the real bash with GNU coreutils, GNU sed, GNU grep, GNU tar, gzip, xz,
   GNU patch, GNU bc and dc, OpenBSD netcat, iputils ping, Python's http.server,
-  Info-ZIP and Lua on every build, and must print the same thing.
+  Info-ZIP, Lua and curl on every build, and must print the same thing.
 * **Commands:** `help` lists the ones built in. They take the options
   GNU's do and print what GNU's print:
   * text: `awk`, `sort -k`, `uniq`, `cut`, `paste`,
@@ -576,7 +576,11 @@ chat.
     `xz`/`lzma`, `zstd`, `zip` and `unzip`;
   * system: `date -d`, `timeout`, `uname`, `id`, `ps`, `free`, `uptime`,
     `nproc`;
-  * network: `curl`, `wget`; and `jq`, `base64`.
+  * network: `curl` on libcurl, as curl has it (`-X`, `-H`, `-d` and
+    `--data-urlencode`, `--json`, `-F` uploads, `-G`, `-o`, `-O`, `-J`,
+    `-L`, `-I`, `-i`, `-u`, cookies with `-b` and `-c`, `-k`, `-w`, `-C -`
+    to resume, `-T`, `-v`, and curl's exit codes; `file://` is the SD
+    card), `wget`; and `jq`, `base64`.
 * **Safe:** a script that nests too deeply stops with an error instead of
   crashing the app.
 

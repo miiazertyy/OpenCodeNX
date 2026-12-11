@@ -262,6 +262,8 @@ uint64_t parse_size(const std::string& s) {
     }
 }
 
+int c_curl(Cmd& c);   // nxsh_curl.cpp
+
 namespace {
 
 // ─── Commands ────────────────────────────────────────────────────────────────
@@ -733,59 +735,6 @@ int c_base64(Cmd& c) {
     return 0;
 }
 
-int c_curl(Cmd& c) {
-    Opts o = getopts(c.args, "oXdHAmw", {"output", "data", "header", "max-time", "request", "user-agent"});
-    if (o.ops.empty()) return c.fail("usage: curl [-sSLfI] [-o FILE|-O] [-X METHOD] [-H HEADER] [-d DATA] URL", 2);
-    std::string url = o.ops[0];
-    if (url.find("://") == std::string::npos) url = "https://" + url;
-    http::Request req;
-    req.url = url;
-    req.method = o.val('X', o.long_val("request", (o.vals.count('d') || o.has_long("data")) ? "POST" : "GET"));
-    if (o.has('I')) req.method = "HEAD";
-    req.body = o.val('d', o.long_val("data"));
-    if (o.vals.count('H')) {
-        std::string h = o.val('H');
-        size_t colon = h.find(':');
-        if (colon != std::string::npos) req.headers.emplace_back(trim(h.substr(0, colon)), trim(h.substr(colon + 1)));
-    }
-    for (size_t i = 1; i + 1 < c.args.size(); i++) {   // repeated -H
-        if (c.args[i] != "-H" && c.args[i] != "--header") continue;
-        if (o.vals.count('H') && c.args[i + 1] == o.val('H')) continue;
-        std::string h = c.args[i + 1];
-        size_t colon = h.find(':');
-        if (colon != std::string::npos) req.headers.emplace_back(trim(h.substr(0, colon)), trim(h.substr(colon + 1)));
-    }
-    long maxt = atol(o.val('m', o.long_val("max-time", "60")).c_str());
-    req.timeout_sec = maxt > 0 ? maxt : 60;
-    req.cancel = c.sh->opt.cancel;
-    std::string out_file = o.val('o', o.long_val("output"));
-    if (o.has('O')) out_file = vfs::basename(url.substr(0, url.find('?')));
-    if (!out_file.empty()) {
-        std::string p = c.path(out_file);
-        c.before_write(p);
-        http::Response r = http::download(url, p, nullptr, c.sh->opt.cancel);
-        if (!r.ok()) return c.fail(r.error.empty() ? "HTTP " + std::to_string(r.status) : r.error, 22);
-        if (!o.has('s')) c.err += "saved " + human_bytes(vfs::stat(p).size) + " to " + p + "\n";
-        return 0;
-    }
-    req.max_body = 8u << 20;
-    http::Response r = http::perform(req);
-    if (!r.error.empty() && r.status == 0) return c.fail(r.error, 6);
-    if (o.has('I') || o.has('i')) {
-        c.out += "HTTP " + std::to_string(r.status) + "\n";
-        for (auto& h : r.headers) c.out += h.first + ": " + h.second + "\n";
-        if (o.has('I')) return 0;
-        c.out += "\n";
-    }
-    if (o.has('f') && r.status >= 400) return c.fail("HTTP " + std::to_string(r.status), 22);
-    if (vfs::looks_binary(r.body)) {
-        c.err += "curl: binary response (" + human_bytes(r.body.size()) + "); use -o FILE to save it\n";
-        return 0;
-    }
-    c.out += r.body;
-    return r.status >= 400 ? 22 : 0;
-}
-
 int c_wget(Cmd& c) {
     Opts o = getopts(c.args, "OP");
     if (o.ops.empty()) return c.fail("usage: wget [-q] [-O FILE] [-P DIR] URL", 2);
@@ -992,7 +941,7 @@ const std::map<std::string, std::string>& help_table() {
         {"cd", "cd [DIR]                           change directory"},
         {"continue", "continue                           next loop iteration"},
         {"cp", "cp [-rnv] SRC... DEST              copy files and folders"},
-        {"curl", "curl [-sSLfIi] [-o F|-O] [-X M] [-H H] [-d D] URL   HTTP requests"},
+        {"curl", "curl [-sSLfIikvG] [-o F|-O] [-X M] [-H H] [-d D] [-F K=V] [-u U:P] [-b C] [-c JAR] [-w FMT] [-C -] URL...   HTTP requests, as curl"},
         {"cut", "cut -d C -f LIST | -c LIST [FILE]  select columns"},
         {"df", "df [-h]                            SD card free space"},
         {"dirname", "dirname PATH                       folder part of a path"},
