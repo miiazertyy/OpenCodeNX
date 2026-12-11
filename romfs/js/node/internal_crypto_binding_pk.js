@@ -12,7 +12,7 @@ const b = require('internal/crypto_binding');
 
 const {
   KeyObjectHandle, KeyData, handleOf, dataOf, isKeyHandle, publicOf, parsePrivate, parsePublicOrPrivate, exportPublic,
-  exportPrivate, pkcs8Of, spkiOf, secretData, pkData, rawData, curves, curveByName, curveById, X25519_ID, X448_ID,
+  exportPrivate, pkcs8Of, spkiOf, secretData, pkData, rawData, curves, curveByName, curveById, fieldBytes, X25519_ID, X448_ID,
   bnBytes, bytes, abOf, codeError, osslError, kKeyTypeSecret, kKeyTypePublic, kKeyTypePrivate, kKeyFormatJWK,
 } = keys;
 const { CryptoJob, kCryptoJobSync, digestInfo, digestOnce, newDigest, invalidDigest, hmacOnce, toBig, fromBig,
@@ -842,21 +842,34 @@ class DiffieHellmanGroup extends DiffieHellmanBase {
 
 // ── ECDH ──
 
+// Mbed TLS's curves, or the rest of OpenSSL's in JavaScript (ids from 100).
+let ecjsMod;
+const ecjs = () => (ecjsMod ??= require('internal/crypto_ecjs'));
+const ecMul = (id, scalar, point) => (id >= 100 ? ecjs().ecMul(id, scalar, point) : nx.ecMul(id, scalar, point));
+const pkGenEc = (id) => (id >= 100 ? ecjs().pkGenEc(id) : nx.pkGenEc(id));
+function ecPoint(id, point, form) {
+  if (id >= 100) return ecjs().ecPoint(id, point, form);
+  // Mbed TLS reads compressed points only where p = 3 mod 4.
+  const r = nx.ecPoint(id, point, form);
+  if (typeof r !== 'number') return r;
+  const full = ecjs().decompressNative(id, point);
+  return full ? nx.ecPoint(id, full, form) : r;
+}
+
 const invalidCurve = () => codeError(TypeError, 'Invalid EC curve name', 'ERR_CRYPTO_INVALID_CURVE');
 const failedPoint = () => codeError(Error, 'Failed to convert Buffer to EC_POINT', 'ERR_CRYPTO_OPERATION_FAILED');
 
 // A point as POINT_CONVERSION_* asks for it.
 function pointAs(c, point, form) {
-  if (form === 2) {
-    const r = nx.ecPoint(c.id, point, true);
+  if (form === 2 || (form === 6 && c.js)) {
+    const r = ecPoint(c.id, point, c.js ? form : true);
     if (typeof r === 'number') throw failedPoint();
     return Buffer.from(r);
   }
   const p = Buffer.from(point);
   if (form === 6) {
-    const len = Math.ceil(c.bits / 8);
     const out = Buffer.from(p);
-    out[0] = 6 | (p[2 * len] & 1);
+    out[0] = 6 | (p[2 * fieldBytes(c)] & 1);
     return out;
   }
   return p;
@@ -870,7 +883,7 @@ function readPoint(c, buf) {
     pt = Buffer.from(buf);
     pt[0] = 4;
   }
-  const r = nx.ecPoint(c.id, pt, false);
+  const r = ecPoint(c.id, c.js ? buf : pt, false);
   return typeof r === 'number' ? null : Buffer.from(r);
 }
 
@@ -885,7 +898,7 @@ class ECDH {
   }
 
   generateKeys() {
-    const pk = nx.pkGenEc(this._c.id);
+    const pk = pkGenEc(this._c.id);
     if (typeof pk === 'number') throw new Error('Failed to generate key');
     const e = pk.ec();
     this._d = Buffer.from(e.d);
@@ -896,9 +909,9 @@ class ECDH {
     if (this._d === null) throw codeError(RangeError, 'Invalid key pair', 'ERR_CRYPTO_INVALID_KEYPAIR');
     const pt = readPoint(this._c, bytes(key));
     if (!pt) return 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY';
-    const r = nx.ecMul(this._c.id, this._d, pt);
+    const r = ecMul(this._c.id, this._d, pt);
     if (typeof r === 'number') return 'ERR_CRYPTO_ECDH_INVALID_PUBLIC_KEY';
-    const len = Math.ceil(this._c.bits / 8);
+    const len = fieldBytes(this._c);
     return Buffer.from(r).subarray(1, 1 + len);
   }
 
@@ -909,7 +922,8 @@ class ECDH {
 
   getPrivateKey() {
     if (this._d === null) throw codeError(Error, 'Failed to get ECDH private key', 'ERR_CRYPTO_OPERATION_FAILED');
-    return bnBytes(this._d, Math.ceil(this._c.bits / 8));
+    // The number's own bytes (BN_num_bytes), as Node's.
+    return bnBytes(this._d);
   }
 
   setPublicKey(key) {
@@ -920,7 +934,7 @@ class ECDH {
 
   setPrivateKey(key) {
     const d = bytes(key);
-    const q = d.length > Math.ceil(this._c.bits / 8) ? -1 : nx.ecMul(this._c.id, d, null);
+    const q = d.length > Math.ceil(this._c.bits / 8) ? -1 : ecMul(this._c.id, d, null);
     if (typeof q === 'number') {
       throw codeError(RangeError, 'Private key is not valid for specified curve.', 'ERR_CRYPTO_INVALID_KEYTYPE');
     }
@@ -945,9 +959,9 @@ function deriveSecret(priv, pub) {
       const a = priv.pk.ec(), bq = pub.pk.ec();
       if (a.group !== bq.group) throw errMismatch();
       const c = curveById(a.group);
-      const r = nx.ecMul(a.group, a.d, bq.point);
+      const r = ecMul(a.group, a.d, bq.point);
       if (typeof r === 'number') throw new Error('Failed to derive the shared secret');
-      const len = Math.ceil(c.bits / 8);
+      const len = fieldBytes(c);
       return Buffer.from(r).subarray(1, 1 + len);
     }
     case 'x25519': case 'x448': {
@@ -1053,7 +1067,7 @@ class EcKeyPairGenJob extends KeyPairGenJob {
   }
 
   generate() {
-    const pk = nx.pkGenEc(this.c.id);
+    const pk = pkGenEc(this.c.id);
     if (typeof pk === 'number') throw new Error('Failed to generate key');
     return pkData(kKeyTypePrivate, 'ec', pk);
   }

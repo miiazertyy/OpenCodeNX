@@ -372,13 +372,13 @@ chat.
     HMAC, PBKDF2, HKDF and scrypt; AES (CBC, CTR, CFB, OFB, GCM, CCM,
     OCB, XTS, key wrap), ARIA, Camellia, SM4, ChaCha20-Poly1305, Triple
     DES and the CMS key wrap (every cipher `getCiphers()` lists); RSA (PKCS#1, OAEP,
-    PSS, X9.31, keys of any size), ECDSA and ECDH on the NIST, Koblitz
-    and Brainpool curves, Ed25519, Ed448, X25519, X448, DSA and Diffie-Hellman
+    PSS, X9.31, keys of any size), ECDSA and ECDH on every curve
+    `getCurves()` lists (the binary ones too), Ed25519, Ed448, X25519, X448, DSA and Diffie-Hellman
     with the MODP groups; keys read and written as PEM, DER, JWK, PKCS#1,
     PKCS#8 (encrypted too), SPKI and SEC1; `X509Certificate` (also from
     `tls` sockets), `Certificate` (SPKAC), primes, and Web Crypto
-    (`crypto.subtle`, `CryptoKey`). Ed448 and the binary curves are not
-    there. Web
+    (`crypto.subtle`, `CryptoKey`). An SM2 key read from DER stays an
+    ECDSA key (OpenSSL makes it an SM2 one, which signs with SM3). Web
     streams go both ways with Node's (`Readable.toWeb()`, `fromWeb()`,
     `Duplex.toWeb()`), and `CompressionStream` runs on zlib. `Intl`
     speaks English, as a Node built with small ICU does: `NumberFormat`

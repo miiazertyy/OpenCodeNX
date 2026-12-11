@@ -96,9 +96,15 @@ const curves = [
   { name: 'brainpoolP384r1', id: 7, oid: '1.3.36.3.3.2.8.1.1.11', bits: 384 },
   { name: 'brainpoolP512r1', id: 8, oid: '1.3.36.3.3.2.8.1.1.13', bits: 512 },
   { name: 'secp192k1', id: 10, oid: '1.3.132.0.31', bits: 192 },
-  { name: 'secp224k1', id: 11, oid: '1.3.132.0.32', bits: 225 },
+  { name: 'secp224k1', id: 11, oid: '1.3.132.0.32', bits: 225, fieldBytes: 28 },
   { name: 'secp256k1', jwk: 'secp256k1', id: 12, oid: '1.3.132.0.10', bits: 256 },
+  // The rest of OpenSSL's, in JavaScript (ids from 100).
+  ...require('internal/crypto_ecjs').curves,
 ];
+// An EC key from its numbers, on any of the curves.
+const pkEc = (id, d, point) => (id >= 100 ? require('internal/crypto_ecjs').pkEc(id, d, point) : nx.pkEc(id, d, point));
+// The bytes of a coordinate (and of an ECDH secret).
+const fieldBytes = (c) => c.fieldBytes || Math.ceil(c.bits / 8);
 const X25519_ID = 9;
 const X448_ID = 13;
 
@@ -200,7 +206,7 @@ function publicOf(d) {
 // Mbed TLS keys from DER.
 function pkFrom(derBytes, kind) {
   const r = nx.pkParse(derBytes, kind);
-  if (typeof r === 'number') return null;
+  if (typeof r === 'number') return kind === 'any' ? null : require('internal/crypto_ecjs').parse(derBytes, kind);
   return r;
 }
 
@@ -831,6 +837,7 @@ function pkcs8Of(d) {
     }
     case 'ec': {
       const c = curveById(d.pk.info().group);
+      if (!c.oid) throw osslError('1C8000D1', 'Provider routines', 'missing OID', 'ERR_OSSL_MISSING_OID');
       const sec1 = Buffer.from(d.pk.der('private'));
       return der.seq(v0, der.seq(der.oidBytes(OID.ecPublicKey), der.oidBytes(c.oid)),
                      der.octets(sec1WithoutParams(sec1)));
@@ -997,7 +1004,7 @@ class KeyObjectHandle {
   initECRaw(curveName, keyData) {
     const c = curveByName(curveName, true);
     if (!c) return false;
-    const pk = nx.pkEc(c.id, null, bytes(keyData));
+    const pk = pkEc(c.id, null, bytes(keyData));
     if (typeof pk === 'number') return false;
     this[kData] = pkData(kKeyTypePublic, 'ec', pk);
     return true;
@@ -1046,7 +1053,7 @@ class KeyObjectHandle {
       if (x.length !== len || y.length !== len) throw badKey();
       const point = Buffer.concat([Buffer.from([4]), x, y]);
       const priv = jwk.d !== undefined;
-      const pk = nx.pkEc(c.id, priv ? unb64u(jwk.d) : null, point);
+      const pk = pkEc(c.id, priv ? unb64u(jwk.d) : null, point);
       if (typeof pk === 'number') throw badKey();
       this[kData] = pkData(priv ? kKeyTypePrivate : kKeyTypePublic, 'ec', pk);
       return this[kData].type;
@@ -1138,7 +1145,7 @@ function createNativeKeyObjectClass(callback) {
 module.exports = {
   KeyObjectHandle, KeyData, createNativeKeyObjectClass, handleOf, dataOf, isKeyHandle, publicOf,
   parsePrivate, parsePublicOrPrivate, exportPublic, exportPrivate, pkcs8Of, spkiOf, secretData, pkData, rawData,
-  curves, curveByName, curveById, curveByOid, hashOids, OID, X25519_ID, X448_ID, montgomeryU, bnBytes, bytes, abOf,
+  curves, curveByName, curveById, curveByOid, fieldBytes, hashOids, OID, X25519_ID, X448_ID, montgomeryU, bnBytes, bytes, abOf,
   codeError, osslError, errUnsupported, rawLength,
   kKeyTypeSecret, kKeyTypePublic, kKeyTypePrivate, kKeyFormatDER, kKeyFormatPEM, kKeyFormatJWK,
   kKeyEncodingPKCS1, kKeyEncodingPKCS8, kKeyEncodingSPKI, kKeyEncodingSEC1,

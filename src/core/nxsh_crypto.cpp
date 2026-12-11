@@ -1616,6 +1616,212 @@ CR_FN(n_bn_gen_prime) {
     return ab(ctx, mpi_bytes(&x.v));
 }
 
+// ── GF(2^m) curves (internal_crypto_ecjs.js) ──
+
+// Field elements of up to 576 bits as little-endian 64-bit words.
+struct Gf2m {
+    static constexpr int W = 9;
+    using El = std::array<uint64_t, W>;
+    int m = 0, t = 0;              // degree, words in use
+    std::vector<int> ks;           // x^m + x^k... + 1
+    El a{}, b{};
+
+    void fold(uint64_t* c, int n) const {
+        // c (n words) reduced below x^m, folding from the top word down.
+        for (int i = n - 1; i >= 0; i--) {
+            for (;;) {
+                int lo = i * 64;
+                if (lo + 63 < m) break;
+                uint64_t T = lo >= m ? c[i] : c[i] >> (m - lo);
+                if (!T) break;
+                if (lo >= m) c[i] = 0;
+                else c[i] &= (uint64_t(1) << (m - lo)) - 1;
+                int base = (lo >= m ? lo : m) - m;   // where T's lowest bit goes for x^0
+                for (int e = -1; e < (int)ks.size(); e++) {
+                    int pos = base + (e < 0 ? 0 : ks[e]);
+                    int w = pos / 64, off = pos % 64;
+                    c[w] ^= T << off;
+                    if (off) c[w + 1] ^= T >> (64 - off);
+                }
+            }
+        }
+    }
+
+    El mul(const El& x, const El& y) const {
+        // Left-to-right comb, 4-bit windows.
+        uint64_t B[16][W + 1] = {};
+        for (int i = 0; i < t; i++) B[1][i] = y[i];
+        for (int u = 2; u < 16; u++) {
+            if (u & 1) {
+                for (int i = 0; i <= t; i++) B[u][i] = B[u - 1][i] ^ B[1][i];
+            } else {
+                const uint64_t* h = B[u >> 1];
+                for (int i = t; i > 0; i--) B[u][i] = (h[i] << 1) | (h[i - 1] >> 63);
+                B[u][0] = h[0] << 1;
+            }
+        }
+        uint64_t c[2 * W + 1] = {};
+        for (int k = 15; k >= 0; k--) {
+            for (int j = 0; j < t; j++) {
+                const uint64_t* row = B[(x[j] >> (4 * k)) & 15];
+                for (int i = 0; i <= t; i++) c[i + j] ^= row[i];
+            }
+            if (k) {
+                for (int i = 2 * t; i > 0; i--) c[i] = (c[i] << 4) | (c[i - 1] >> 60);
+                c[0] <<= 4;
+            }
+        }
+        fold(c, 2 * t + 1);
+        El r{};
+        for (int i = 0; i < t; i++) r[i] = c[i];
+        return r;
+    }
+
+    El sqr(const El& x) const {
+        uint64_t c[2 * W + 1] = {};
+        for (int i = 0; i < t; i++) {
+            uint64_t lo = 0, hi = 0;
+            for (int j = 0; j < 32; j++) {
+                lo |= ((x[i] >> j) & 1) << (2 * j);
+                hi |= ((x[i] >> (j + 32)) & 1) << (2 * j);
+            }
+            c[2 * i] = lo;
+            c[2 * i + 1] = hi;
+        }
+        fold(c, 2 * t + 1);
+        El r{};
+        for (int i = 0; i < t; i++) r[i] = c[i];
+        return r;
+    }
+
+    static El add(const El& x, const El& y) {
+        El r;
+        for (int i = 0; i < W; i++) r[i] = x[i] ^ y[i];
+        return r;
+    }
+    static bool zero(const El& x) {
+        for (auto w : x)
+            if (w) return false;
+        return true;
+    }
+    El sqrn(El x, int n) const {
+        while (n--) x = sqr(x);
+        return x;
+    }
+
+    // x^(2^m - 2), by Itoh and Tsujii: r = x^(2^k - 1) for k up to m - 1.
+    El inv(const El& x) const {
+        int n = m - 1, top = 31 - __builtin_clz((unsigned)n);
+        El r = x;
+        int k = 1;
+        for (int i = top - 1; i >= 0; i--) {
+            r = mul(sqrn(r, k), r);
+            k *= 2;
+            if ((n >> i) & 1) {
+                r = mul(sqr(r), x);
+                k++;
+            }
+        }
+        return sqr(r);
+    }
+
+    El from_hex(const std::string& h) const {
+        El r{};
+        int bit = 0;
+        for (size_t i = h.size(); i-- > 0 && bit < 64 * W; bit += 4) {
+            char ch = h[i];
+            uint64_t v = ch >= 'a' ? ch - 'a' + 10 : ch >= 'A' ? ch - 'A' + 10 : ch - '0';
+            r[bit / 64] |= v << (bit % 64);
+        }
+        return r;
+    }
+    std::string to_hex(const El& x) const {
+        static const char* d = "0123456789abcdef";
+        std::string s;
+        for (int i = t - 1; i >= 0; i--)
+            for (int j = 60; j >= 0; j -= 4) s += d[(x[i] >> j) & 15];
+        size_t z = s.find_first_not_of('0');
+        return z == std::string::npos ? "0" : s.substr(z);
+    }
+};
+
+// gf2mLadder(m, ks, a, b, k, x, y), numbers in hex: k x (x, y) on
+// y^2 + xy = x^3 + ax^2 + b over GF(2^m) by López and Dahab's Montgomery
+// ladder, as [x, y] in hex, or null for the point at infinity. x is not 0.
+CR_FN(n_gf2m_ladder) {
+    Gf2m f;
+    f.m = (int)arg_i64(ctx, argc, argv, 0, 0);
+    if (f.m < 8 || f.m > 64 * Gf2m::W) return JS_NULL;
+    f.t = (f.m + 63) / 64;
+    JSValue ksv = ARG(1);
+    for (uint32_t i = 0; i < 3; i++) {
+        JSValue v = JS_GetPropertyUint32(ctx, ksv, i);
+        int32_t k = 0;
+        if (JS_IsNumber(v) && JS_ToInt32(ctx, &k, v) == 0 && k > 0 && k < f.m) f.ks.push_back(k);
+        JS_FreeValue(ctx, v);
+    }
+    f.a = f.from_hex(arg_str(ctx, argc, argv, 2));
+    f.b = f.from_hex(arg_str(ctx, argc, argv, 3));
+    std::string k = arg_str(ctx, argc, argv, 4);
+    const Gf2m::El x = f.from_hex(arg_str(ctx, argc, argv, 5)), y = f.from_hex(arg_str(ctx, argc, argv, 6));
+    size_t z = k.find_first_not_of('0');
+    if (z == std::string::npos || Gf2m::zero(x)) return JS_NULL;
+    k = k.substr(z);
+    using El = Gf2m::El;
+    El X1 = x, Z1{}, Z2 = f.sqr(x), X2 = Gf2m::add(f.sqr(Z2), f.b);
+    Z1[0] = 1;
+    bool b_one = f.b[0] == 1;
+    for (int i = 1; i < Gf2m::W; i++) b_one = b_one && !f.b[i];
+    auto madd = [&](El& Xa, El& Za, const El& Xb, const El& Zb) {
+        El p = f.mul(Xa, Zb), q = f.mul(Za, Xb);
+        Za = f.sqr(Gf2m::add(p, q));
+        Xa = Gf2m::add(f.mul(x, Za), f.mul(p, q));
+    };
+    auto mdbl = [&](El& X, El& Z) {
+        El X2_ = f.sqr(X), Z2_ = f.sqr(Z), Z4 = f.sqr(Z2_);
+        X = Gf2m::add(f.sqr(X2_), b_one ? Z4 : f.mul(f.b, Z4));
+        Z = f.mul(X2_, Z2_);
+    };
+    int nbits = (int)k.size() * 4;
+    auto bit = [&](int i) {
+        char ch = k[k.size() - 1 - i / 4];
+        int v = ch >= 'a' ? ch - 'a' + 10 : ch >= 'A' ? ch - 'A' + 10 : ch - '0';
+        return (v >> (i % 4)) & 1;
+    };
+    int top = nbits - 1;
+    while (top > 0 && !bit(top)) top--;
+    for (int i = top - 1; i >= 0; i--) {
+        if (bit(i)) {
+            madd(X1, Z1, X2, Z2);
+            mdbl(X2, Z2);
+        } else {
+            madd(X2, Z2, X1, Z1);
+            mdbl(X1, Z1);
+        }
+    }
+    JSValue out = JS_NewArray(ctx);
+    if (Gf2m::zero(Z1)) {
+        JS_FreeValue(ctx, out);
+        return JS_NULL;
+    }
+    El rx, ry;
+    if (Gf2m::zero(Z2)) {
+        rx = x;
+        ry = Gf2m::add(x, y);
+    } else {
+        El T = f.mul(Z1, Z2);
+        El inv = f.inv(f.mul(x, T));
+        rx = f.mul(f.mul(X1, f.mul(x, Z2)), inv);
+        El A = Gf2m::add(f.mul(Gf2m::add(X1, f.mul(x, Z1)), Gf2m::add(X2, f.mul(x, Z2))),
+                         f.mul(Gf2m::add(f.sqr(x), y), T));
+        ry = Gf2m::add(f.mul(f.mul(Gf2m::add(x, rx), A), inv), y);
+    }
+    std::string hx = f.to_hex(rx), hy = f.to_hex(ry);
+    JS_SetPropertyUint32(ctx, out, 0, JS_NewStringLen(ctx, hx.data(), hx.size()));
+    JS_SetPropertyUint32(ctx, out, 1, JS_NewStringLen(ctx, hy.data(), hy.size()));
+    return out;
+}
+
 // ── registration ──
 
 bool classes_ready(JSContext* ctx) {
@@ -1639,6 +1845,7 @@ const Method kFunctions[] = {
     {"pkRsa", 1, n_pk_rsa},         {"pkEc", 3, n_pk_ec},           {"pkGenRsa", 2, n_pk_gen_rsa},
     {"pkGenEc", 1, n_pk_gen_ec},    {"ecMul", 3, n_ec_mul},         {"ecPoint", 3, n_ec_point},
     {"bnModExp", 3, n_bn_mod_exp},  {"bnIsPrime", 2, n_bn_is_prime}, {"bnGenPrime", 2, n_bn_gen_prime},
+    {"gf2mLadder", 7, n_gf2m_ladder},
 };
 
 }  // namespace

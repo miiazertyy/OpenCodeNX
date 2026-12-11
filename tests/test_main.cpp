@@ -3208,6 +3208,48 @@ true false false
 )~"));
 }
 
+// crypto: the curves OpenSSL has and Mbed TLS has not (binary ones with a
+// trinomial, a pentanomial and an even degree, small prime ones, brainpool
+// twists), and compressed points on secp224k1 and P-224 (as WTLS 12): ECDH,
+// ECDSA and keys against host Node's numbers.
+TEST(nxsh_node_crypto_more_curves) {
+    CHECK_EQ(sh("node -e '\n" R"~(const crypto = require("crypto");
+const H = (h) => Buffer.from(h, "hex");
+const v = {
+  "secp112r1": ["98d72af562ed8636488588298001", "03a3ab24df8b51b439dab59aea409d", "3032301006072a8648ce3d020106052b81040006031e00043f42eef2c5301d3f78c1b6198715196fc98e19d89e0bcae9e05f65a1", "3021020e60218871940a4b125eabb5d08227020f00c268261d65398f2c0c4bce5d4945"],
+  "sect163k1": ["0113c4a6c81a08c01ff92c715847ad9ffc6da8487c", "0302e018ea8fee5d158d648e762d17a1f51a3b78a78a", "3040301006072a8648ce3d020106052b81040001032c0004009e8348d83ffc76d0234b76278ae4fd1a989553a7020c82151f2936e094e821c120b5ce567c070866c1", "302e021500f0cdd0b88427405e79ecdaa9390454a65cb68a9c021501c2bdf966bb97827e6bc38c8f665c26daf14d6e21"],
+  "c2pnb176v1": ["52eedb3786f40a41ee85923fda26884aa846055b", "026e025a1cd7aba6b3d81d71347d501f6c4f4d01150a62", "3045301306072a8648ce3d020106082a8648ce3d030004032e00046ac33ca10df161e04eb3563b7d980691169f51976693492ea794dae41cf00dd406fbcc1fd0e3ec22e8919aa8", "302d021415e271b0ee35e1e365462d63bff2308ea73f8a57021500c0276524944f9b8c08ae8116b149c286ae3c8a9f"],
+  "c2tnb191v1": ["33972ca463574a95903033581310059bc8860be8b8bd6a67", "026b466058eee149f3686ad7e1878d79517f816920c1917831", "3049301306072a8648ce3d020106082a8648ce3d030005033200044fa9786ccab35fd13d1cb38c7562ada753b07fc4421ba83d6a5023b65f945e37bb54622a7acde072b32d16a58bc31def", "30340218345d425687749853910de35cb10676c39795aa3327c6a916021812eb44d5bd4ccd644961f02be1e3af2c7bf3547178be516f"],
+  "secp224k1": ["9e15f999b4df49a8f08f376d489680a7bee360999f23f30a3e98b7", "0266d7244bb662b74d31fe655775114385b9224936c32577cc1251cba1", "304e301006072a8648ce3d020106052b81040020033a0004edc7808577bb7234dd5e5d3d63886d118340a29b7d76fb35b6220dd1d0e5ce52bad9c0bcc31c1492fdc6bf33731e9e124c32f099e55c89f1", "303c021c3652a003c069d96614ac9aa41deecf7018601ff07717f116b155ab5e021c1961f559349ae39681c131316c709fb1dbf9406e7e924a8733d8807a"],
+  "wap-wsg-idm-ecid-wtls12": ["01e631261b766667c04fdd49762bade856e32cd2a4d23911f07bb1c4", "034f7bc4238e075303f6ee74ab5c124f736016838b33398f1535db58a0", "304e301006072a8648ce3d02010605672b01040c033a0004cb09e70bc9a3b94d9c7f0984de9bd377d8b4c05ba1e8ce30d6f4337b26c0cc05bb05c7c415ead0b6b9764a9f0e20ffe9d88776bfce7d90da", "303d021c6e0dd2de29caa9095c90f419f1b682def0235224f366ce5f3de695b6021d00a0da089b933dbfd7f19aa4662a46a4bb3ac0a3761dfac4349bfa23df"],
+  "brainpoolP160t1": ["3f592c979fae3a2b68c2500cfbc33b9b85393d29", "02cb085a35df9ab670ce964620e3fb4c60309c8bea", "3042301406072a8648ce3d020106092b2403030208010102032a0004b0b3ef3ba409c99640fda96291f08f6bfb6b117e5456a0fc8179f04fe43f3205b98e35927d725692", "302c0214258f3b681fdaa2c172baff6b3286417e263a6abe02145805243eebbe50314b7a1bdabeaa7515a88b06ad"],
+};
+for (const [name, [d, peer, spki, sig]] of Object.entries(v)) {
+  const x = crypto.createECDH(name);
+  x.setPrivateKey(d, "hex");
+  const pub = crypto.createPublicKey({ key: H(spki), format: "der", type: "spki" });
+  const k = crypto.generateKeyPairSync("ec", { namedCurve: name });
+  const s = crypto.sign("sha384", Buffer.from("m"), k.privateKey);
+  console.log(name, x.getPublicKey("hex", "compressed"), x.getPublicKey("hex", "hybrid").slice(0, 4), x.computeSecret(peer, "hex", "hex"),
+    crypto.verify("sha256", Buffer.from("the message"), pub, H(sig)), crypto.verify("sha384", Buffer.from("m"), k.publicKey, s),
+    pub.asymmetricKeyDetails.namedCurve, crypto.createPublicKey(k.privateKey).export({ format: "der", type: "spki" }).length);
+}
+console.log(crypto.getCurves().length, crypto.getCurves().includes("sect571r1"));
+try { crypto.generateKeyPairSync("ec", { namedCurve: "Oakley-EC2N-3" }).publicKey.export({ format: "der", type: "spki" }); } catch (e) { console.log(e.code); }
+console.log(crypto.generateKeyPairSync("ec", { namedCurve: "K-163" }).privateKey.asymmetricKeyDetails.namedCurve);)~" "'"),
+             std::string(R"~(secp112r1 0203334a89f066b7ef31e90a9c0ff1 0603 4122e77b7b4086d6eb3ef0aac72c true true secp112r1 52
+sect163k1 03043a11661d6d0f393fa8bb5d463545f10317cc3302 0704 01e593217c183a6a58c0ff7673558c81de404bf410 true true sect163k1 66
+c2pnb176v1 035c644fbabe739a4b969486dbb94899aa91ecbf7f57a7 075c fa6d0d11c8876896d55d2aeb16bf1e4377543f1c88e1 true true c2pnb176v1 71
+c2tnb191v1 0358eb8b277f93e0cc5b6fb792213be9fa7d9ffd8076d684b1 0758 35426bf6f0167232c51278d7d1f37fde4ff93c771633444f true true c2tnb191v1 75
+secp224k1 0354c0a4a7b3013e1c92b0b4cfbeffbb083e0bce453cac87433831cfa8 0754 4ad7b42097a53191d7da9a50c5d7650fce636d71c4fdd4af86dd3796 true true secp224k1 80
+wap-wsg-idm-ecid-wtls12 03116d7600afd26998a9393aad3bbc0a54bd930ef60f0647be07d0d8e8 0711 029ed20480789372fd486db773ba99b5d4fe708b74345788867cafc7 true true wap-wsg-idm-ecid-wtls12 80
+brainpoolP160t1 029bd6709baf21a019ee0e767a261580d7660971d5 069b 857ad813c5ff893d55d345ae0789224762d399b2 true true brainpoolP160t1 68
+82 true
+ERR_OSSL_MISSING_OID
+sect163k1
+)~"));
+}
+
 TEST(nxsh_node) {
     CHECK_EQ(sh(R"~(node -e 'console.log(1 + 1, typeof require("tls").connect, typeof require("https").get)')~"),
              std::string("2 function function\n"));
