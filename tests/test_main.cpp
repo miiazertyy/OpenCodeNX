@@ -2104,6 +2104,97 @@ TEST(engine_followup_queue_and_steer) {
     }
 }
 
+// A real tool call waits on its permission in its own session: the prompt
+// belongs to that session, another session keeps working meanwhile, and the
+// reply lets the first one go on.
+TEST(engine_pending_permission_per_session) {
+    const std::string write_reply =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"w1\",\"type\":\"function\",\"function\":{\"name\":\"write\","
+        "\"arguments\":\"{\\\"filePath\\\":\\\"/atmosphere/config/oc_perm_test.ini\\\",\\\"content\\\":\\\"[a]\\\\nb = 1\\\\n\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm llm;
+    llm.replies = {write_reply, text_reply("B is done"), text_reply("A is done")};
+    CHECK(llm.start());
+    vfs::mkdirs("/pp/data");
+    vfs::remove_file("/atmosphere/config/oc_perm_test.ini");
+    vfs::write_file("/pp/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/pp/data", "/pp");
+    e.config().auto_approve = false;
+    e.config().auto_compact = false;
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47761; p < 47781 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    std::string a = e.create_session(), b = e.create_session();
+    CHECK(e.set_session_model(a, "fake/m") && e.set_session_model(b, "fake/m"));
+    std::vector<std::string> asked;
+    std::mutex mu;
+    int sub = e.subscribe([&](const Event& ev) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (ev.type == "permission.asked") asked.push_back(ev.properties["sessionID"].str());
+    });
+    PromptInput in;
+    in.session_id = a;
+    in.text = "set b to 1";
+    CHECK(e.prompt(in));
+    std::string id;
+    for (int i = 0; i < 500 && id.empty(); i++) {
+        auto pend = e.pending_permissions(a);
+        if (!pend.empty()) id = pend[0].id;
+        else std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(!id.empty());
+    // The prompt is A's: B has none, the API names A, and A is busy.
+    CHECK(e.pending_permissions(b).empty());
+    auto pa = e.pending_permissions(a);
+    CHECK(pa.size() == 1 && pa[0].tool == "write" && pa[0].action == "edit" && !pa[0].call_id.empty());
+    if (port) {
+        Json all = Json::parse_or(http_call(port, "GET", "/permission", ""));
+        CHECK(all.size() == 1 && all[0]["sessionID"].str() == a && all[0]["id"].str() == id);
+    }
+    CHECK(e.busy(a) && !e.busy(b));
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        CHECK(asked.size() == 1 && asked[0] == a);
+    }
+    // B works while A waits.
+    PromptInput ib;
+    ib.session_id = b;
+    ib.text = "hello";
+    std::string out, err;
+    CHECK(e.prompt_sync(ib, &out, &err));
+    CHECK_EQ(out, std::string("B is done"));
+    CHECK(!vfs::exists("/atmosphere/config/oc_perm_test.ini"));
+    CHECK_EQ(e.pending_permissions(a).size(), (size_t)1);
+    // Replying to it lets A write the file and finish.
+    if (port) CHECK_EQ(http_call(port, "POST", "/permission/" + id + "/reply", "{\"reply\":\"once\"}"), std::string("true"));
+    else e.reply_permission(id, "once", "");
+    e.wait_idle(a);
+    std::string got;
+    CHECK(vfs::read_file("/atmosphere/config/oc_perm_test.ini", got) && got == "[a]\nb = 1\n");
+    SessionInfo sa, sb;
+    e.session_copy(a, sa);
+    e.session_copy(b, sb);
+    CHECK(sa.last_assistant() && sa.last_assistant()->plain_text() == "A is done");
+    CHECK(sb.messages.size() == 2);
+    CHECK(e.pending_permissions().empty());
+    // The second call carries the tool's result, and nothing from B.
+    CHECK(llm.bodies.size() == 3 && !contains(llm.bodies[2], "hello") && contains(llm.bodies[2], "w1"));
+    e.unsubscribe(sub);
+    srv.stop();
+    vfs::remove_file("/atmosphere/config/oc_perm_test.ini");
+    vfs::remove_tree("/pp");
+}
+
 TEST(responses_api_failure) {
     OneShotServer srv;
     CHECK(srv.start("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"Free usage limit reached\"}}}\n\n"));
