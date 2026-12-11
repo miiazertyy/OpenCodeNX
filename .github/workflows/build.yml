@@ -188,6 +188,8 @@ jobs:
           cp python-wasi/python-wasi.zip root/switch/OpenCodeNX/
           ./build/opencodenx --root root sh 'python3 --runtime install /switch/OpenCodeNX/python-wasi.zip && python3 --runtime version'
           unzip -q python-wasi/python-wasi-tests.zip -d root/switch/OpenCodeNX/python/lib/python3.15
+          # The test suite takes WASI to have no threads; this build has them.
+          python3 tools/python_tests_threads.py root/switch/OpenCodeNX/python/lib/python3.15/test/support/threading_helper.py
       - name: Run them
         run: |
           tests=$(grep -v '^#' tools/python_tests.txt | tr '\n' ' ')
