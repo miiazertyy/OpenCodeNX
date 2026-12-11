@@ -456,7 +456,11 @@ chat.
     `Include`), keeps `known_hosts` as OpenSSH does (hashed names, the
     warning for a changed key) and logs in with Ed25519, ECDSA and RSA
     keys (with passphrases), passwords and keyboard-interactive; `-G`,
-    `-Q`, `-N`, `-s`, `-tt` and the `-o` options. `scp` copies files and
+    `-Q`, `-N`, `-s`, `-tt`, `-W` and the `-o` options. Jump hosts work
+    (`-J` and `ProxyJump`, in chains), and so does a `ProxyCommand` of
+    `ssh -W`, `nc`, `ncat`, `connect-proxy` or `socat`, straight or
+    through a SOCKS4, SOCKS5 or HTTP proxy (the console runs no other
+    programs). `scp` and `sftp` go through them too. `scp` copies files and
     folders over SFTP (`-r`, `-p`, globs, `-O` for the old protocol, and
     remote to remote through the console) and `sftp` runs its commands
     from `-b` or stdin. `ssh-keygen` makes keys in OpenSSH's format

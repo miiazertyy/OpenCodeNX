@@ -5902,7 +5902,22 @@ TEST(nxsh_ssh_config_and_errors) {
     CHECK(contains(sh("ssh -Q kex"), "curve25519-sha256\n"));
     // A closed port: OpenSSH's message and 255.
     CHECK_EQ(sh("ssh -p 1 127.0.0.1 true; echo st=$?"), std::string("ssh: connect to host 127.0.0.1 port 1: Connection refused\nst=255\n"));
-    CHECK_EQ(sh("ssh -J jump host true; echo st=$?"), std::string("ssh: ProxyJump is not supported on the console\nst=255\n"));
+    // Jump hosts and proxies: the first jump host is connected to first;
+    // a ProxyCommand that isn't a stdio forward or a proxy client can't run.
+    CHECK_EQ(sh("ssh -J 127.0.0.1:1 host true; echo st=$?"), std::string("ssh: connect to host 127.0.0.1 port 1: Connection refused\nst=255\n"));
+    // As OpenSSH with OpenBSD's nc: a refused connection says nothing more.
+    CHECK_EQ(sh("ssh -o 'ProxyCommand=nc 127.0.0.1 1' host true; echo st=$?"),
+             std::string("Connection closed by UNKNOWN port 65535\nst=255\n"));
+    CHECK_EQ(sh("ssh -o 'ProxyCommand=nc -X 5 -x 127.0.0.1:1 %h %p' host true; echo st=$?"),
+             std::string("Connection closed by UNKNOWN port 65535\nst=255\n"));
+    CHECK_EQ(sh("ssh -o 'ProxyCommand=/usr/bin/proxytunnel -p x:1 -d %h:%p' host true; echo st=$?"),
+             std::string("ssh: ProxyCommand \"/usr/bin/proxytunnel -p x:1 -d host:22\" can't run on the console: it takes ssh -W, "
+                         "nc, ncat, netcat, connect-proxy and socat commands\n"
+                         "Connection closed by UNKNOWN port 65535\nst=255\n"));
+    CHECK_EQ(sh("ssh -W nowhere host; echo st=$?"), std::string("Bad stdio forwarding specification 'nowhere'\nst=255\n"));
+    // Whichever of ProxyJump and ProxyCommand comes first wins.
+    CHECK(contains(sh("ssh -G -J a -o ProxyCommand=nc x"), "\nproxyjump a\n"));
+    CHECK(!contains(sh("ssh -G -J a -o ProxyCommand=nc x"), "proxycommand"));
     CHECK(starts_with(sh("scp; echo st=$?"), "usage: scp [-346ABCOpqRrsTv]"));
     CHECK(starts_with(sh("sftp; echo st=$?"), "usage: sftp [-46AaCfNpqrv]"));
     CHECK(starts_with(sh("sshpass; echo st=$?"), "Usage: sshpass [-f|-d|-p|-e[env_var]] [-hV] command parameters\n"));

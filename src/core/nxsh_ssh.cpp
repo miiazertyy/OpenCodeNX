@@ -11,6 +11,12 @@
 // terminal for ssh to ask on, so with StrictHostKeyChecking=ask (the default)
 // a host seen for the first time is added as with accept-new, and passwords
 // and key passphrases come from sshpass or SSH_ASKPASS.
+//
+// Jump hosts (ProxyJump, -J) run the session over a direct-tcpip channel of
+// the jump host's session, through libssh2's socket callbacks, as OpenSSH's
+// "ssh -W" does. A ProxyCommand can't run a program here, so the commands
+// made for it are done in place: ssh -W, and nc, ncat, connect-proxy and
+// socat with their SOCKS4, SOCKS5 and HTTP CONNECT proxies.
 #include "nxsh_ssh.hpp"
 
 #include <arpa/inet.h>
@@ -132,6 +138,11 @@ const Keyword* keyword(const std::string& k) {
     for (auto& kw : kKeywords)
         if (k == kw.name) return &kw;
     return nullptr;
+}
+
+// The keywords whose value is the rest of the line, a command as written.
+bool whole_line(const std::string& key) {
+    return key == "proxycommand" || key == "remotecommand" || key == "localcommand" || key == "knownhostscommand";
 }
 
 // Splits a config line's arguments: spaces separate, double quotes group.
@@ -264,6 +275,8 @@ const std::vector<std::string>& Config::all(const std::string& key) const {
 }
 
 void Config::put(const std::string& key, const std::vector<std::string>& values) {
+    // ProxyJump and ProxyCommand: whichever comes first rules the other out.
+    if ((key == "proxyjump" && v.count("proxycommand")) || (key == "proxycommand" && v.count("proxyjump"))) return;
     const Keyword* kw = keyword(key);
     if (kw && kw->multi) {
         auto& list = v[key];
@@ -290,7 +303,8 @@ bool parse_option(Config& cfg, const std::string& text, std::string& err) {
         return false;
     }
     std::vector<std::string> args;
-    if (!split_args(rest, args) || args.empty()) {
+    if (whole_line(key) && !rest.empty()) args = {rest};
+    else if (!split_args(rest, args) || args.empty()) {
         err = "no argument after keyword \"" + key + "\"";
         return false;
     }
@@ -505,7 +519,14 @@ Client::~Client() {
         libssh2_session_disconnect(s, "disconnected by user");
         libssh2_session_free(s);
     }
-    if (fd >= 0) close(fd);
+    // The channel through the jump host, then the jump host (jump's own
+    // destructor) and its socket.
+    if (tunnel)
+        for (int i = 0; i < 100 && libssh2_channel_free(tunnel) == LIBSSH2_ERROR_EAGAIN; i++) {
+            struct pollfd p = {fd, POLLIN, 0};
+            poll(&p, 1, 10);
+        }
+    if (fd >= 0 && own_fd) close(fd);
 }
 
 void Client::debug(int level, const std::string& msg) {
@@ -541,8 +562,11 @@ void Client::wait_socket(int max_ms) {
     for (;;) {
         if (!c.alive()) throw Stop{};
         if (g_deadline && now_ms() > g_deadline) throw TimedOut{};
+        // Through a jump host the bytes may already wait in its channel, where
+        // the socket says nothing of them: look there, and poll in short slices.
+        if (tunnel && (libssh2_poll_channel_read(tunnel, 0) || libssh2_channel_eof(tunnel))) return;
         struct pollfd p = {fd, ev, 0};
-        int slice = 100;
+        int slice = tunnel ? 20 : 100;
         if (max_ms >= 0) slice = (int)std::min<int64_t>(slice, std::max<int64_t>(0, max_ms - (now_ms() - start)));
         int r = poll(&p, 1, slice);
         if (r != 0) return;
@@ -622,7 +646,7 @@ bool Client::read_config(const std::string& vpath, bool user_file, int depth) {
             bad++;
             continue;
         }
-        if (active) cfg.put(key, args);
+        if (active) cfg.put(key, whole_line(key) ? std::vector<std::string>{rest} : args);
     }
     if (bad) {
         error(vpath + ": terminating, " + std::to_string(bad) + " bad configuration options");
@@ -660,26 +684,42 @@ bool Client::configure(const std::string& h, const std::string& u, int p) {
         error("Bad port '" + ps + "'");
         return false;
     }
-    std::string pj = lower(cfg.get("proxyjump", "none")), pc = lower(cfg.get("proxycommand", "none"));
-    if (pj != "none" || pc != "none") {
-        error(st.prog + ": " + std::string(pj != "none" ? "ProxyJump" : "ProxyCommand") +
-              " is not supported on the console");
-        return false;
-    }
     return true;
 }
 
 bool Client::tcp_connect() {
+    std::string addr, why;
+    int err = 0;
+    int sfd = tcp_to(hostname, port, addr, err, why);
+    if (sfd < 0) {
+        if (!why.empty()) error(st.prog + ": Could not resolve hostname " + hostname + ": " + why);
+        else error(st.prog + ": connect to host " + hostname + " port " + std::to_string(port) + ": " + strerror(err));
+        return false;
+    }
+    fd = sfd;
+    ip = addr;
+    peer_port = port;
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof one);
+    debug(1, "Connection established.");
+    return true;
+}
+
+// A TCP connection to h:p, as ssh makes them (ConnectTimeout,
+// ConnectionAttempts, AddressFamily): the non-blocking socket, or -1 with
+// errno in err, or the resolver's message in why.
+int Client::tcp_to(const std::string& h, int p, std::string& out_addr, int& err, std::string& why) {
     struct addrinfo hints = {}, *res = nullptr;
     std::string af = lower(cfg.get("addressfamily", "any"));
     hints.ai_family = af == "inet" ? AF_INET : af == "inet6" ? AF_INET6 : AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    std::string ps = std::to_string(port);
-    int r = getaddrinfo(hostname.c_str(), ps.c_str(), &hints, &res);
+    std::string ps = std::to_string(p);
+    int r = getaddrinfo(h.c_str(), ps.c_str(), &hints, &res);
     if (r != 0 || !res) {
-        error(st.prog + ": Could not resolve hostname " + hostname + ": " + gai_strerror(r));
-        return false;
+        why = gai_strerror(r);
+        return -1;
     }
+    int fd = -1;
     int timeout_s = atoi(cfg.get("connecttimeout", "0").c_str());
     int attempts = std::max(1, atoi(cfg.get("connectionattempts", "1").c_str()));
     int last_err = ECONNREFUSED;
@@ -690,7 +730,7 @@ bool Client::tcp_connect() {
                 inet_ntop(AF_INET, &((struct sockaddr_in*)ai->ai_addr)->sin_addr, addr, sizeof addr);
             else if (ai->ai_family == AF_INET6)
                 inet_ntop(AF_INET6, &((struct sockaddr_in6*)ai->ai_addr)->sin6_addr, addr, sizeof addr);
-            debug(1, "Connecting to " + hostname + " [" + addr + "] port " + ps + ".");
+            debug(1, "Connecting to " + h + " [" + addr + "] port " + ps + ".");
             int sfd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
             if (sfd < 0) {
                 last_err = errno;
@@ -734,18 +774,12 @@ bool Client::tcp_connect() {
                 continue;
             }
             fd = sfd;
-            ip = addr;
+            out_addr = addr;
         }
     }
     freeaddrinfo(res);
-    if (fd < 0) {
-        error(st.prog + ": connect to host " + hostname + " port " + ps + ": " + strerror(last_err));
-        return false;
-    }
-    int one = 1;
-    setsockopt(fd, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof one);
-    debug(1, "Connection established.");
-    return true;
+    if (fd < 0) err = last_err;
+    return fd;
 }
 
 std::vector<std::string> Client::known_files() const {
@@ -908,7 +942,7 @@ bool Client::authenticate() {
     const char* list = call_ptr([&] { return libssh2_userauth_list(s, user.c_str(), (unsigned)user.size()); });
     if (!list) {
         if (libssh2_userauth_authenticated(s)) {
-            debug(1, "Authenticated to " + hostname + " ([" + ip + "]:" + std::to_string(port) + ") using \"none\".");
+            debug(1, "Authenticated to " + hostname + " " + auth_where() + " using \"none\".");
             return true;
         }
         error(st.prog + ": " + last_error());
@@ -977,8 +1011,8 @@ bool Client::authenticate() {
                                                                  data.size(), encrypted ? pass.c_str() : nullptr);
                 });
                 if (rc == 0) {
-                    debug(1, "Authenticated to " + hostname + " ([" + ip + "]:" + std::to_string(port) +
-                                 ") using \"publickey\".");
+                    debug(1, "Authenticated to " + hostname + " " + auth_where() +
+                                 " using \"publickey\".");
                     return true;
                 }
                 if (rc == LIBSSH2_ERROR_KEYFILE_AUTH_FAILED || rc == LIBSSH2_ERROR_FILE || rc == LIBSSH2_ERROR_PROTO)
@@ -993,8 +1027,8 @@ bool Client::authenticate() {
                 return libssh2_userauth_keyboard_interactive_ex(s, user.c_str(), (unsigned)user.size(), kbd_callback);
             });
             if (rc == 0) {
-                debug(1, "Authenticated to " + hostname + " ([" + ip + "]:" + std::to_string(port) +
-                             ") using \"keyboard-interactive\".");
+                debug(1, "Authenticated to " + hostname + " " + auth_where() +
+                             " using \"keyboard-interactive\".");
                 return true;
             }
             if (pass_giver().active) {
@@ -1019,8 +1053,8 @@ bool Client::authenticate() {
                                                         (unsigned)password.size(), nullptr);
                 });
                 if (rc == 0) {
-                    debug(1, "Authenticated to " + hostname + " ([" + ip + "]:" + std::to_string(port) +
-                                 ") using \"password\".");
+                    debug(1, "Authenticated to " + hostname + " " + auth_where() +
+                                 " using \"password\".");
                     return true;
                 }
                 have_password = false;
@@ -1049,117 +1083,7 @@ bool Client::open() {
     return true;
 }
 
-bool Client::handshake() {
-    if (!tcp_connect()) return false;
-    s = libssh2_session_init_ex(nullptr, nullptr, nullptr, this);
-    if (!s) {
-        error(st.prog + ": out of memory");
-        return false;
-    }
-    libssh2_session_set_blocking(s, 0);
-    if (yesno(cfg.get("compression", "no"), false)) libssh2_session_flag(s, LIBSSH2_FLAG_COMPRESS, 1);
-    // Host key algorithms: the types known_hosts has for this host first, as
-    // OpenSSH orders them.
-    std::string hk = algo_list(cfg.get("hostkeyalgorithms"), kHostKeyDefault);
-    if (!cfg.has("hostkeyalgorithms")) {
-        std::string alias = cfg.get("hostkeyalias");
-        std::string name = alias.empty() ? known_host_name(hostname, port) : alias;
-        std::vector<std::string> known;
-        for (auto& f : known_files()) {
-            std::string data;
-            if (!vfs::read_file(f, data)) continue;
-            for (auto& raw : split(data, '\n')) {
-                std::vector<std::string> w;
-                std::string line = trim(raw);
-                if (line.empty() || line[0] == '#' || line[0] == '@') continue;
-                split_args(line, w);
-                if (w.size() >= 3 && known_host_matches(w[0], name)) known.push_back(w[1]);
-            }
-        }
-        std::vector<std::string> first, rest;
-        for (auto& a : split(hk, ',', false)) {
-            std::string family = a.compare(0, 8, "rsa-sha2") == 0 ? "ssh-rsa" : a;
-            (std::find(known.begin(), known.end(), family) != known.end() ? first : rest).push_back(a);
-        }
-        first.insert(first.end(), rest.begin(), rest.end());
-        hk = join(first, ",");
-    }
-    struct Pref {
-        int method;
-        std::string want;
-    } prefs[] = {
-        {LIBSSH2_METHOD_KEX, algo_list(cfg.get("kexalgorithms"), kKexDefault)},
-        {LIBSSH2_METHOD_HOSTKEY, hk},
-        {LIBSSH2_METHOD_CRYPT_CS, algo_list(cfg.get("ciphers"), kCipherDefault)},
-        {LIBSSH2_METHOD_CRYPT_SC, algo_list(cfg.get("ciphers"), kCipherDefault)},
-        {LIBSSH2_METHOD_MAC_CS, algo_list(cfg.get("macs"), kMacDefault)},
-        {LIBSSH2_METHOD_MAC_SC, algo_list(cfg.get("macs"), kMacDefault)},
-    };
-    for (auto& p : prefs) {
-        std::string ok = supported(s, p.method, p.want);
-        if (ok.empty()) {
-            const char* what = p.method == LIBSSH2_METHOD_KEX ? "key exchange method"
-                               : p.method == LIBSSH2_METHOD_HOSTKEY ? "host key type"
-                               : p.method == LIBSSH2_METHOD_MAC_CS || p.method == LIBSSH2_METHOD_MAC_SC ? "MAC"
-                                                                                                          : "cipher";
-            error("Unable to negotiate with " + ip + " port " + std::to_string(port) + ": no matching " + what +
-                  " found.");
-            return false;
-        }
-        libssh2_session_method_pref(s, p.method, ok.c_str());
-    }
-    int timeout_s = atoi(cfg.get("connecttimeout", "0").c_str());
-    g_deadline = timeout_s > 0 ? now_ms() + timeout_s * 1000LL : 0;
-    int rc;
-    try {
-        rc = call([&] { return libssh2_session_handshake(s, fd); });
-    } catch (TimedOut&) {
-        g_deadline = 0;
-        error("Connection timed out during banner exchange");
-        error("Connection to " + ip + " port " + std::to_string(port) + " timed out");
-        return false;
-    }
-    g_deadline = 0;
-    if (rc) {
-        if (rc == LIBSSH2_ERROR_KEX_FAILURE)
-            error("Unable to negotiate with " + ip + " port " + std::to_string(port) + ": " + last_error());
-        else if (rc == LIBSSH2_ERROR_SOCKET_DISCONNECT || rc == LIBSSH2_ERROR_SOCKET_RECV ||
-                 rc == LIBSSH2_ERROR_BANNER_RECV) {
-            error("kex_exchange_identification: Connection closed by remote host");
-            error("Connection closed by " + ip + " port " + std::to_string(port));
-        } else {
-            error(st.prog + ": " + last_error());
-        }
-        return false;
-    }
-    if (const char* b = libssh2_session_banner_get(s)) debug(1, std::string("Remote software version: ") + b);
-    debug(1, std::string("kex: algorithm: ") + libssh2_session_methods(s, LIBSSH2_METHOD_KEX));
-    debug(1, std::string("kex: host key algorithm: ") + libssh2_session_methods(s, LIBSSH2_METHOD_HOSTKEY));
-    debug(1, std::string("kex: server->client cipher: ") + libssh2_session_methods(s, LIBSSH2_METHOD_CRYPT_SC) +
-                 " MAC: " + libssh2_session_methods(s, LIBSSH2_METHOD_MAC_SC) +
-                 " compression: " + libssh2_session_methods(s, LIBSSH2_METHOD_COMP_SC));
-    debug(1, std::string("kex: client->server cipher: ") + libssh2_session_methods(s, LIBSSH2_METHOD_CRYPT_CS) +
-                 " MAC: " + libssh2_session_methods(s, LIBSSH2_METHOD_MAC_CS) +
-                 " compression: " + libssh2_session_methods(s, LIBSSH2_METHOD_COMP_CS));
-    return true;
-}
-
-LIBSSH2_CHANNEL* Client::channel() {
-    LIBSSH2_CHANNEL* ch = call_ptr([&] { return libssh2_channel_open_session(s); });
-    if (!ch) error("channel 0: open failed: " + last_error());
-    return ch;
-}
-
-LIBSSH2_SFTP* Client::sftp() {
-    LIBSSH2_SFTP* sf = call_ptr([&] { return libssh2_sftp_init(s); });
-    if (!sf) {
-        error("subsystem request failed on channel 0");
-        error("Connection closed");
-    }
-    return sf;
-}
-
-// ─── ssh ─────────────────────────────────────────────────────────────────────
+// ─── ssh's options ───────────────────────────────────────────────────────────
 
 namespace {
 
@@ -1186,6 +1110,7 @@ struct SshArgs {
     int tflag = 0;
     bool no_tty = false, no_command = false, subsystem = false, print_config = false;
     std::string query;
+    std::string stdio_fwd;   // -W host:port
 };
 
 int parse_ssh_args(Cmd& c, SshArgs& a) {
@@ -1238,9 +1163,16 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
                 case 'L': case 'R': case 'D':
                     live_err(c, "ssh: port forwarding (-" + std::string(1, o) + ") is not supported on the console\n");
                     return 255;
-                case 'W':
-                    live_err(c, "ssh: stdio forwarding (-W) is not supported on the console\n");
-                    return 255;
+                case 'W': {
+                    std::string h;
+                    int p = 0;
+                    if (!parse_host_port(val, h, p)) {
+                        live_err(c, "Bad stdio forwarding specification '" + val + "'\n");
+                        return 255;
+                    }
+                    a.stdio_fwd = val;
+                    break;
+                }
                 case 'w':
                     live_err(c, "ssh: tunnel forwarding (-w) is not supported on the console\n");
                     return 255;
@@ -1277,6 +1209,627 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
     }
     return -1;
 }
+
+}  // namespace
+
+// ─── Jump hosts and proxies ──────────────────────────────────────────────────
+
+namespace {
+
+// This session's bytes go through the jump host's channel (libssh2's socket
+// callbacks; `abstract` is the Client).
+ssize_t tunnel_send(libssh2_socket_t, const void* buf, size_t len, int, void** abstract) {
+    Client* cl = (Client*)*abstract;
+    ssize_t n = libssh2_channel_write(cl->tunnel, (const char*)buf, len);
+    if (n == LIBSSH2_ERROR_EAGAIN) return -EAGAIN;
+    return n < 0 ? -ECONNRESET : n;
+}
+
+ssize_t tunnel_recv(libssh2_socket_t, void* buf, size_t len, int, void** abstract) {
+    Client* cl = (Client*)*abstract;
+    ssize_t n = libssh2_channel_read(cl->tunnel, (char*)buf, len);
+    if (n == LIBSSH2_ERROR_EAGAIN) return libssh2_channel_eof(cl->tunnel) ? 0 : -EAGAIN;
+    return n < 0 ? -ECONNRESET : n;
+}
+
+// A command line split as sh would: quotes, backslashes, spaces.
+std::vector<std::string> shell_words(const std::string& s) {
+    std::vector<std::string> out;
+    std::string cur;
+    bool have = false;
+    for (size_t i = 0; i < s.size(); i++) {
+        char ch = s[i];
+        if (ch == '\'') {
+            size_t e = s.find('\'', i + 1);
+            if (e == std::string::npos) e = s.size();
+            cur += s.substr(i + 1, e - i - 1);
+            i = e;
+            have = true;
+        } else if (ch == '"') {
+            for (i++; i < s.size() && s[i] != '"'; i++) {
+                if (s[i] == '\\' && i + 1 < s.size() && strchr("\"\\$`", s[i + 1])) i++;
+                cur += s[i];
+            }
+            have = true;
+        } else if (ch == '\\' && i + 1 < s.size()) {
+            cur += s[++i];
+            have = true;
+        } else if (ch == ' ' || ch == '\t' || ch == '\n') {
+            if (have) out.push_back(cur);
+            cur.clear();
+            have = false;
+        } else {
+            cur += ch;
+            have = true;
+        }
+    }
+    if (have) out.push_back(cur);
+    return out;
+}
+
+// Blocking I/O on a non-blocking socket, for a proxy's handshake.
+bool send_all(Cmd& c, int fd, const std::string& data) {
+    size_t off = 0;
+    int64_t until = now_ms() + 30000;
+    while (off < data.size()) {
+        ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+        if (!c.alive()) throw Stop{};
+        if (now_ms() > until) return false;
+        struct pollfd p = {fd, POLLOUT, 0};
+        poll(&p, 1, 100);
+    }
+    return true;
+}
+
+bool recv_exact(Cmd& c, int fd, size_t want, std::string& out) {
+    out.clear();
+    int64_t until = now_ms() + 30000;
+    char buf[512];
+    while (out.size() < want) {
+        ssize_t n = ::recv(fd, buf, std::min(sizeof buf, want - out.size()), 0);
+        if (n > 0) {
+            out.append(buf, (size_t)n);
+            continue;
+        }
+        if (n == 0) return false;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return false;
+        if (!c.alive()) throw Stop{};
+        if (now_ms() > until) return false;
+        struct pollfd p = {fd, POLLIN, 0};
+        poll(&p, 1, 100);
+    }
+    return true;
+}
+
+const char* socks5_strerror(int e) {
+    static const char* msgs[] = {"Succeeded", "General SOCKS server failure", "Connection not allowed by ruleset",
+                                 "Network unreachable", "Host unreachable", "Connection refused", "TTL expired",
+                                 "Command not supported", "Address type not supported"};
+    return e >= 0 && e < 9 ? msgs[e] : "Unknown error";
+}
+
+const char* socks4_strerror(int e) {
+    switch (e) {
+    case 91: return "Request rejected or failed";
+    case 92: return "SOCKS server cannot connect to identd on the client";
+    case 93: return "Client program and identd report different user-ids";
+    default: return "Unknown error";
+    }
+}
+
+// The proxy's side of the handshake: "5" (SOCKS5), "4" (SOCKS4, the address
+// looked up here), "4a" (SOCKS4a) or "connect" (HTTP CONNECT). False with the
+// message nc or socat prints.
+bool proxy_handshake(Cmd& c, int fd, const std::string& kind, const std::string& host, int port, std::string& err) {
+    std::string r;
+    std::string pb = {(char)(port >> 8), (char)(port & 255)};
+    if (kind == "5") {
+        if (!send_all(c, fd, std::string("\x05\x01\x00", 3)) || !recv_exact(c, fd, 2, r)) {
+            err = "read failed";
+            return false;
+        }
+        if (r[1] != 0) {
+            err = "authentication method negotiation failed";
+            return false;
+        }
+        if (host.size() > 255) {
+            err = "host name too long";
+            return false;
+        }
+        std::string req = std::string("\x05\x01\x00\x03", 4) + (char)host.size() + host + pb;
+        if (!send_all(c, fd, req) || !recv_exact(c, fd, 4, r)) {
+            err = "read failed";
+            return false;
+        }
+        if (r[1] != 0) {
+            err = std::string("connection failed, SOCKSv5 error: ") + socks5_strerror((unsigned char)r[1]);
+            return false;
+        }
+        size_t rest = r[3] == 1 ? 6 : r[3] == 4 ? 18 : 0;
+        if (r[3] == 3) {
+            if (!recv_exact(c, fd, 1, r)) return false;
+            rest = (unsigned char)r[0] + 2;
+        }
+        if (!recv_exact(c, fd, rest, r)) {
+            err = "read failed";
+            return false;
+        }
+        return true;
+    }
+    if (kind == "4" || kind == "4a") {
+        std::string ipb;
+        if (kind == "4") {
+            struct addrinfo hints = {}, *res = nullptr;
+            hints.ai_family = AF_INET;
+            hints.ai_socktype = SOCK_STREAM;
+            if (getaddrinfo(host.c_str(), nullptr, &hints, &res) != 0 || !res) {
+                err = "getaddrinfo: " + host + ": Name or service not known";
+                return false;
+            }
+            ipb.assign((const char*)&((struct sockaddr_in*)res->ai_addr)->sin_addr, 4);
+            freeaddrinfo(res);
+        } else {
+            ipb = std::string("\0\0\0\x01", 4);
+        }
+        std::string req = std::string("\x04\x01", 2) + pb + ipb + std::string(1, '\0');
+        if (kind == "4a") req += host + std::string(1, '\0');
+        if (!send_all(c, fd, req) || !recv_exact(c, fd, 8, r)) {
+            err = "read failed";
+            return false;
+        }
+        if ((unsigned char)r[1] != 90) {
+            err = std::string("connection failed, SOCKSv4 error: ") + socks4_strerror((unsigned char)r[1]);
+            return false;
+        }
+        return true;
+    }
+    // HTTP CONNECT, read a byte at a time so nothing past the headers is taken.
+    std::string target = host.find(':') != std::string::npos ? "[" + host + "]" : host;
+    if (!send_all(c, fd, "CONNECT " + target + ":" + std::to_string(port) + " HTTP/1.0\r\n\r\n")) {
+        err = "write failed";
+        return false;
+    }
+    std::string line, status;
+    for (int lines = 0; lines < 100;) {
+        if (!recv_exact(c, fd, 1, r)) {
+            err = "read failed";
+            return false;
+        }
+        if (r[0] != '\n') {
+            if (r[0] != '\r' && line.size() < 1024) line += r[0];
+            continue;
+        }
+        if (lines++ == 0) status = line;
+        else if (line.empty()) break;
+        line.clear();
+    }
+    std::vector<std::string> w = split(status, ' ', false);
+    if (w.size() < 2 || w[0].compare(0, 5, "HTTP/") != 0 || w[1] != "200") {
+        err = "Proxy error: \"" + status + "\"";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace
+
+bool parse_host_port(const std::string& s, std::string& h, int& p) {
+    std::string rest;
+    if (!s.empty() && s[0] == '[') {
+        size_t e = s.find(']');
+        if (e == std::string::npos || e + 1 >= s.size() || s[e + 1] != ':') return false;
+        h = s.substr(1, e - 1);
+        rest = s.substr(e + 2);
+    } else {
+        size_t colon = s.rfind(':');
+        if (colon == std::string::npos || colon == 0) return false;
+        h = s.substr(0, colon);
+        rest = s.substr(colon + 1);
+    }
+    if (rest.empty() || rest.find_first_not_of("0123456789") != std::string::npos) return false;
+    p = atoi(rest.c_str());
+    return p > 0 && p <= 65535 && !h.empty();
+}
+
+std::string Client::auth_where() const { return ip == "UNKNOWN" ? "(via proxy)" : "([" + ip + "]:" + std::to_string(port) + ")"; }
+
+LIBSSH2_CHANNEL* Client::forward(const std::string& to_host, int to_port) {
+    LIBSSH2_CHANNEL* ch =
+        call_ptr([&] { return libssh2_channel_direct_tcpip_ex(s, to_host.c_str(), to_port, "127.0.0.1", 65535); });
+    if (!ch) {
+        // "Channel open failure (connect failed): Connection refused", as
+        // OpenSSH says it: "connect failed: Connection refused".
+        std::string e = last_error(), why = e;
+        size_t a = e.find('('), b = e.find(')');
+        if (e.compare(0, 20, "Channel open failure") == 0) {
+            why = a != std::string::npos && b != std::string::npos && b > a ? e.substr(a + 1, b - a - 1) : "open failed";
+            size_t colon = e.find(": ", b == std::string::npos ? 0 : b);
+            why += colon != std::string::npos ? e.substr(colon) : ": open failed";
+        }
+        error("channel 0: open failed: " + why);
+    }
+    return ch;
+}
+
+// How the session gets to the server: straight there, through jump hosts
+// (ProxyJump), or through what a ProxyCommand names.
+bool Client::connect_transport() {
+    std::string pj = cfg.get("proxyjump", "none"), pc = cfg.get("proxycommand", "none");
+    if (lower(pj) != "none") {
+        // The last host given is the one that reaches the server; the ones
+        // before it are its own ProxyJump, as OpenSSH runs "ssh -J" for them.
+        std::vector<std::string> list = split(pj, ',', false);
+        std::string last = list.back();
+        list.pop_back();
+        Dest d;
+        if (!parse_uri(last, "ssh", d)) {
+            std::string h = last;
+            size_t at = h.rfind('@');
+            if (at != std::string::npos) {
+                d.user = h.substr(0, at);
+                h = h.substr(at + 1);
+            }
+            size_t colon = h.rfind(':');
+            if (colon != std::string::npos && h.find(':') == colon && colon + 1 < h.size()) {
+                d.port = atoi(h.c_str() + colon + 1);
+                h = h.substr(0, colon);
+            }
+            d.host = h;
+        }
+        if (d.host.empty() || d.port == 0) {
+            error("Invalid ProxyJump \"" + pj + "\"");
+            return false;
+        }
+        Settings js;
+        js.prog = st.prog == "ssh" ? "ssh" : st.prog;
+        js.config_file = st.config_file;
+        js.verbose = st.verbose;
+        js.quiet = st.quiet;
+        if (!list.empty()) js.cfg.put("proxyjump", {join(list, ",")});
+        // What OpenSSH would run for it (ssh -W), as it says with -v.
+        std::string implicit = "ssh" + (d.user.empty() ? "" : " -l " + d.user) + (d.port > 0 ? " -p " + std::to_string(d.port) : "") +
+                               (list.empty() ? "" : " -J " + join(list, ",")) +
+                               (st.config_file.empty() ? "" : " -F " + st.config_file) +
+                               (st.verbose ? " -" + std::string((size_t)st.verbose, 'v') : "");
+        debug(1, "Setting implicit ProxyCommand from ProxyJump: " + implicit + " -W '[%h]:%p' " + d.host);
+        debug(1, "Executing proxy command: exec " + implicit + " -W '[" + hostname + "]:" + std::to_string(port) + "' " + d.host);
+        return via_jump(js, d, hostname, port);
+    }
+    if (lower(pc) != "none") return proxy_command(pc);
+    return tcp_connect();
+}
+
+bool Client::via_jump(const Settings& js, const Dest& d, const std::string& to_host, int to_port) {
+    if (hops >= 8) {
+        error(st.prog + ": too many jump hosts (a ProxyJump loop?)");
+        return false;
+    }
+    jump = std::make_unique<Client>(c, js);
+    jump->hops = hops + 1;
+    if (!jump->configure(d.host, d.user, d.port) || !jump->open()) return false;
+    debug(1, "Connecting to " + to_host + " port " + std::to_string(to_port) + " through " + jump->hostname);
+    tunnel = jump->forward(to_host, to_port);
+    if (!tunnel) {
+        error("stdio forwarding failed");
+        error("Connection closed by UNKNOWN port 65535");
+        return false;
+    }
+    fd = jump->fd;   // polled for both; the jump host's own client closes it
+    own_fd = false;
+    ip = "UNKNOWN";
+    peer_port = 65535;
+    return true;
+}
+
+// ProxyCommand runs a command that carries the connection on its stdin and
+// stdout. The console runs no programs, so the commands made for this are
+// done here: ssh -W (as ProxyJump), and nc, ncat, netcat, connect-proxy and
+// socat, straight or through a SOCKS or HTTP proxy.
+bool Client::proxy_command(const std::string& spec) {
+    std::string cmd;
+    for (size_t i = 0; i < spec.size(); i++) {
+        if (spec[i] != '%' || i + 1 >= spec.size()) {
+            cmd += spec[i];
+            continue;
+        }
+        char k = spec[++i];
+        if (k == 'h') cmd += hostname;
+        else if (k == 'p') cmd += std::to_string(port);
+        else if (k == 'r') cmd += user;
+        else if (k == 'n') cmd += host;
+        else if (k == '%') cmd += '%';
+        else cmd += std::string("%") + k;
+    }
+    debug(1, "Executing proxy command: exec " + cmd);
+    std::vector<std::string> w = shell_words(cmd);
+    if (!w.empty() && w[0] == "exec") w.erase(w.begin());
+    std::string prog = w.empty() ? "" : vfs::basename(w[0]);
+    auto closed = [&] {
+        error("Connection closed by UNKNOWN port 65535");
+        return false;
+    };
+    if (prog == "ssh") {
+        Cmd pc = c;
+        pc.out.clear();
+        pc.args = w;
+        pc.args[0] = "ssh";
+        SshArgs a;
+        if (parse_ssh_args(pc, a) >= 0) return closed();
+        std::string to_host;
+        int to_port = 0;
+        if (a.stdio_fwd.empty() || a.dest.empty() || !a.command.empty() || !parse_host_port(a.stdio_fwd, to_host, to_port)) {
+            error(st.prog + ": ProxyCommand: \"" + cmd + "\" is not a stdio forward (ssh -W host:port host)");
+            return closed();
+        }
+        Dest d;
+        if (!parse_uri(a.dest, "ssh", d)) {
+            std::string h = a.dest;
+            size_t at = h.rfind('@');
+            if (at != std::string::npos) {
+                d.user = h.substr(0, at);
+                h = h.substr(at + 1);
+            }
+            d.host = h;
+        }
+        if (!via_jump(a.st, d, to_host, to_port)) return false;
+        return true;
+    }
+    // Where to, and through which proxy.
+    std::string kind, proxy, to_host, tool = prog;
+    int to_port = 0;
+    std::vector<std::string> pos;
+    if (prog == "nc" || prog == "ncat" || prog == "netcat") {
+        for (size_t i = 1; i < w.size(); i++) {
+            const std::string& a = w[i];
+            auto val = [&](std::string& out) {
+                if (i + 1 < w.size()) out = w[++i];
+            };
+            if (a == "-X" || a == "--proxy-type") {
+                val(kind);
+                kind = lower(kind);
+                if (kind == "socks5") kind = "5";
+                else if (kind == "socks4") kind = "4";
+                else if (kind == "http") kind = "connect";
+            } else if (a == "-x" || a == "--proxy") {
+                val(proxy);
+            } else if (a.compare(0, 13, "--proxy-type=") == 0) {
+                kind = lower(a.substr(13));
+                kind = kind == "socks5" ? "5" : kind == "socks4" ? "4" : kind == "http" ? "connect" : kind;
+            } else if (a.compare(0, 8, "--proxy=") == 0) {
+                proxy = a.substr(8);
+            } else if (a == "-w" || a == "-q" || a == "-s" || a == "-p" || a == "-P" || a == "-i" || a == "-T" ||
+                       a == "-V" || a == "-O" || a == "-I" || a == "--proxy-auth" || a == "--wait") {
+                i++;
+            } else if (!a.empty() && a[0] == '-') {
+                continue;
+            } else {
+                pos.push_back(a);
+            }
+        }
+        if (!proxy.empty() && kind.empty()) kind = prog == "ncat" ? "connect" : "5";
+    } else if (prog == "connect" || prog == "connect-proxy") {
+        bool socks4 = false;
+        for (size_t i = 1; i < w.size(); i++) {
+            const std::string& a = w[i];
+            if ((a == "-S" || a == "-H") && i + 1 < w.size()) {
+                proxy = w[++i];
+                kind = a == "-H" ? "connect" : "5";
+            } else if (a == "-4") {
+                socks4 = true;
+            } else if (a == "-5") {
+                socks4 = false;
+            } else if (a == "-w" || a == "-p" || a == "-P") {
+                i++;
+            } else if (!a.empty() && a[0] != '-') {
+                pos.push_back(a);
+            }
+        }
+        if (kind == "5" && socks4) kind = "4";
+        size_t at = proxy.rfind('@');
+        if (at != std::string::npos) proxy = proxy.substr(at + 1);
+    } else if (prog == "socat") {
+        // socat - TCP:host:port, PROXY:proxy:host:port,proxyport=N, SOCKS4A:proxy:host:port,socksport=N
+        for (size_t i = 1; i < w.size(); i++) {
+            std::string a = w[i];
+            if (a.empty() || a[0] == '-' || lower(a) == "stdio") continue;
+            std::vector<std::string> opts = split(a, ',', false);
+            std::vector<std::string> f = split(opts[0], ':', false);
+            std::string t = lower(f[0]);
+            auto opt = [&](const std::string& n, int def) {
+                for (size_t k = 1; k < opts.size(); k++)
+                    if (lower(opts[k]).compare(0, n.size() + 1, n + "=") == 0) return atoi(opts[k].c_str() + n.size() + 1);
+                return def;
+            };
+            if ((t == "tcp" || t == "tcp4" || t == "tcp6" || t == "tcp-connect") && f.size() == 3) {
+                pos = {f[1], f[2]};
+            } else if ((t == "proxy" || t == "proxy-connect") && f.size() == 4) {
+                kind = "connect";
+                proxy = f[1] + ":" + std::to_string(opt("proxyport", 8080));
+                pos = {f[2], f[3]};
+            } else if ((t == "socks4" || t == "socks4a" || t == "socks5" || t == "socks5-connect") && f.size() == 4) {
+                kind = t == "socks4" ? "4" : t == "socks4a" ? "4a" : "5";
+                proxy = f[1] + ":" + std::to_string(opt("socksport", 1080));
+                pos = {f[2], f[3]};
+            }
+        }
+    } else {
+        error(st.prog + ": ProxyCommand \"" + cmd + "\" can't run on the console: it takes ssh -W, nc, ncat, netcat, "
+              "connect-proxy and socat commands");
+        return closed();
+    }
+    if (pos.size() != 2 || (to_port = atoi(pos[1].c_str())) <= 0 || to_port > 65535) {
+        error(st.prog + ": ProxyCommand \"" + cmd + "\": no host and port to connect to");
+        return closed();
+    }
+    to_host = pos[0];
+    std::string conn_host = to_host;
+    int conn_port = to_port;
+    if (!proxy.empty()) {
+        if (kind != "4" && kind != "4a" && kind != "5" && kind != "connect") {
+            error(tool + ": unknown proxy protocol " + kind);
+            return closed();
+        }
+        if (!parse_host_port(proxy, conn_host, conn_port)) {
+            conn_host = proxy;
+            conn_port = kind == "connect" ? 3128 : 1080;
+        }
+    }
+    std::string addr, why;
+    int err = 0;
+    int sfd = tcp_to(conn_host, conn_port, addr, err, why);
+    if (sfd < 0) {
+        // nc says nothing of a refused connection unless asked (-v).
+        bool nc = prog == "nc" || prog == "ncat" || prog == "netcat";
+        if (!why.empty()) error(tool + ": getaddrinfo for host \"" + conn_host + "\" port " + std::to_string(conn_port) + ": " + why);
+        else if (!nc) error(tool + ": connect to " + conn_host + " port " + std::to_string(conn_port) + " failed: " + strerror(err));
+        return closed();
+    }
+    if (!proxy.empty()) {
+        std::string perr;
+        bool ok;
+        try {
+            ok = proxy_handshake(c, sfd, kind, to_host, to_port, perr);
+        } catch (Stop&) {
+            close(sfd);
+            throw;
+        }
+        if (!ok) {
+            close(sfd);
+            error(tool + ": " + perr);
+            return closed();
+        }
+        debug(1, "Connected to " + to_host + " port " + std::to_string(to_port) + " through the proxy " + conn_host);
+    }
+    fd = sfd;
+    ip = "UNKNOWN";
+    peer_port = 65535;
+    int one = 1;
+    setsockopt(fd, IPPROTO_TCP, 1 /* TCP_NODELAY */, &one, sizeof one);
+    return true;
+}
+
+bool Client::handshake() {
+    if (!connect_transport()) return false;
+    s = libssh2_session_init_ex(nullptr, nullptr, nullptr, this);
+    if (!s) {
+        error(st.prog + ": out of memory");
+        return false;
+    }
+    libssh2_session_set_blocking(s, 0);
+    if (tunnel) {
+        libssh2_session_callback_set2(s, LIBSSH2_CALLBACK_SEND, (libssh2_cb_generic*)tunnel_send);
+        libssh2_session_callback_set2(s, LIBSSH2_CALLBACK_RECV, (libssh2_cb_generic*)tunnel_recv);
+    }
+    if (yesno(cfg.get("compression", "no"), false)) libssh2_session_flag(s, LIBSSH2_FLAG_COMPRESS, 1);
+    // Host key algorithms: the types known_hosts has for this host first, as
+    // OpenSSH orders them.
+    std::string hk = algo_list(cfg.get("hostkeyalgorithms"), kHostKeyDefault);
+    if (!cfg.has("hostkeyalgorithms")) {
+        std::string alias = cfg.get("hostkeyalias");
+        std::string name = alias.empty() ? known_host_name(hostname, port) : alias;
+        std::vector<std::string> known;
+        for (auto& f : known_files()) {
+            std::string data;
+            if (!vfs::read_file(f, data)) continue;
+            for (auto& raw : split(data, '\n')) {
+                std::vector<std::string> w;
+                std::string line = trim(raw);
+                if (line.empty() || line[0] == '#' || line[0] == '@') continue;
+                split_args(line, w);
+                if (w.size() >= 3 && known_host_matches(w[0], name)) known.push_back(w[1]);
+            }
+        }
+        std::vector<std::string> first, rest;
+        for (auto& a : split(hk, ',', false)) {
+            std::string family = a.compare(0, 8, "rsa-sha2") == 0 ? "ssh-rsa" : a;
+            (std::find(known.begin(), known.end(), family) != known.end() ? first : rest).push_back(a);
+        }
+        first.insert(first.end(), rest.begin(), rest.end());
+        hk = join(first, ",");
+    }
+    struct Pref {
+        int method;
+        std::string want;
+    } prefs[] = {
+        {LIBSSH2_METHOD_KEX, algo_list(cfg.get("kexalgorithms"), kKexDefault)},
+        {LIBSSH2_METHOD_HOSTKEY, hk},
+        {LIBSSH2_METHOD_CRYPT_CS, algo_list(cfg.get("ciphers"), kCipherDefault)},
+        {LIBSSH2_METHOD_CRYPT_SC, algo_list(cfg.get("ciphers"), kCipherDefault)},
+        {LIBSSH2_METHOD_MAC_CS, algo_list(cfg.get("macs"), kMacDefault)},
+        {LIBSSH2_METHOD_MAC_SC, algo_list(cfg.get("macs"), kMacDefault)},
+    };
+    for (auto& p : prefs) {
+        std::string ok = supported(s, p.method, p.want);
+        if (ok.empty()) {
+            const char* what = p.method == LIBSSH2_METHOD_KEX ? "key exchange method"
+                               : p.method == LIBSSH2_METHOD_HOSTKEY ? "host key type"
+                               : p.method == LIBSSH2_METHOD_MAC_CS || p.method == LIBSSH2_METHOD_MAC_SC ? "MAC"
+                                                                                                          : "cipher";
+            error("Unable to negotiate with " + ip + " port " + std::to_string(peer_port) + ": no matching " + what +
+                  " found.");
+            return false;
+        }
+        libssh2_session_method_pref(s, p.method, ok.c_str());
+    }
+    int timeout_s = atoi(cfg.get("connecttimeout", "0").c_str());
+    g_deadline = timeout_s > 0 ? now_ms() + timeout_s * 1000LL : 0;
+    int rc;
+    try {
+        rc = call([&] { return libssh2_session_handshake(s, fd); });
+    } catch (TimedOut&) {
+        g_deadline = 0;
+        error("Connection timed out during banner exchange");
+        error("Connection to " + ip + " port " + std::to_string(peer_port) + " timed out");
+        return false;
+    }
+    g_deadline = 0;
+    if (rc) {
+        if (rc == LIBSSH2_ERROR_KEX_FAILURE)
+            error("Unable to negotiate with " + ip + " port " + std::to_string(peer_port) + ": " + last_error());
+        else if (rc == LIBSSH2_ERROR_SOCKET_DISCONNECT || rc == LIBSSH2_ERROR_SOCKET_RECV ||
+                 rc == LIBSSH2_ERROR_BANNER_RECV) {
+            error("kex_exchange_identification: Connection closed by remote host");
+            error("Connection closed by " + ip + " port " + std::to_string(peer_port));
+        } else {
+            error(st.prog + ": " + last_error());
+        }
+        return false;
+    }
+    if (const char* b = libssh2_session_banner_get(s)) debug(1, std::string("Remote software version: ") + b);
+    debug(1, std::string("kex: algorithm: ") + libssh2_session_methods(s, LIBSSH2_METHOD_KEX));
+    debug(1, std::string("kex: host key algorithm: ") + libssh2_session_methods(s, LIBSSH2_METHOD_HOSTKEY));
+    debug(1, std::string("kex: server->client cipher: ") + libssh2_session_methods(s, LIBSSH2_METHOD_CRYPT_SC) +
+                 " MAC: " + libssh2_session_methods(s, LIBSSH2_METHOD_MAC_SC) +
+                 " compression: " + libssh2_session_methods(s, LIBSSH2_METHOD_COMP_SC));
+    debug(1, std::string("kex: client->server cipher: ") + libssh2_session_methods(s, LIBSSH2_METHOD_CRYPT_CS) +
+                 " MAC: " + libssh2_session_methods(s, LIBSSH2_METHOD_MAC_CS) +
+                 " compression: " + libssh2_session_methods(s, LIBSSH2_METHOD_COMP_CS));
+    return true;
+}
+
+LIBSSH2_CHANNEL* Client::channel() {
+    LIBSSH2_CHANNEL* ch = call_ptr([&] { return libssh2_channel_open_session(s); });
+    if (!ch) error("channel 0: open failed: " + last_error());
+    return ch;
+}
+
+LIBSSH2_SFTP* Client::sftp() {
+    LIBSSH2_SFTP* sf = call_ptr([&] { return libssh2_sftp_init(s); });
+    if (!sf) {
+        error("subsystem request failed on channel 0");
+        error("Connection closed");
+    }
+    return sf;
+}
+
+// ─── ssh ─────────────────────────────────────────────────────────────────────
+
+namespace {
 
 int ssh_query(Cmd& c, const std::string& what) {
     libssh2_once();
@@ -1350,6 +1903,48 @@ int c_ssh(Cmd& c) {
             return 255;
         }
         if (!cl.open()) return 255;
+        if (!a.stdio_fwd.empty()) {
+            // -W: stdin goes to host:port through the server, and what comes
+            // back is the output.
+            std::string fh;
+            int fp = 0;
+            parse_host_port(a.stdio_fwd, fh, fp);
+            LIBSSH2_CHANNEL* ch = cl.forward(fh, fp);
+            if (!ch) {
+                cl.error("stdio forwarding failed");
+                return 255;
+            }
+            static const std::string none;
+            const std::string& in = c.has_in && c.in ? *c.in : none;
+            size_t sent = 0;
+            bool eof_sent = false;
+            std::vector<char> buf(32768);
+            for (;;) {
+                bool progress = false;
+                if (sent < in.size()) {
+                    ssize_t w = libssh2_channel_write(ch, in.data() + sent, std::min<size_t>(in.size() - sent, 32768));
+                    if (w > 0) {
+                        sent += (size_t)w;
+                        progress = true;
+                    } else if (w != LIBSSH2_ERROR_EAGAIN) {
+                        sent = in.size();
+                    }
+                }
+                if (sent >= in.size() && !eof_sent && libssh2_channel_send_eof(ch) != LIBSSH2_ERROR_EAGAIN) eof_sent = true;
+                ssize_t n = libssh2_channel_read(ch, buf.data(), buf.size());
+                if (n > 0) {
+                    live_out(c).append(buf.data(), (size_t)n);
+                    live_out(c);
+                    progress = true;
+                } else if (n < 0 && n != LIBSSH2_ERROR_EAGAIN) {
+                    break;
+                }
+                if (!progress && libssh2_channel_eof(ch)) break;
+                if (!progress) cl.wait_socket(100);
+            }
+            for (int i = 0; i < 100 && libssh2_channel_free(ch) == LIBSSH2_ERROR_EAGAIN; i++) cl.wait_socket(10);
+            return 0;
+        }
         if (a.no_command) {
             for (;;) cl.wait_socket(1000);
         }

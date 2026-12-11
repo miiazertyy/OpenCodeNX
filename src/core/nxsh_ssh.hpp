@@ -7,6 +7,7 @@
 #include <libssh2_sftp.h>
 
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -108,10 +109,25 @@ public:
     std::string ip;              // the address connected to
     std::string password;        // from sshpass or SSH_ASKPASS, once asked
     bool have_password = false;
+    // ProxyJump (or a ProxyCommand of ssh -W): the host in between, and its
+    // channel to this one, which this session runs over.
+    std::unique_ptr<Client> jump;
+    LIBSSH2_CHANNEL* tunnel = nullptr;
+    int peer_port = 22;          // in messages: "UNKNOWN port 65535" through a proxy
+    int hops = 0;                // jump hosts below the command's own connection
+    // A channel to host:port from the server (ssh -W, ProxyJump), or null
+    // with OpenSSH's messages printed.
+    LIBSSH2_CHANNEL* forward(const std::string& to_host, int to_port);
 
 private:
     bool read_config(const std::string& vpath, bool user_file, int depth);
+    bool connect_transport();
+    bool via_jump(const Settings& js, const Dest& d, const std::string& to_host, int to_port);
+    bool proxy_command(const std::string& spec);
+    int tcp_to(const std::string& h, int p, std::string& addr, int& err, std::string& why);
     bool tcp_connect();
+    bool own_fd = true;
+    std::string auth_where() const;   // "([ip]:port)", or "(via proxy)"
     bool check_host_key();
     bool authenticate();
     bool ask(const std::string& prompt, bool passphrase, std::string& answer);
@@ -136,6 +152,9 @@ std::string blob_type(const std::string& blob);   // "ssh-ed25519", ...
 bool known_host_matches(const std::string& field, const std::string& name);
 std::string known_host_name(const std::string& host, int port);
 std::string hash_known_host(const std::string& name);   // |1|salt|hash
+
+// "host:port" or "[host]:port" (ssh -W, -L and the like); false if neither.
+bool parse_host_port(const std::string& s, std::string& host, int& port);
 
 // The user's name on the console, as ssh takes it for the remote one.
 std::string local_user(Cmd& c);

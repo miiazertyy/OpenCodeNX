@@ -307,6 +307,21 @@ _libssh2_channel_open(LIBSSH2_SESSION * session, const char *channel_type,
                 _libssh2_error(session, LIBSSH2_ERROR_CHANNEL_FAILURE,
                                "Channel open failure");
             }
+            /* OpenCodeNX: keep the server's reason ("Connection refused"),
+               which OpenSSH prints too. */
+            if(session->open_data_len >= 13 && session->err_msg) {
+                uint32_t dlen = _libssh2_ntohu32(session->open_data + 9);
+                if(dlen > 0 && dlen < 200 &&
+                   13 + (size_t)dlen <= session->open_data_len) {
+                    char msg[300];
+                    snprintf(msg, sizeof(msg), "%s: %.*s", session->err_msg,
+                             (int)dlen,
+                             (const char *)session->open_data + 13);
+                    _libssh2_error_flags(session,
+                                         LIBSSH2_ERROR_CHANNEL_FAILURE, msg,
+                                         LIBSSH2_ERR_FLAG_DUP);
+                }
+            }
         }
     }
 

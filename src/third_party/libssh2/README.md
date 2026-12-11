@@ -26,8 +26,9 @@ changed or added:
 - `src/mbedtls.h` points those functions at `mbedtls_oc.c` and turns on
   `LIBSSH2_ED25519` and `LIBSSH2_AES_GCM`. `src/mbedtls.c` leaves out its
   three functions that use Mbed TLS's file functions (which this Mbed TLS
-  is built without) and includes `mbedtls_oc.c`. Each change is marked
-  "OpenCodeNX".
+  is built without) and includes `mbedtls_oc.c`. `src/channel.c` keeps the
+  server's reason when it refuses a channel ("Connection refused"), as
+  OpenSSH prints it. Each change is marked "OpenCodeNX".
 
 The Switch build compiles these files into objects with an `ssh2_` prefix,
 because five of them share a name with one of the app's files or Mbed TLS's.
