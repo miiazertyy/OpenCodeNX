@@ -2826,6 +2826,55 @@ void Shell::leave_sub(std::unique_ptr<JobsSave>& s) {
     s.reset();
 }
 
+int Shell::start_job(const std::string& desc, std::function<int(Shell&)> fn, bool listed) {
+    auto js = std::make_shared<JobState>();
+    js->opt = opt;
+    js->opt.on_output = nullptr;
+    js->opt.timeout_ms = 0;
+    js->opt.stack_size = kJobStack;
+    auto bw = opt.before_write;
+    auto mu = write_mu;
+    if (bw) js->opt.before_write = [bw, mu](const std::string& p) { std::lock_guard<std::mutex> lk(*mu); bw(p); };
+    js->sh = std::make_unique<Shell>(js->opt);
+    Shell& c = *js->sh;
+    c.restore(save());
+    c.err_sink = nullptr;
+    c.deadline_ms = deadline_ms;
+    c.parent_term = this;
+    c.write_mu = std::make_shared<std::mutex>();
+    Job j;
+    j.pid = next_pid++;
+    j.cmd = desc;
+    j.st = js;
+    if (listed) {
+        last_bg_pid = j.pid;
+        add_job(j);
+    } else {
+        orphans.push_back(j);
+    }
+    platform::spawn_thread(
+        [js, fn] {
+            char base = 0;
+            js->sh->set_stack_base(&base);
+            int st = 0;
+            try {
+                st = fn(*js->sh);
+            } catch (const Denied& d) {
+                js->sh->terminal("nxsh: " + d.message + "\n");
+                st = 126;
+            }
+            if (js->sh->killed.load()) st = 143;
+            {
+                std::lock_guard<std::mutex> lk(js->m);
+                js->status = st;
+                js->done = true;
+            }
+            js->cv.notify_all();
+        },
+        kJobStack);
+    return j.pid;
+}
+
 void Shell::stop_jobs() {
     for (auto& j : orphans) jobs.push_back(j);
     orphans.clear();

@@ -818,8 +818,10 @@ int c_ps(Cmd& c) {
     }
     struct P { int pid; std::string cmd; };
     std::vector<P> procs = {{1, "opencodenx"}, {2, "nxsh"}};
-    for (auto& j : c.sh->jobs)
-        if (!c.sh->job_done(j)) procs.push_back({j.pid, j.cmd});
+    for (auto* list : {&c.sh->jobs, &c.sh->orphans})
+        for (auto& j : *list)
+            if (!c.sh->job_done(j)) procs.push_back({j.pid, j.cmd});
+    std::sort(procs.begin() + 2, procs.end(), [](const P& x, const P& y) { return x.pid < y.pid; });
     procs.push_back({3, c.args[0]});
     char buf[512];
     if (bsd) {

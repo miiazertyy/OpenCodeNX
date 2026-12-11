@@ -284,6 +284,11 @@ public:
     void kill_job(Job& j);
     Job* job_by_id(int id);
     void add_job(Job j);                  // numbers it and makes it current
+    // Runs fn on a thread of its own with a copy of this shell, as a
+    // background process of a command (ssh -f): listed by ps, stopped by
+    // kill PID and at the end, but not in the job table unless listed.
+    // Returns its pid.
+    int start_job(const std::string& desc, std::function<int(Shell&)> fn, bool listed);
     void delete_job(int id);
     void cleanup_jobs();                  // finished and reported jobs leave
     void reset_current();

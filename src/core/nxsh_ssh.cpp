@@ -16,7 +16,9 @@
 // the jump host's session, through libssh2's socket callbacks, as OpenSSH's
 // "ssh -W" does. A ProxyCommand can't run a program here, so the commands
 // made for it are done in place: ssh -W, and nc, ncat, connect-proxy and
-// socat with their SOCKS4, SOCKS5 and HTTP CONNECT proxies.
+// socat with their SOCKS4, SOCKS5 and HTTP CONNECT proxies. Port forwarding
+// (-L, -R, -D) is in src/core/nxsh_sshfwd.cpp; ssh -f runs the connection
+// on as a background process of the shell's.
 #include "nxsh_ssh.hpp"
 
 #include <arpa/inet.h>
@@ -33,7 +35,11 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <condition_variable>
 #include <cstring>
+#include <functional>
+#include <mutex>
 #include <set>
 
 #include "nxsh_cmd.hpp"
@@ -307,6 +313,11 @@ bool parse_option(Config& cfg, const std::string& text, std::string& err) {
     else if (!split_args(rest, args) || args.empty()) {
         err = "no argument after keyword \"" + key + "\"";
         return false;
+    }
+    if (key == "localforward" || key == "remoteforward" || key == "dynamicforward") {
+        std::string spec;
+        if (!forward_option(key, args, spec, err)) return false;
+        args = {spec};
     }
     cfg.put(key, args);
     return true;
@@ -645,6 +656,15 @@ bool Client::read_config(const std::string& vpath, bool user_file, int depth) {
             error(vpath + " line " + std::to_string(lineno) + ": no argument after keyword \"" + key + "\"");
             bad++;
             continue;
+        }
+        if (key == "localforward" || key == "remoteforward" || key == "dynamicforward") {
+            std::string spec, why;
+            if (!forward_option(key, args, spec, why)) {
+                error(vpath + " line " + std::to_string(lineno) + ": " + why);
+                bad++;
+                continue;
+            }
+            args = {spec};
         }
         if (active) cfg.put(key, whole_line(key) ? std::vector<std::string>{rest} : args);
     }
@@ -1111,6 +1131,8 @@ struct SshArgs {
     bool no_tty = false, no_command = false, subsystem = false, print_config = false;
     std::string query;
     std::string stdio_fwd;   // -W host:port
+    bool fork_bg = false;    // -f
+    bool no_stdin = false;   // -n
 };
 
 int parse_ssh_args(Cmd& c, SshArgs& a) {
@@ -1160,9 +1182,21 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
                     break;
                 case 'Q': a.query = val; break;
                 case 'J': a.st.cfg.put("proxyjump", {val}); break;
-                case 'L': case 'R': case 'D':
-                    live_err(c, "ssh: port forwarding (-" + std::string(1, o) + ") is not supported on the console\n");
-                    return 255;
+                case 'L': case 'R': case 'D': {
+                    Forward f;
+                    if (!parse_forward(o, val, f)) {
+                        const char* what = o == 'L' ? "local" : o == 'R' ? "remote" : "dynamic";
+                        live_err(c, std::string("Bad ") + what + " forwarding specification '" + val + "'\n");
+                        return 255;
+                    }
+                    if (f.path) {
+                        live_err(c, "ssh: forwarding Unix-domain sockets (-" + std::string(1, o) + " " + val +
+                                        ") is not supported on the console\n");
+                        return 255;
+                    }
+                    a.st.cfg.put(o == 'L' ? "localforward" : o == 'R' ? "remoteforward" : "dynamicforward", {val});
+                    break;
+                }
                 case 'W': {
                     std::string h;
                     int p = 0;
@@ -1198,8 +1232,12 @@ int parse_ssh_args(Cmd& c, SshArgs& a) {
             case 's': a.subsystem = true; break;
             case 'G': a.print_config = true; break;
             case 'V': live_err(c, version_line() + "\n"); return 0;
-            case 'n': case 'f': case 'x': case 'X': case 'Y': case 'A': case 'a': case 'k': case 'K': case 'g':
-            case 'M': case 'y': break;
+            case 'f': a.fork_bg = true; break;
+            case 'n': a.no_stdin = true; break;
+            case 'g': a.st.cfg.put("gatewayports", {"yes"}); break;
+            case 'A': a.st.cfg.put("forwardagent", {"yes"}); break;
+            case 'a': a.st.cfg.put("forwardagent", {"no"}); break;
+            case 'x': case 'X': case 'Y': case 'k': case 'K': case 'M': case 'y': break;
             default:
                 live_err(c, std::string("ssh: illegal option -- ") + o + "\n" + kSshUsage);
                 return 255;
@@ -1438,9 +1476,10 @@ bool parse_host_port(const std::string& s, std::string& h, int& p) {
 
 std::string Client::auth_where() const { return ip == "UNKNOWN" ? "(via proxy)" : "([" + ip + "]:" + std::to_string(port) + ")"; }
 
-LIBSSH2_CHANNEL* Client::forward(const std::string& to_host, int to_port) {
-    LIBSSH2_CHANNEL* ch =
-        call_ptr([&] { return libssh2_channel_direct_tcpip_ex(s, to_host.c_str(), to_port, "127.0.0.1", 65535); });
+LIBSSH2_CHANNEL* Client::forward(const std::string& to_host, int to_port, int channel_no, const std::string& from_host,
+                                 int from_port) {
+    LIBSSH2_CHANNEL* ch = call_ptr(
+        [&] { return libssh2_channel_direct_tcpip_ex(s, to_host.c_str(), to_port, from_host.c_str(), from_port); });
     if (!ch) {
         // "Channel open failure (connect failed): Connection refused", as
         // OpenSSH says it: "connect failed: Connection refused".
@@ -1451,7 +1490,7 @@ LIBSSH2_CHANNEL* Client::forward(const std::string& to_host, int to_port) {
             size_t colon = e.find(": ", b == std::string::npos ? 0 : b);
             why += colon != std::string::npos ? e.substr(colon) : ": open failed";
         }
-        error("channel 0: open failed: " + why);
+        error("channel " + std::to_string(channel_no) + ": open failed: " + why);
     }
     return ch;
 }
@@ -1861,25 +1900,32 @@ int ssh_query(Cmd& c, const std::string& what) {
 
 }  // namespace
 
-int c_ssh(Cmd& c) {
-    SshArgs a;
-    int r = parse_ssh_args(c, a);
-    if (r >= 0) return r;
-    if (!a.query.empty()) return ssh_query(c, a.query);
-    if (a.dest.empty()) {
-        live_err(c, kSshUsage);
-        return 255;
-    }
-    Dest d;
-    if (!parse_uri(a.dest, "ssh", d)) {
-        std::string h = a.dest;
-        size_t at = h.rfind('@');
-        if (at != std::string::npos) {
-            d.user = h.substr(0, at);
-            h = h.substr(at + 1);
+namespace {
+
+// The forwards the options and the config ask for (none with
+// ClearAllForwardings).
+std::vector<Forward> wanted_forwards(Client& cl) {
+    std::vector<Forward> list;
+    if (yesno(cl.cfg.get("clearallforwardings", "no"), false)) return list;
+    for (const char* key : {"localforward", "dynamicforward", "remoteforward"}) {
+        char kind = key[0] == 'l' ? 'L' : key[0] == 'd' ? 'D' : 'R';
+        for (auto& spec : cl.cfg.all(key)) {
+            Forward f;
+            if (!parse_forward(kind, spec, f)) continue;   // checked when read
+            if (f.path) {
+                cl.error("ssh: forwarding Unix-domain sockets (" + spec + ") is not supported on the console");
+                continue;
+            }
+            list.push_back(f);
         }
-        d.host = h;
     }
+    return list;
+}
+
+// One ssh connection, from reading the config to the command's exit status.
+// ready() runs once it is logged in and the forwards listen (ssh -f goes to
+// the background there).
+int ssh_session(Cmd& c, SshArgs& a, const Dest& d, const std::function<void()>& ready) {
     Client cl(c, a.st);
     try {
         if (!cl.configure(d.host, d.user, d.port)) return 255;
@@ -1891,8 +1937,10 @@ int c_ssh(Cmd& c) {
             line("port", std::to_string(cl.port));
             for (auto& kv : cl.cfg.v) {
                 if (kv.first == "user" || kv.first == "hostname" || kv.first == "port") continue;
+                if (kv.first == "localforward" || kv.first == "remoteforward" || kv.first == "dynamicforward") continue;
                 for (auto& v : kv.second) line(kv.first, v);
             }
+            for (auto& f : wanted_forwards(cl)) c.out += forward_text(f) + "\n";
             return 0;
         }
         std::string cmd = join(a.command, " ");
@@ -1902,7 +1950,13 @@ int c_ssh(Cmd& c) {
             live_err(c, kSshUsage);
             return 255;
         }
+        bool no_stdin = a.no_stdin || yesno(cl.cfg.get("stdinnull", "no"), false);
+        bool session = a.stdio_fwd.empty() && !a.no_command && lower(cl.cfg.get("sessiontype", "default")) != "none";
         if (!cl.open()) return 255;
+        // -W is ssh -N -T with ExitOnForwardFailure and ClearAllForwardings.
+        Forwarder fw(cl);
+        if (a.stdio_fwd.empty() && !fw.start(wanted_forwards(cl), session)) return 255;
+        if (ready) ready();
         if (!a.stdio_fwd.empty()) {
             // -W: stdin goes to host:port through the server, and what comes
             // back is the output.
@@ -1915,7 +1969,7 @@ int c_ssh(Cmd& c) {
                 return 255;
             }
             static const std::string none;
-            const std::string& in = c.has_in && c.in ? *c.in : none;
+            const std::string& in = c.has_in && c.in && !no_stdin ? *c.in : none;
             size_t sent = 0;
             bool eof_sent = false;
             std::vector<char> buf(32768);
@@ -1945,8 +1999,18 @@ int c_ssh(Cmd& c) {
             for (int i = 0; i < 100 && libssh2_channel_free(ch) == LIBSSH2_ERROR_EAGAIN; i++) cl.wait_socket(10);
             return 0;
         }
-        if (a.no_command) {
-            for (;;) cl.wait_socket(1000);
+        if (!session) {
+            // -N: the forwards until the server goes or the command is stopped.
+            for (;;) {
+                bool moved = fw.pump();
+                if (fw.lost) {
+                    cl.error("Connection to " + cl.hostname + " closed by remote host.");
+                    return 255;
+                }
+                int seconds = 0;
+                libssh2_keepalive_send(cl.s, &seconds);
+                if (!moved) fw.wait(1000);
+            }
         }
         LIBSSH2_CHANNEL* ch = cl.channel();
         if (!ch) return 255;
@@ -1996,12 +2060,12 @@ int c_ssh(Cmd& c) {
             rc = cl.call([&] { return libssh2_channel_process_startup(ch, "shell", 5, nullptr, 0); });
         }
         if (rc) {
-            cl.error(std::string("exec request failed on channel 0"));
+            cl.error("exec request failed on channel " + std::to_string(fw.session_no));
             return 255;
         }
         // Stdin goes up while stdout and stderr come down, as they arrive.
         static const std::string empty;
-        const std::string& in = c.has_in && c.in ? *c.in : empty;
+        const std::string& in = c.has_in && c.in && !no_stdin ? *c.in : empty;
         size_t sent = 0;
         bool eof_sent = false, lost = false;
         std::vector<char> buf(32768);
@@ -2034,11 +2098,16 @@ int c_ssh(Cmd& c) {
                 live_err(c, std::string(buf.data(), (size_t)e));
                 progress = true;
             }
+            if (fw.pump()) progress = true;
+            if (fw.lost) {
+                lost = true;
+                break;
+            }
             if (!progress && libssh2_channel_eof(ch)) break;
             if (!progress) {
                 int seconds = 0;
                 libssh2_keepalive_send(cl.s, &seconds);
-                cl.wait_socket(100);
+                fw.wait(100);
             }
         }
         if (lost) {
@@ -2061,10 +2130,109 @@ int c_ssh(Cmd& c) {
         }
         libssh2_channel_free(ch);
         if (want_tty) cl.say("Connection to " + cl.hostname + " closed.");
+        // Connections through the forwards go on until they end, as with ssh.
+        while (fw.busy()) {
+            bool moved = fw.pump();
+            if (fw.lost) break;
+            if (!moved) fw.wait(100);
+        }
         return status;
     } catch (Stop&) {
         return 255;
     }
+}
+
+}  // namespace
+
+int c_ssh(Cmd& c) {
+    SshArgs a;
+    int r = parse_ssh_args(c, a);
+    if (r >= 0) return r;
+    if (!a.query.empty()) return ssh_query(c, a.query);
+    if (a.dest.empty()) {
+        live_err(c, kSshUsage);
+        return 255;
+    }
+    Dest d;
+    if (!parse_uri(a.dest, "ssh", d)) {
+        std::string h = a.dest;
+        size_t at = h.rfind('@');
+        if (at != std::string::npos) {
+            d.user = h.substr(0, at);
+            h = h.substr(at + 1);
+        }
+        d.host = h;
+    }
+    if (a.print_config) return ssh_session(c, a, d, nullptr);
+    // -f, or ForkAfterAuthentication in the config: the config is read here
+    // first to see.
+    bool fork_bg = a.fork_bg;
+    {
+        Settings quiet = a.st;
+        quiet.verbose = 0;
+        Client probe(c, quiet);
+        try {
+            if (!probe.configure(d.host, d.user, d.port)) return 255;
+        } catch (Stop&) {
+            return 255;
+        }
+        fork_bg = fork_bg || yesno(probe.cfg.get("forkafterauthentication", "no"), false);
+        if (fork_bg) {
+            std::string cmd = join(a.command, " ");
+            if (cmd.empty() && !a.subsystem) cmd = probe.cfg.get("remotecommand", "");
+            if (lower(cmd) == "none") cmd.clear();
+            bool none = a.no_command || !a.stdio_fwd.empty() || lower(probe.cfg.get("sessiontype", "default")) == "none";
+            if (cmd.empty() && !none) {
+                live_err(c, "Cannot fork into background without a command to execute.\n");
+                return 255;
+            }
+        }
+    }
+    if (!fork_bg) return ssh_session(c, a, d, nullptr);
+    // ssh -f: the connection runs on as a background process of its own
+    // (ps lists it, kill stops it, and the end of the script does), once it
+    // has logged in and the forwards listen; until then it is in the
+    // foreground, its errors and exit status with it.
+    struct Forked {
+        std::mutex m;
+        std::condition_variable cv;
+        bool ready = false, done = false;
+        int status = 0;
+    };
+    auto fk = std::make_shared<Forked>();
+    PassGiver pg = pass_giver();
+    SshArgs ja = a;
+    ja.no_stdin = true;   // -f is -n too
+    std::vector<std::string> args = c.args;
+    c.sh->start_job(join(c.args, " "), [fk, pg, ja, d, args](Shell& sh) mutable {
+        pass_giver() = pg;
+        Cmd jc{};
+        jc.sh = &sh;
+        jc.args = args;
+        jc.in = nullptr;
+        jc.has_in = false;
+        jc.tty = true;
+        int st = ssh_session(jc, ja, d, [fk] {
+            std::lock_guard<std::mutex> lk(fk->m);
+            fk->ready = true;
+            fk->cv.notify_all();
+        });
+        live_out(jc);
+        if (!jc.err.empty()) sh.errout_msg(jc.err);
+        {
+            std::lock_guard<std::mutex> lk(fk->m);
+            fk->done = true;
+            fk->status = st;
+        }
+        fk->cv.notify_all();
+        return st;
+    }, false);
+    std::unique_lock<std::mutex> lk(fk->m);
+    while (!fk->ready && !fk->done) {
+        fk->cv.wait_for(lk, std::chrono::milliseconds(100));
+        if (!c.alive()) return 255;   // the job ends with the others
+    }
+    return fk->ready ? 0 : fk->status;
 }
 
 // ─── sshpass ─────────────────────────────────────────────────────────────────
@@ -2483,8 +2651,10 @@ void ssh_builtins(std::map<std::string, Builtin>& m) {
 }
 
 void ssh_help(std::map<std::string, std::string>& h) {
-    h["ssh"] = "ssh [-46CNqTtVv] [-F CONFIG] [-i KEY] [-l USER] [-o OPTION] [-p PORT] [-Q QUERY] [user@]host [COMMAND...]   "
-               "OpenSSH's client (libssh2): ~/.ssh/config, known_hosts, Ed25519/ECDSA/RSA keys, passwords via sshpass";
+    h["ssh"] = "ssh [-46CfgNnqTtVv] [-D [BIND:]PORT] [-F CONFIG] [-i KEY] [-J JUMP] [-L [BIND:]PORT:HOST:HOSTPORT] "
+               "[-l USER] [-o OPTION] [-p PORT] [-Q QUERY] [-R [BIND:]PORT[:HOST:HOSTPORT]] [-W HOST:PORT] "
+               "[user@]host [COMMAND...]   OpenSSH's client (libssh2): ~/.ssh/config, known_hosts, Ed25519/ECDSA/RSA "
+               "keys, passwords via sshpass, jump hosts, port forwarding";
     h["sshpass"] = "sshpass [-p PASS | -f FILE | -e[VAR]] [-P PROMPT] COMMAND...   give ssh, scp, sftp a password";
     h["ssh-keyscan"] = "ssh-keyscan [-46Hqv] [-f FILE] [-p PORT] [-T SECS] [-t TYPES] HOST...   print hosts' public keys";
     h["ssh-copy-id"] = "ssh-copy-id [-fn] [-i KEY] [-p PORT] [-o OPTION] [user@]host   add your public key to a host's authorized_keys";

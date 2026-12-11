@@ -990,6 +990,10 @@ int c_kill(Cmd& c) {
                 continue;
             }
             j = job_by_pid(sh, atoi(t.c_str()));
+            // A disowned job, or a command's own background process (ssh -f),
+            // is still a process kill can reach.
+            for (auto& o : sh.orphans)
+                if (!j && o.pid == atoi(t.c_str())) j = &o;
         }
         if (!j || sh.job_done(*j)) {
             c.fail("(" + (j ? std::to_string(j->pid) : t) + ") - No such process");

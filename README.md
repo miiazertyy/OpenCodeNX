@@ -460,7 +460,11 @@ chat.
     (`-J` and `ProxyJump`, in chains), and so does a `ProxyCommand` of
     `ssh -W`, `nc`, `ncat`, `connect-proxy` or `socat`, straight or
     through a SOCKS4, SOCKS5 or HTTP proxy (the console runs no other
-    programs). `scp` and `sftp` go through them too. `scp` copies files and
+    programs). Ports forward with `-L`, `-R` and `-D` (a SOCKS4/5 proxy,
+    on either side) or `LocalForward`, `RemoteForward` and
+    `DynamicForward`, with `GatewayPorts` and `ExitOnForwardFailure`, and
+    `-f` keeps the connection going in the background (`ps` lists it,
+    `kill` stops it). `scp` and `sftp` go through them too. `scp` copies files and
     folders over SFTP (`-r`, `-p`, globs, `-O` for the old protocol, and
     remote to remote through the console) and `sftp` runs its commands
     from `-b` or stdin. `ssh-keygen` makes keys in OpenSSH's format

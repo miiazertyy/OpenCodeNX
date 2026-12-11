@@ -1394,6 +1394,23 @@ libssh2_session_last_errno(LIBSSH2_SESSION * session)
     return session->err_code;
 }
 
+/* OpenCodeNX: libssh2_session_pump
+ *
+ * Reads and handles whatever the server has sent (keepalives, global
+ * requests, data for channels, channel opens for forwarded ports), for a
+ * client that has no channel call to make. 0 once there is nothing more to
+ * read, or a negative error (LIBSSH2_ERROR_SOCKET_DISCONNECT and the like).
+ */
+LIBSSH2_API int
+libssh2_session_pump(LIBSSH2_SESSION * session)
+{
+    int rc;
+    do {
+        rc = _libssh2_transport_read(session);
+    } while(rc > 0);
+    return rc == LIBSSH2_ERROR_EAGAIN ? 0 : rc;
+}
+
 /* libssh2_session_set_last_error
  *
  * Sets the internal error code for the session.

@@ -5939,6 +5939,62 @@ TEST(nxsh_ssh_config_and_errors) {
     CHECK(nxsh::analyze("ssh-keyscan host", "/").network);
 }
 
+// -L, -R and -D as OpenSSH 9.6 reads them (ssh -G prints what it made of them).
+TEST(nxsh_ssh_forward_specs) {
+    auto g = [](const std::string& opts) { return sh("ssh -G " + opts + " x; echo st=$?"); };
+    CHECK(contains(g("-L 8000:h:22"), "\nlocalforward 8000 [h]:22\n"));
+    CHECK(contains(g("-L 1.2.3.4:8000:h:22"), "\nlocalforward [1.2.3.4]:8000 [h]:22\n"));
+    CHECK(contains(g("-L '*:8000:h:22'"), "\nlocalforward [*]:8000 [h]:22\n"));
+    CHECK(contains(g("-L :8000:h:22"), "\nlocalforward []:8000 [h]:22\n"));
+    CHECK(contains(g("-L [::1]:8000:[fe80::1]:22"), "\nlocalforward [::1]:8000 [fe80::1]:22\n"));
+    CHECK(contains(g("-L 8000:h:ssh"), "\nlocalforward 8000 [h]:22\n"));
+    CHECK(contains(g("-L 08000:h:22"), "\nlocalforward 8000 [h]:22\n"));
+    CHECK(contains(g("-L h:8000:h2:22"), "\nlocalforward [h]:8000 [h2]:22\n"));
+    CHECK(contains(g("-R 8000"), "\nremoteforward 8000 [socks]:0\n"));
+    CHECK(contains(g("-R 0"), "\nremoteforward 0 [socks]:0\n"));
+    CHECK(contains(g("-R 1.2.3.4:8000"), "\nremoteforward [1.2.3.4]:8000 [socks]:0\n"));
+    CHECK(contains(g("-R 0:h:22"), "\nremoteforward 0 [h]:22\n"));
+    CHECK(contains(g("-D 1080"), "\ndynamicforward 1080\n"));
+    CHECK(contains(g("-D [::1]:1080"), "\ndynamicforward [::1]:1080\n"));
+    CHECK(contains(g("-o 'LocalForward=8000 h:22'"), "\nlocalforward 8000 [h]:22\n"));
+    CHECK(contains(g("-o DynamicForward=1080"), "\ndynamicforward 1080\n"));
+    CHECK(contains(g("-o RemoteForward=8000"), "\nremoteforward 8000 [socks]:0\n"));
+    CHECK(!contains(g("-o ClearAllForwardings=yes -L 9000:a:1"), "localforward"));
+    for (const char* bad : {"8000", "0:h:22", "8000:h:0", "70000:h:22", "8000:h", "8000:h:22:x", "8000:h:22:x:y", "-1:h:22",
+                            "[h:8000:x:22"})
+        CHECK_EQ(g(std::string("-L '") + bad + "'"), "Bad local forwarding specification '" + std::string(bad) + "'\nst=255\n");
+    CHECK_EQ(g("-D 0"), std::string("Bad dynamic forwarding specification '0'\nst=255\n"));
+    CHECK_EQ(g("-D 1080:h"), std::string("Bad dynamic forwarding specification '1080:h'\nst=255\n"));
+    CHECK_EQ(g("-R 8000:h:0"), std::string("Bad remote forwarding specification '8000:h:0'\nst=255\n"));
+    CHECK_EQ(g("-o LocalForward=8000"), std::string("command-line line 0: Missing target argument.\nst=255\n"));
+    CHECK_EQ(g("-o LocalForward=8000:h:22"), std::string("command-line line 0: Missing target argument.\nst=255\n"));
+    CHECK_EQ(g("-o DynamicForward=x"), std::string("command-line line 0: Bad forwarding specification.\nst=255\n"));
+    CHECK(contains(g("-L 8000:/tmp/s"), "is not supported on the console"));
+    // The config file's forms, and OpenSSH's messages for bad ones.
+    vfs::mkdirs("/switch/OpenCodeNX/.ssh");
+    const std::string cfg = "/switch/OpenCodeNX/.ssh/config";
+    auto conf = [&](const std::string& line) {
+        vfs::write_file(cfg, "Host x\n  " + line + "\n");
+        return sh("ssh -G x; echo st=$?");
+    };
+    CHECK(contains(conf("LocalForward 1.2.3.4:8000 h:22"), "\nlocalforward [1.2.3.4]:8000 [h]:22\n"));
+    CHECK(contains(conf("RemoteForward 8000"), "\nremoteforward 8000 [socks]:0\n"));
+    CHECK(contains(conf("DynamicForward localhost:1080"), "\ndynamicforward [localhost]:1080\n"));
+    CHECK_EQ(conf("LocalForward 8000:h:22"),
+             cfg + " line 2: Missing target argument.\n" + cfg + ": terminating, 1 bad configuration options\nst=255\n");
+    CHECK_EQ(conf("LocalForward 0 h:22"),
+             cfg + " line 2: Bad forwarding specification.\n" + cfg + ": terminating, 1 bad configuration options\nst=255\n");
+    CHECK_EQ(conf("RemoteForward 8000 x"),
+             cfg + " line 2: Bad forwarding specification.\n" + cfg + ": terminating, 1 bad configuration options\nst=255\n");
+    CHECK_EQ(conf("DynamicForward 1080 x"), cfg + " line 2: keyword dynamicforward extra arguments at end of line\n" + cfg +
+                                                ": terminating, 1 bad configuration options\nst=255\n");
+    vfs::remove_file(cfg);
+    // -f needs something to do in the background.
+    CHECK_EQ(sh("ssh -f x; echo st=$?"), std::string("Cannot fork into background without a command to execute.\nst=255\n"));
+    CHECK_EQ(sh("ssh -o ForkAfterAuthentication=yes x; echo st=$?"),
+             std::string("Cannot fork into background without a command to execute.\nst=255\n"));
+}
+
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);

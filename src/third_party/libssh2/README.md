@@ -28,7 +28,10 @@ changed or added:
   three functions that use Mbed TLS's file functions (which this Mbed TLS
   is built without) and includes `mbedtls_oc.c`. `src/channel.c` keeps the
   server's reason when it refuses a channel ("Connection refused"), as
-  OpenSSH prints it. Each change is marked "OpenCodeNX".
+  OpenSSH prints it. `src/session.c` and `include/libssh2.h` add
+  `libssh2_session_pump()`, which reads and handles what the server sent
+  when there is no channel call to make (ssh -N serving port forwards).
+  Each change is marked "OpenCodeNX".
 
 The Switch build compiles these files into objects with an `ssh2_` prefix,
 because five of them share a name with one of the app's files or Mbed TLS's.

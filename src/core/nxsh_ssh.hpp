@@ -8,6 +8,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -115,9 +116,10 @@ public:
     LIBSSH2_CHANNEL* tunnel = nullptr;
     int peer_port = 22;          // in messages: "UNKNOWN port 65535" through a proxy
     int hops = 0;                // jump hosts below the command's own connection
-    // A channel to host:port from the server (ssh -W, ProxyJump), or null
-    // with OpenSSH's messages printed.
-    LIBSSH2_CHANNEL* forward(const std::string& to_host, int to_port);
+    // A channel to host:port from the server (ssh -W, ProxyJump, -L, -D),
+    // or null with OpenSSH's message printed ("channel 1: open failed: ...").
+    LIBSSH2_CHANNEL* forward(const std::string& to_host, int to_port, int channel_no = 0,
+                             const std::string& from_host = "127.0.0.1", int from_port = 65535);
 
 private:
     bool read_config(const std::string& vpath, bool user_file, int depth);
@@ -134,6 +136,66 @@ private:
     std::vector<std::string> known_files() const;
     friend void kbd_callback(const char*, int, const char*, int, int, const LIBSSH2_USERAUTH_KBDINT_PROMPT*,
                              LIBSSH2_USERAUTH_KBDINT_RESPONSE*, void**);
+};
+
+// ─── Port forwarding (src/core/nxsh_sshfwd.cpp) ──────────────────────────────
+
+// One -L, -R or -D: [bind:]port:host:hostport, or [bind:]port for -D and
+// a remote SOCKS proxy (-R port).
+struct Forward {
+    char kind = 'L';        // 'L', 'R' or 'D'
+    std::string bind;       // "" (all), "*", "localhost" or an address
+    bool bind_given = false;
+    int port = 0;
+    std::string host;       // where to: empty for -D and a remote SOCKS proxy
+    int hostport = 0;
+    bool path = false;      // a Unix-domain socket, which isn't forwarded here
+    std::string spec;       // as written
+};
+// False for a bad specification ("Bad local forwarding specification").
+bool parse_forward(char kind, const std::string& spec, Forward& f);
+// The line ssh -G prints: "localforward 8000 [host]:22".
+std::string forward_text(const Forward& f);
+// LocalForward, RemoteForward and DynamicForward from a config file or -o:
+// their one or two words as one specification, or false with ssh's message.
+bool forward_option(const std::string& key, const std::vector<std::string>& args, std::string& value,
+                    std::string& err);
+
+// Serves the forwards of one connection from ssh's loop: local listeners
+// (-L, -D), the server's (-R), and the connections going through them.
+class Forwarder {
+public:
+    explicit Forwarder(Client& cl);
+    ~Forwarder();
+    Forwarder(const Forwarder&) = delete;
+    Forwarder& operator=(const Forwarder&) = delete;
+    // Listens here and asks the server to listen. False when one fails and
+    // ExitOnForwardFailure is on (messages printed either way).
+    bool start(const std::vector<Forward>& list, bool session_channel);
+    bool active() const;      // listeners or connections to serve
+    bool busy() const;        // connections still open
+    bool pump();              // one round; true when something moved
+    void wait(int max_ms);    // the ssh socket and the local ones; throws Stop
+    bool lost = false;        // the connection to the server is gone
+    int session_no = 0;       // the session channel's number in messages
+    struct Listener;
+    struct Relay;
+
+private:
+    Client& cl;
+    std::vector<std::unique_ptr<Listener>> listeners;
+    std::vector<std::unique_ptr<Relay>> relays;
+    std::set<int> used;                     // channel numbers, as ssh hands them out
+    std::vector<LIBSSH2_CHANNEL*> closing;  // freed once the server has closed them too
+    int take_no();
+    bool listen_local(const Forward& f, bool gateway);
+    bool listen_remote(const Forward& f, bool exit_fail);
+    void close_relay(Relay& r);
+    bool accept_local(Listener& l);
+    bool accept_remote(Listener& l);
+    bool socks_step(Relay& r);
+    bool ch_write_all(LIBSSH2_CHANNEL* ch, const std::string& data);
+    bool move(Relay& r);
 };
 
 // SHA256:base64 (no padding) of a key blob, as ssh prints fingerprints.
