@@ -32,6 +32,15 @@ The changes, each marked `OpenCodeNX` in the source:
 * A table may declare a maximum above 10,000,000 elements, as V8 allows; it
   still grows no further than that, and a maximum of 0 holds
   (`m3_parse.c`, `m3_exec.h`).
+* Threads sharing a memory, for nxsh's WASI layer (wasi-threads,
+  `src/core/nxsh_wasi.cpp`): a memory header holds a pointer to the bytes
+  (`m3MemData`, `m3_core.h`, `m3_exec_defs.h`); in a runtime whose
+  `sharedMemoryCapacity` is set, a shared memory is allocated once and never
+  moves, another runtime's module can attach its imported memory to it
+  (`shareSource`), and a grow through any of them reaches them all
+  (`Memory_GrowShared`, `m3_env.h`, `m3_env.c`, `m3_exec.h`); atomic
+  accesses are real atomics (`m3_atomic.h`), and `memory.atomic.wait` and
+  `notify` on such a memory go to the host's hooks (`m3_exec_atomic.h`).
 
 The Makefile builds these files with `-Os`; CMake globs them for the host
 build.

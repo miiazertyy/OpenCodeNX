@@ -34,6 +34,94 @@ enum {
     c_atomicXchg
 };
 
+#if defined(__GNUC__) && defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+
+// OpenCodeNX: real atomic accesses, sequentially consistent, for a memory that
+// threads on runtimes of their own share (see M3Memory in m3_env.h). The host is
+// little-endian, as Wasm is, so the cell is the value.
+
+#  define d_m3AtomicTyped(T)                                            \
+    static inline T m3_AtomicLoad_##T (const u8* i_cell)                \
+    {                                                                   \
+        return __atomic_load_n((const T*)i_cell, __ATOMIC_SEQ_CST);     \
+    }                                                                   \
+                                                                        \
+    static inline void m3_AtomicStore_##T (u8* o_cell, T i_value)       \
+    {                                                                   \
+        __atomic_store_n((T*)o_cell, i_value, __ATOMIC_SEQ_CST);        \
+    }                                                                   \
+                                                                        \
+    static inline T m3_AtomicRmw_##T (u8* io_cell, u32 i_kind, T i_value) \
+    {                                                                   \
+        T* cell = (T*)io_cell;                                          \
+        switch (i_kind) {                                               \
+        case c_atomicAdd: return __atomic_fetch_add(cell, i_value, __ATOMIC_SEQ_CST); \
+        case c_atomicSub: return __atomic_fetch_sub(cell, i_value, __ATOMIC_SEQ_CST); \
+        case c_atomicAnd: return __atomic_fetch_and(cell, i_value, __ATOMIC_SEQ_CST); \
+        case c_atomicOr:  return __atomic_fetch_or(cell, i_value, __ATOMIC_SEQ_CST);  \
+        case c_atomicXor: return __atomic_fetch_xor(cell, i_value, __ATOMIC_SEQ_CST); \
+        default:          return __atomic_exchange_n(cell, i_value, __ATOMIC_SEQ_CST); \
+        }                                                               \
+    }                                                                   \
+                                                                        \
+    static inline T m3_AtomicCmpxchg_##T (u8* io_cell, T i_expected, T i_replacement) \
+    {                                                                   \
+        __atomic_compare_exchange_n((T*)io_cell, &i_expected, i_replacement, false, \
+                                    __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);  \
+        return i_expected;                                              \
+    }
+
+d_m3AtomicTyped(u8);
+d_m3AtomicTyped(u16);
+d_m3AtomicTyped(u32);
+d_m3AtomicTyped(u64);
+
+static inline
+u64 m3_AtomicLoadW (const u8* i_cell, u32 i_log2Width)
+{
+    switch (i_log2Width) {
+    case 0: return m3_AtomicLoad_u8(i_cell);
+    case 1: return m3_AtomicLoad_u16(i_cell);
+    case 2: return m3_AtomicLoad_u32(i_cell);
+    default: return m3_AtomicLoad_u64(i_cell);
+    }
+}
+
+static inline
+void m3_AtomicStoreW (u8* o_cell, u32 i_log2Width, u64 i_value)
+{
+    switch (i_log2Width) {
+    case 0: m3_AtomicStore_u8(o_cell, (u8)i_value); break;
+    case 1: m3_AtomicStore_u16(o_cell, (u16)i_value); break;
+    case 2: m3_AtomicStore_u32(o_cell, (u32)i_value); break;
+    default: m3_AtomicStore_u64(o_cell, i_value); break;
+    }
+}
+
+static inline
+u64 m3_AtomicRmwW (u8* io_cell, u32 i_log2Width, u32 i_kind, u64 i_value)
+{
+    switch (i_log2Width) {
+    case 0: return m3_AtomicRmw_u8(io_cell, i_kind, (u8)i_value);
+    case 1: return m3_AtomicRmw_u16(io_cell, i_kind, (u16)i_value);
+    case 2: return m3_AtomicRmw_u32(io_cell, i_kind, (u32)i_value);
+    default: return m3_AtomicRmw_u64(io_cell, i_kind, i_value);
+    }
+}
+
+static inline
+u64 m3_AtomicCmpxchgW (u8* io_cell, u32 i_log2Width, u64 i_expected, u64 i_replacement)
+{
+    switch (i_log2Width) {
+    case 0: return m3_AtomicCmpxchg_u8(io_cell, (u8)i_expected, (u8)i_replacement);
+    case 1: return m3_AtomicCmpxchg_u16(io_cell, (u16)i_expected, (u16)i_replacement);
+    case 2: return m3_AtomicCmpxchg_u32(io_cell, (u32)i_expected, (u32)i_replacement);
+    default: return m3_AtomicCmpxchg_u64(io_cell, i_expected, i_replacement);
+    }
+}
+
+#else
+
 #  define d_m3AtomicTyped(T)                                            \
     static inline T m3_AtomicLoad_##T (const u8* i_cell)                \
     {                                                                   \
@@ -106,6 +194,8 @@ u64 m3_AtomicCmpxchgW (u8* io_cell, u32 i_log2Width, u64 i_expected, u64 i_repla
     }
     return old;
 }
+
+#endif
 
 d_m3EndExternC
 

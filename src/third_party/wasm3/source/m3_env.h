@@ -56,6 +56,16 @@ typedef struct M3Memory {
     M3ImportInfo     import;         // when declared as an import
     bool             imported;
 
+    // OpenCodeNX: threads sharing a memory, each on a runtime of its own. A
+    // shared memory's bytes are allocated once, 'capacity' of them (see
+    // M3Runtime's sharedMemoryCapacity), and never move. A slot whose 'shareSource' the
+    // host set before loading its module reaches that memory's bytes through
+    // a header of its own; the source lists such slots in 'shareNext', so a
+    // grow made through any of them reaches every header.
+    size_t           capacity;
+    struct M3Memory* shareSource;
+    struct M3Memory* shareNext;
+
 #if d_m3GuardedMemory
     // The slot of the guarded arena this memory's bytes live in, and so what
     // 'mallocated' points into rather than the heap - see Guard_TakeSlot
@@ -596,6 +606,7 @@ typedef struct M3Runtime {
     u32            stackSize;
     u32            numStackSlots;
     void*          stackLimit;     // native C-stack low-water mark; Wasm calls trap past it (NULL = unset)
+    size_t         sharedMemoryCapacity;   // OpenCodeNX: see m3_env.h's memories that threads share
     IM3Function    lastCalled;     // last function that successfully executed
     IM3Function    entered;        // entry point of the outermost call in flight, or of the last one, trapped or not
     u32            callNesting;    // RunCodeChecked() recursion depth
@@ -724,6 +735,30 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory io_memory, u64 i_numPage
 // OpenCodeNX: called after memory.grow succeeds (a grow by 0 included), for a
 // host that has handed the memory's bytes out and must let go of the old ones
 extern void (*m3_MemoryGrown) (IM3Runtime i_runtime, IM3Memory i_memory);
+
+// OpenCodeNX: memories that threads share (see M3Memory), in a runtime whose
+// sharedMemoryCapacity the host set (0 leaves a shared memory as any other, for
+// one thread). Such a memory's block is allocated with that many bytes, or its
+// declared maximum when that is less, or as much as the system gives, halving
+// down to what the memory starts with. A grow past it fails as one past the
+// maximum. The hooks below answer only for these memories.
+
+// OpenCodeNX: held (true) and let go (false) around a grow of a shared memory and
+// any change to the slots attached to it; a host whose threads share one sets it.
+extern void (*m3_SharedMemoryLock) (bool i_lock);
+
+// OpenCodeNX: memory.atomic.wait and notify on a shared memory, answered by a
+// host with threads. The wait compares the cell, of 1 << i_log2Width bytes, with
+// i_expected itself, under the lock its notifies take, and sets *o_result to 0
+// (woken), 1 (not equal) or 2 (timed out; a negative timeout never runs out). A
+// result it returns is a trap. The notify answers how many waiters it woke.
+extern M3Result (*m3_AtomicWaitHook) (IM3Runtime i_runtime, u8* i_cell, u32 i_log2Width,
+                                      u64 i_expected, i64 i_timeoutNs, u32* o_result);
+extern u32 (*m3_AtomicNotifyHook) (IM3Runtime i_runtime, u8* i_cell, u32 i_count);
+
+// OpenCodeNX: grows a shared memory allocated with a capacity, and every slot
+// attached to it, by i_delta pages: the page count it had, or -1.
+i64      Memory_GrowShared (IM3Memory io_memory, u64 i_delta);
 
 // Give back whatever is behind io_memory->mallocated, which is the heap or a slot of
 // the guarded arena depending on the build. Leaves the M3Memory itself alone.

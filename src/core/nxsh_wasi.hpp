@@ -41,6 +41,12 @@ struct WasiOptions {
     std::vector<std::pair<std::string, std::string>> preopens;
     size_t stack_bytes = 1u << 20;      // wasm3's value stack
     size_t native_stack = 8u << 20;     // the thread the module runs on
+    // Threads (wasi-threads): each one's value stack and native stack, and
+    // how much of a shared memory's maximum is allocated (once: it never
+    // moves); a grow past that fails.
+    size_t thread_stack_bytes = 4u << 20;
+    size_t thread_native_stack = 8u << 20;
+    size_t shared_memory = 1u << 30;
     // > 0: how much of its own C stack the module gets. wasi-sdk keeps that
     // stack first in memory, its pointer in global 0 (a mutable i32 that
     // starts at the top): it starts this high instead. CPython measures its

@@ -141,11 +141,17 @@ typedef code_t const* /*__restrict__*/ pc_t;
 // counts, its owning runtime - through the back-pointers here. 'memory' is what
 // makes that possible without going through the runtime, which is the
 // prerequisite for a runtime holding more than one memory.
+//
+// OpenCodeNX: m3MemData() reads 'data', which is (header + 1) for a memory's own
+// header. A shared memory reached from the runtime of another thread has a header
+// of its own there, away from the bytes, with 'data' pointing at them: 'runtime',
+// 'maxStack' and 'memory' are that runtime's.
 typedef struct M3MemoryHeader {
     IM3Runtime       runtime;
     void*            maxStack;
     size_t           length;
     struct M3Memory* memory;         // the M3Memory this block belongs to
+    u8*              data;           // OpenCodeNX: the bytes
 } M3MemoryHeader;
 
 struct M3CodeMappingPage;

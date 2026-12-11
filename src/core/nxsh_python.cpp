@@ -44,6 +44,7 @@
 #include <string>
 #include <vector>
 
+#include "../platform/platform.hpp"
 #include "http.hpp"
 #include "json.hpp"
 #include "nxsh_cmd.hpp"
@@ -596,9 +597,10 @@ int device(PyRun& run, Wasi& w, const std::string& path, int oflags) {
     for (auto& s : parts) s = url_decode(s);
     if (parts.empty()) return -ENOENT;
     const std::string& kind = parts[0];
+    std::shared_ptr<WasiStream> held;   // the socket, while this open uses it
     auto sock_of = [&](const std::string& n) -> TcpStream* {
-        auto s = wasi_stream(w, atoi(n.c_str()));
-        return dynamic_cast<TcpStream*>(s.get());
+        held = wasi_stream(w, atoi(n.c_str()));
+        return dynamic_cast<TcpStream*>(held.get());
     };
     if (kind == "socket") return wasi_add_stream(w, std::make_shared<TcpStream>());
     if (kind == "run") {
@@ -809,6 +811,14 @@ int c_python(Cmd& c) {
     o.c_stack = 1u << 20;
     o.stack_bytes = 16u << 20;
     o.native_stack = 16u << 20;
+    // Threads: wasm3's stacks for each, and the memory they share, which
+    // is allocated once (a quarter of the console's memory, at most 1 GiB).
+    o.thread_stack_bytes = 8u << 20;
+    o.thread_native_stack = 8u << 20;
+    uint64_t used = 0, total = 0;
+    o.shared_memory = platform::memory_info(&used, &total) && total
+                          ? (size_t)std::min<uint64_t>(1ull << 30, std::max<uint64_t>(total / 4, 128u << 20))
+                          : (size_t)1 << 30;
     PyRun run;
     run.c = &c;
     o.device = [&run](Wasi& w, const std::string& path, int oflags) { return device(run, w, path, oflags); };

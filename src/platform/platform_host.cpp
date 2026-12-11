@@ -236,6 +236,24 @@ void spawn_thread(std::function<void()> fn, size_t stack_size) {
     pthread_attr_destroy(&attr);
 }
 
+bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, std::max<size_t>(stack_size, 1u << 20));
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    auto* heap = new std::function<void()>(std::move(fn));
+    auto entry = [](void* p) -> void* {
+        std::unique_ptr<std::function<void()>> f((std::function<void()>*)p);
+        (*f)();
+        return nullptr;
+    };
+    bool ok = pthread_create(&t, &attr, entry, heap) == 0;
+    if (!ok) delete heap;
+    pthread_attr_destroy(&attr);
+    return ok;
+}
+
 bool exit_requested() { return g_exit.load(); }
 void request_exit() { g_exit = true; }
 

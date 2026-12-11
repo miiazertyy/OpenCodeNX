@@ -6,6 +6,14 @@
 // against the directory fd they come with, the way wasi-libc asks: it keeps
 // the guest's current directory itself and sends paths relative to a
 // preopened directory. Times are nanoseconds; the SD card keeps seconds.
+//
+// Threads (wasi-threads): a module that imports a shared memory runs each
+// thread it spawns as an instance of its own, in a wasm3 runtime of its own
+// on a thread of its own, on the main instance's memory (allocated once, so
+// that it never moves; see M3Memory in m3_env.h). Their waits and notifies
+// meet here. What the threads share on this side (fds, stdin, the
+// terminal) is behind one lock, which a call lets go of while it waits.
+// proc_exit, a trap in any thread, ^C or the end of _start stop them all.
 
 #include "nxsh_wasi.hpp"
 
@@ -106,6 +114,7 @@ struct Fd {
 };
 
 thread_local Cmd* t_cmd = nullptr;
+thread_local Wasi* t_wasi = nullptr;
 
 int64_t now_ns(bool mono) {
     using namespace std::chrono;
@@ -124,7 +133,7 @@ uint64_t inode_of(const std::string& vpath) {
 struct Wasi {
     Cmd& c;
     const WasiOptions& o;
-    std::map<uint32_t, std::unique_ptr<Fd>> fds;
+    std::map<uint32_t, std::shared_ptr<Fd>> fds;
     int exit_code = 0;
     std::exception_ptr pending;
     size_t in_pos = 0;
@@ -137,9 +146,20 @@ struct Wasi {
     std::mutex m;
     std::condition_variable cv;
     bool done = false;
+    std::mutex shell_m;                   // one wasi_on_shell at a time
     const std::function<void()>* task = nullptr;
     bool task_done = false;
     std::exception_ptr task_error;
+    // Threads: `big` guards the state above, the module's threads' calls
+    // each take it; `m` the counts below.
+    std::mutex big;
+    const std::string* wasm = nullptr;    // the module, which threads load again
+    IM3Memory memory = nullptr;           // its shared memory, for threads to attach to
+    std::atomic<bool> ending{false};      // every thread stops: proc_exit, a trap, _start ended
+    std::atomic<bool> exited{false};      // proc_exit said exit_code
+    std::atomic<int> next_tid{1};
+    int threads = 0;                      // running besides the main one (under m)
+    std::string thread_trap;              // the first trap of a thread (under m)
 
     Wasi(Cmd& cmd, const WasiOptions& opts) : c(cmd), o(opts) {}
 
@@ -147,7 +167,13 @@ struct Wasi {
         auto it = fds.find(n);
         return it == fds.end() ? nullptr : it->second.get();
     }
-    uint32_t add(std::unique_ptr<Fd> f) {
+    // The fd, kept alive while a call waits without the lock.
+    std::shared_ptr<Fd> fd_ref(uint32_t n) {
+        auto it = fds.find(n);
+        return it == fds.end() ? nullptr : it->second;
+    }
+    bool stopping() { return ending || !c.alive(); }
+    uint32_t add(std::shared_ptr<Fd> f) {
         uint32_t n = 3;
         while (fds.count(n)) n++;
         fds[n] = std::move(f);
@@ -219,7 +245,12 @@ struct Wasi {
             Tty::LineOpts lo;
             std::string line;
             bool intr = false;
-            if (!tty->read_line(prompt, line, lo, &intr)) {
+            bool got;
+            {
+                Unlocked u(*this);
+                got = tty->read_line(prompt, line, lo, &intr);
+            }
+            if (!got) {
                 in_eof = true;
                 break;
             }
@@ -243,12 +274,23 @@ struct Wasi {
         if (!in_tty) return true;
         return !typed.empty() || in_eof;
     }
+
+    // Lets `big` go while the call waits, and takes it back.
+    struct Unlocked {
+        std::mutex& m;
+        explicit Unlocked(Wasi& w) : m(w.big) { m.unlock(); }
+        ~Unlocked() { m.lock(); }
+        Unlocked(const Unlocked&) = delete;
+        Unlocked& operator=(const Unlocked&) = delete;
+    };
 };
+
+using Unlocked = Wasi::Unlocked;
 
 namespace {
 
 #define WASI_FN(name) m3ApiRawFunction(wasi_##name)
-#define SELF Wasi& w = *(Wasi*)_ctx->userdata; (void)w
+#define SELF Wasi& w = *(Wasi*)_ctx->userdata; std::unique_lock<std::mutex> big_lock_(w.big); (void)w
 #define MEM uint8_t* mem = (uint8_t*)_mem; size_t msize = m3_GetMemorySizeAt(_mem); (void)mem; (void)msize
 #define INRANGE(p, n) ((uint64_t)(p) + (uint64_t)(n) <= (uint64_t)msize)
 #define CHECK_RANGE(p, n) do { if (!INRANGE(p, n)) m3ApiReturn(E_FAULT); } while (0)
@@ -351,7 +393,8 @@ WASI_FN(sched_yield) {
 WASI_FN(proc_exit) {
     m3ApiGetArg(uint32_t, code);
     SELF;
-    w.exit_code = (int)code;
+    if (!w.exited.exchange(true)) w.exit_code = (int)code;
+    w.ending = true;
     m3ApiTrap(kExit);
 }
 WASI_FN(proc_raise) {
@@ -581,7 +624,10 @@ uint16_t do_read(Wasi& w, Fd& f, uint8_t* mem, size_t msize, uint32_t iovs, uint
                 return wasi_errno((int)-k);
             }
         } else if (f.kind == Fd::Stream) {
-            k = f.stream->read((char*)mem + buf, len, (f.flags & FDF_NONBLOCK) || total > 0);
+            std::shared_ptr<WasiStream> st = f.stream;
+            bool nb = (f.flags & FDF_NONBLOCK) || total > 0;
+            Unlocked u(w);
+            k = st->read((char*)mem + buf, len, nb);
             if (k < 0) {
                 if (total > 0) break;
                 return wasi_errno((int)-k);
@@ -610,8 +656,10 @@ uint16_t do_write(Wasi& w, Fd& f, uint8_t* mem, size_t msize, uint32_t iovs, uin
         case Fd::Dir: return E_ISDIR;
         case Fd::Stream: {
             size_t done = 0;
+            std::shared_ptr<WasiStream> st = f.stream;
+            Unlocked u(w);
             while (done < data.size()) {
-                long k = f.stream->write(data.data() + done, data.size() - done);
+                long k = st->write(data.data() + done, data.size() - done);
                 if (k < 0) {
                     if (done) break;
                     return wasi_errno((int)-k);
@@ -651,7 +699,8 @@ WASI_FN(fd_read) {
     m3ApiGetArg(uint32_t, count);
     m3ApiGetArg(uint32_t, out);
     SELF; MEM;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     CHECK_RANGE(out, 4);
     uint32_t total = 0;
@@ -667,7 +716,8 @@ WASI_FN(fd_pread) {
     m3ApiGetArg(uint64_t, pos);
     m3ApiGetArg(uint32_t, out);
     SELF; MEM;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     CHECK_RANGE(out, 4);
     uint32_t total = 0;
@@ -682,7 +732,8 @@ WASI_FN(fd_write) {
     m3ApiGetArg(uint32_t, count);
     m3ApiGetArg(uint32_t, out);
     SELF; MEM;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     CHECK_RANGE(out, 4);
     uint32_t total = 0;
@@ -698,7 +749,8 @@ WASI_FN(fd_pwrite) {
     m3ApiGetArg(uint64_t, pos);
     m3ApiGetArg(uint32_t, out);
     SELF; MEM;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     if (f->kind != Fd::File) m3ApiReturn(E_SPIPE);
     CHECK_RANGE(out, 4);
@@ -745,7 +797,7 @@ WASI_FN(fd_renumber) {
     auto a = w.fds.find(from), b = w.fds.find(to);
     if (a == w.fds.end() || b == w.fds.end()) m3ApiReturn(E_BADF);
     if (from == to) m3ApiReturn(E_OK);
-    std::unique_ptr<Fd> moved = std::move(a->second);
+    std::shared_ptr<Fd> moved = std::move(a->second);
     w.fds.erase(a);
     w.fds[to] = std::move(moved);
     m3ApiReturn(E_OK);
@@ -827,7 +879,11 @@ WASI_FN(path_open) {
     if (e) m3ApiReturn(e);
     // The host's own devices.
     if (starts_with(vp, "/dev/nxsh/") && w.o.device) {
-        int r = w.o.device(w, vp.substr(10), (int)oflags);
+        int r;
+        {
+            Unlocked u(w);   // a device may wait (connect, accept, TLS); it takes the lock to add its fd
+            r = w.o.device(w, vp.substr(10), (int)oflags);
+        }
         if (r < 0) m3ApiReturn(wasi_errno(-r));
         put32(mem + out, (uint32_t)r);
         m3ApiReturn(E_OK);
@@ -1125,25 +1181,26 @@ WASI_FN(poll_oneoff) {
         for (auto& s : subs)
             if (s.type == 0 && now >= s.deadline) emit(s, 0, 0);
         if (nev) break;
-        if (!w.c.alive()) {
+        if (w.stopping()) {
             put32(mem + nevents_p, 0);
             m3ApiTrap(kStopped);
         }
         int64_t left_ms = first_deadline == INT64_MAX ? 50 : std::max<int64_t>(0, (first_deadline - now + 999999) / 1000000);
         int slice = (int)std::min<int64_t>(left_ms, 50);
-        bool waited = false;
+        std::shared_ptr<WasiStream> st;
         if (any_fd) {
             for (auto& s : subs) {
                 if (s.type != 1) continue;
                 Fd* f = w.fd(s.fd);
                 if (f && f->kind == Fd::Stream) {
-                    f->stream->wait_readable(slice);
-                    waited = true;
+                    st = f->stream;
                     break;
                 }
             }
         }
-        if (!waited && slice > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slice));
+        Unlocked u(w);
+        if (st) st->wait_readable(slice);
+        else if (slice > 0) std::this_thread::sleep_for(std::chrono::milliseconds(slice));
     }
     put32(mem + nevents_p, nev);
     m3ApiReturn(E_OK);
@@ -1161,7 +1218,8 @@ WASI_FN(sock_recv) {
     m3ApiGetArg(uint32_t, out_flags);
     SELF; MEM;
     (void)riflags;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     if (f->kind != Fd::Stream) m3ApiReturn(E_NOTSOCK);
     CHECK_RANGE(out_len, 4);
@@ -1181,7 +1239,8 @@ WASI_FN(sock_send) {
     m3ApiGetArg(uint32_t, out_len);
     SELF; MEM;
     (void)siflags;
-    Fd* f = w.fd(n);
+    std::shared_ptr<Fd> keep = w.fd_ref(n);   // a stream waits without the lock
+    Fd* f = keep.get();
     if (!f) m3ApiReturn(E_BADF);
     if (f->kind != Fd::Stream) m3ApiReturn(E_NOTSOCK);
     CHECK_RANGE(out_len, 4);
@@ -1211,6 +1270,94 @@ WASI_FN(sock_accept) {
     Fd* f = w.fd(n);
     if (!f) m3ApiReturn(E_BADF);
     m3ApiReturn(f->kind == Fd::Stream ? E_NOTSUP : E_NOTSOCK);
+}
+
+// ── threads (wasi-threads) ──
+
+void run_thread(Wasi& w, int tid, uint32_t arg);
+
+// thread-spawn: a new thread runs wasi_thread_start(tid, arg) in an instance
+// of its own. The new thread's id, or a negative errno.
+m3ApiRawFunction(wasi_thread_spawn) {
+    m3ApiReturnType(int32_t);
+    m3ApiGetArg(uint32_t, arg);
+    Wasi& w = *(Wasi*)_ctx->userdata;
+    if (!w.memory || w.ending) m3ApiReturn(-(int32_t)E_AGAIN);
+    int tid = w.next_tid.fetch_add(1);
+    if (tid <= 0 || tid > 0x1FFFFFFF) m3ApiReturn(-(int32_t)E_AGAIN);
+    {
+        std::lock_guard<std::mutex> l(w.m);
+        w.threads++;
+    }
+    Wasi* wp = &w;
+    if (!platform::try_spawn_thread([wp, tid, arg] { run_thread(*wp, tid, arg); }, w.o.thread_native_stack)) {
+        std::lock_guard<std::mutex> l(w.m);
+        w.threads--;
+        w.cv.notify_all();
+        m3ApiReturn(-(int32_t)E_AGAIN);
+    }
+    m3ApiReturn(tid);
+}
+
+// Grows of shared memories and their slots (m3_SharedMemoryLock).
+std::mutex g_shared_m;
+void shared_lock(bool lock) {
+    if (lock) g_shared_m.lock();
+    else g_shared_m.unlock();
+}
+
+// memory.atomic.wait and notify: who waits on which cell, first come first
+// woken (a multimap keeps equal keys in the order they went in).
+struct Waiter {
+    std::condition_variable cv;
+    bool woken = false;
+};
+std::mutex g_wait_m;
+std::multimap<uint8_t*, Waiter*> g_waiters;
+
+M3Result atomic_wait(IM3Runtime, uint8_t* cell, uint32_t log2w, uint64_t expected, int64_t timeout_ns, uint32_t* out) {
+    using namespace std::chrono;
+    std::unique_lock<std::mutex> l(g_wait_m);
+    uint64_t now = log2w == 3 ? __atomic_load_n((uint64_t*)cell, __ATOMIC_SEQ_CST)
+                              : __atomic_load_n((uint32_t*)cell, __ATOMIC_SEQ_CST);
+    if (now != expected) {
+        *out = 1;
+        return m3Err_none;
+    }
+    Waiter me;
+    auto it = g_waiters.emplace(cell, &me);
+    auto deadline = steady_clock::now() + nanoseconds(timeout_ns < 0 ? 0 : timeout_ns);
+    M3Result r = m3Err_none;
+    *out = 0;
+    while (!me.woken) {
+        // Woken now and then to see whether the threads must stop.
+        if (wasi_should_stop()) {
+            r = kStopped;
+            break;
+        }
+        auto t = steady_clock::now();
+        if (timeout_ns >= 0 && t >= deadline) {
+            *out = 2;
+            break;
+        }
+        auto until = t + milliseconds(50);
+        if (timeout_ns >= 0) until = std::min(until, deadline);
+        me.cv.wait_until(l, until);
+    }
+    if (!me.woken) g_waiters.erase(it);   // a notify takes out those it wakes
+    return r;
+}
+
+uint32_t atomic_notify(IM3Runtime, uint8_t* cell, uint32_t count) {
+    std::lock_guard<std::mutex> l(g_wait_m);
+    uint32_t n = 0;
+    auto range = g_waiters.equal_range(cell);
+    for (auto it = range.first; it != range.second && n < count; n++) {
+        it->second->woken = true;
+        it->second->cv.notify_one();
+        it = g_waiters.erase(it);
+    }
+    return n;
 }
 
 struct Import {
@@ -1268,9 +1415,76 @@ const Import kImports[] = {
     {"sock_shutdown", "i(ii)", wasi_sock_shutdown},
 };
 
+// What a module imports from the host: wasi_snapshot_preview1, and wasi's
+// thread-spawn. An import nothing here has fails when it is called.
+M3Result link_imports(IM3Module mod, Wasi& w) {
+    for (const Import& im : kImports) {
+        M3Result r = m3_LinkRawFunctionEx(mod, "wasi_snapshot_preview1", im.name, im.sig, im.fn, &w);
+        if (r && r != m3Err_functionLookupFailed) return r;
+    }
+    M3Result r = m3_LinkRawFunctionEx(mod, "wasi", "thread-spawn", "i(i)", wasi_thread_spawn, &w);
+    if (r && r != m3Err_functionLookupFailed) return r;
+    return m3Err_none;
+}
+
+// The trap a run ended with, and wasm3's word on it.
+std::string trap_text(IM3Runtime rt, M3Result r) {
+    std::string trap = r;
+    M3ErrorInfo info;
+    m3_GetErrorInfo(rt, &info);
+    if (info.message && *info.message && trap.find(info.message) == std::string::npos) trap += std::string(": ") + info.message;
+    return trap;
+}
+
+bool is_stop(M3Result r) { return r && strncmp(r, kStopped, strlen(kStopped)) == 0; }
+
+// A thread: the module again in a runtime of its own, its memory the main
+// instance's, running wasi_thread_start(tid, arg).
+void run_thread(Wasi& w, int tid, uint32_t arg) {
+    t_cmd = &w.c;
+    t_wasi = &w;
+    std::string trap;
+    {
+        IM3Environment env = m3_NewEnvironment();
+        IM3Runtime rt = env ? m3_NewRuntime(env, (uint32_t)w.o.thread_stack_bytes, &w) : nullptr;
+        IM3Module mod = nullptr;
+        M3Result r = rt ? m3_ParseModule(env, &mod, (const uint8_t*)w.wasm->data(), (uint32_t)w.wasm->size()) : "out of memory";
+        if (!r && !(mod->numMemories > 0 && mod->memories[0]->imported && mod->memories[0]->isShared))
+            r = "a thread's module has no shared memory to import";
+        if (!r) {
+            mod->memories[0]->shareSource = w.memory;
+            r = m3_LoadModule(rt, mod);
+        } else if (mod) {
+            m3_FreeModule(mod);
+        }
+        if (!r) r = link_imports(mod, w);
+        IM3Function start = nullptr;
+        if (!r) r = m3_FindFunction(&start, rt, "wasi_thread_start");
+        if (!r) {
+            char probe = 0;
+            size_t have = w.o.thread_native_stack;
+            rt->stackLimit = &probe - (have - std::min<size_t>(have / 2, 256u << 10));
+            r = m3_CallV(start, (int32_t)tid, (int32_t)arg);
+        }
+        if (r && r != kExit && !is_stop(r) && !w.ending) trap = trap_text(rt, r);
+        if (rt) m3_FreeRuntime(rt);
+        if (env) m3_FreeEnvironment(env);
+    }
+    t_cmd = nullptr;
+    t_wasi = nullptr;
+    std::lock_guard<std::mutex> l(w.m);
+    if (!trap.empty()) {
+        if (w.thread_trap.empty()) w.thread_trap = trap;
+        w.ending = true;
+    }
+    w.threads--;
+    w.cv.notify_all();
+}
+
 }  // namespace
 
 int wasi_add_stream(Wasi& w, std::shared_ptr<WasiStream> s) {
+    std::lock_guard<std::mutex> l(w.big);
     auto f = std::make_unique<Fd>();
     f->kind = Fd::Stream;
     f->stream = std::move(s);
@@ -1279,6 +1493,7 @@ int wasi_add_stream(Wasi& w, std::shared_ptr<WasiStream> s) {
 }
 
 std::shared_ptr<WasiStream> wasi_stream(Wasi& w, int n) {
+    std::lock_guard<std::mutex> l(w.big);
     Fd* f = w.fd((uint32_t)n);
     return f && f->kind == Fd::Stream ? f->stream : nullptr;
 }
@@ -1288,6 +1503,7 @@ Cmd& wasi_cmd(Wasi& w) { return w.c; }
 std::string& wasi_term_tail(Wasi& w) { return w.term_tail; }
 
 void wasi_on_shell(Wasi& w, const std::function<void()>& fn) {
+    std::lock_guard<std::mutex> one(w.shell_m);
     std::unique_lock<std::mutex> l(w.m);
     w.task = &fn;
     w.task_done = false;
@@ -1302,7 +1518,7 @@ void wasi_on_shell(Wasi& w, const std::function<void()>& fn) {
     }
 }
 
-bool wasi_should_stop() { return t_cmd && !t_cmd->alive(); }
+bool wasi_should_stop() { return (t_cmd && !t_cmd->alive()) || (t_wasi && t_wasi->ending); }
 
 int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string* err) {
     Wasi w(c, o);
@@ -1330,23 +1546,24 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
     std::string trap;
     bool started = false;
     std::thread::id caller = std::this_thread::get_id();
+    w.wasm = &wasm;
+    m3_SharedMemoryLock = shared_lock;
+    m3_AtomicWaitHook = atomic_wait;
+    m3_AtomicNotifyHook = atomic_notify;
     auto body = [&] {
         t_cmd = &c;
+        t_wasi = &w;
         IM3Environment env = m3_NewEnvironment();
         IM3Runtime rt = env ? m3_NewRuntime(env, (uint32_t)o.stack_bytes, &w) : nullptr;
+        if (rt) rt->sharedMemoryCapacity = o.shared_memory;
         IM3Module mod = nullptr;
         M3Result r = rt ? m3_ParseModule(env, &mod, (const uint8_t*)wasm.data(), (uint32_t)wasm.size()) : "out of memory";
         if (!r) r = m3_LoadModule(rt, mod);
         else if (mod) m3_FreeModule(mod);
-        if (!r) {
-            for (const Import& im : kImports) {
-                M3Result lr = m3_LinkRawFunctionEx(mod, "wasi_snapshot_preview1", im.name, im.sig, im.fn, &w);
-                if (lr && lr != m3Err_functionLookupFailed) {
-                    r = lr;
-                    break;
-                }
-            }
-        }
+        if (!r) r = link_imports(mod, w);
+        // A shared memory: threads may come (thread-spawn).
+        if (!r && mod->numMemories > 0 && mod->memories[0]->isShared && mod->memories[0]->capacity)
+            w.memory = mod->memories[0];
         if (!r && o.c_stack && mod->numGlobals > 0) {
             M3Global& sp = mod->globals[0];
             if (!sp.imported && sp.isMutable && sp.type == c_m3Type_i32 && (uint32_t)sp.i32Value > o.c_stack)
@@ -1363,16 +1580,20 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
             started = true;
             r = m3_CallV(start);
         }
-        if (r == kExit) r = nullptr;
-        else if (r) {
-            trap = r;
-            M3ErrorInfo info;
-            m3_GetErrorInfo(rt, &info);
-            if (info.message && *info.message && trap.find(info.message) == std::string::npos) trap += std::string(": ") + info.message;
+        // The other threads stop with this one, and go before the memory.
+        w.ending = true;
+        {
+            std::unique_lock<std::mutex> l(w.m);
+            w.cv.wait(l, [&] { return w.threads == 0; });
         }
+        if (r == kExit || (w.exited && (!r || is_stop(r)))) r = nullptr;
+        else if (is_stop(r) && !w.thread_trap.empty()) trap = w.thread_trap;
+        else if (r) trap = trap_text(rt, r);
+        else if (!w.thread_trap.empty()) trap = w.thread_trap;
         if (rt) m3_FreeRuntime(rt);
         if (env) m3_FreeEnvironment(env);
         t_cmd = nullptr;
+        t_wasi = nullptr;
         std::lock_guard<std::mutex> l(w.m);
         w.done = true;
         w.cv.notify_all();

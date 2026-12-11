@@ -98,14 +98,20 @@ d_m3Op(AtomicCmpxchg)
 }
 
 
-// memory.atomic.notify: nothing waits on a memory only one thread can reach
+// memory.atomic.notify: nothing waits on a memory only one thread can reach.
+// OpenCodeNX: a shared one, a host with threads may be waiting on (see
+// m3_AtomicNotifyHook).
 d_m3Op(AtomicNotify)
 {
+    u32 count = (u32)_r0;
     u64 ea = slot(u32);
     ea += immediate(u32);
     d_m3AtomicCheckAlways(sizeof(u32), ea);
 
     _r0 = 0;
+    if (m3_AtomicNotifyHook and m3MemInfo(_mem)->capacity) {
+        _r0 = m3_AtomicNotifyHook(m3MemRuntime(_mem), d_m3AtomicCell(ea), count);
+    }
     nextOp();
 }
 
@@ -124,6 +130,19 @@ d_m3Op(AtomicNotify)
                                                                              \
           if (M3_UNLIKELY(not m3MemInfo(_mem)->isShared)) {                  \
               newTrap(m3Err_trapExpectedSharedMemory);                       \
+          }                                                                  \
+                                                                             \
+          /* OpenCodeNX: threads to wait for, see m3_AtomicWaitHook */       \
+          if (m3_AtomicWaitHook and m3MemInfo(_mem)->capacity) {             \
+              u32 waited = 0;                                                \
+              M3Result waitTrap = m3_AtomicWaitHook(m3MemRuntime(_mem),      \
+                  d_m3AtomicCell(ea), sizeof(T) == 8 ? 3 : 2, (u64)expected, \
+                  timeout, &waited);                                         \
+              if (waitTrap) {                                                \
+                  newTrap(waitTrap);                                         \
+              }                                                              \
+              _r0 = waited;                                                  \
+              nextOp();                                                      \
           }                                                                  \
                                                                              \
           if (m3_AtomicLoad_##T(d_m3AtomicCell(ea)) != expected) {           \

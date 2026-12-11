@@ -1006,6 +1006,8 @@ M3Result LinkImports (IM3Runtime io_runtime, IM3Module io_module)
 }
 
 
+static M3Result Memory_Attach (IM3Runtime io_runtime, IM3Memory io_memory);   // OpenCodeNX
+
 // Backs each of the module's memories with pages. LinkImports has already
 // pointed any import it could satisfy at the exporting module's memory, and
 // those are skipped here. An import nothing satisfied is still backed locally
@@ -1029,6 +1031,12 @@ _       (ResizeMemory(io_runtime, &i_module->emptyMemory, 0));
 
     for (u32 i = 0; i < i_module->numMemories; ++i) {
         IM3Memory memory = i_module->memories[i];
+
+        // OpenCodeNX: a slot attached to another runtime's shared memory
+        if (memory->shareSource and memory->owner == i_module and not memory->mallocated) {
+_           (Memory_Attach(io_runtime, memory));
+            continue;
+        }
 
         // a slot that already points at another module's memory is that
         // module's to allocate
@@ -1064,6 +1072,84 @@ _       (ResizeMemory(io_runtime, memory, memory->initPages));
 
 // OpenCodeNX: see m3_env.h
 void (*m3_MemoryGrown) (IM3Runtime i_runtime, IM3Memory i_memory) = NULL;
+
+// OpenCodeNX: see m3_env.h
+void (*m3_SharedMemoryLock) (bool i_lock) = NULL;
+M3Result (*m3_AtomicWaitHook) (IM3Runtime i_runtime, u8* i_cell, u32 i_log2Width,
+                               u64 i_expected, i64 i_timeoutNs, u32* o_result) = NULL;
+u32 (*m3_AtomicNotifyHook) (IM3Runtime i_runtime, u8* i_cell, u32 i_count) = NULL;
+
+static void SharedLock (bool i_lock)
+{
+    if (m3_SharedMemoryLock) {
+        m3_SharedMemoryLock(i_lock);
+    }
+}
+
+i64 Memory_GrowShared (IM3Memory io_memory, u64 i_delta)
+{
+    IM3Memory source = io_memory->shareSource ? io_memory->shareSource : io_memory;
+    i64       result = -1;
+
+    SharedLock(true);
+
+    if (i_delta <= source->maxPages - source->numPages) {
+        u64 numPages = source->numPages + i_delta;
+        u64 numBytes = numPages * source->pageSize;
+
+        if (numBytes <= source->capacity) {
+            result = (i64)source->numPages;
+
+            // the bytes past the old end are zero already: the block was allocated
+            // zeroed, and a memory never shrinks
+            for (IM3Memory m = source; m; m = m->shareNext) {
+                m->numPages            = numPages;
+                m->mallocated->length  = (size_t)numBytes;
+            }
+        }
+    }
+
+    SharedLock(false);
+
+    return result;
+}
+
+// OpenCodeNX: a slot the host pointed at another runtime's shared memory (see
+// M3Memory) gets a header of its own for the bytes the source allocated
+static
+M3Result Memory_Attach (IM3Runtime io_runtime, IM3Memory io_memory)
+{
+    M3Result  result = m3Err_none;
+    IM3Memory source = io_memory->shareSource;
+
+    _throwif(m3Err_incompatibleImportType, not source->isShared or not io_memory->isShared or not source->capacity);
+    _throwif(m3Err_incompatibleImportType, source->isMemory64 != io_memory->isMemory64);
+    _throwif(m3Err_incompatibleImportType, Memory_PageSize(source) != Memory_PageSize(io_memory));
+    _throwif(m3Err_incompatibleImportType,
+             not LimitsSatisfy(source->numPages, source->hasMax, source->maxPages,
+                               io_memory->initPages, io_memory->hasMax, io_memory->maxPages));
+
+    M3MemoryHeader* header = m3_AllocStruct(M3MemoryHeader);
+    _throwifnull(header);
+
+    header->runtime  = io_runtime;
+    header->memory   = io_memory;
+    header->maxStack = (m3slot_t*)io_runtime->originStack + io_runtime->numStackSlots;
+
+    SharedLock(true);
+    io_memory->pageSize   = source->pageSize;
+    io_memory->numPages   = source->numPages;
+    io_memory->maxPages   = source->maxPages;
+    io_memory->capacity   = source->capacity;
+    header->data          = source->mallocated->data;
+    header->length        = source->mallocated->length;
+    io_memory->mallocated = header;
+    io_memory->shareNext  = source->shareNext;
+    source->shareNext     = io_memory;
+    SharedLock(false);
+
+    _catch: return result;
+}
 
 
 M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
@@ -1133,6 +1219,34 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
 
 #else
 
+        if (memory->isShared and (memory->capacity or io_runtime->sharedMemoryCapacity)) {
+            // OpenCodeNX: a shared memory is allocated once, at its capacity, so
+            // that it never moves under another thread (see M3Memory)
+            if (not memory->mallocated) {
+                u64 capacity = memory->maxPages * memory->pageSize;
+
+                if (capacity > io_runtime->sharedMemoryCapacity) {
+                    capacity = M3_MAX((u64)io_runtime->sharedMemoryCapacity, numPageBytes);
+                }
+                capacity = M3_MIN(capacity, (u64)SIZE_MAX - sizeof(M3MemoryHeader));
+
+                void* block = NULL;
+                while (true) {
+                    block = m3_Malloc("Wasm Linear Memory", (size_t)capacity + sizeof(M3MemoryHeader));
+                    if (block or capacity <= numPageBytes) {
+                        break;
+                    }
+                    capacity = M3_MAX(capacity / 2 / memory->pageSize * memory->pageSize, numPageBytes);
+                }
+                _throwifnull(block);
+
+                memory->mallocated = (M3MemoryHeader*)block;
+                memory->capacity   = (size_t)capacity;
+            }
+
+            _throwif(m3Err_mallocFailed, numPageBytes > memory->capacity);
+        } else {
+
         size_t numBytes = (size_t)numPageBytes + sizeof(M3MemoryHeader);
 
         // What is really there, which is not numPages * pageSize: the limit above
@@ -1148,6 +1262,8 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
 
         memory->mallocated = (M3MemoryHeader*)newMem;
 
+        }
+
 #endif
 
 #if d_m3LogRuntime
@@ -1160,6 +1276,7 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
         memory->mallocated->length  = (size_t)numPageBytes;
         memory->mallocated->runtime = io_runtime;
         memory->mallocated->memory  = memory;
+        memory->mallocated->data    = (u8*)(memory->mallocated + 1);   // OpenCodeNX: see M3MemoryHeader
 
         memory->mallocated->maxStack = (m3slot_t*)io_runtime->originStack + io_runtime->numStackSlots;
 
@@ -1174,6 +1291,26 @@ M3Result ResizeMemory (IM3Runtime io_runtime, IM3Memory memory, u64 i_numPages)
 
 void FreeMemoryBlock (IM3Memory io_memory)
 {
+    // OpenCodeNX: a slot attached to another runtime's shared memory gives back
+    // its own header, and leaves the bytes to the source
+    if (io_memory->shareSource) {
+        SharedLock(true);
+        IM3Memory* link = &io_memory->shareSource->shareNext;
+        while (*link and *link != io_memory) {
+            link = &(*link)->shareNext;
+        }
+        if (*link) {
+            *link = io_memory->shareNext;
+        }
+        SharedLock(false);
+
+        m3_Free(io_memory->mallocated);
+        io_memory->mallocated  = NULL;
+        io_memory->shareSource = NULL;
+        io_memory->shareNext   = NULL;
+        return;
+    }
+
     if (io_memory->mallocated and io_memory->mallocated->runtime) {
         io_memory->mallocated->runtime->memoryBytesUsed -= io_memory->mallocated->length;
     }

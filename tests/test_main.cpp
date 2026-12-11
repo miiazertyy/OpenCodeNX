@@ -6301,7 +6301,65 @@ std::string module(const std::vector<std::pair<std::string, std::string>>& impor
     return std::string("\0asm\x01\0\0\0", 8) + section(1, types) + section(2, imps) + section(3, funcs) + section(5, mem) +
            section(7, exps) + section(10, codes) + section(11, ds);
 }
+// A module with threads (wasi-threads): it imports a shared memory (1 to 4
+// pages), proc_exit and thread-spawn (functions 0 and 1), and exports
+// _start (2) and wasi_thread_start (3), whose code each has one i32 local
+// after its parameters.
+std::string atomic(uint8_t op, uint32_t off = 0) { return std::string("\xfe", 1) + (char)op + std::string(1, '\x02') + uleb(off); }
+std::string threads_module(const std::string& start, const std::string& thread) {
+    std::string types = uleb(4) + functype("i:") + functype("i:i") + functype(":") + functype("ii:");
+    std::string imps = uleb(3) + name("env") + name("memory") + std::string("\x02\x03", 2) + uleb(1) + uleb(4) +
+                       name("wasi_snapshot_preview1") + name("proc_exit") + std::string(1, '\0') + uleb(0) +
+                       name("wasi") + name("thread-spawn") + std::string(1, '\0') + uleb(1);
+    std::string funcs = uleb(2) + uleb(2) + uleb(3);
+    std::string exps = uleb(2) + name("_start") + std::string(1, '\0') + uleb(2) + name("wasi_thread_start") +
+                       std::string(1, '\0') + uleb(3);
+    std::string b1 = uleb(1) + uleb(1) + "\x7f" + start + "\x0b", b2 = uleb(1) + uleb(1) + "\x7f" + thread + "\x0b";
+    std::string codes = uleb(2) + uleb(b1.size()) + b1 + uleb(b2.size()) + b2;
+    return std::string("\0asm\x01\0\0\0", 8) + section(1, types) + section(2, imps) + section(3, funcs) +
+           section(7, exps) + section(10, codes);
+}
 }  // namespace wasmb
+
+TEST(nxsh_wasi_threads) {
+    using namespace wasmb;
+    vfs::mkdirs("/wt");
+    const std::string block = "\x02\x40", loop = "\x03\x40", end = "\x0b";
+    auto get = [](int n) { return "\x20" + uleb(n); };
+    auto set = [](int n) { return "\x21" + uleb(n); };
+    // Three threads each add 1 to [0] a thousand times, then 1 to [4] and
+    // notify it; _start waits on [4] until it is 3 and exits with [0] / 100.
+    std::string spawn3;
+    for (int i = 0; i < 3; i++) spawn3 += i32(i) + call(1) + i32(0) + "\x4c" + "\x04\x40" + i32(1) + call(0) + end;
+    std::string wait3 = block + loop + i32(4) + atomic(0x10) + "\x22" + uleb(0) + i32(3) + "\x46" + "\x0d" + uleb(1) +
+                        i32(4) + get(0) + i64(-1) + atomic(0x01) + drop + "\x0c" + uleb(0) + end + end;
+    std::string count = block + loop + get(2) + i32(1000) + "\x4e" + "\x0d" + uleb(1) + i32(0) + i32(1) + atomic(0x1e) +
+                        drop + get(2) + i32(1) + "\x6a" + set(2) + "\x0c" + uleb(0) + end + end + i32(4) + i32(1) +
+                        atomic(0x1e) + drop + i32(4) + i32(1) + atomic(0x00) + drop;
+    CHECK(vfs::write_file("/wt/th1.wasm", threads_module(spawn3 + wait3 + i32(0) + atomic(0x10) + i32(100) + "\x6e" + call(0), count)));
+    CHECK_EQ(sh("cd /wt && for i in 1 2 3; do wasi th1.wasm; echo st=$?; done"), std::string("st=30\nst=30\nst=30\n"));
+    // A thread's trap ends them all, _start waiting too.
+    CHECK(vfs::write_file("/wt/th2.wasm", threads_module(spawn3 + wait3, std::string(1, '\0'))));
+    std::string out = sh("cd /wt && wasi th2.wasm; echo st=$?");
+    CHECK(out.find("wasi: th2.wasm: [trap] unreachable") == 0);
+    CHECK(out.find("st=134\n") != std::string::npos);
+    // proc_exit in a thread is the program's exit.
+    CHECK(vfs::write_file("/wt/th3.wasm", threads_module(spawn3 + wait3, i32(9) + call(0))));
+    CHECK_EQ(sh("cd /wt && wasi th3.wasm; echo st=$?"), std::string("st=9\n"));
+    // Threads that never end stop when _start returns, and with the time limit.
+    std::string spin = loop + "\x0c" + uleb(0) + end;
+    CHECK(vfs::write_file("/wt/th4.wasm", threads_module(spawn3, spin)));
+    CHECK_EQ(sh("cd /wt && wasi th4.wasm; echo st=$?"), std::string("st=0\n"));
+    CHECK(vfs::write_file("/wt/th5.wasm", threads_module(spawn3 + wait3, spin)));
+    nxsh::Options o;
+    o.cwd = "/wt";
+    o.timeout_ms = 300;
+    auto t0 = std::chrono::steady_clock::now();
+    nxsh::Result r = nxsh::run("wasi th5.wasm; echo st=$?", o);
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(r.timed_out);
+    CHECK(ms < 3000);
+}
 
 TEST(nxsh_wasi_programs) {
     using namespace wasmb;

@@ -80,6 +80,8 @@ void haptic_update(int64_t now_ms);
 
 // Runs `fn` on a new thread with a large stack (detached).
 void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);
+// The same, but false (and fn not run) when no thread could be made.
+bool try_spawn_thread(std::function<void()> fn, size_t stack_size);
 
 // Set when the app must exit (e.g. after scheduling an NRO launch).
 bool exit_requested();

@@ -1309,7 +1309,10 @@ d_m3Op(MemGrow)
     if (numPagesToGrow >= 0) {
         _r0 = (m3reg_t)memory->numPages;
 
-        if (M3_LIKELY(numPagesToGrow)) {
+        if (M3_LIKELY(numPagesToGrow) and memory->capacity) {
+            // OpenCodeNX: a shared memory, which threads may be growing at once
+            _r0 = (m3reg_t)Memory_GrowShared(memory, (u32)numPagesToGrow);
+        } else if (M3_LIKELY(numPagesToGrow)) {
             u64      requiredPages = memory->numPages + (u32)numPagesToGrow;
 
             M3Result r = ResizeMemory(runtime, memory, requiredPages);
@@ -1345,7 +1348,10 @@ d_m3Op(MemGrow64)
     u64        numPagesToGrow = (u64)_r0;
     u64        numPages = memory->numPages;
 
-    if (M3_LIKELY(numPagesToGrow)) {
+    if (M3_LIKELY(numPagesToGrow) and memory->capacity) {
+        // OpenCodeNX: see op_MemGrow
+        _r0 = (m3reg_t)Memory_GrowShared(memory, numPagesToGrow);
+    } else if (M3_LIKELY(numPagesToGrow)) {
         // maxPages is never below the current size, so the difference cannot
         // wrap; asking for more than it is a request nothing could satisfy
         if (numPagesToGrow <= memory->maxPages - numPages and
