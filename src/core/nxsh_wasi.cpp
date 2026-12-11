@@ -1319,6 +1319,7 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
 
     std::string trap;
     bool started = false;
+    std::thread::id caller = std::this_thread::get_id();
     auto body = [&] {
         t_cmd = &c;
         IM3Environment env = m3_NewEnvironment();
@@ -1336,12 +1337,19 @@ int run_wasi(Cmd& c, const std::string& wasm, const WasiOptions& o, std::string*
                 }
             }
         }
+        if (!r && o.c_stack && mod->numGlobals > 0) {
+            M3Global& sp = mod->globals[0];
+            if (!sp.imported && sp.isMutable && sp.type == c_m3Type_i32 && (uint32_t)sp.i32Value > o.c_stack)
+                sp.i32Value = (int32_t)(o.c_stack & ~15u);
+        }
         IM3Function start = nullptr;
         if (!r) r = m3_FindFunction(&start, rt, "_start");
         if (!r) {
-            // How deep the module may go on this thread's stack.
+            // How deep the module may go on this thread's stack (a small
+            // one when no thread could be made and this is the caller's).
             char probe = 0;
-            rt->stackLimit = &probe - (o.native_stack - (256u << 10));
+            size_t have = std::this_thread::get_id() == caller ? (256u << 10) : o.native_stack;
+            rt->stackLimit = &probe - (have - std::min<size_t>(have / 2, 256u << 10));
             started = true;
             r = m3_CallV(start);
         }

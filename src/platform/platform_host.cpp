@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -11,7 +12,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
+#include <algorithm>
 #include <atomic>
+#include <memory>
 #include <thread>
 
 #include "platform.hpp"
@@ -216,8 +219,21 @@ void set_busy(bool) {}
 void haptic_click() {}
 void haptic_update(int64_t) {}
 
-void spawn_thread(std::function<void()> fn, size_t) {
-    std::thread(std::move(fn)).detach();
+// The size asked for, when it is more than the 8 MB threads get anyway.
+void spawn_thread(std::function<void()> fn, size_t stack_size) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, std::max<size_t>(stack_size, 8u << 20));
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    auto* heap = new std::function<void()>(std::move(fn));
+    auto entry = [](void* p) -> void* {
+        std::unique_ptr<std::function<void()>> f((std::function<void()>*)p);
+        (*f)();
+        return nullptr;
+    };
+    if (pthread_create(&t, &attr, entry, heap) != 0) entry(heap);
+    pthread_attr_destroy(&attr);
 }
 
 bool exit_requested() { return g_exit.load(); }

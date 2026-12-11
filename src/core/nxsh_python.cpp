@@ -802,12 +802,19 @@ int c_python(Cmd& c) {
         o.args[si] = c.path(o.args[si]);
     }
     for (auto& kv : env) o.env.push_back(kv.first + "=" + kv.second);
-    o.stack_bytes = 2u << 20;
+    // CPython raises RecursionError by how much of its own C stack (in its
+    // memory) it used; wasm3's stacks hold far more for each C call. 1 MB
+    // of the first keeps 16 MB of each of the others from running out
+    // first (repr, pickle, json of structures nested 40,000 deep).
+    o.c_stack = 1u << 20;
+    o.stack_bytes = 16u << 20;
+    o.native_stack = 16u << 20;
     PyRun run;
     run.c = &c;
     o.device = [&run](Wasi& w, const std::string& path, int oflags) { return device(run, w, path, oflags); };
     std::string err;
     int st = run_wasi(c, wasm, o, &err);
+    if (contains(err, "stack overflow")) err += " (C code went too deep: data nested deeper than CPython checks for here)";
     if (!err.empty()) live_err(c, "python3: " + err + "\n");
     return st;
 }
