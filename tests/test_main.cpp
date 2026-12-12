@@ -1846,7 +1846,7 @@ TEST(claude_oauth_tool_names) {
     CHECK_EQ(claude::from_cc_tool_name(""), std::string(""));
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
-                          "todoread", "task", "skill", "webfetch", "websearch", "sysinfo", "power",
+                          "todoread", "task", "skill", "webfetch", "websearch", "http", "sysinfo", "power",
                           "homebrew", "appstore", "github_install", "titles"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
@@ -2116,6 +2116,142 @@ static void serve_keepalive(int fd, int count, std::vector<std::string>* paths) 
     // Wait for the client to hang up, so a third connection would not be accepted.
     while (recv(c, buf, sizeof buf, 0) > 0) {}
     close(c);
+}
+
+// A small server for the http tool: one request per connection.
+static void serve_http_tool(int fd, std::atomic<bool>* stop) {
+    while (!stop->load()) {
+        int c = accept(fd, nullptr, nullptr);
+        if (c < 0) break;
+        std::string in;
+        char buf[4096];
+        size_t need = std::string::npos;
+        while (true) {
+            size_t h = in.find("\r\n\r\n");
+            if (h != std::string::npos && need == std::string::npos) {
+                need = h + 4;
+                std::string lower = to_lower(in.substr(0, h));
+                size_t cl = lower.find("content-length:");
+                if (cl != std::string::npos) need += (size_t)atol(lower.c_str() + cl + 15);
+            }
+            if (need != std::string::npos && in.size() >= need) break;
+            ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            in.append(buf, (size_t)n);
+        }
+        size_t h = in.find("\r\n\r\n");
+        std::string head = h == std::string::npos ? in : in.substr(0, h), body = h == std::string::npos ? "" : in.substr(h + 4);
+        std::string method = head.substr(0, head.find(' '));
+        std::string path = head.substr(method.size() + 1, head.find(' ', method.size() + 1) - method.size() - 1);
+        auto hdr = [&](const std::string& name) {
+            for (const auto& l : split_lines(head))
+                if (to_lower(l.substr(0, l.find(':'))) == name) return trim(l.substr(l.find(':') + 1));
+            return std::string();
+        };
+        std::string status = "200 OK", extra, out, type = "text/plain";
+        if (path == "/login" && contains(body, "user=ann")) status = "302 Found", extra = "Location: /home\r\nSet-Cookie: sid=s3cret; Path=/\r\n";
+        else if (path == "/login") status = "401 Unauthorized", out = "who?";
+        else if (path == "/home") out = "home cookie=" + hdr("cookie");
+        else if (path == "/see-other") status = "303 See Other", extra = "Location: /echo\r\n";
+        else if (path == "/temp") status = "307 Temporary Redirect", extra = "Location: /echo\r\n";
+        else if (path == "/file.bin") type = "application/octet-stream", out = std::string("\0\1bin", 5);
+        else if (path == "/missing") status = "404 Not Found", out = "nope";
+        else out = method + " ct=" + hdr("content-type") + " auth=" + hdr("authorization") + " x=" + hdr("x-token") + " body=" + body;
+        std::string resp = "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n" + extra + "Content-Length: " + std::to_string(out.size()) +
+                           "\r\nConnection: close\r\n\r\n" + out;
+        send(c, resp.data(), resp.size(), 0);
+        close(c);
+    }
+}
+
+TEST(http_tool_sessions) {
+    http::global_init();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, port = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47710; p < 47760 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 8) == 0);
+    std::atomic<bool> stop{false};
+    std::thread th(serve_http_tool, fd, &stop);
+    std::string base = "http://127.0.0.1:" + std::to_string(port);
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session();
+    ctx.agent = "build";
+    Tool* t = e.tools().get("http");
+    CHECK(t != nullptr);
+    if (!t) { stop = true; shutdown(fd, SHUT_RDWR); close(fd); th.join(); return; }
+    auto call = [&](const std::string& json) {
+        Json in = Json::parse_or(json);
+        in["url"] = base + in["url"].str();
+        return t->execute(in, ctx);
+    };
+    // A login: the form is posted, the 302 is followed with GET and the cookie it set.
+    ToolResult r = call(R"({"url": "/login", "form": {"user": "ann"}, "session": "t1", "clear_session": true})");
+    CHECK(!r.error);
+    CHECK(starts_with(r.output, "HTTP/1.1 200 OK\nRedirects: 302 " + base + "/home\n"));
+    CHECK(contains(r.output, "\n\nhome cookie=sid=s3cret\n[session t1: 1 cookie]\n"));
+    CHECK_EQ(r.metadata["method"].str(), std::string("GET"));
+    CHECK_EQ(r.metadata["status"].integer(), (int64_t)200);
+    // The next call, and any after a restart, read the session from the SD card.
+    std::string jar;
+    CHECK(vfs::read_file("/switch/OpenCodeNX/web-sessions/t1.cookies", jar));
+    CHECK(starts_with(jar, "# Netscape HTTP Cookie File\n") && contains(jar, "\tsid\ts3cret\n"));
+    CHECK(contains(call(R"({"url": "/home", "session": "t1"})").output, "home cookie=sid=s3cret"));
+    CHECK(ends_with(call(R"({"url": "/home"})").output, "\n\nhome cookie="));
+    CHECK(contains(call(R"({"url": "/login", "form": {"user": "bob"}})").output, "HTTP/1.1 401 Unauthorized\n"));
+    CHECK(contains(call(R"({"url": "/login", "form": {"user": "ann"}, "follow_redirects": false})").output, "HTTP/1.1 302 Found\n"));
+    // Session headers stay until dropped.
+    CHECK(contains(call(R"({"url": "/echo", "session": "t1", "session_headers": {"X-Token": "abc"}})").output, " x=abc "));
+    CHECK(contains(call(R"({"url": "/echo", "session": "t1"})").output, "GET ct= auth= x=abc body="));
+    CHECK(contains(call(R"({"url": "/echo", "session": "t1", "session_headers": {"X-Token": ""}})").output, " x= "));
+    CHECK(contains(e.tools().get("http")->describe(e), "Saved sessions: t1."));
+    // Bodies.
+    CHECK(contains(call(R"({"url": "/echo", "json": {"a": 1}})").output, "POST ct=application/json auth= x= body={\"a\":1}"));
+    CHECK(contains(call(R"({"url": "/echo", "method": "patch", "body": "raw"})").output, "PATCH ct=application/x-www-form-urlencoded auth= x= body=raw"));
+    CHECK(contains(call(R"({"url": "/echo", "auth": "u:p"})").output, " auth=Basic dTpw "));
+    CHECK(contains(call(R"({"url": "/echo", "headers": {"Content-Type": "text/csv"}, "form": {"a b": "c&d"}})").output, "POST ct=text/csv auth= x= body=a%20b=c%26d"));
+    // Redirects as browsers take them: 303 turns PUT into GET, 307 keeps POST and its body.
+    r = call(R"({"url": "/see-other", "method": "PUT", "body": "x"})");
+    CHECK(contains(r.output, "Redirects: 303 " + base + "/echo\n") && ends_with(r.output, "GET ct= auth= x= body="));
+    CHECK(contains(call(R"({"url": "/temp", "body": "k=v"})").output, "POST ct=application/x-www-form-urlencoded auth= x= body=k=v"));
+    // Uploads.
+    CHECK(vfs::write_file("/test/up.txt", "hello up"));
+    r = call(R"({"url": "/echo", "form": {"n": "1"}, "files": [{"field": "f", "path": "/test/up.txt"}]})");
+    CHECK(contains(r.output, "POST ct=multipart/form-data; boundary=----OpenCodeNX"));
+    CHECK(contains(r.output, "Content-Disposition: form-data; name=\"n\"\r\n\r\n1\r\n"));
+    CHECK(contains(r.output, "Content-Disposition: form-data; name=\"f\"; filename=\"up.txt\"\r\nContent-Type: text/plain\r\n\r\nhello up\r\n"));
+    CHECK(contains(call(R"({"url": "/echo", "method": "PUT", "body_file": "/test/up.txt"})").output, "PUT ct=text/plain auth= x= body=hello up"));
+    // Downloads, and binary bodies.
+    r = call(R"({"url": "/file.bin", "save_to": "/test/dl/"})");
+    std::string got;
+    CHECK(vfs::read_file("/test/dl/file.bin", got) && got == std::string("\0\1bin", 5));
+    CHECK(contains(r.output, "Saved 5 B to /test/dl/file.bin"));
+    CHECK(!vfs::exists("/test/dl/file.bin.part"));
+    r = call(R"({"url": "/missing", "save_to": "/test/dl/missing.txt"})");
+    CHECK(contains(r.output, "(Not saved: the status is 404.)\nnope") && !vfs::exists("/test/dl/missing.txt"));
+    CHECK(contains(call(R"({"url": "/file.bin"})").output, "(A binary body of 5 B; give save_to to keep it.)"));
+    CHECK(call(R"({"url": "/echo", "session": "../x"})").error);
+    // Permissions: reading is webfetch; posting is webfetch_post, which asks by default.
+    auto need = [&](const std::string& json) { return t->permissions(Json::parse_or(json), ctx); };
+    auto n = need(R"({"url": "https://api.example.com/v1/x"})");
+    CHECK(n.size() == 1 && n[0].action == "webfetch" && n[0].always[0] == "https://api.example.com/*");
+    n = need(R"({"url": "https://api.example.com/v1/x", "json": {}, "save_to": "/test/o.json"})");
+    CHECK(n.size() == 2 && n[0].action == "webfetch_post" && n[0].title == "POST https://api.example.com/v1/x" && n[1].action == "edit");
+    CHECK_EQ(evaluate(default_rules(), "webfetch_post", "https://x/"), Effect::Ask);
+    CHECK_EQ(evaluate(default_rules(), "webfetch", "https://x/"), Effect::Allow);
+    stop = true;
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    th.join();
 }
 
 TEST(http_reuses_connections) {

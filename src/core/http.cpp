@@ -89,6 +89,7 @@ size_t on_header(char* buf, size_t size, size_t nitems, void* ud) {
     if (starts_with(line, "HTTP/")) {
         // A new response (after a redirect or 100-continue): reset.
         c->resp->headers.clear();
+        c->resp->status_line = trim(line);
         size_t sp = line.find(' ');
         if (sp != std::string::npos) c->resp->status = strtol(line.c_str() + sp + 1, nullptr, 10);
         return n;
@@ -159,6 +160,10 @@ Response perform(const Request& req) {
     }
     if (req.method != "GET" && req.method != "POST") curl_easy_setopt(curl, CURLOPT_CUSTOMREQUEST, req.method.c_str());
     if (req.method == "HEAD") curl_easy_setopt(curl, CURLOPT_NOBODY, 1L);
+    if (req.cookies) {
+        curl_easy_setopt(curl, CURLOPT_COOKIEFILE, "");   // turns the cookie engine on
+        for (const auto& c : *req.cookies) curl_easy_setopt(curl, CURLOPT_COOKIELIST, c.c_str());
+    }
 
     CURLcode rc = curl_easy_perform(curl);
     long status = 0, connects = 0;
@@ -168,6 +173,14 @@ Response perform(const Request& req) {
     g_connects += (uint64_t)connects;
     resp.new_connections = connects;
     if (status) resp.status = status;
+    char* redirect = nullptr;
+    if (curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect) resp.redirect_url = redirect;
+    struct curl_slist* jar = nullptr;
+    if (req.cookies && curl_easy_getinfo(curl, CURLINFO_COOKIELIST, &jar) == CURLE_OK) {
+        req.cookies->clear();
+        for (auto* c = jar; c; c = c->next) req.cookies->push_back(c->data);
+        curl_slist_free_all(jar);
+    }
     if (rc != CURLE_OK) {
         if (resp.cancelled) resp.error = "cancelled";
         else if (rc == CURLE_WRITE_ERROR && resp.body.size() >= req.max_body) resp.error = "response too large";

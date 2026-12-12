@@ -786,6 +786,13 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         icon = "%";
         label = "WebFetch";
         arg = in["url"].str(st.title);
+    } else if (tool == "http") {
+        icon = "%";
+        label = "HTTP";
+        std::string m = in["method"].str();
+        for (auto& c : m) c = (char)toupper((unsigned char)c);
+        arg = in["url"].str().empty() ? st.title : m + (m.empty() ? "" : " ") + in["url"].str();
+        if (md.has("status")) extra = std::to_string(md["status"].integer()) + (in["session"].str().empty() ? "" : " · " + in["session"].str());
     } else if (tool == "websearch") {
         icon = "◇";
         label = "Search";

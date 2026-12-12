@@ -27,6 +27,9 @@ struct Request {
     // Progress (downloaded, total). Return false to abort.
     std::function<bool(uint64_t now, uint64_t total)> on_progress;
     const std::atomic<bool>* cancel = nullptr;
+    // Cookies in the Netscape cookie-file format, one per line: sent where
+    // they match, and replaced by the jar as it stands after the request.
+    std::vector<std::string>* cookies = nullptr;
 };
 
 struct Response {
@@ -36,6 +39,8 @@ struct Response {
     std::string error;          // transport error; empty when a response arrived
     bool cancelled = false;
     long new_connections = 0;   // 0 when an open connection was reused
+    std::string status_line;    // "HTTP/1.1 200 OK"
+    std::string redirect_url;   // where a 3xx points, resolved (when not followed)
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
     std::string header(const std::string& name) const;   // case-insensitive
 };

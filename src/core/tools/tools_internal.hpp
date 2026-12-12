@@ -1,6 +1,8 @@
 // tools_internal.hpp — pieces shared between tool files and the tests.
 #pragma once
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "tool.hpp"
@@ -10,6 +12,7 @@ namespace oc {
 void register_fs_tools(ToolRegistry& reg);
 void register_shell_tool(ToolRegistry& reg);
 void register_web_tools(ToolRegistry& reg);
+void register_http_tool(ToolRegistry& reg);
 void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 void register_runner_tool(ToolRegistry& reg);
@@ -36,6 +39,21 @@ bool apply_hunks(const std::string& content, const std::vector<PatchHunk>& hunks
 std::string html_to_markdown(const std::string& html, const std::string& base_url = "");
 std::string html_to_text(const std::string& html);
 std::string html_title(const std::string& html);
+
+// Named web sessions (the http tool): cookies in the Netscape cookie-file
+// format and headers sent with every request, kept in <data>/web-sessions so
+// logins last across calls and restarts.
+struct WebSession {
+    std::string name;
+    std::vector<std::string> cookies;
+    std::vector<std::pair<std::string, std::string>> headers;
+};
+bool web_session_name_ok(const std::string& name);
+std::string web_session_dir(const std::string& data_dir);
+void web_session_load(const std::string& data_dir, WebSession& s);   // s.name set
+bool web_session_save(const std::string& data_dir, const WebSession& s, std::string* err = nullptr);
+std::vector<std::string> web_session_list(const std::string& data_dir);
+std::mutex& web_session_lock(const std::string& name);
 
 // Homebrew metadata from an NRO's NACP.
 struct NroInfo {

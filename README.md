@@ -589,6 +589,18 @@ chat.
 * **Safe:** a script that nests too deeply stops with an error instead of
   crashing the app.
 
+### The web
+
+The agent reads pages with **webfetch** (as Markdown, text or HTML) and
+searches with **websearch**. For APIs, forms and logins it has **http**:
+any method, headers, a JSON, form or raw body, file uploads, and downloads
+saved to the SD card. Give a request a session name and its cookies and
+headers are kept in `web-sessions/`, so a login made once still holds in
+the next request and after a restart; the cookies are in the file format
+the shell's `curl -b` and `-c` read. Requests that can change something on
+a server (anything but GET, HEAD and OPTIONS) ask first, and **Always**
+allows that site from then on.
+
 ### A paired PC
 
 For what the console has no tools for (a compiler, `npm install` with
@@ -665,6 +677,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
 | `runners.json` | The paired PCs, each with the key it connects with |
+| `web-sessions/` | The http tool's named sessions: each one's cookies and saved headers, so its logins last across restarts |
 | `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |
 | `cache/models.tsv.gz` | The model catalog from models.dev and OpenCode Zen, refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
 

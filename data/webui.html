@@ -1212,6 +1212,10 @@ function toolHTML(p) {
     }
     case "webfetch": ic = "globe"; label = "Web Fetch"; arg = inp.url || arg; break;
     case "websearch": ic = "globe"; label = "Web Search"; arg = q(inp.query || arg); break;
+    case "http":
+      ic = "globe"; label = "HTTP"; arg = inp.url ? (inp.method ? String(inp.method).toUpperCase() + " " : "") + inp.url : arg;
+      if (md_.status !== undefined) extra = String(md_.status) + (inp.session ? " · " + inp.session : "");
+      break;
     case "todowrite": case "todoread": {
       ic = "checklist"; label = "To-dos";
       const todos = md_.todos || inp.todos || [];

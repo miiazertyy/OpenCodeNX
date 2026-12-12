@@ -115,12 +115,16 @@ W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c)))
 # shell and its commands (git included), the tools, the WebUI server, the
 # paired PC, sessions, config, the providers' stream parsers (they wait on
 # the network), the engine (events and tool calls, between waits on the
-# model), Lua, and most of the third-party code. The UI, JSON, HTTP,
-# QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers stay -O2.
+# model), the explorer and editor, the QR code, the Switch's platform glue,
+# the codec wrappers and the HTTP client (they wait on the user, the SD card
+# or the network), Lua, and most of the third-party code. The UI's drawing,
+# JSON, QuickJS's engine and Mbed TLS's ciphers, hashes and big numbers
+# stay -O2.
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
              server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o \
              engine.o agent.o session.o vfs.o variant.o keyboard.o zip.o updater.o config.o permission.o \
+             app_files.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
              llm_anthropic.o llm_openai.o llm_responses.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
              libregexp.o libunicode.o cutils.o dtoa.o tweetnacl.o sfparse.o \

@@ -74,6 +74,8 @@ struct Analysis {
 Analysis analyze(const std::string& script, const std::string& cwd);
 
 std::vector<std::string> builtin_names();
+// The type Python's mimetypes gives a file name ("application/octet-stream" if none).
+std::string mime_type(const std::string& path);
 bool is_builtin(const std::string& name);
 
 // ─── Internals shared with the built-in commands ─────────────────────────────

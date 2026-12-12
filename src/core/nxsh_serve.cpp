@@ -1561,6 +1561,8 @@ int Serve::main(const std::vector<std::string>& args) {
 
 }  // namespace
 
+std::string mime_type(const std::string& path) { return guess_type(path); }
+
 int c_serve(Cmd& c) {
     auto s = std::make_unique<Serve>(c);
     return s->main(c.args);
