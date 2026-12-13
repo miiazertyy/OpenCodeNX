@@ -181,7 +181,7 @@ $(DATA)/webui.bin: data/webui.html
 	@gzip -9 -n -c $< > $@
 
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
-# of JavaScript), python3's own modules (romfs/python), the console's fonts
+# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), the console's fonts
 # and the built-in model list packed with
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
 # (zip::read_bundled); gzip where there is no brotli tool. The WebUI's code
@@ -190,17 +190,18 @@ BROTLI := $(shell command -v brotli 2>/dev/null)
 romfs:
 	@mkdir -p $(DATA)/romfs
 	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/js/node/*.js.br \
+	       $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/browser/*.js.gz $(DATA)/romfs/js/browser/*.js.br \
 	       $(DATA)/romfs/python/*.py $(DATA)/romfs/python/*.py.gz $(DATA)/romfs/python/*.py.br \
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
-	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
+	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
 	                              $(DATA)/romfs/models.tsv
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/python/*.py
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 
