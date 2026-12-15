@@ -18,6 +18,7 @@
 #include "config.hpp"
 #include "json.hpp"
 #include "llm.hpp"
+#include "mcp.hpp"
 #include "session.hpp"
 #include "tools/tool.hpp"
 
@@ -112,6 +113,12 @@ public:
 
     // Terminals the WebUI opens (OpenCode's /pty API, pty.hpp), made on first use.
     pty::Manager& terminals();
+
+    // The config's MCP servers (mcp.hpp); their tools join the built-in ones.
+    mcp::Manager& mcp() { return *mcp_; }
+    // The tools an agent is offered in a session (built-in and MCP), after its
+    // permission rules.
+    std::vector<llm::ToolSpec> offered_tools(const std::string& session_id, const std::string& agent);
 
     // ── Events ──
     int subscribe(std::function<void(const Event&)> fn);
@@ -311,6 +318,7 @@ private:
     std::atomic<bool> shut_down_{false};
     std::atomic<int> helpers_{0};   // title threads still running
     std::unique_ptr<Automations> automations_;
+    std::unique_ptr<mcp::Manager> mcp_ = std::make_unique<mcp::Manager>();
     std::mutex pty_mu_;
     std::unique_ptr<pty::Manager> ptys_;
     int64_t automations_tick_ = 0;

@@ -237,6 +237,20 @@ struct Wasi {
             return (long)k;
         }
         if (!in_tty) return 0;
+        // A raw terminal (an MCP server's line to OpenCodeNX) gives its bytes
+        // as they come, with no editing and no echo.
+        while (typed.empty() && !in_eof && tty->raw()) {
+            std::string got;
+            bool ok;
+            {
+                Unlocked u(*this);
+                ok = tty->read(got, nonblock ? 0 : 200);
+            }
+            if (ok) { typed = got; break; }
+            if (tty->hung_up()) { in_eof = true; break; }
+            if (nonblock) return -EAGAIN;
+            if (!c.alive()) return -EINTR;
+        }
         while (typed.empty() && !in_eof) {
             if (nonblock) return -EAGAIN;
             if (!c.alive()) return -EINTR;

@@ -3,6 +3,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <set>
 #include <chrono>
 #include <thread>
 #include <arpa/inet.h>
@@ -7482,4 +7485,251 @@ int main(int argc, char** argv) {
     printf("\n%d checks passed, %d failed\n", g_pass, g_fail);
     if (system((std::string("rm -rf ") + root).c_str()) != 0) {}
     return g_fail ? 1 : 0;
+}
+
+// ── MCP servers ──────────────────────────────────────────────────────────────
+
+// An MCP server over HTTP: /mcp speaks Streamable HTTP (JSON answers, and an
+// event stream with a ping for tools/call); /old is the older kind, an event
+// stream on GET that names where to POST.
+struct McpHttpServer {
+    int fd = -1, port = 0;
+    std::atomic<bool> stop{false};
+    std::thread th;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<std::string> old_out;   // events for the GET stream of /old
+    std::vector<std::string> seen;     // "METHOD path method-or-answer session"
+    int threads = 0;
+    static std::string rpc_answer(const Json& m) {
+        std::string meth = m["method"].str();
+        Json r = Json::object();
+        r["jsonrpc"] = "2.0";
+        r["id"] = m["id"];
+        if (meth == "initialize")
+            r["result"] = Json::parse_or(R"({"protocolVersion":"2025-06-18","capabilities":{"tools":{}},"serverInfo":{"name":"web","version":"1"}})");
+        else if (meth == "tools/list") {
+            if (!m["params"].has("cursor"))
+                r["result"] = Json::parse_or(R"({"tools":[{"name":"echo","description":"Echoes","inputSchema":{"type":"object","properties":{"text":{"type":"string"}}}}],"nextCursor":"p2"})");
+            else
+                r["result"] = Json::parse_or(R"({"tools":[{"name":"pic","inputSchema":{"type":"object"}}]})");
+        } else if (meth == "tools/call" && m["params"]["name"].str() == "pic")
+            r["result"] = Json::parse_or(R"({"content":[{"type":"text","text":"a dot"},{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"}]})");
+        else if (meth == "tools/call")
+            r["result"] = Json::parse_or("{\"content\":[{\"type\":\"text\",\"text\":\"echo: " + m["params"]["arguments"]["text"].str() + "\"}]}");
+        else
+            r["error"] = Json::parse_or(R"({"code":-32601,"message":"unknown"})");
+        return r.dump();
+    }
+    void serve(int c) {
+        std::string req;
+        char buf[8192];
+        size_t want = std::string::npos;
+        while (req.size() < want) {
+            ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            req.append(buf, (size_t)n);
+            size_t h = req.find("\r\n\r\n");
+            if (h != std::string::npos && want == std::string::npos) {
+                size_t cl = to_lower(req.substr(0, h)).find("content-length:");
+                want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(req.c_str() + cl + 15));
+            }
+        }
+        size_t h = req.find("\r\n\r\n");
+        if (h == std::string::npos) { close(c); return; }
+        std::string head = req.substr(0, h), body = req.substr(h + 4);
+        std::string method = head.substr(0, head.find(' '));
+        std::string path = head.substr(method.size() + 1, head.find(' ', method.size() + 1) - method.size() - 1);
+        std::string session;
+        for (const auto& l : split_lines(head))
+            if (to_lower(l.substr(0, l.find(':'))) == "mcp-session-id") session = trim(l.substr(l.find(':') + 1));
+        Json m = Json::parse_or(body);
+        {
+            std::lock_guard<std::mutex> lk(mu);
+            seen.push_back(method + " " + path + " " + (m.has("method") ? m["method"].str() : m.has("result") ? "answer" : "") + " " + session);
+        }
+        auto reply = [&](const std::string& status, const std::string& type, const std::string& extra, const std::string& out) {
+            std::string r = "HTTP/1.1 " + status + "\r\n" + (type.empty() ? "" : "Content-Type: " + type + "\r\n") + extra +
+                            "Content-Length: " + std::to_string(out.size()) + "\r\nConnection: close\r\n\r\n" + out;
+            if (send(c, r.data(), r.size(), 0) < 0) {}
+        };
+        if (path == "/mcp" && method == "POST") {
+            std::string meth = m["method"].str();
+            if (!m.has("id") || !m.has("method")) reply("202 Accepted", "", "", "");
+            else if (meth == "initialize") reply("200 OK", "application/json", "Mcp-Session-Id: s-42\r\n", rpc_answer(m));
+            else if (meth == "tools/call" && m["params"]["name"].str() == "echo") {
+                // An event stream: the server pings first, then answers; it stays open after.
+                std::string head2 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\n\r\n";
+                std::string ev = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n\n"
+                                 "event: message\ndata: " + rpc_answer(m) + "\n\n";
+                if (send(c, head2.data(), head2.size(), 0) < 0 || send(c, ev.data(), ev.size(), 0) < 0) {}
+                for (int i = 0; i < 50 && !stop; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            } else if (meth == "tools/list")
+                reply("200 OK", "text/event-stream", "", "data: " + rpc_answer(m) + "\n\n");
+            else
+                reply("200 OK", "application/json", "", rpc_answer(m));
+        } else if (path == "/old" && method == "POST") {
+            reply("405 Method Not Allowed", "text/plain", "", "no");
+        } else if (path == "/old" && method == "GET") {
+            std::string head2 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\ndata: /old/msg?sid=7\n\n";
+            if (send(c, head2.data(), head2.size(), 0) < 0) {}
+            while (!stop) {
+                std::unique_lock<std::mutex> lk(mu);
+                cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return !old_out.empty() || stop; });
+                while (!old_out.empty()) {
+                    std::string ev = "event: message\ndata: " + old_out.front() + "\n\n";
+                    old_out.pop_front();
+                    lk.unlock();
+                    if (send(c, ev.data(), ev.size(), 0) < 0) {}
+                    lk.lock();
+                }
+            }
+        } else if (starts_with(path, "/old/msg") && method == "POST") {
+            reply("202 Accepted", "", "", "");
+            if (m.has("id") && m.has("method")) {
+                std::lock_guard<std::mutex> lk(mu);
+                old_out.push_back(rpc_answer(m));
+                cv.notify_all();
+            }
+        } else
+            reply("404 Not Found", "text/plain", "", "no");
+        close(c);
+    }
+    bool start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        for (int p = 47820; p < 47860 && !port; p++) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+        }
+        if (!port || listen(fd, 16) != 0) return false;
+        th = std::thread([this] {
+            std::vector<std::thread> workers;
+            while (!stop) {
+                int c = accept(fd, nullptr, nullptr);
+                if (c < 0) break;
+                workers.emplace_back([this, c] { serve(c); });
+            }
+            for (auto& w : workers) w.join();
+        });
+        return true;
+    }
+    ~McpHttpServer() {
+        stop = true;
+        cv.notify_all();
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
+TEST(mcp_servers) {
+    http::global_init();
+    McpHttpServer web;
+    CHECK(web.start());
+    std::string base = "http://127.0.0.1:" + std::to_string(web.port);
+    vfs::mkdirs("/mcpt/data");
+    // A local server in node, run by nxsh (as on the console).
+    vfs::write_file("/mcpt/srv.js",
+                    "const rl = require('readline').createInterface({ input: process.stdin });\n"
+                    "const send = m => process.stdout.write(JSON.stringify(m) + '\\n');\n"
+                    "console.error('starting');\n"
+                    "rl.on('line', line => {\n"
+                    "  const m = JSON.parse(line);\n"
+                    "  if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'jsnx' } } });\n"
+                    "  else if (m.method === 'tools/list') send({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'upper', description: 'Upper-cases text', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }, { name: 'boom', inputSchema: { type: 'object' } }] } });\n"
+                    "  else if (m.method === 'tools/call' && m.params.name === 'boom') process.exit(3);\n"
+                    "  else if (m.method === 'tools/call') send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: String(m.params.arguments.text).toUpperCase() }] } });\n"
+                    "});\n");
+    std::string cfg = "{\"mcp\": {"
+                      "\"js\": {\"type\": \"local\", \"command\": [\"node\", \"/mcpt/srv.js\"], \"nxsh\": true},"
+                      "\"web\": {\"type\": \"remote\", \"url\": \"" + base + "/mcp\", \"headers\": {\"X-Key\": \"k\"}},"
+                      "\"old\": {\"type\": \"remote\", \"url\": \"" + base + "/old\"},"
+                      "\"off\": {\"type\": \"remote\", \"url\": \"" + base + "/mcp\", \"enabled\": false},"
+                      "\"nothere\": {\"type\": \"local\", \"command\": [\"no-such-program-xyz\"]},"
+                      "\"wrong\": {\"type\": \"remote\"}}}";
+    vfs::write_file("/mcpt/data/opencodenx.json", cfg);
+    Engine e;
+    e.init("/mcpt/data", "/mcpt");
+    e.mcp().wait_ready(30000);
+    std::map<std::string, mcp::Status> st;
+    for (const auto& s : e.mcp().status()) st[s.name] = s;
+    CHECK_EQ(st["js"].status, "connected");
+    CHECK_EQ(st["js"].server_name, "jsnx");
+    CHECK_EQ(st["web"].status, "connected");
+    CHECK_EQ(st["web"].tools, 2);   // two pages of tools
+    CHECK_EQ(st["old"].status, "connected");
+    CHECK_EQ(st["off"].status, "disabled");
+    CHECK_EQ(st["nothere"].status, "failed");
+    CHECK(contains(st["nothere"].error, "no-such-program-xyz"));
+    CHECK(st["wrong"].status == "failed" && contains(st["wrong"].error, "needs an http(s) url"));
+    std::set<std::string> ids;
+    for (const auto& t : e.mcp().tools()) ids.insert(t.id);
+    CHECK(ids.count("js_upper") && ids.count("web_echo") && ids.count("web_pic") && ids.count("old_echo"));
+    // Calls, through the tool the engine makes for each.
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session();
+    ctx.agent = "build";
+    ctx.ask = [](const PermissionNeed&, std::string*) { return true; };
+    auto call = [&](const std::string& id, const std::string& args) {
+        mcp::ToolDef d;
+        if (!e.mcp().find(id, d)) return ToolResult::fail("missing " + id);
+        auto t = make_mcp_tool(e.mcp(), d);
+        CHECK_EQ(t->permissions(Json::parse_or(args), ctx)[0].action, id);
+        return t->execute(Json::parse_or(args), ctx);
+    };
+    ToolResult r = call("js_upper", R"({"text": "héllo"})");
+    CHECK(!r.error && r.output == "HÉLLO");
+    r = call("web_echo", R"({"text": "hi"})");
+    CHECK(!r.error && r.output == "echo: hi");
+    r = call("old_echo", R"({"text": "older"})");
+    CHECK(!r.error && r.output == "echo: older");
+    r = call("web_pic", "{}");
+    CHECK(!r.error && starts_with(r.output, "a dot"));
+    // The Streamable HTTP server got its session id back, and the ping an answer.
+    {
+        std::lock_guard<std::mutex> lk(web.mu);
+        bool session = false, ping = false;
+        for (const auto& s : web.seen) {
+            if (starts_with(s, "POST /mcp tools/call s-42")) session = true;
+            if (s == "POST /mcp answer s-42") ping = true;
+        }
+        CHECK(session);
+        for (int i = 0; i < 50 && !ping; i++) {
+            web.mu.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            web.mu.lock();
+            for (const auto& s : web.seen)
+                if (s == "POST /mcp answer s-42") ping = true;
+        }
+        CHECK(ping);
+    }
+    // A local server that dies is started again for the next call.
+    r = call("js_boom", "{}");
+    CHECK(r.error && contains(r.output, "the server stopped"));
+    r = call("js_upper", R"({"text": "again"})");
+    CHECK(!r.error && r.output == "AGAIN");
+    // The agent sees them: an OpenCode-style rule can hide one.
+    vfs::write_file("/mcpt/data/opencodenx.json", cfg.substr(0, cfg.size() - 1) + ", \"permission\": {\"web_pic\": \"deny\"}}");
+    e.reload();
+    e.mcp().wait_ready(30000);
+    std::string offered;
+    for (const auto& s : e.offered_tools(ctx.session_id, "build")) offered += s.name + " ";
+    CHECK(contains(offered, "js_upper ") && contains(offered, "web_echo ") && !contains(offered, "web_pic "));
+    // Turned off, then removed.
+    CHECK(e.mcp().disconnect("web"));
+    CHECK(e.mcp().status("web", st["web"]) && st["web"].status == "disconnected");
+    CHECK(!e.mcp().find("web_echo", *std::make_unique<mcp::ToolDef>()));
+    CHECK(e.mcp().connect("web"));
+    CHECK(e.mcp().status("web", st["web"]) && st["web"].status == "connected");
+    vfs::write_file("/mcpt/data/opencodenx.json", "{}");
+    e.reload();
+    CHECK(e.mcp().status().empty());
+    e.shutdown();
+    vfs::remove_tree("/mcpt");
 }

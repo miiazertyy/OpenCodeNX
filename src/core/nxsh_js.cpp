@@ -49,6 +49,7 @@ extern "C" {
 #include "http.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_tty.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 #include "zip.hpp"
@@ -474,6 +475,25 @@ NATIVE(n_stdin) {
     Cmd* c = g_run->c;
     if (!c->in || !c->has_in) return JS_NULL;
     return new_ab(ctx, *c->in);
+}
+
+// Standard input that is a raw terminal (an MCP server talking to
+// OpenCodeNX): its bytes as they come. ttyRaw() says whether it is one;
+// ttyRead(ms) gives what came (empty when nothing yet) or null at the end.
+Tty* raw_stdin() {
+    Cmd* c = g_run->c;
+    if (c->has_in || !c->sh) return nullptr;
+    Tty* t = c->sh->opt.tty;
+    return t && t->raw() ? t : nullptr;
+}
+NATIVE(n_tty_raw) { return JS_NewBool(ctx, raw_stdin() != nullptr); }
+NATIVE(n_tty_read) {
+    Tty* t = raw_stdin();
+    if (!t) return JS_NULL;
+    std::string got;
+    int ms = (int)std::clamp<int64_t>(arg_int(ctx, argc, argv, 0, 0), 0, 1000);
+    if (!t->read(got, ms) && t->hung_up()) return JS_NULL;
+    return new_ab(ctx, got);
 }
 
 NATIVE(n_isatty) {
@@ -2572,7 +2592,7 @@ struct Native {
     int len;
 };
 const Native kNatives[] = {
-    {"runMicrotasks", n_run_microtasks, 0}, {"write", n_write, 2},          {"stdin", n_stdin, 0},          {"isatty", n_isatty, 1},
+    {"runMicrotasks", n_run_microtasks, 0}, {"write", n_write, 2},          {"stdin", n_stdin, 0}, {"ttyRaw", n_tty_raw, 0}, {"ttyRead", n_tty_read, 1},          {"isatty", n_isatty, 1},
     {"cwd", n_cwd, 0},              {"chdir", n_chdir, 1},          {"env", n_env, 0},
     {"readFile", n_read_file, 1},   {"writeFile", n_write_file, 3}, {"stat", n_stat, 2},
     {"readdir", n_readdir, 1},      {"mkdir", n_mkdir, 2},          {"rm", n_rm, 4},

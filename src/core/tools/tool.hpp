@@ -95,6 +95,10 @@ Json schema_array(const char* description, Json items);
 // Registers every built-in tool.
 void register_builtin_tools(ToolRegistry& reg);
 
+// A tool of an MCP server (mcp_tool.cpp).
+namespace mcp { class Manager; struct ToolDef; }
+std::unique_ptr<Tool> make_mcp_tool(mcp::Manager& m, const mcp::ToolDef& d);
+
 // Helpers shared by tools.
 std::string resolve_path(const ToolContext& ctx, const std::string& path);
 std::string truncate_output(const std::string& out, size_t max_bytes, size_t max_lines, const std::string& save_path, bool* truncated = nullptr);

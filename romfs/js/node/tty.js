@@ -141,6 +141,21 @@ class ReadStream extends Readable {
   }
   _read() {
     if (this._done) return;
+    // A raw terminal (an MCP server's line to OpenCodeNX): its bytes as they
+    // come, looked for every 10 ms while the stream wants more.
+    if (this.fd === 0 && nx.ttyRaw && nx.ttyRaw()) {
+      if (this._ttyTimer) return;
+      const d = nx.ttyRead(0);
+      if (d === null) {
+        this._done = true;
+        this.push(null);
+      } else if (d.byteLength) {
+        this.push(require('buffer').Buffer.from(d));
+      } else {
+        this._ttyTimer = setTimeout(() => { this._ttyTimer = null; this._read(); }, 10);
+      }
+      return;
+    }
     this._done = true;
     const data = this.fd === 0 ? nx.stdin() : null;
     if (data && data.byteLength) this.push(require('buffer').Buffer.from(data));

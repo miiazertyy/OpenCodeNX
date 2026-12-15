@@ -90,6 +90,7 @@ void usage() {
            "  tool NAME JSON...      run a tool directly, once per JSON argument\n"
            "  screenshot URL --out F a page as Chrome on this PC shows it (the browser tool's\n"
            "                         screenshots, through a paired PC)\n"
+           "  mcp                    the MCP servers of the config, their state and tools\n"
            "  show URL [--until P]   a Chrome window for the user (sign-ins, captchas); its\n"
            "                         cookies come back to the browser tool when it ends\n"
            "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
@@ -611,11 +612,36 @@ int main(int argc, char** argv) {
     if (!err.empty()) fprintf(stderr, "%sConfig warnings:%s\n%s\n", YELLOW, RESET, err.c_str());
     if (o.yes) eng.config().auto_approve = true;
 
+    if (cmd == "mcp") {
+        // mcp [list]: the config's MCP servers, how they are, and their tools.
+        eng.mcp().wait_ready(60000);
+        auto all = eng.mcp().status();
+        if (all.empty()) printf("No MCP servers are set up (\"mcp\" in opencodenx.json).\n");
+        auto tools = eng.mcp().tools();
+        int rc = 0;
+        for (const auto& st : all) {
+            printf("%s  %s  %s (%s)\n", st.status == "connected" ? "●" : "○", st.name.c_str(), st.status.c_str(), st.target.c_str());
+            if (!st.error.empty()) {
+                printf("    %s\n", replace_all(st.error, "\n", "\n    ").c_str());
+                rc = 1;
+            }
+            for (const auto& t : tools)
+                if (t.server == st.name) printf("    %s  %s\n", t.id.c_str(), t.description.substr(0, 80).c_str());
+        }
+        return rc;
+    }
+
     if (cmd == "tool") {
         // tool NAME JSON...: runs a tool directly, once per JSON argument, in
         // one session (a browser keeps its pages between the calls).
         if (o.args.empty()) { fprintf(stderr, "usage: opencodenx tool NAME JSON...\n"); return 2; }
         Tool* t = eng.tools().get(o.args[0]);
+        std::unique_ptr<Tool> from_mcp;
+        mcp::ToolDef def;
+        if (!t) {   // an MCP server's tool, once the servers have started
+            eng.mcp().wait_ready(60000);
+            if (eng.mcp().find(o.args[0], def)) t = (from_mcp = make_mcp_tool(eng.mcp(), def)).get();
+        }
         if (!t) { fprintf(stderr, "no tool named %s\n", o.args[0].c_str()); return 2; }
         ToolContext tc;
         tc.engine = &eng;

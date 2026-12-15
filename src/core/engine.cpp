@@ -144,6 +144,7 @@ void Engine::shutdown(int timeout_ms) {
     if (shut_down_) return;
     shut_down_ = true;
     runner::hub().unlisten(this);
+    mcp_->shutdown();
     // The terminals hang up; a shell that doesn't end in time is left running.
     {
         std::unique_ptr<pty::Manager> p;
@@ -311,6 +312,10 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
     store_.set_dir(data_dir_ + "/sessions");
     runner::hub().init(data_dir_);
     runner::hub().listen(this, [this] { emit("runner.updated", Json::object()); });
+    mcp_->on_change([this](const std::string& name) {
+        mcp::Status st;
+        if (mcp_->status(name, st)) emit("mcp.updated", st.to_json());
+    });
     automations_->load(data_dir_ + "/automations.json", now_ms());
     if (!saver_started_) {
         saver_started_ = true;
@@ -386,6 +391,7 @@ void Engine::reload() {
     agents_.load(config_.raw, md_dirs);
     load_commands();
     load_skills();
+    mcp_->configure(config_.raw["mcp"], project_dir_);
 }
 
 // ─────────────────────────────── events ───────────────────────────────
@@ -1477,7 +1483,22 @@ std::vector<llm::ToolSpec> Engine::tool_specs(const std::string& session_id, con
         if (disabled_by_rules(rules, a ? a : n)) continue;
         out.push_back({n, t->describe(*this), t->schema()});
     }
+    // The MCP servers' tools, under OpenCode's names (server_tool).
+    for (const auto& d : mcp_->tools()) {
+        if (!agent.tool_enabled(d.id) || tools_.get(d.id)) continue;
+        if (config_.tools_enabled.is_object() && config_.tools_enabled.has(d.id) && !config_.tools_enabled[d.id].boolean(true)) continue;
+        if (disabled_by_rules(rules, d.id)) continue;
+        out.push_back({d.id, d.description.empty() ? "The " + d.name + " tool of the MCP server " + d.server : d.description, d.schema});
+    }
     return out;
+}
+
+std::vector<llm::ToolSpec> Engine::offered_tools(const std::string& session_id, const std::string& agent) {
+    const AgentInfo* a = agents_.get(agent);
+    if (!a) return {};
+    ModelInfo m;
+    m.tools = true;
+    return tool_specs(session_id, *a, m);
 }
 
 void Engine::execute_tool(const std::string& id, const std::string& msg_id, const std::string& part_id, const AgentInfo& agent, bool& halt) {
@@ -1525,6 +1546,12 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
     };
 
     Tool* tool = tools_.get(tool_name);
+    std::unique_ptr<Tool> mcp_tool;
+    mcp::ToolDef mcp_def;
+    if (!tool && mcp_->find(tool_name, mcp_def)) {
+        mcp_tool = make_mcp_tool(*mcp_, mcp_def);
+        tool = mcp_tool.get();
+    }
     if (!tool || !agent.tool_enabled(tool_name)) {
         std::vector<std::string> names;
         for (const auto& t : tools_.all()) names.push_back(t->name());
