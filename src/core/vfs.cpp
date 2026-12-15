@@ -19,7 +19,9 @@ namespace oc::vfs {
 
 static std::string g_root;
 #if defined(OC_HOST) && defined(OC_ROMFS_DIR)
-static std::string g_romfs = OC_ROMFS_DIR;   // host builds: the repository's romfs folder
+// Host builds: the repository's romfs folder, or OC_ROMFS (to test the romfs
+// as the NRO packs it).
+static std::string g_romfs = getenv("OC_ROMFS") && *getenv("OC_ROMFS") ? getenv("OC_ROMFS") : OC_ROMFS_DIR;
 #else
 static std::string g_romfs = "romfs:";
 #endif

@@ -55,9 +55,10 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "Building OpenCodeNX $version"
-      # The Makefile packs the romfs with Brotli when it finds the tool.
-      - name: Install brotli
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends brotli
+      # The Makefile packs the romfs with Brotli when it finds the tool, and
+      # takes the comments out of its JavaScript with python3 first.
+      - name: Install brotli and python3
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends brotli python3-minimal
       - name: Build OpenCodeNX.nro
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -120,6 +121,14 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Unit tests
         run: ./build/oc_tests
+      # The NRO carries node's library and the browser engine without their
+      # comments (tools/strip_js.py); the tests run again on that romfs.
+      - name: Unit tests on the romfs the NRO packs
+        run: |
+          mkdir -p "$RUNNER_TEMP/romfs"
+          cp -r romfs/. "$RUNNER_TEMP/romfs/"
+          python3 tools/strip_js.py "$RUNNER_TEMP"/romfs/js/node/*.js "$RUNNER_TEMP"/romfs/js/browser/*.js
+          OC_ROMFS="$RUNNER_TEMP/romfs" ./build/oc_tests
       - name: UI preview renders
         env:
           SDL_VIDEODRIVER: dummy
