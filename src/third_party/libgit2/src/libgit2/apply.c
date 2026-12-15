@@ -130,22 +130,50 @@ static bool match_hunk(
 	return match;
 }
 
+/*
+ * OpenCodeNX: like git apply, look for the hunk near its expected line
+ * (that line, then one after, one before, two after, ...) and not only at
+ * that line. A hunk that starts at line 1 must match at the top of the
+ * file, and one without trailing context at its end.
+ */
 static bool find_hunk_linenum(
 	size_t *out,
 	patch_image *image,
 	patch_image *preimage,
-	size_t linenum)
+	size_t linenum,
+	bool at_start,
+	bool at_end)
 {
 	size_t max = git_vector_length(&image->lines);
-	bool match;
+	size_t prelen = git_vector_length(&preimage->lines);
+	size_t step;
 
 	if (linenum > max)
 		linenum = max;
-
-	match = match_hunk(image, preimage, linenum);
-
 	*out = linenum;
-	return match;
+
+	if (at_start || at_end) {
+		size_t pos = at_start ? 0 : (max >= prelen ? max - prelen : 0);
+		if (at_end && pos + prelen != max)
+			return false;
+		if (!match_hunk(image, preimage, pos))
+			return false;
+		*out = pos;
+		return true;
+	}
+
+	for (step = 0; step <= max; step++) {
+		if (linenum + step <= max && match_hunk(image, preimage, linenum + step)) {
+			*out = linenum + step;
+			return true;
+		}
+		if (step && step <= linenum && match_hunk(image, preimage, linenum - step)) {
+			*out = linenum - step;
+			return true;
+		}
+	}
+
+	return false;
 }
 
 static int update_hunk(
@@ -192,7 +220,8 @@ static int apply_hunk(
 	apply_hunks_ctx *ctx)
 {
 	patch_image preimage = PATCH_IMAGE_INIT, postimage = PATCH_IMAGE_INIT;
-	size_t line_num, i;
+	size_t line_num, expected, i;
+	bool at_start, at_end, found;
 	int error = 0;
 
 	if (ctx->opts.hunk_cb) {
@@ -251,7 +280,40 @@ static int apply_hunk(
 		line_num = 0;
 	}
 
-	if (!find_hunk_linenum(&line_num, image, &preimage, line_num)) {
+	/* OpenCodeNX: where the hunk has to match (see find_hunk_linenum) */
+	{
+		size_t k, changes = 0, trailing = 0;
+		for (k = 0; k < hunk->line_count; k++) {
+			git_diff_line *l = git_array_get(patch->lines, hunk->line_start + k);
+			if (!l)
+				continue;
+			if (l->origin == GIT_DIFF_LINE_ADDITION || l->origin == GIT_DIFF_LINE_DELETION) {
+				changes++;
+				trailing = 0;
+			} else if (l->origin == GIT_DIFF_LINE_CONTEXT) {
+				trailing++;
+			}
+		}
+		at_start = hunk->hunk.old_start <= 1;
+		at_end = changes && !trailing;
+	}
+
+	expected = line_num;
+	found = find_hunk_linenum(&line_num, image, &preimage, line_num, at_start, at_end);
+
+	if (ctx->opts.hunk_result_cb) {
+		git_str pre = GIT_STR_INIT;
+		for (i = 0; i < git_vector_length(&preimage.lines); i++) {
+			git_diff_line *l = git_vector_get(&preimage.lines, i);
+			git_str_put(&pre, l->content, l->content_len);
+		}
+		ctx->opts.hunk_result_cb(&hunk->hunk, expected,
+			found ? line_num : (size_t)-1, pre.ptr ? pre.ptr : "",
+			pre.size, ctx->opts.payload);
+		git_str_dispose(&pre);
+	}
+
+	if (!found) {
 		error = apply_err("hunk at line %d did not apply",
 			hunk->hunk.new_start);
 		goto done;

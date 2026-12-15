@@ -71,6 +71,11 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
 - `src/util/zstream.c` and `src/libgit2/patch_generate.c` deflate binary
   patches at zlib's fastest level, as git does, so `git diff --binary` and
   `git format-patch` print the bytes git prints.
+- `src/libgit2/apply.c` looks for a hunk near its line number when lines
+  moved (that line, then one after, one before, two after, and so on), as
+  git apply does, and a hunk at line 1 or without trailing context must
+  match at the file's start or end. `git_apply_options` has a
+  `hunk_result_cb` that says where each hunk went, for `git apply -v`.
 
 Each change is marked "OpenCodeNX". On the Switch, the C library's missing
 regcomp, pread, getuid and the like are in src/switch/posix_switch.cpp.

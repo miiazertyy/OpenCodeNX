@@ -4412,27 +4412,49 @@ namespace {
 struct ApplyTrack {
     std::string path;
     int line = 0;
+    int nth = 0;                // the hunk's number in its file, from 1
+    std::string* verbose = nullptr;   // git apply -v's lines go here
+    bool reverse = false;             // -R: git counts the offset the other way
 };
 int apply_delta_cb(const git_diff_delta* d, void* payload) {
     ApplyTrack* t = (ApplyTrack*)payload;
     t->path = d->new_file.path ? d->new_file.path : d->old_file.path;
     t->line = 0;
+    t->nth = 0;
+    if (t->verbose) *t->verbose += "Checking patch " + t->path + "...\n";
     return 0;
 }
 int apply_hunk_cb(const git_diff_hunk* h, void* payload) {
     ApplyTrack* t = (ApplyTrack*)payload;
     t->line = h->old_start;
+    t->nth++;
     return 0;
+}
+// Where git apply -v says a hunk went: only a hunk that moved, or the lines
+// looked for when it was not found.
+void apply_result_cb(const git_diff_hunk*, size_t expected, size_t applied, const char* pre, size_t len, void* payload) {
+    ApplyTrack* t = (ApplyTrack*)payload;
+    if (!t->verbose) return;
+    if (applied == (size_t)-1) {
+        *t->verbose += "error: while searching for:\n" + std::string(pre, len) + "\n";
+    } else if (applied != expected) {
+        long off = (long)applied - (long)expected;
+        if (t->reverse) off = -off;
+        *t->verbose += "Hunk #" + std::to_string(t->nth) + " succeeded at " + std::to_string(applied + 1) + " (offset " +
+                       std::to_string(off) + (off == 1 ? " line).\n" : " lines).\n");   // git: -1 is "lines"
+    }
 }
 }   // namespace
 
 // git apply's checks and the patch applied, with git's messages: 0, or 1
 // when it does not apply.
-int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose) {
+int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose,
+               bool reverse) {
     G<git_index> idx;
     git_repository_index(idx.out(), g.repo);
     auto vpath = [&](const std::string& r) { return g.workdir == "/" ? "/" + r : g.workdir + "/" + r; };
     int bad = 0;
+    size_t mark = g.c.err.size();
     for (auto& f : fs) {
         if (verbose) g.c.err += "Checking patch " + (f.new_path.empty() ? f.old_path : f.new_path) + "...\n";
         bool wt = loc != GIT_APPLY_LOCATION_INDEX, ix = loc != GIT_APPLY_LOCATION_WORKDIR;
@@ -4451,14 +4473,27 @@ int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_l
             } else if (ix && idx && !git_index_get_bypath(idx.get(), f.old_path.c_str(), 0)) {
                 g.c.err += "error: " + f.old_path + ": does not exist in index\n";
                 bad = 1;
+            } else if (wt && ix && idx) {   // --index: the file as the index has it
+                const git_index_entry* e = git_index_get_bypath(idx.get(), f.old_path.c_str(), 0);
+                std::string data;
+                git_oid id;
+                if (e && vfs::read_file(vpath(f.old_path), data) &&
+                    git_odb_hash(&id, data.data(), data.size(), GIT_OBJECT_BLOB) == 0 && !git_oid_equal(&id, &e->id)) {
+                    g.c.err += "error: " + f.old_path + ": does not match index\n";
+                    bad = 1;
+                }
             }
         }
     }
     if (bad) return 1;
+    g.c.err.resize(mark);   // the patch's own checks say "Checking patch" again, in their order
     git_apply_options ao = GIT_APPLY_OPTIONS_INIT;
     ApplyTrack tr;
+    if (verbose) tr.verbose = &g.c.err;
+    tr.reverse = reverse;
     ao.delta_cb = apply_delta_cb;
     ao.hunk_cb = apply_hunk_cb;
+    ao.hunk_result_cb = apply_result_cb;
     ao.payload = &tr;
     if (check) ao.flags |= GIT_APPLY_CHECK;
     if (!check) {
@@ -4591,7 +4626,7 @@ int Git::cmd_apply(std::vector<std::string> a) {
     if (summary) c.out += summary_text(fs);
     if (!apply && !check) return 0;
     git_apply_location_t loc = cached ? GIT_APPLY_LOCATION_INDEX : index ? GIT_APPLY_LOCATION_BOTH : GIT_APPLY_LOCATION_WORKDIR;
-    return apply_diff(*this, d.get(), fs, loc, check, verbose);
+    return apply_diff(*this, d.get(), fs, loc, check, verbose, reverse);
 }
 
 }   // namespace oc::nxsh::git

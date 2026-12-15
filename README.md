@@ -541,7 +541,9 @@ chat.
     `--autostash`, `--autosquash`, fork points, `--apply` with `am`'s
     patches and messages,
     and `--continue`, `--skip`, `--abort`, `--edit-todo` after a stop),
-    `stash`, `tag`, `cherry-pick`, `revert`, `apply`, `blame`, `grep`,
+    `stash`, `tag`, `cherry-pick`, `revert`, `apply` (hunks found where
+    lines moved, as git finds them, and `-v` saying where they went),
+    `blame`, `grep`,
     `clean`, `describe` (several `--match` and `--exclude`), `reflog` (`expire` and `delete` too), `format-patch` (the same mails as git's:
     non-ASCII names and subjects encoded, cover letters with their
     shortlog and diffstat, `--thread`, `--base`, `-v`, `--rfc`, signoffs,

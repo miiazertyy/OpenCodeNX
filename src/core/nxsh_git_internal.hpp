@@ -255,6 +255,7 @@ int reflog_delete_cmd(Git& g, std::vector<std::string> a);
 std::string gitify_patch(const std::string& in, int strip);
 // git apply's checks, then the patch applied where loc says, with git's
 // messages: 0, or 1 when it does not apply.
-int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose);
+int apply_diff(Git& g, git_diff* d, const std::vector<FileStat>& fs, git_apply_location_t loc, bool check, bool verbose,
+               bool reverse = false);
 
 }   // namespace oc::nxsh::git

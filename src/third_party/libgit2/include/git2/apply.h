@@ -106,6 +106,15 @@ typedef struct {
 
 	/** Bitmask of `git_apply_flags_t` */
 	unsigned int flags;
+
+	/**
+	 * OpenCodeNX: called after each hunk is looked for. `expected` is
+	 * the line (from 0) the hunk says, `applied` where it was found, or
+	 * (size_t)-1 when it was not; `pre` and `pre_len` are the lines it
+	 * looked for.
+	 */
+	void (*hunk_result_cb)(const git_diff_hunk *hunk, size_t expected,
+		size_t applied, const char *pre, size_t pre_len, void *payload);
 } git_apply_options;
 
 /** Current version for the `git_apply_options` structure */
