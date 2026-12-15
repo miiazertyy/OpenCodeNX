@@ -268,11 +268,19 @@ function hasMatch(el, c) {
   return false;
 }
 
+// The element's classes, split again only when its class attribute changes.
+function classList(el) {
+  const v = el.getAttribute('class') || '';
+  if (el._clsKey !== v) { el._clsKey = v; el._cls = v ? v.split(/[\t\n\f\r ]+/) : []; }
+  return el._cls;
+}
+NX.classesOf = classList;
+
 function matchCompound(el, c, scope) {
-  if (c.tag && c.tag !== '*' && el.localName.toLowerCase() !== c.tag) return false;
+  if (c.tag && c.tag !== '*' && el.localName !== c.tag && el.localName.toLowerCase() !== c.tag) return false;
   if (c.id !== null && el.getAttribute('id') !== c.id) return false;
   if (c.classes.length) {
-    const cls = (el.getAttribute('class') || '').split(/[\t\n\f\r ]+/);
+    const cls = classList(el);
     for (const k of c.classes) if (!cls.includes(k)) return false;
   }
   for (const a of c.attrs) if (!attrMatch(el, a)) return false;
@@ -534,10 +542,16 @@ NX.linkedCSS = new Map();
 NX.styleSheets = () => sheets().filter(s => s.ownerNode);
 
 // Rules indexed by the key of their rightmost compound.
-function index() {
+// LITE: the properties styleOf needs; rules that set none of them are left
+// out of its index, which makes a snapshot of a page with big stylesheets
+// several times faster.
+const LITE = new Set(['display', 'visibility', 'opacity', 'cursor', 'white-space', 'content-visibility']);
+let liteIndex = null;
+function index(lite) {
   sheets();
-  if (ruleIndex) return ruleIndex;
+  if (ruleIndex) return lite ? liteIndex : ruleIndex;
   ruleIndex = new Map();
+  liteIndex = new Map();
   let order = 0;
   for (const sh of sheetsCache) {
     if (sh.disabled) continue;
@@ -549,31 +563,40 @@ function index() {
         if (parts.some(p => p.pseudos.some(ps => ps.name.startsWith('::') || /^(hover|active|focus|focus-visible|focus-within|visited)$/.test(ps.name)))) continue;
         const last = parts[parts.length - 1];
         const key = last.id !== null ? '#' + last.id : last.classes.length ? '.' + last.classes[0] : last.tag && last.tag !== '*' ? last.tag : '*';
+        const rule = { parts, spec: specificity(parts), order, decls: r._decls };
         if (!ruleIndex.has(key)) ruleIndex.set(key, []);
-        ruleIndex.get(key).push({ parts, spec: specificity(parts), order, decls: r._decls });
+        ruleIndex.get(key).push(rule);
+        let needed = false;
+        for (const [k] of r._decls) if (LITE.has(k)) { needed = true; break; }
+        if (needed) {
+          if (!liteIndex.has(key)) liteIndex.set(key, []);
+          liteIndex.get(key).push(rule);
+        }
       }
     }
   }
-  return ruleIndex;
+  return lite ? liteIndex : ruleIndex;
 }
 
 // The declarations that apply to el, in cascade order (later wins).
-function cascade(el) {
-  const idx = index();
+function cascade(el, lite) {
+  const idx = index(lite);
   const cands = [];
   const add = k => { const l = idx.get(k); if (l) cands.push(...l); };
   add('*');
   add(el.localName);
   const id = el.getAttribute('id');
   if (id) add('#' + id);
-  const cls = el.getAttribute('class');
-  if (cls) for (const c of cls.split(/[\t\n\f\r ]+/)) if (c) add('.' + c);
+  for (const c of classList(el)) if (c) add('.' + c);
   const hits = cands.filter(r => matchComplex(el, r.parts, null));
   hits.sort((a, b) => a.spec - b.spec || a.order - b.order);
   const out = new Map(), important = new Map();
   for (const r of hits) for (const [k, v] of r.decls) (v.important ? important : out).set(k, v.value);
   const inline = el.getAttribute('style');
-  if (inline) for (const [k, v] of NX.parseDecls(inline)) (v.important ? important : out).set(k, v.value);
+  if (inline) {
+    if (el._inlineKey !== inline) { el._inlineKey = inline; el._inline = NX.parseDecls(inline); }
+    for (const [k, v] of el._inline) (v.important ? important : out).set(k, v.value);
+  }
   for (const [k, v] of important) out.set(k, v);
   return out;
 }
@@ -609,7 +632,7 @@ function defaultDisplay(el) {
 function styleOf(el) {
   const gen = NX.domGen * 100000 + NX.styleGen;
   if (el._cs && el._cs.gen === gen) return el._cs;
-  const decl = cascade(el);
+  const decl = cascade(el, true);
   let display = decl.get('display');
   let vis = decl.get('visibility');
   const p = el.parentNode && el.parentNode.nodeType === 1 ? el.parentNode : null;
@@ -621,7 +644,7 @@ function styleOf(el) {
   if (vis === undefined || vis === 'inherit' || vis === 'unset') vis = ps ? ps.visibility : 'visible';
   else if (vis === 'initial') vis = 'visible';
   const op = decl.get('opacity');
-  const cs = { gen, display, visibility: vis, opacity: op === undefined ? 1 : parseFloat(op), decl, parent: ps };
+  const cs = { gen, display, visibility: vis, opacity: op === undefined ? 1 : parseFloat(op), cursor: decl.get('cursor'), whiteSpace: decl.get('white-space'), parent: ps };
   el._cs = cs;
   return cs;
 }

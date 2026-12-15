@@ -118,7 +118,9 @@ function contentText(el, depth) {
       else if (t === 'br') out += ' ';
       else if (t !== 'script' && t !== 'style' && t !== 'template' && depth < 30) {
         const block = NX.styleOf(c).display !== 'inline';
-        out += (block ? ' ' : '') + contentText(c, depth + 1) + (block ? ' ' : '');
+        let sub = contentText(c, depth + 1);
+        if (!sub.trim() && c.getAttribute('title')) sub = c.getAttribute('title');   // a tooltip names what has no text
+        out += (block ? ' ' : '') + sub + (block ? ' ' : '');
       }
     }
   }
@@ -266,7 +268,7 @@ function interactive(el) {
   if (h && (h.click || h.mousedown)) return true;
   const ti = el.getAttribute('tabindex');
   if (ti !== null && +ti >= 0) return true;
-  const cur = NX.cascade(el).get('cursor');
+  const cur = NX.styleOf(el).cursor;
   return !!cur && /^pointer/.test(cur);
 }
 
@@ -376,7 +378,7 @@ function shortURL(href) {
 
 function blockOf(el) {
   const d = NX.styleOf(el).display;
-  return !/^(inline|inline-block|inline-flex|inline-grid|contents|ruby)$/.test(d) && d !== 'none';
+  return !/^(inline|inline-block|inline-flex|inline-grid|contents|ruby|table-cell)$/.test(d) && d !== 'none';
 }
 
 // Writes el's children (or el itself, with self) to w.
@@ -575,6 +577,13 @@ function renderTable(el, w, ctx) {
   walkRows(el);
   if (!rows.length) return false;
   if (NX.descendants(el).some(d => d.localName === 'table')) return false;
+  // Tables used for layout read as text; a table of data has headers, a
+  // caption, a border or a role that says so.
+  const role = (el.getAttribute('role') || '').trim();
+  if (role === 'presentation' || role === 'none') return false;
+  const data = /^(table|grid|treegrid)$/.test(role) || +el.getAttribute('border') > 0 || el.hasAttribute('summary') ||
+    NX.descendants(el).some(d => /^(th|thead|caption|colgroup)$/.test(d.localName) || /^(columnheader|rowheader)$/.test(d.getAttribute('role') || ''));
+  if (!data) return false;
   const cells = rows.map(r => r.childNodes.filter(c => c.nodeType === 1 && (c.localName === 'td' || c.localName === 'th') && shown(c)));
   const cols = Math.max(...cells.map(r => r.reduce((a, c) => a + Math.max(1, +c.getAttribute('colspan') || 1), 0)));
   if (cols < 2 || cols > 14) return false;
@@ -689,7 +698,7 @@ NX.innerText = function (el) {
         if (t === 'br') { items.push('\n'); continue; }
         if (t === 'option' && n.localName === 'select') continue;
         const d = NX.styleOf(c).display;
-        const ws = NX.cascade(c).get('white-space');
+        const ws = NX.styleOf(c).whiteSpace;
         const p2 = ws ? /^pre/.test(ws) : pre || /^(pre|textarea|listing|xmp|plaintext)$/.test(t);
         if (d === 'table-cell') { walk(c, p2); if (c.nextElementSibling) items.push('\t'); continue; }
         if (d === 'table-row') { walk(c, p2); items.push(1); continue; }
@@ -1141,7 +1150,15 @@ function evaluate(code, target) {
       const fn = (0, eval)('(' + code + ')');
       if (typeof fn !== 'function') { NX.evalOut = { done: true, error: 'With a target, the script is a function that gets the element, like el => el.value.' }; return; }
       v = fn(f.el);
-    } else v = (0, eval)(String(code));
+    } else {
+      code = String(code);
+      try { v = (0, eval)(code); } catch (e) {
+        // Statements with await or return run as the body of an async function.
+        if (!(e instanceof SyntaxError) || !/\b(await|return)\b/.test(code)) throw e;
+        v = (0, eval)('(async () => {\n' + code + '\n})()');
+      }
+      if (typeof v === 'function') v = v();
+    }
   } catch (e) { NX.evalOut = { done: true, error: show(e) }; return; }
   if (v && typeof v.then === 'function') {
     v.then(r => { NX.evalOut = { done: true, value: clip(show(r), 50000) }; }, e => { NX.evalOut = { done: true, error: show(e) }; });

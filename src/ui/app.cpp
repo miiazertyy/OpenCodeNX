@@ -793,6 +793,13 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         for (auto& c : m) c = (char)toupper((unsigned char)c);
         arg = in["url"].str().empty() ? st.title : m + (m.empty() ? "" : " ") + in["url"].str();
         if (md.has("status")) extra = std::to_string(md["status"].integer()) + (in["session"].str().empty() ? "" : " · " + in["session"].str());
+    } else if (tool == "browser") {
+        icon = "%";
+        label = "Browser";
+        std::string a = in["action"].str("snapshot");
+        std::string what = !in["url"].str().empty() ? in["url"].str() : !in["target"].str().empty() ? in["target"].str() : in["key"].str();
+        arg = a + (what.empty() ? "" : " " + what);
+        if (md.has("url") && md["url"].str() != in["url"].str()) extra = md["url"].str();
     } else if (tool == "websearch") {
         icon = "◇";
         label = "Search";

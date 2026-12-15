@@ -934,6 +934,7 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_shell_tool(reg);
     register_web_tools(reg);
     register_http_tool(reg);
+    register_browser_tool(reg);
     register_session_tools(reg);
     register_switch_tools(reg);
     register_runner_tool(reg);

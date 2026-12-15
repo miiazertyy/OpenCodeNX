@@ -603,6 +603,15 @@ the shell's `curl -b` and `-c` read. Requests that can change something on
 a server (anything but GET, HEAD and OPTIONS) ask first, and **Always**
 allows that site from then on.
 
+For sites that only work with their scripts running, the agent has a
+**browser**: pages are parsed and their JavaScript runs on the console (in
+QuickJS, with a DOM, CSS selectors and the cascade, fetch, XHR, cookies,
+storage, history and tabs). The agent reads each page as Markdown in which
+every link and control has a ref, and clicks, types, picks options, presses
+keys and sends forms by those refs, as a person would. Give it the name of
+an http session and the two share their cookies. There is no layout, so the
+browser takes no screenshots.
+
 ### A paired PC
 
 For what the console has no tools for (a compiler, `npm install` with

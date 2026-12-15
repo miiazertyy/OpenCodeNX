@@ -1846,7 +1846,7 @@ TEST(claude_oauth_tool_names) {
     CHECK_EQ(claude::from_cc_tool_name(""), std::string(""));
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
-                          "todoread", "task", "skill", "webfetch", "websearch", "http", "sysinfo", "power",
+                          "todoread", "task", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
                           "homebrew", "appstore", "github_install", "titles"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
@@ -2248,6 +2248,170 @@ TEST(http_tool_sessions) {
     CHECK(n.size() == 2 && n[0].action == "webfetch_post" && n[0].title == "POST https://api.example.com/v1/x" && n[1].action == "edit");
     CHECK_EQ(evaluate(default_rules(), "webfetch_post", "https://x/"), Effect::Ask);
     CHECK_EQ(evaluate(default_rules(), "webfetch", "https://x/"), Effect::Allow);
+    stop = true;
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    th.join();
+}
+
+// A small site for the browser tool: pages with scripts, a login form, a
+// module, a page that opens a new tab.
+static void serve_browser_site(int fd, std::atomic<bool>* stop) {
+    while (!stop->load()) {
+        int c = accept(fd, nullptr, nullptr);
+        if (c < 0) break;
+        std::string in;
+        char buf[4096];
+        size_t need = std::string::npos;
+        while (true) {
+            size_t h = in.find("\r\n\r\n");
+            if (h != std::string::npos && need == std::string::npos) {
+                need = h + 4;
+                std::string lower = to_lower(in.substr(0, h));
+                size_t cl = lower.find("content-length:");
+                if (cl != std::string::npos) need += (size_t)atol(lower.c_str() + cl + 15);
+            }
+            if (need != std::string::npos && in.size() >= need) break;
+            ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            in.append(buf, (size_t)n);
+        }
+        size_t h = in.find("\r\n\r\n");
+        std::string head = h == std::string::npos ? in : in.substr(0, h), body = h == std::string::npos ? "" : in.substr(h + 4);
+        std::string method = head.substr(0, head.find(' '));
+        std::string path = head.substr(method.size() + 1, head.find(' ', method.size() + 1) - method.size() - 1);
+        std::string cookie;
+        for (const auto& l : split_lines(head))
+            if (to_lower(l.substr(0, l.find(':'))) == "cookie") cookie = trim(l.substr(l.find(':') + 1));
+        std::string status = "200 OK", extra, out, type = "text/html; charset=utf-8";
+        if (path == "/") {
+            out = "<!doctype html><title>Shop</title><link rel=stylesheet href=/s.css><script src=/app.js defer></script>"
+                  "<h1>Welcome</h1><a href=/account>My account</a> <a href=/new target=_blank>Elsewhere</a>"
+                  "<div id=list>Loading</div><button id=more>Load more</button><p class=gone>Hidden</p>"
+                  "<form action=/search><input name=q aria-label=Search><button>Go</button></form>"
+                  "<script>console.log('inline', document.readyState)</script>";
+        } else if (path == "/s.css") {
+            type = "text/css", out = ".gone { display: none }";
+        } else if (path == "/app.js") {
+            type = "text/javascript";
+            out = "fetch('/api').then(r => r.json()).then(a => { list.textContent = a.join(', '); });"
+                  "more.onclick = () => setTimeout(() => { list.insertAdjacentHTML('beforeend', '<p>Extra</p>'); localStorage.n = 1; }, 400);";
+        } else if (path == "/api") {
+            type = "application/json", out = "[\"Apple\",\"Pear\"]";
+        } else if (path == "/account") {
+            if (contains(cookie, "user=")) out = "<title>Account</title><h1>Hello " + cookie.substr(cookie.find("user=") + 5) + "</h1>";
+            else status = "302 Found", extra = "Location: /login\r\n";
+        } else if (path == "/login" && method == "POST") {
+            if (contains(body, "password=hunter2")) status = "303 See Other", extra = "Location: /account\r\nSet-Cookie: user=ann; Path=/; HttpOnly\r\n";
+            else out = "<title>Login</title><p>Wrong password</p>";
+        } else if (path == "/login") {
+            out = "<title>Login</title><form method=post><label>Email <input name=email></label>"
+                  "<label>Password <input name=password type=password></label><button>Sign in</button></form>";
+        } else if (path.rfind("/search", 0) == 0) {
+            out = "<title>Search</title><p>Results for " + path.substr(path.find('=') + 1) + "</p>";
+        } else if (path == "/new") {
+            out = "<title>New</title><p>A new tab</p>";
+        } else if (path == "/mod") {
+            out = "<title>Mod</title><div id=o>none</div><script type=module>import { x } from './m.js'; o.textContent = x;"
+                  "if (confirm('Go?')) console.log('ok'); setTimeout(() => document.body.append('Late'), 3000);</script>";
+        } else if (path == "/m.js") {
+            type = "text/javascript", out = "export const x = 'from a module';";
+        } else {
+            status = "404 Not Found", out = "<title>Not found</title>";
+        }
+        std::string resp = "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n" + extra + "Content-Length: " + std::to_string(out.size()) +
+                           "\r\nConnection: close\r\n\r\n" + out;
+        send(c, resp.data(), resp.size(), 0);
+        close(c);
+    }
+}
+
+TEST(browser_tool_site) {
+    http::global_init();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, port = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47760; p < 47810 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 16) == 0);
+    std::atomic<bool> stop{false};
+    std::thread th(serve_browser_site, fd, &stop);
+    std::string base = "http://127.0.0.1:" + std::to_string(port);
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session();
+    ctx.agent = "build";
+    std::vector<std::string> asked;
+    ctx.ask = [&](const PermissionNeed& n, std::string*) { asked.push_back(n.action + " " + n.resources[0]); return true; };
+    Tool* t = e.tools().get("browser");
+    CHECK(t != nullptr);
+    if (!t) { stop = true; shutdown(fd, SHUT_RDWR); close(fd); th.join(); return; }
+    auto call = [&](const std::string& json) {
+        Json in = Json::parse_or(json);
+        if (in.has("url")) in["url"] = base + in["url"].str();
+        return t->execute(in, ctx);
+    };
+    // The page with its stylesheet, a deferred script and what it fetched.
+    ToolResult r = call(R"({"action": "open", "url": "/"})");
+    CHECK(!r.error);
+    CHECK(starts_with(r.output, "Page: Shop\nURL: " + base + "/\n\n# Welcome\n\n[My account](/account){e1} [Elsewhere](/new){e2}\nApple, Pear\n{e3 button \"Load more\"}"));
+    CHECK(!contains(r.output, "Hidden"));
+    CHECK(contains(r.output, "{e4 textbox \"Search\"} {e5 button \"Go\"}"));
+    CHECK(contains(r.output, "\nConsole:\ninline loading\n"));
+    // A click whose effect comes later, on the page's clock.
+    r = call(R"({"action": "click", "target": "e3"})");
+    CHECK(starts_with(r.output, "Clicked e3.\nPage: Shop\n") && contains(r.output, "Apple, Pear\n\nExtra"));
+    // A redirect to a login form, the form sent, a 303 with an HttpOnly cookie.
+    r = call(R"({"action": "click", "target": "text=My account"})");
+    CHECK(contains(r.output, "Page: Login\nURL: " + base + "/login\n"));
+    CHECK(contains(r.output, "{e6 textbox \"Email\"} {e7 password \"Password\"} {e8 button \"Sign in\"}"));
+    call(R"({"action": "type", "target": "label=Email", "text": "ann@example.com"})");
+    r = call(R"({"action": "type", "target": "e7", "text": "hunter2", "submit": true})");
+    CHECK(contains(r.output, "Page: Account\n") && contains(r.output, "# Hello ann"));
+    CHECK(std::find(asked.begin(), asked.end(), "webfetch_post " + base + "/login") != asked.end());
+    r = call(R"({"action": "eval", "script": "document.cookie + '|' + localStorage.n + '|' + history.length"})");
+    CHECK(starts_with(r.output, "Result: |1|3\n"));
+    // History.
+    r = call(R"({"action": "back"})");
+    CHECK(contains(r.output, "Page: Login\n"));
+    r = call(R"({"action": "back"})");
+    CHECK(contains(r.output, "Page: Shop\n"));
+    r = call(R"({"action": "forward"})");
+    CHECK(contains(r.output, "Page: Login\n"));
+    // A GET form, and a link that opens a new tab.
+    call(R"({"action": "open", "url": "/"})");
+    r = call(R"({"action": "type", "target": "label=Search", "text": "plums", "submit": true})");
+    CHECK(contains(r.output, "Page: Search\n") && contains(r.output, "Results for plums"));
+    call(R"({"action": "back"})");
+    r = call(R"({"action": "snapshot", "format": "none"})");
+    CHECK(contains(r.output, "Page: Shop\n"));
+    r = call(R"({"action": "click", "target": "text=Elsewhere"})");
+    CHECK(contains(r.output, "Page: New\n") && contains(r.output, "Tab 2 of 2 open"));
+    CHECK(contains(call(R"({"action": "tabs"})").output, "2. New — " + base + "/new  [current]"));
+    r = call(R"({"action": "close_tab", "tab": 2})");
+    CHECK(contains(r.output, "Closed tab 2.\nPage: Shop\n"));
+    // Modules, dialogs, a timer that a wait outlasts, and await in eval.
+    r = call(R"({"action": "open", "url": "/mod"})");
+    CHECK(contains(r.output, "from a module") && contains(r.output, "\nDialogs:\nconfirm: \"Go?\" (answered OK)\n"));
+    CHECK(contains(r.output, "\nConsole:\nok\n"));
+    r = call(R"({"action": "wait", "text": "Late"})");
+    CHECK(starts_with(r.output, "Found \"Late\".\n"));
+    r = call(R"({"action": "eval", "script": "await new Promise(r => setTimeout(r, 50)); return [1, 2]"})");
+    CHECK(starts_with(r.output, "Result: [1, 2]\n"));
+    // Errors say what to do.
+    r = call(R"({"action": "click", "target": "e99"})");
+    CHECK(r.error && contains(r.output, "no element e99"));
+    r = call(R"({"action": "open", "url": "/nothing"})");
+    CHECK(contains(r.output, "Status: 404\n"));
+    CHECK(contains(call(R"({"action": "close"})").output, "The browser is closed"));
+    CHECK(call(R"({"action": "snapshot"})").error);
     stop = true;
     shutdown(fd, SHUT_RDWR);
     close(fd);

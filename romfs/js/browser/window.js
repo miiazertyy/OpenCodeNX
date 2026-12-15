@@ -88,13 +88,17 @@ NX.compileHandler = (code, el, type) =>
 // ─── Location and history ───────────────────────────────────────────────────
 
 NX.pageURL = () => NX.url;
+let baseCache = null;   // [domGen, url, base]
 NX.baseURL = function () {
   const doc = NX.doc;
+  if (baseCache && baseCache[0] === NX.domGen && baseCache[1] === NX.url) return baseCache[2];
+  let base = NX.url;
   if (doc) {
     const b = NX.descendants(doc).find(e => e.localName === 'base' && e.hasAttribute('href'));
-    if (b) { const r = NX.resolveURL(b.getAttribute('href'), NX.url); if (r) return r; }
+    if (b) { const r = NX.resolveURL(b.getAttribute('href'), NX.url); if (r) base = r; }
   }
-  return NX.url;
+  baseCache = [NX.domGen, NX.url, base];
+  return base;
 };
 function sameDocument(a, b) { return a.split('#')[0] === b.split('#')[0]; }
 const sameDocEntries = [];   // {url, state} pushed by pushState or a fragment change
@@ -111,6 +115,7 @@ function navigate(url, opts) {
   if (!opts.reload && !opts.method && sameDocument(target, NX.url) && target.includes('#')) {
     const old = NX.url;
     NX.url = target;
+    if (!sameDocEntries.length) sameDocEntries.push({ url: old, state: null });
     if (opts.replace) sameDocEntries[historyIndex] = { url: target, state: null };
     else { sameDocEntries.length = historyIndex + 1; sameDocEntries.push({ url: target, state: null }); historyIndex++; }
     historyState = null;
@@ -150,7 +155,7 @@ class Location {
 const location = new Location();
 
 class History {
-  get length() { return (NX.historyLength || 1) + sameDocEntries.length - 1; }
+  get length() { return (NX.historyLength || 1) + Math.max(sameDocEntries.length, 1) - 1; }
   get state() { return historyState; }
   get scrollRestoration() { return 'auto'; }
   set scrollRestoration(v) {}
@@ -162,6 +167,7 @@ class History {
         throw new NX.DOMException("Failed to execute 'pushState' on 'History': A history state object with URL '" + url + "' cannot be created in a document with origin '" + location.origin + "'.", 'SecurityError');
     }
     historyState = state === undefined ? null : JSON.parse(JSON.stringify(state === undefined ? null : state));
+    if (!sameDocEntries.length) sameDocEntries.push({ url: NX.url, state: null });   // the page's own entry
     if (replace) sameDocEntries[historyIndex] = { url: target, state: historyState };
     else { sameDocEntries.length = historyIndex + 1; sameDocEntries.push({ url: target, state: historyState }); historyIndex++; }
     NX.url = target;
@@ -184,7 +190,7 @@ class History {
       }, 0, []);
       return;
     }
-    NX.pendingNav = { history: to < 0 ? n + historyIndex : n - (sameDocEntries.length - 1 - historyIndex) };
+    NX.pendingNav = { history: to < 0 ? n + historyIndex : n - (Math.max(sameDocEntries.length, 1) - 1 - historyIndex) };
   }
   back() { this.go(-1); }
   forward() { this.go(1); }
@@ -533,6 +539,11 @@ class Request {
   json() { return this.text().then(JSON.parse); }
 }
 
+// Beacons (analytics and telemetry) stay on the console; a note says so once.
+let beaconsSkipped = 0;
+function skipBeacon(url) {
+  if (!beaconsSkipped++) NX.notes.push('The page sends telemetry beacons (the first to ' + String(url).split('?')[0] + '); the console browser does not send them.');
+}
 function fetch(input, init) {
   return new Promise((resolve, reject) => {
     let req;
@@ -546,6 +557,12 @@ function fetch(input, init) {
       const bytes = new Uint8Array(text.length);
       for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 255;
       resolve(new Response(bytes, { status: 200, headers: { 'content-type': m[1] || 'text/plain;charset=US-ASCII' }, url }));
+      return;
+    }
+    if (req.keepalive && req.method !== 'GET' && req.method !== 'HEAD') {
+      // keepalive POSTs are telemetry sent as a page goes away, like beacons.
+      skipBeacon(url);
+      resolve(new Response(null, { status: 204, url }));
       return;
     }
     if (/^blob:/i.test(url)) {
@@ -638,7 +655,7 @@ class XMLHttpRequest extends NX.EventTarget {
         return;
       }
       this.status = r.status; this.statusText = r.statusText || ''; this.responseURL = r.url || this._url;
-      this._resHeaders = r.headers || [];
+      this._resHeaders = Array.isArray(r.headers) ? r.headers : Object.entries(r.headers || {});
       this.responseText = r.body || '';
       this._raw = r.raw !== undefined ? new Uint8Array(r.raw) : null;
       this._setState(2);
@@ -1205,7 +1222,7 @@ const navigatorObj = {
   doNotTrack: null, hardwareConcurrency: 4, maxTouchPoints: 0, webdriver: false, pdfViewerEnabled: false, deviceMemory: 4,
   plugins: [], mimeTypes: [], javaEnabled: () => false,
   clipboard: { writeText: t => { NX.clipboard = String(t); return Promise.resolve(); }, readText: () => Promise.resolve(NX.clipboard || ''), write: () => Promise.resolve(), read: () => Promise.resolve([]) },
-  sendBeacon: (url, data) => { const enc = encodeBody(data); request('POST', NX.resolveURL(url, NX.baseURL()), enc.type ? [['Content-Type', enc.type]] : [], enc.data, {}); return true; },
+  sendBeacon: url => { skipBeacon(NX.resolveURL(String(url), NX.baseURL())); return true; },
   serviceWorker: { register: () => Promise.reject(new NX.DOMException('Service workers are not available here.', 'SecurityError')), getRegistrations: () => Promise.resolve([]), ready: new Promise(() => {}), controller: null, addEventListener() {} },
   permissions: { query: () => Promise.resolve({ state: 'prompt', addEventListener() {}, onchange: null }) },
   mediaDevices: { getUserMedia: () => Promise.reject(new NX.DOMException('Requested device not found', 'NotFoundError')), enumerateDevices: () => Promise.resolve([]), addEventListener() {} },

@@ -86,6 +86,7 @@ void usage() {
            "  sessions               list saved sessions\n"
            "  export <session>       print a session as Markdown\n"
            "  sh <script>            run a script in nxsh\n"
+           "  tool NAME JSON...      run a tool directly, once per JSON argument\n"
            "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
            "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
            "                         Phone & PC) and run the commands its agent sends, syncing\n"
@@ -601,6 +602,34 @@ int main(int argc, char** argv) {
     eng.init(o.data, "/", &err);
     if (!err.empty()) fprintf(stderr, "%sConfig warnings:%s\n%s\n", YELLOW, RESET, err.c_str());
     if (o.yes) eng.config().auto_approve = true;
+
+    if (cmd == "tool") {
+        // tool NAME JSON...: runs a tool directly, once per JSON argument, in
+        // one session (a browser keeps its pages between the calls).
+        if (o.args.empty()) { fprintf(stderr, "usage: opencodenx tool NAME JSON...\n"); return 2; }
+        Tool* t = eng.tools().get(o.args[0]);
+        if (!t) { fprintf(stderr, "no tool named %s\n", o.args[0].c_str()); return 2; }
+        ToolContext tc;
+        tc.engine = &eng;
+        tc.session_id = eng.create_session();
+        tc.agent = "build";
+        tc.cancel = &g_interrupt;
+        tc.ask = [&](const PermissionNeed& n, std::string*) {
+            fprintf(stderr, "[asked: %s %s]%s\n", n.action.c_str(), join(n.resources, " ").c_str(), o.yes ? "" : " (refused; --yes allows)");
+            return o.yes;
+        };
+        int rc = 0;
+        for (size_t i = 1; i < o.args.size(); i++) {
+            Json in;
+            std::string perr;
+            if (!Json::parse(o.args[i], in, &perr)) { fprintf(stderr, "bad JSON: %s\n", perr.c_str()); return 2; }
+            tc.call_id = "call_" + std::to_string(i);
+            ToolResult r = t->execute(in, tc);
+            printf("%s%s\n", o.args.size() > 2 ? ("── " + t->title(in) + (r.error ? " (error)" : "") + "\n").c_str() : "", r.output.c_str());
+            if (r.error) rc = 1;
+        }
+        return rc;
+    }
 
     Printer pr;
     pr.json = o.json;

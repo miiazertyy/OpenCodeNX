@@ -13,6 +13,7 @@ void register_fs_tools(ToolRegistry& reg);
 void register_shell_tool(ToolRegistry& reg);
 void register_web_tools(ToolRegistry& reg);
 void register_http_tool(ToolRegistry& reg);
+void register_browser_tool(ToolRegistry& reg);
 void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 void register_runner_tool(ToolRegistry& reg);
