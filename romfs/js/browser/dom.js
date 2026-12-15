@@ -1093,6 +1093,10 @@ Object.defineProperty(HTMLElement.prototype, 'httpEquiv', { configurable: true, 
 Object.defineProperty(HTMLElement.prototype, 'acceptCharset', { configurable: true, get() { return this.getAttribute('accept-charset') || ''; } });
 Object.defineProperty(HTMLElement.prototype, 'noModule', { configurable: true, get() { return this.hasAttribute('nomodule'); } });
 Object.defineProperty(HTMLElement.prototype, 'tabindex', { configurable: true, get() { return this.tabIndex; } });
+// content: a template's fragment, a meta's attribute.
+Object.defineProperty(HTMLElement.prototype, 'content', { configurable: true,
+  get() { return this.localName === 'template' ? this._content || (this._content = this._doc().createDocumentFragment()) : this.getAttribute('content') || ''; },
+  set(v) { if (this.localName !== 'template') this.setAttribute('content', v); } });
 
 // One class name per tag, for scripts that test instanceof.
 const TAG_CLASSES = {

@@ -156,7 +156,7 @@ function build(root, src, ctx) {
   function find(tag, boundary) {
     for (let i = stack.length - 1; i >= 0; i--) {
       const e = stack[i];
-      if (e.localName === tag && e.namespaceURI === NX.HTML_NS) return i;
+      if (e.namespaceURI === NX.HTML_NS ? e.localName === tag : e.localName.toLowerCase() === tag) return i;
       if (i <= base) return -1;
       if (boundary.has(e.localName) && e.namespaceURI === NX.HTML_NS) return -1;
     }
@@ -165,15 +165,27 @@ function build(root, src, ctx) {
   const BUTTON_SCOPE = new Set([...SCOPE, 'button']);
   const LIST_SCOPE = new Set([...SCOPE, 'ol', 'ul']);
   const TABLE_SCOPE = set('html table template');
+  let sawDoctype = false;
+  const inTemplate = () => stack.some(e => e.localName === 'template' && e.namespaceURI === NX.HTML_NS);
   const popTo = i => { if (i > base) stack.length = i; };
-  const pop = () => { if (stack.length - 1 > base) pop(); };
+  const pop = () => { if (stack.length - 1 > base) stack.pop(); };
   const closeP = () => { const i = find('p', BUTTON_SCOPE); if (i >= 0) popTo(i); };
   const tableIdx = () => { for (let i = stack.length - 1; i >= 0; i--) { if (stack[i].localName === 'table') return i; if (stack[i].localName === 'template' || stack[i].localName === 'html') return -1; } return -1; };
 
+  // What may stand directly in a table, a row group or a row.
+  function tableChild(parent, n) {
+    const t = n.localName;
+    if (n.namespaceURI !== NX.HTML_NS) return false;
+    if (t === 'script' || t === 'style' || t === 'template') return true;
+    if (parent === 'table') return /^(caption|colgroup|tbody|thead|tfoot|tr|form)$/.test(t) || (t === 'input' && /^hidden$/i.test(n.getAttribute('type') || ''));
+    if (parent === 'tr') return t === 'td' || t === 'th';
+    return t === 'tr';
+  }
   function insert(n) {
     const p = cur();
     // Content that is not allowed directly in a table goes in front of it.
-    if (TABLE_CTX.has(p.localName) && p.namespaceURI === NX.HTML_NS && !(n.nodeType === 3 && /^[\t\n\f\r ]*$/.test(n._data)) && n.nodeType !== 8) {
+    if (TABLE_CTX.has(p.localName) && p.namespaceURI === NX.HTML_NS && !(n.nodeType === 3 && /^[\t\n\f\r ]*$/.test(n._data)) && n.nodeType !== 8 &&
+        !(n.nodeType === 1 && tableChild(p.localName, n))) {
       const ti = tableIdx();
       if (ti >= 0) {
         const table = stack[ti];
@@ -203,7 +215,7 @@ function build(root, src, ctx) {
   }
   function text(t) {
     if (!t) return;
-    if (mode < 2 && !ctx) {
+    if (mode < 2 && !ctx && !inTemplate()) {
       const lead = /^[\t\n\f\r ]*/.exec(t)[0];
       if (lead.length === t.length) return;
       t = t.slice(lead.length);
@@ -221,8 +233,14 @@ function build(root, src, ctx) {
       } else return openEl(tag, attrs, selfClosing);
     }
     if (tag === 'html') { ensureHtml(); mergeAttrs(html, attrs); return null; }
-    if (mode < 2 && !ctx) {
+    if (mode < 2 && !ctx && !inTemplate()) {
       if (tag === 'head') { ensureHead(); mergeAttrs(head, attrs); return null; }
+      if (tag === 'template') {
+        ensureHead();
+        stack.length = 0;
+        stack.push(html, head);
+        return openEl(tag, attrs, selfClosing);
+      }
       if (HEAD_TAGS.has(tag)) {
         ensureHead();
         const saved = stack.slice();
@@ -248,7 +266,8 @@ function build(root, src, ctx) {
         if (tag === 'select') return null;
       } else if (tag !== 'script' && tag !== 'template' && tag !== 'style') return null;
     }
-    if (CLOSES_P.has(tag)) closeP();
+    // In quirks mode (no doctype) a table goes inside an open p.
+    if (CLOSES_P.has(tag) && !(tag === 'table' && !ctx && !sawDoctype)) closeP();
     if (HEADINGS.has(tag) && HEADINGS.has(cur().localName)) pop();
     switch (tag) {
       case 'li': case 'dd': case 'dt': {
@@ -356,6 +375,7 @@ function build(root, src, ctx) {
 
   let i = 0;
   const n = src.length;
+  if (!ctx) doc.compatMode = /^\s*(<!--[\s\S]*?-->\s*)*<!doctype\s+html/i.test(src) ? 'CSS1Compat' : 'BackCompat';
   while (i < n) {
     const lt = src.indexOf('<', i);
     if (lt < 0) { text(decode(src.slice(i))); break; }
@@ -377,6 +397,7 @@ function build(root, src, ctx) {
       const gt = src.indexOf('>', i);
       const inner = src.slice(i + 2, gt < 0 ? n : gt);
       if (/^doctype/i.test(inner)) {
+        sawDoctype = true;
         if (!ctx && !html) rawAppend(root, new NX.DocumentType((/^doctype\s+([^\s>]+)/i.exec(inner) || [, 'html'])[1].toLowerCase(), doc));
       } else if (/^\[CDATA\[/.test(inner) && inForeign()) {
         const e = src.indexOf(']]>', i);
