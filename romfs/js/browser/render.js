@@ -684,6 +684,10 @@ function treeOf(root) {
 
 NX.innerText = function (el) {
   if (!el.isConnected || !NX.displayed(el)) return el.textContent;
+  // Items: {s, pre} text, a number of required line breaks, '\n' (br),
+  // '\t' (between cells) or ATOM (a replaced element such as an input,
+  // which keeps the spaces on both sides of it).
+  const ATOM = 0.5;
   const items = [];
   const add = (s, pre) => { if (s) items.push({ s, pre }); };
   const walk = (n, pre) => {
@@ -695,40 +699,71 @@ NX.innerText = function (el) {
       } else if (c.nodeType === 1) {
         const t = c.localName;
         if (!shown(c) || (isHTML(c) && (t === 'script' || t === 'style' || t === 'template'))) continue;
+        if (n.localName === 'details' && !n.hasAttribute('open') && t !== 'summary') continue;
+        if (t === 'dialog' && !c.hasAttribute('open')) continue;
         if (t === 'br') { items.push('\n'); continue; }
-        if (t === 'option' && n.localName === 'select') continue;
+        if (t === 'select' && isHTML(c)) {
+          items.push(ATOM);
+          for (const o of c.options) { items.push(1); add(collapse(o.text).trim(), false); items.push(1); }
+          items.push(ATOM);
+          continue;
+        }
+        if (isHTML(c) && /^(input|textarea|img|video|audio|canvas|iframe|embed|object|meter|progress)$/.test(t)) { items.push(ATOM); continue; }
         const d = NX.styleOf(c).display;
         const ws = NX.styleOf(c).whiteSpace;
-        const p2 = ws ? /^pre/.test(ws) : pre || /^(pre|textarea|listing|xmp|plaintext)$/.test(t);
+        const p2 = ws ? /^pre/.test(ws) : pre || /^(pre|listing|xmp|plaintext)$/.test(t);
         if (d === 'table-cell') { walk(c, p2); if (c.nextElementSibling) items.push('\t'); continue; }
-        if (d === 'table-row') { walk(c, p2); items.push(1); continue; }
-        const req = t === 'p' ? 2 : /^(block|list-item|table|flex|grid|table-caption|flow-root)$/.test(d) ? 1 : 0;
+        if (d === 'table-row') {
+          // A row ends in a newline (one that blank rows keep), but for the table's last row.
+          walk(c, p2);
+          const table = c.closest('table');
+          const rows = table ? table.querySelectorAll('tr') : [];
+          if (!table || rows[rows.length - 1] !== c) items.push('\n');
+          continue;
+        }
+        const req = !seen(c) ? 0 : t === 'p' ? 2 : /^(block|list-item|table|flex|grid|table-caption|flow-root)$/.test(d) ? 1 : 0;
         if (req) items.push(req);
-        if (t === 'textarea' || t === 'input') continue;
         walk(c, p2);
         if (req) items.push(req);
       }
     }
   };
   walk(el, false);
-  // Spaces at line ends go, as a renderer drops them.
-  let out = '', breaks = 0, atStart = true;
+  // Required breaks at the start and end go; next to each other, the most
+  // wins. Collapsible spaces at the start and end of a line go, and runs of
+  // them across elements become one.
+  let out = '', breaks = 0, space = false, started = false, afterAtom = false;
+  const flush = () => { if (breaks) { out += '\n'.repeat(breaks); breaks = 0; space = false; afterAtom = false; } };
   for (const it of items) {
-    if (typeof it === 'number') { if (!atStart) breaks = Math.max(breaks, it); continue; }
+    if (typeof it === 'number' && it !== ATOM) { if (started) breaks = Math.max(breaks, it); continue; }
+    if (it === ATOM) {
+      if (breaks) { space = false; afterAtom = started = true; continue; }   // breaks on both sides of it count once
+      if (space) out += ' ';
+      space = false;
+      afterAtom = started = true;
+      continue;
+    }
     if (it === '\n' || it === '\t') {
-      if (breaks) { out = out.replace(/ $/, '') + '\n'.repeat(breaks); breaks = 0; }
-      out = it === '\n' ? out.replace(/ $/, '') + '\n' : out + '\t';
-      atStart = false;
+      flush();
+      if (it === '\t' && space && afterAtom) out += ' ';
+      out += it;
+      space = afterAtom = false;
+      started = true;
       continue;
     }
     let s = it.s;
-    if (breaks) { out = out.replace(/ $/, '') + '\n'.repeat(breaks); breaks = 0; if (!it.pre) s = s.replace(/^ /, ''); }
-    else if (!it.pre && (out === '' || /[\n\t ]$/.test(out))) s = s.replace(/^ /, '');
+    if (it.pre) { flush(); if (space) out += ' '; out += s; space = afterAtom = false; started = true; continue; }
+    if (s[0] === ' ') { space = true; s = s.slice(1); }
     if (!s) continue;
+    flush();
+    if (space && (afterAtom || (out && !/[\n\t]$/.test(out)))) out += ' ';
+    space = false;
+    if (s[s.length - 1] === ' ') { space = true; s = s.slice(0, -1); }
     out += s;
-    atStart = false;
+    afterAtom = false;
+    started = true;
   }
-  return out.replace(/ +$/, '').replace(/ \n/g, '\n');
+  return out;
 };
 
 NX.describeEl = function (el) {

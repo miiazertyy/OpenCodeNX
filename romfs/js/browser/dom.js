@@ -240,6 +240,12 @@ class HTMLCollection extends Array {
 function collection(arr) {
   const c = new HTMLCollection();
   for (const e of arr) c.push(e);
+  // Named access, as in document.forms.login: by id, then by name.
+  for (const e of arr) {
+    for (const k of [e.getAttribute('id'), e.getAttribute('name')]) {
+      if (k && !/^\d+$/.test(k) && !(k in c)) Object.defineProperty(c, k, { value: e, configurable: true });
+    }
+  }
   return c;
 }
 

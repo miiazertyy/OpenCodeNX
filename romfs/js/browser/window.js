@@ -692,7 +692,7 @@ function formDataSet(form, submitter) {
       continue;
     }
     if (t === 'hidden' && name.toLowerCase() === '_charset_') { out.push([name, 'UTF-8']); continue; }
-    out.push([name, el.localName === 'textarea' ? el.value.replace(/\r?\n|\r/g, '\r\n') : el.value]);
+    out.push([name, el.value]);   // newlines become CRLF when the form is sent, not here
     const dn = el.getAttribute('dirname');
     if (dn && (el.localName === 'textarea' || /^(text|search)$/.test(t))) out.push([dn, 'ltr']);
   }
@@ -787,7 +787,8 @@ NX.submitForm = function (form, submitter, interactive) {
   if (enctype !== 'multipart/form-data' && enctype !== 'text/plain') enctype = 'application/x-www-form-urlencoded';
   const target = attr('formtarget', 'target') || '';
   const data = formDataSet(form, submitter);
-  const strings = data.map(([k, v]) => [k, v instanceof File ? v.name : v]);
+  const crlf = x => String(x).replace(/\r?\n|\r/g, '\r\n');
+  const strings = data.map(([k, v]) => [crlf(k), v instanceof File ? v.name : crlf(v)]);
   if (/^javascript:/i.test(action)) { navigate(action); return; }
   if (/^mailto:/i.test(action)) { NX.notes.push('The form would open ' + action + ' (mail is not sent from here).'); return; }
   if (method === 'get') {
