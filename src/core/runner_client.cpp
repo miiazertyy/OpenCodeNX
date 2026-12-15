@@ -26,6 +26,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -34,6 +37,7 @@
 
 #include "../platform/platform.hpp"
 #include "http.hpp"
+#include "screenshot.hpp"
 #include "util.hpp"
 
 namespace oc::runner {
@@ -379,6 +383,9 @@ Json find_tools() {
             t["browser"] = b;
             break;
         }
+    // The browser tool's screenshots: `$OPENCODENX screenshot` with this Chrome.
+    std::string chrome = screenshot::find_chrome();
+    if (!chrome.empty()) t["screenshot"] = chrome;
     return t;
 }
 
@@ -817,6 +824,19 @@ void sleep_unless(const std::atomic<bool>* stop, int ms) {
 }  // namespace
 
 int client_main(const std::vector<std::string>& args, const std::atomic<bool>* stop) {
+    // The commands the console runs here can call this program back
+    // ($OPENCODENX screenshot ...).
+    char self[4096];
+#ifdef __APPLE__
+    uint32_t sl = sizeof self;
+    if (_NSGetExecutablePath(self, &sl) == 0) setenv("OPENCODENX", self, 0);
+#else
+    ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (sl > 0) {
+        self[sl] = 0;
+        setenv("OPENCODENX", self, 0);
+    }
+#endif
     std::string target, ws = home() + "/OpenCodeNX", name;
     bool forget = false;
     for (size_t i = 0; i < args.size(); i++) {

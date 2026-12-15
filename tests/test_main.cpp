@@ -1499,6 +1499,16 @@ TEST(runner_pc) {
     CHECK(ignored("a/b/x.log", false, ignore_patterns("*.log\n# c\n/build/")) && ignored("build", true, ignore_patterns("/build/")));
     CHECK(!ignored("src/build", true, ignore_patterns("/build/")) && remote_dir("/proj/a/") == "proj/a");
 
+    // The PC side calls `$OPENCODENX screenshot`: the opencodenx built next to these tests.
+    {
+        char self[4096];
+        ssize_t sl = readlink("/proc/self/exe", self, sizeof self - 1);
+        if (sl > 0) {
+            self[sl] = 0;
+            std::string me = self;
+            setenv("OPENCODENX", (me.substr(0, me.rfind('/')) + "/opencodenx").c_str(), 1);
+        }
+    }
     Engine e;
     e.init("/switch/OpenCodeNX", "/");
     e.config().server_pairing = true;
@@ -1683,6 +1693,26 @@ TEST(runner_pc) {
         CHECK_EQ(st, 200);
         CHECK(list.size() == 1 && list[0]["connected"].boolean() && list[0]["name"].str() == "Desk");
         vfs::remove_tree("/rproj");
+
+        // The browser tool's screenshots: Chrome on the PC draws the tab's URL
+        // with the browser's cookies (where the PC has Chrome).
+        Tool* bt = e.tools().get("browser");
+        CHECK(bt != nullptr);
+        if (bt && !pcs.empty() && pcs[0].tools.has("screenshot") && getenv("OPENCODENX") && access(getenv("OPENCODENX"), X_OK) == 0) {
+            ToolContext bc;
+            bc.engine = &e;
+            bc.session_id = e.create_session();
+            bc.agent = "build";
+            bc.ask = [](const PermissionNeed&, std::string*) { return true; };
+            std::string page = "http://127.0.0.1:" + std::to_string(port) + "/";
+            ToolResult r = bt->execute(Json::parse_or(R"({"action": "open", "url": ")" + page + R"(", "format": "none"})"), bc);
+            CHECK(!r.error);
+            r = bt->execute(Json::parse_or(R"({"action": "screenshot"})"), bc);
+            CHECK(!r.error && contains(r.output, "Chrome on Desk drew " + page + " with the browser's cookies; saved to /switch/OpenCodeNX/screenshots/browser-"));
+            std::string png;
+            CHECK(r.metadata.has("saved") && vfs::read_file(r.metadata["saved"].str(), png) && png.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+            bt->execute(Json::parse_or(R"({"action": "close"})"), bc);
+        }
     }
 
     // Removed on the console: the PC hears it isn't paired any more and stops.

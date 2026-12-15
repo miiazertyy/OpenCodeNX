@@ -13,6 +13,7 @@
 #include "../engine.hpp"
 #include "../http.hpp"
 #include "../nxsh.hpp"
+#include "../runner.hpp"
 #include "../updater.hpp"
 #include "../util.hpp"
 #include "../vfs.hpp"
@@ -939,8 +940,10 @@ public:
                "switch_tab and close_tab take `tab`; close ends the browser. Links that open a new window open a new tab.\n"
                "- Cookies and localStorage last while the browser is open; give `session` the name of an http tool session to "
                "share its cookies (a login made with one holds in the other) and keep them across restarts.\n"
-               "- The browser builds no layout: sizes and positions are rough, there are no screenshots, and canvas, video and "
-               "WebSockets stay idle.";
+               "- `screenshot` shows the page as Chrome draws it, through a paired PC that has Chrome (`full_page` for the whole "
+               "page): Chrome loads the tab's URL with the browser's cookies, so it shows what the page looks like when it loads. "
+               "The image is attached and saved under <data>/screenshots.\n"
+               "- The browser itself builds no layout: sizes and positions are rough, and canvas, video and WebSockets stay idle.";
     }
     Json schema() const override {
         Json file = schema_object({{"path", schema_string("A file on the SD card")},
@@ -952,7 +955,7 @@ public:
         strs["items"] = schema_string("");
         strs["description"] = "For select: the options to choose, by value or by their text";
         return schema_object(
-            {{"action", schema_enum("What to do", {"open", "snapshot", "click", "dblclick", "type", "select", "check", "uncheck", "press",
+            {{"action", schema_enum("What to do", {"open", "snapshot", "screenshot", "click", "dblclick", "type", "select", "check", "uncheck", "press",
                                                    "hover", "focus", "submit", "scroll", "upload", "wait", "eval", "back", "forward",
                                                    "reload", "tabs", "new_tab", "switch_tab", "close_tab", "close"})},
              {"url", schema_string("For open and new_tab: the http(s) URL")},
@@ -967,6 +970,7 @@ public:
              {"append", schema_bool("For type: add to the field's value instead of replacing it")},
              {"submit", schema_bool("For type: press Enter after typing")},
              {"session", schema_string("An http tool session whose cookies the browser uses and keeps")},
+             {"full_page", schema_bool("For screenshot: the whole page, not only the first screen")},
              {"timeout", schema_number("Seconds the call may take (default 30, max 120); for wait, how long to wait (default 10)")}},
             {"action"});
     }
@@ -1139,6 +1143,7 @@ private:
         JSContext* jc = t->ctx;
 
         if (action == "snapshot") return done("", t, "", in["target"].str());
+        if (action == "screenshot") return screenshot(b, *t, in, ctx);
         if (action == "back" || action == "forward" || action == "reload") {
             std::string code = action == "back" ? "history.back()" : action == "forward" ? "history.forward()" : "location.reload()";
             JSValue v = JS_Eval(jc, code.data(), code.size(), "<browser>", JS_EVAL_TYPE_GLOBAL);
@@ -1244,6 +1249,56 @@ private:
         else if (action == "press") lead = "Pressed " + in["key"].str();
         lead += ".";
         return done(err, t, lead);
+    }
+
+    // The tab's URL as Chrome on the paired PC draws it, with the browser's cookies.
+    ToolResult screenshot(Browser& b, Tab& t, const Json& in, ToolContext& ctx) {
+        runner::Hub& hub = runner::hub();
+        runner::Pc pc = hub.current();
+        if (!hub.connected())
+            return ToolResult::fail("Screenshots come from Chrome on a paired PC: pair one in Settings › Phone & PC and run "
+                                    "`opencodenx runner` on it; the snapshot shows the page as text meanwhile.");
+        if (!pc.tools.has("screenshot"))
+            return ToolResult::fail("The PC " + pc.name + " has no Chrome, Chromium or Edge that `opencodenx runner` found (or its "
+                                    "opencodenx is older than this app's): install one there, update opencodenx, and run "
+                                    "`opencodenx runner` again.");
+        std::string url = nx_string(t.ctx, "url");
+        if (!starts_with(url, "http://") && !starts_with(url, "https://")) return ToolResult::fail("The tab shows " + url + ", which Chrome has no copy of.");
+        auto quote = [](const std::string& v) {
+            std::string q = "'";
+            for (char c : v) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+            return q + "'";
+        };
+        std::string name = ".opencodenx/shot-" + std::to_string(now_ms()) + ".png";
+        std::string cmd = "mkdir -p .opencodenx && \"${OPENCODENX:-opencodenx}\" screenshot " + quote(url) + " --out " + name +
+                          " --width 1280 --height 720" + (in["full_page"].boolean() ? " --full" : "");
+        std::string jar = join(b.cookies, "\n");
+        if (!jar.empty()) cmd += " --cookies-b64 " + base64_encode(jar);
+        runner::ExecResult ex = hub.exec("", cmd, 90000, [&] { return ctx.cancelled(); }, nullptr);
+        if (!ex.error.empty()) return ToolResult::fail("The PC could not take the screenshot: " + ex.error);
+        if (ex.code != 0) return ToolResult::fail("Chrome on " + pc.name + " could not take the screenshot: " + trim(ex.output));
+        std::string png, err;
+        bool got = hub.fetch(name, png, &err);
+        hub.exec("", "rm -f " + name, 15000, nullptr, nullptr);
+        if (!got) return ToolResult::fail("The screenshot could not be copied from the PC: " + err);
+        // A copy on the SD card, for the user.
+        std::string data_dir = ctx.engine ? ctx.engine->data_dir() : "/switch/OpenCodeNX";
+        std::string saved = data_dir + "/screenshots/browser-" + std::to_string(now_ms() / 1000) + ".png";
+        vfs::mkdirs(vfs::dirname(saved));
+        bool kept = vfs::write_file(saved, png);
+        ToolResult r;
+        r.title = "screenshot " + url;
+        r.output = "Chrome on " + pc.name + " drew " + url + (in["full_page"].boolean() ? " (the whole page)" : "") + " with the browser's cookies";
+        r.output += kept ? "; saved to " + saved + ".\n" : ".\n";
+        if (ctx.engine && ctx.engine->model_supports_images(ctx.session_id)) {
+            r.images.push_back({"image/png", base64_encode(png)});
+            r.output += "(The image is attached.)\n";
+        } else
+            r.output += "(The model in use reads no images; the snapshot gives the page as text.)\n";
+        r.metadata["url"] = url;
+        r.metadata["tab"] = (double)t.id;
+        if (kept) r.metadata["saved"] = saved;
+        return r;
     }
 
     static std::string cap_first(std::string s) {

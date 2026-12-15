@@ -33,6 +33,7 @@
 #include "core/zip.hpp"
 #include "core/engine.hpp"
 #include "core/http.hpp"
+#include "core/screenshot.hpp"
 #include "core/nxsh.hpp"
 #include "core/nxsh_tty.hpp"
 #include "core/runner.hpp"
@@ -87,6 +88,8 @@ void usage() {
            "  export <session>       print a session as Markdown\n"
            "  sh <script>            run a script in nxsh\n"
            "  tool NAME JSON...      run a tool directly, once per JSON argument\n"
+           "  screenshot URL --out F a page as Chrome on this PC shows it (the browser tool's\n"
+           "                         screenshots, through a paired PC)\n"
            "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
            "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
            "                         Phone & PC) and run the commands its agent sends, syncing\n"
@@ -558,6 +561,8 @@ int main(int argc, char** argv) {
     });
 
     // The PC's side of a paired PC needs no SD card folder.
+    if (cmd == "screenshot") return screenshot::main_command(o.args);
+
     if (cmd == "runner") {
         http::global_init();
         http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);

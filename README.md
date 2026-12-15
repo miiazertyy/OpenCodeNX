@@ -609,8 +609,12 @@ QuickJS, with a DOM, CSS selectors and the cascade, fetch, XHR, cookies,
 storage, history and tabs). The agent reads each page as Markdown in which
 every link and control has a ref, and clicks, types, picks options, presses
 keys and sends forms by those refs, as a person would. Give it the name of
-an http session and the two share their cookies. There is no layout, so the
-browser takes no screenshots.
+an http session and the two share their cookies. The console browser builds
+no layout of its own; with a paired PC that has Chrome, Chromium or Edge, a
+**screenshot** shows the page as Chrome draws it (`opencodenx screenshot`
+runs there with the browser's cookies), attached for the model and saved in
+`screenshots/`. Downloads saved with **http** show their progress, and one
+that stops part way resumes where it stopped.
 
 ### A paired PC
 
