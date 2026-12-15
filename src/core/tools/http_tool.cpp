@@ -105,7 +105,9 @@ public:
                "<data>/web-sessions/<name>.cookies, in the cookie-file format the shell's curl -b and -c use.\n"
                "- Redirects are followed as browsers do (POST turns into GET after 301, 302 and 303), with cookies set along the way; "
                "set follow_redirects to false to see the 3xx itself.\n"
-               "- `save_to` writes a successful response's body to a file instead of returning it (downloads, binary files).";
+               "- `save_to` writes a successful response's body to a file instead of returning it (downloads, binary files), with "
+               "live progress. A download that stops part way keeps what it got in <file>.part, and the same call again resumes it "
+               "where it stopped (`resume`: false starts over).";
     }
     std::string describe(Engine& engine) const override {
         std::vector<std::string> names = web_session_list(engine.data_dir());
@@ -144,6 +146,7 @@ public:
                               {"clear_session", schema_bool("Forget the session's cookies and headers before this request")},
                               {"follow_redirects", schema_bool("Follow redirects (default true)")},
                               {"save_to", schema_string("Write the response body to this file instead of returning it")},
+                              {"resume", schema_bool("With save_to: continue a download that stopped part way (default true)")},
                               {"format", schema_enum("How to return an HTML body (default raw)", {"raw", "markdown", "text"})},
                               {"timeout", schema_number("Timeout in seconds (default 30, max 300)")}},
                              {"url"});
@@ -264,6 +267,22 @@ public:
             if (!vfs::mkdirs(vfs::dirname(save), &err) || !vfs::writable(save + ".part", &err)) return ToolResult::fail(err);
         }
 
+        // A download that stopped part way goes on from where it stopped,
+        // if the file has not changed since (If-Range).
+        uint64_t have = 0;
+        std::string part = save.empty() ? "" : save + ".part", tag_file = part + ".tag", validator;
+        if (!save.empty() && method == "GET" && in["resume"].boolean(true) && vfs::is_file(part)) {
+            have = (uint64_t)vfs::stat(part).size;
+            vfs::read_file(tag_file, validator, 1024);
+            if (have > 0 && !has_header("range")) {
+                set_header("Range", "bytes=" + std::to_string(have) + "-");
+                if (!validator.empty()) set_header("If-Range", validator);
+            } else have = 0;
+        }
+        bool appending = false;
+        uint64_t total = 0;
+        int64_t last_update = 0;
+
         // The requests, one per redirect, so a method changes as browsers
         // change it and cookies are kept between them.
         bool follow = in["follow_redirects"].boolean(true);
@@ -284,13 +303,45 @@ public:
             req.max_body = 32u << 20;
             req.cancel = ctx.cancel;
             req.cookies = &sess.cookies;
-            if (!save.empty())
+            if (!save.empty()) {
+                req.on_headers = [&](long status, const std::vector<std::pair<std::string, std::string>>& hs) {
+                    auto get = [&](const char* name) {
+                        for (const auto& h : hs) if (to_lower(h.first) == name) return h.second;
+                        return std::string();
+                    };
+                    // 206 from where the part ends: append; anything else starts over.
+                    appending = status == 206 && have > 0 && starts_with(get("content-range"), "bytes " + std::to_string(have) + "-");
+                    if (status == 206 && !appending) return false;
+                    uint64_t len = strtoull(get("content-length").c_str(), nullptr, 10);
+                    total = len ? len + (appending ? have : 0) : 0;
+                    std::string tag = get("etag");
+                    if (tag.empty() || starts_with(tag, "W/")) tag = get("last-modified");
+                    if (!appending) {
+                        if (tag.empty()) vfs::remove_file(tag_file);
+                        else vfs::write_file(tag_file, tag);
+                    }
+                    return true;
+                };
                 req.on_data = [&](const char* d, size_t n) {
-                    if (!out && !(out = fopen(vfs::real(save + ".part").c_str(), "wb"))) { write_failed = true; return false; }
+                    if (!out && !(out = fopen(vfs::real(part).c_str(), appending ? "ab" : "wb"))) { write_failed = true; return false; }
                     if (fwrite(d, 1, n, out) != n) { write_failed = true; return false; }
                     saved += n;
                     return true;
                 };
+                req.on_progress = [&](uint64_t now, uint64_t) {
+                    int64_t t = now_ms();
+                    if (ctx.update && saved && t - last_update > 250) {
+                        last_update = t;
+                        uint64_t done = saved + (appending ? have : 0);
+                        Json p = Json::object();
+                        p["done"] = (double)done;
+                        if (total) p["total"] = (double)total;
+                        ctx.update(title(in), Json::object().set("progress", p));
+                    }
+                    (void)now;
+                    return true;
+                };
+            }
             res = http::perform(req);
             bool redirect = res.status == 301 || res.status == 302 || res.status == 303 || res.status == 307 || res.status == 308;
             if (!follow || !redirect || res.redirect_url.empty() || !res.error.empty()) break;
@@ -316,10 +367,30 @@ public:
         // on errors too.
         std::string save_err;
         if (!sess.name.empty() && !web_session_save(data_dir, sess, &save_err)) save_err = "the session could not be saved: " + save_err;
-        if (res.cancelled) { if (!save.empty()) vfs::remove_file(save + ".part"); return ToolResult::fail("Cancelled"); }
+        // What a stopped download got stays, to be resumed.
+        auto kept = [&]() -> std::string {
+            if (save.empty()) return "";
+            uint64_t n = vfs::is_file(part) ? (uint64_t)vfs::stat(part).size : 0;
+            if (method != "GET" || !n || write_failed) { vfs::remove_file(part); vfs::remove_file(tag_file); return ""; }
+            return " " + human_bytes(n) + (total ? " of " + human_bytes(total) : "") + " are kept in " + part +
+                   "; the same call resumes the download.";
+        };
+        if (res.cancelled && !write_failed) return ToolResult::fail("Cancelled." + kept());
         if (!res.error.empty() && res.status == 0) {
-            if (!save.empty()) vfs::remove_file(save + ".part");
-            return ToolResult::fail("Request failed: " + res.error + (hops.empty() ? "" : " (after " + join(hops, " -> ") + ")"));
+            std::string k = kept();
+            return ToolResult::fail("Request failed: " + res.error + (hops.empty() ? "" : " (after " + join(hops, " -> ") + ")") + (k.empty() ? "" : "." + k));
+        }
+        // A part that was whole already: the server has nothing past its end.
+        if (!save.empty() && res.status == 416 && have > 0 && res.header("content-range") == "bytes */" + std::to_string(have)) {
+            vfs::remove_file(save);
+            if (!vfs::rename(part, save, &err)) return ToolResult::fail(err);
+            vfs::remove_file(tag_file);
+            ToolResult done;
+            done.title = "416 GET " + url;
+            done.output = "Saved " + human_bytes(have) + " to " + save + " (the earlier download was already complete)\n";
+            done.metadata["saved"] = save;
+            done.metadata["status"] = (double)416;
+            return done;
         }
 
         ToolResult r;
@@ -331,14 +402,24 @@ public:
         for (const auto& h : res.headers) text += h.first + ": " + utf8_truncate(h.second, 600) + "\n";
         text += "\n";
         if (!save.empty() && res.status >= 200 && res.status < 300 && res.error.empty()) {
-            if (write_failed) { vfs::remove_file(save + ".part"); return ToolResult::fail("Writing " + save + " failed (SD card full?)"); }
-            if (!out) vfs::write_file(save + ".part", "");
+            if (write_failed) { vfs::remove_file(part); vfs::remove_file(tag_file); return ToolResult::fail("Writing " + save + " failed (SD card full?)"); }
+            if (!out) vfs::write_file(part, "");
             vfs::remove_file(save);
-            if (!vfs::rename(save + ".part", save, &err)) return ToolResult::fail(err);
-            text += "Saved " + human_bytes(saved) + " to " + save + "\n";
+            if (!vfs::rename(part, save, &err)) return ToolResult::fail(err);
+            vfs::remove_file(tag_file);
+            text += "Saved " + human_bytes(saved + (appending ? have : 0)) + " to " + save +
+                    (appending ? " (resumed after " + human_bytes(have) + ")" : "") + "\n";
             r.metadata["saved"] = save;
         } else {
-            if (!save.empty()) { vfs::remove_file(save + ".part"); if (res.error.empty() && res.status) text += "(Not saved: the status is " + std::to_string(res.status) + ".)\n"; }
+            if (!save.empty()) {
+                std::string k = res.status >= 200 && res.status < 300 ? kept() : "";
+                if (k.empty() && !(res.status >= 200 && res.status < 300)) {
+                    // An error page: a part from before stays for a later try.
+                    if (!have) { vfs::remove_file(part); vfs::remove_file(tag_file); }
+                }
+                if (res.error.empty() && res.status) text += "(Not saved: the status is " + std::to_string(res.status) + ".)\n";
+                else if (!k.empty()) text += "(Not saved yet:" + k + ")\n";
+            }
             if (!res.error.empty()) text += "(The transfer stopped: " + res.error + ")\n";
             const std::string& b = res.body;
             size_t n = std::min<size_t>(b.size(), 4096), bad = 0;

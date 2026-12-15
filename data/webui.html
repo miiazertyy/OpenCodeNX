@@ -1215,6 +1215,10 @@ function toolHTML(p) {
     case "http":
       ic = "globe"; label = "HTTP"; arg = inp.url ? (inp.method ? String(inp.method).toUpperCase() + " " : "") + inp.url : arg;
       if (md_.status !== undefined) extra = String(md_.status) + (inp.session ? " · " + inp.session : "");
+      else if (md_.progress) {
+        const p = md_.progress, mb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
+        extra = p.total ? Math.floor(p.done * 100 / p.total) + "% · " + mb(p.done) + " of " + mb(p.total) : mb(p.done);
+      }
       break;
     case "browser":
       ic = "globe"; label = "Browser";

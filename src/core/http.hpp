@@ -24,6 +24,9 @@ struct Request {
     // When set, the body is not accumulated in Response::body unless the
     // status is an error (so error messages can still be read).
     std::function<bool(const char* data, size_t len)> on_data;
+    // With on_data: called once before the first chunk of a 2xx response,
+    // with its status and headers. Return false to abort.
+    std::function<bool(long status, const std::vector<std::pair<std::string, std::string>>& headers)> on_headers;
     // Progress (downloaded, total). Return false to abort.
     std::function<bool(uint64_t now, uint64_t total)> on_progress;
     const std::atomic<bool>* cancel = nullptr;

@@ -793,6 +793,10 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         for (auto& c : m) c = (char)toupper((unsigned char)c);
         arg = in["url"].str().empty() ? st.title : m + (m.empty() ? "" : " ") + in["url"].str();
         if (md.has("status")) extra = std::to_string(md["status"].integer()) + (in["session"].str().empty() ? "" : " · " + in["session"].str());
+        else if (md.has("progress")) {
+            uint64_t done = (uint64_t)md["progress"]["done"].number(), total = (uint64_t)md["progress"]["total"].number();
+            extra = total ? std::to_string(done * 100 / total) + "% · " + human_bytes(done) + " of " + human_bytes(total) : human_bytes(done);
+        }
     } else if (tool == "browser") {
         icon = "%";
         label = "Browser";

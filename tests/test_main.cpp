@@ -2156,6 +2156,24 @@ static void serve_http_tool(int fd, std::atomic<bool>* stop) {
         else if (path == "/temp") status = "307 Temporary Redirect", extra = "Location: /echo\r\n";
         else if (path == "/file.bin") type = "application/octet-stream", out = std::string("\0\1bin", 5);
         else if (path == "/missing") status = "404 Not Found", out = "nope";
+        else if (path == "/big" || path == "/cut") {
+            // 100000 bytes with ranges; /cut drops the connection after 40000.
+            std::string data(100000, 'x');
+            for (size_t i = 0; i < data.size(); i++) data[i] = (char)('a' + i % 26);
+            std::string range = hdr("range");
+            size_t from = starts_with(range, "bytes=") ? (size_t)atol(range.c_str() + 6) : 0;
+            type = "application/octet-stream", extra = "ETag: \"v1\"\r\n";
+            if (from >= data.size()) status = "416 Range Not Satisfiable", extra += "Content-Range: bytes */100000\r\n";
+            else if (from) status = "206 Partial Content", extra += "Content-Range: bytes " + std::to_string(from) + "-99999/100000\r\n", out = data.substr(from);
+            else out = data;
+            if (path == "/cut" && !from) {
+                std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\n" + extra +
+                                   "Content-Length: 100000\r\nConnection: close\r\n\r\n" + data.substr(0, 40000);
+                send(c, resp.data(), resp.size(), 0);
+                close(c);
+                continue;
+            }
+        }
         else out = method + " ct=" + hdr("content-type") + " auth=" + hdr("authorization") + " x=" + hdr("x-token") + " body=" + body;
         std::string resp = "HTTP/1.1 " + status + "\r\nContent-Type: " + type + "\r\n" + extra + "Content-Length: " + std::to_string(out.size()) +
                            "\r\nConnection: close\r\n\r\n" + out;
@@ -2236,6 +2254,28 @@ TEST(http_tool_sessions) {
     CHECK(vfs::read_file("/test/dl/file.bin", got) && got == std::string("\0\1bin", 5));
     CHECK(contains(r.output, "Saved 5 B to /test/dl/file.bin"));
     CHECK(!vfs::exists("/test/dl/file.bin.part"));
+    // A download cut part way keeps its part; the same call resumes it with a range.
+    std::string whole(100000, 'x');
+    for (size_t i = 0; i < whole.size(); i++) whole[i] = (char)('a' + i % 26);
+    std::vector<Json> updates;
+    ctx.update = [&](const std::string&, const Json& md) { updates.push_back(md); };
+    r = call(R"({"url": "/cut", "save_to": "/test/dl/cut.bin"})");
+    CHECK(contains(r.output, "(Not saved yet: 39.1 KB of 97.7 KB are kept in /test/dl/cut.bin.part; the same call resumes the download.)"));
+    CHECK(vfs::read_file("/test/dl/cut.bin.part", got) && got == whole.substr(0, 40000) && !vfs::exists("/test/dl/cut.bin"));
+    CHECK(vfs::read_file("/test/dl/cut.bin.part.tag", got) && got == "\"v1\"");
+    r = call(R"({"url": "/cut", "save_to": "/test/dl/cut.bin"})");
+    CHECK(contains(r.output, "HTTP/1.1 206 Partial Content\n") && contains(r.output, "Saved 97.7 KB to /test/dl/cut.bin (resumed after 39.1 KB)"));
+    CHECK(vfs::read_file("/test/dl/cut.bin", got) && got == whole);
+    CHECK(!vfs::exists("/test/dl/cut.bin.part") && !vfs::exists("/test/dl/cut.bin.part.tag"));
+    // A part that was whole already; resume false starts over.
+    CHECK(vfs::write_file("/test/dl/big.bin.part", whole));
+    CHECK(contains(call(R"({"url": "/big", "save_to": "/test/dl/big.bin"})").output, "(the earlier download was already complete)"));
+    CHECK(vfs::read_file("/test/dl/big.bin", got) && got == whole);
+    CHECK(vfs::write_file("/test/dl/big.bin.part", "zzz"));
+    CHECK(contains(call(R"({"url": "/big", "save_to": "/test/dl/big.bin", "resume": false})").output, "Saved 97.7 KB to /test/dl/big.bin\n"));
+    CHECK(vfs::read_file("/test/dl/big.bin", got) && got == whole);
+    CHECK(!updates.empty() && updates.back()["progress"]["done"].number() > 0);
+    ctx.update = nullptr;
     r = call(R"({"url": "/missing", "save_to": "/test/dl/missing.txt"})");
     CHECK(contains(r.output, "(Not saved: the status is 404.)\nnope") && !vfs::exists("/test/dl/missing.txt"));
     CHECK(contains(call(R"({"url": "/file.bin"})").output, "(A binary body of 5 B; give save_to to keep it.)"));

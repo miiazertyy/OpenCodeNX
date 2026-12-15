@@ -67,6 +67,7 @@ struct Ctx {
     const Request* req;
     Response* resp;
     bool streaming_error_body = false;
+    bool told_headers = false;
 };
 
 size_t on_write(char* ptr, size_t size, size_t nmemb, void* ud) {
@@ -74,6 +75,10 @@ size_t on_write(char* ptr, size_t size, size_t nmemb, void* ud) {
     size_t n = size * nmemb;
     if (c->req->cancel && c->req->cancel->load()) { c->resp->cancelled = true; return 0; }
     if (c->req->on_data && c->resp->status >= 200 && c->resp->status < 300) {
+        if (!c->told_headers) {
+            c->told_headers = true;
+            if (c->req->on_headers && !c->req->on_headers(c->resp->status, c->resp->headers)) { c->resp->cancelled = true; return 0; }
+        }
         if (!c->req->on_data(ptr, n)) { c->resp->cancelled = true; return 0; }
         return n;
     }
@@ -89,6 +94,7 @@ size_t on_header(char* buf, size_t size, size_t nitems, void* ud) {
     if (starts_with(line, "HTTP/")) {
         // A new response (after a redirect or 100-continue): reset.
         c->resp->headers.clear();
+        c->told_headers = false;
         c->resp->status_line = trim(line);
         size_t sp = line.find(' ');
         if (sp != std::string::npos) c->resp->status = strtol(line.c_str() + sp + 1, nullptr, 10);
