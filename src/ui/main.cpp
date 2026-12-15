@@ -227,6 +227,7 @@ int main(int argc, char** argv) {
             if (up & HidNpadButton_B) app.release(Btn::B);
             if (up & HidNpadButton_ZL) app.release(Btn::ZL);
             platform::haptic_update(now);
+            platform::run_ui_requests();   // the web applet, when a tool asked for it
             if (rep_up.fire(held & HidNpadButton_Up, now)) app.press(Btn::Up);
             if (rep_down.fire(held & HidNpadButton_Down, now)) app.press(Btn::Down);
             if (rep_left.fire(held & HidNpadButton_Left, now)) app.press(Btn::Left);

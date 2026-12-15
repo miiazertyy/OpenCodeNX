@@ -90,6 +90,8 @@ void usage() {
            "  tool NAME JSON...      run a tool directly, once per JSON argument\n"
            "  screenshot URL --out F a page as Chrome on this PC shows it (the browser tool's\n"
            "                         screenshots, through a paired PC)\n"
+           "  show URL [--until P]   a Chrome window for the user (sign-ins, captchas); its\n"
+           "                         cookies come back to the browser tool when it ends\n"
            "  term                   nxsh's interactive shell, as the WebUI's terminal runs it\n"
            "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
            "                         Phone & PC) and run the commands its agent sends, syncing\n"
@@ -562,6 +564,7 @@ int main(int argc, char** argv) {
 
     // The PC's side of a paired PC needs no SD card folder.
     if (cmd == "screenshot") return screenshot::main_command(o.args);
+    if (cmd == "show") return screenshot::show_command(o.args);
 
     if (cmd == "runner") {
         http::global_init();

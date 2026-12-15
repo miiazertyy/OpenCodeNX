@@ -89,6 +89,14 @@ bool launch_nro(const std::string& vpath, const std::string&, std::string* err) 
     return true;
 }
 
+WebPageResult show_web_page(const WebPage&) {
+    WebPageResult r;
+    r.ended = "error";
+    r.error = "the web applet is the Nintendo Switch's own browser; on a computer, Chrome shows the page instead";
+    return r;
+}
+void run_ui_requests() {}
+
 bool power_action(const std::string& action, std::string* err) {
     if (action != "reboot" && action != "shutdown") { if (err) *err = "unknown action"; return false; }
     return true;   // simulated

@@ -613,7 +613,10 @@ an http session and the two share their cookies. The console browser builds
 no layout of its own; with a paired PC that has Chrome, Chromium or Edge, a
 **screenshot** shows the page as Chrome draws it (`opencodenx screenshot`
 runs there with the browser's cookies), attached for the model and saved in
-`screenshots/`. Downloads saved with **http** show their progress, and one
+`screenshots/`. For what only you can do (a sign-in, a captcha), the agent
+**shows** you the page: in the Switch's own browser on the console's screen, or
+in a Chrome window on the paired PC, whose cookies then come back so the
+sign-in holds for the agent too. Downloads saved with **http** show their progress, and one
 that stops part way resumes where it stopped.
 
 ### A paired PC

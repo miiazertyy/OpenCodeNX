@@ -15,6 +15,10 @@
 #include "../nxsh.hpp"
 #include "../runner.hpp"
 #include "../updater.hpp"
+#include "../../platform/platform.hpp"
+#ifndef __SWITCH__
+#include "../screenshot.hpp"
+#endif
 #include "../util.hpp"
 #include "../vfs.hpp"
 #include "../zip.hpp"
@@ -943,6 +947,12 @@ public:
                "- `screenshot` shows the page as Chrome draws it, through a paired PC that has Chrome (`full_page` for the whole "
                "page): Chrome loads the tab's URL with the browser's cookies, so it shows what the page looks like when it loads. "
                "The image is attached and saved under <data>/screenshots.\n"
+               "- `show` puts a page in front of the user, for what they do themselves (a sign-in, a captcha, a consent "
+               "page): `url`, or the tab's page. `on` console (the Switch's own browser, on its screen) or pc (a Chrome window "
+               "on the paired PC; its cookies come back into this browser when it ends, so the sign-in holds here). `until` is a "
+               "URL prefix that ends it when a page reaches it (an OAuth redirect, the signed-in home page); otherwise it ends "
+               "when the user closes it, or after `timeout` seconds (default 600). The tab then opens the page it ended on. "
+               "Tell the user in the chat what to do there before calling it.\n"
                "- The browser itself builds no layout: sizes and positions are rough, and canvas, video and WebSockets stay idle.";
     }
     Json schema() const override {
@@ -955,7 +965,7 @@ public:
         strs["items"] = schema_string("");
         strs["description"] = "For select: the options to choose, by value or by their text";
         return schema_object(
-            {{"action", schema_enum("What to do", {"open", "snapshot", "screenshot", "click", "dblclick", "type", "select", "check", "uncheck", "press",
+            {{"action", schema_enum("What to do", {"open", "snapshot", "screenshot", "show", "click", "dblclick", "type", "select", "check", "uncheck", "press",
                                                    "hover", "focus", "submit", "scroll", "upload", "wait", "eval", "back", "forward",
                                                    "reload", "tabs", "new_tab", "switch_tab", "close_tab", "close"})},
              {"url", schema_string("For open and new_tab: the http(s) URL")},
@@ -971,7 +981,10 @@ public:
              {"submit", schema_bool("For type: press Enter after typing")},
              {"session", schema_string("An http tool session whose cookies the browser uses and keeps")},
              {"full_page", schema_bool("For screenshot: the whole page, not only the first screen")},
-             {"timeout", schema_number("Seconds the call may take (default 30, max 120); for wait, how long to wait (default 10)")}},
+             {"on", schema_enum("For show: where the user sees the page (default: console on the Switch, pc elsewhere)", {"console", "pc"})},
+             {"until", schema_string("For show: a URL prefix (or a path on the page's site); the page closes when it reaches a URL that starts with it")},
+             {"timeout", schema_number("Seconds the call may take (default 30, max 120); for wait, how long to wait (default 10); "
+                                       "for show, how long the page stays open (default 600, max 1800)")}},
             {"action"});
     }
     static std::string url_of(const Json& in) {
@@ -989,7 +1002,7 @@ public:
     std::vector<PermissionNeed> permissions(const Json& in, const ToolContext& ctx) const override {
         std::string a = in["action"].str(), url = url_of(in);
         std::vector<PermissionNeed> needs;
-        if ((a == "open" || a == "new_tab") && !url.empty() && url != "about:blank") {
+        if ((a == "open" || a == "new_tab" || a == "show") && !url.empty() && url != "about:blank") {
             PermissionNeed n;
             n.action = "webfetch";
             n.resources = {url};
@@ -1138,6 +1151,8 @@ private:
             return done(err, t, "");
         }
 
+        if (action == "show") return show(b, in, ctx, done);
+
         Tab* t = b.tab();
         if (!t || !t->ctx) return ToolResult::fail("No page is open; use action open with a url first");
         JSContext* jc = t->ctx;
@@ -1249,6 +1264,150 @@ private:
         else if (action == "press") lead = "Pressed " + in["key"].str();
         lead += ".";
         return done(err, t, lead);
+    }
+
+    // Cookie-file lines from elsewhere replace the browser's cookies of the same
+    // domain, path and name.
+    static void merge_cookies(Browser& b, const std::vector<std::string>& lines) {
+        auto key = [](const std::string& line) {
+            std::string l = starts_with(line, "#HttpOnly_") ? line.substr(10) : line;
+            auto f = split(l, '\t', true);
+            if (f.size() < 7) return std::string();
+            std::string d = f[0];
+            if (starts_with(d, ".")) d = d.substr(1);
+            return d + "\t" + f[2] + "\t" + f[5];
+        };
+        for (const auto& line : lines) {
+            std::string k = key(line);
+            if (k.empty()) continue;
+            b.cookies.erase(std::remove_if(b.cookies.begin(), b.cookies.end(), [&](const std::string& c) { return key(c) == k; }), b.cookies.end());
+            b.cookies.push_back(line);
+        }
+    }
+
+    // A page put in front of the user: the console's web applet, or a Chrome
+    // window on the paired PC (or on this computer) whose cookies come back.
+    template <class Done>
+    ToolResult show(Browser& b, const Json& in, ToolContext& ctx, Done& done) {
+        Tab* cur = b.tab();
+        std::string url = url_of(in);
+        if (url.empty() && cur && cur->ctx) url = nx_string(cur->ctx, "url");
+        if (!starts_with(url, "http://") && !starts_with(url, "https://"))
+            return ToolResult::fail("show needs a url, or a tab with a web page open");
+        std::string until = trim(in["until"].str());
+        if (starts_with(until, "/") && !starts_with(until, "//")) until = origin_of(url) + until;   // a path on the page's site
+#ifdef __SWITCH__
+        std::string on = in["on"].str("console");
+#else
+        std::string on = in["on"].str("pc");
+#endif
+        long secs = std::clamp<long>((long)in["timeout"].integer(600), 10, 1800);
+        std::string ended, final_url, where, cookie_note;
+        if (on == "console") {
+            platform::WebPage p;
+            p.url = url;
+            p.until = until;
+            p.timeout_ms = secs * 1000;
+            p.cancelled = [&] { return ctx.cancelled(); };
+            platform::WebPageResult res = platform::show_web_page(p);
+            if (!res.shown && res.ended != "cancelled" && res.ended != "timeout")
+                return ToolResult::fail("The console's browser did not open: " + res.error + ". With on: \"pc\", Chrome on a paired PC shows the page.");
+            ended = res.ended;
+            final_url = res.last_url;
+            where = "the console's browser";
+            cookie_note = "Sign-ins made there stay in the console's browser: it gives no cookies back. If the page it ended on "
+                          "carries what the sign-in gave (an OAuth code), the tab has it now.";
+        } else {
+            runner::Hub& hub = runner::hub();
+            std::vector<std::string> got;
+            if (hub.connected()) {
+                runner::Pc pc = hub.current();
+                if (!pc.tools.has("show"))
+                    return ToolResult::fail("The PC " + pc.name + " has no Chrome, Chromium or Edge that `opencodenx runner` found (or "
+                                            "its opencodenx is older than this app's): install one there, update opencodenx, and run "
+                                            "`opencodenx runner` again.");
+                auto quote = [](const std::string& v) {
+                    std::string q = "'";
+                    for (char c : v) q += c == '\'' ? std::string("'\\''") : std::string(1, c);
+                    return q + "'";
+                };
+                std::string name = ".opencodenx/show-" + std::to_string(now_ms()) + ".txt";
+                std::string cmd = "mkdir -p .opencodenx && \"${OPENCODENX:-opencodenx}\" show " + quote(url) + " --cookies-out " + name +
+                                  " --timeout " + std::to_string(secs);
+                if (!until.empty()) cmd += " --until " + quote(until);
+                std::string jar = join(b.cookies, "\n");
+                if (!jar.empty()) cmd += " --cookies-b64 " + base64_encode(jar);
+                runner::ExecResult ex = hub.exec("", cmd, (int)(secs * 1000 + 60000), [&] { return ctx.cancelled(); }, nullptr);
+                if (!ex.error.empty()) return ToolResult::fail("The PC could not show the page: " + ex.error);
+                if (ex.code != 0) return ToolResult::fail("Chrome on " + pc.name + " could not show the page: " + trim(ex.output));
+                for (const auto& l : split_lines(ex.output)) {
+                    if (starts_with(l, "ended: ")) ended = l.substr(7);
+                    else if (starts_with(l, "url: ")) final_url = l.substr(5);
+                }
+                std::string text, err;
+                if (hub.fetch(name, text, &err))
+                    for (const auto& l : split_lines(text))
+                        if (!l.empty() && (l[0] != '#' || starts_with(l, "#HttpOnly_"))) got.push_back(l);
+                hub.exec("", "rm -f " + name, 15000, nullptr, nullptr);
+                where = "Chrome on " + pc.name;
+            } else {
+#ifndef __SWITCH__
+                screenshot::ShowOptions o;
+                o.url = url;
+                o.until = until;
+                o.cookies = b.cookies;
+                o.timeout_ms = (int)secs * 1000;
+                o.headless = getenv("OCNX_SHOW_HEADLESS") != nullptr;
+                o.cancelled = [&] { return ctx.cancelled(); };
+                screenshot::ShowResult res;
+                std::string err;
+                if (!screenshot::show(o, res, err)) return ToolResult::fail("Chrome could not show the page: " + err);
+                ended = res.ended;
+                final_url = res.final_url;
+                got = res.cookies;
+                where = "Chrome";
+#else
+                return ToolResult::fail("Pages are shown on a PC through a paired one: pair it in Settings › Phone & PC and run "
+                                        "`opencodenx runner` there; on: \"console\" shows the page in the console's own browser.");
+#endif
+            }
+            merge_cookies(b, got);
+            cookie_note = std::to_string(got.size()) + (got.size() == 1 ? " cookie" : " cookies") + " came back from " + where +
+                          " into this browser.";
+        }
+        std::string lead;
+        if (ended == "until") lead = "The page reached " + until + " in " + where + ": " + final_url;
+        else if (ended == "timeout") lead = "The page was open in " + where + " for " + std::to_string(secs) + " s" +
+                                            (until.empty() ? "" : " without reaching " + until) + "; it is closed now";
+        else if (ended == "cancelled") lead = "The call was cancelled; " + where + " closed the page";
+        else lead = "The user closed the page in " + where + (final_url.empty() ? "" : ", at " + final_url);
+        lead += ".\n" + cookie_note;
+        b.deadline = Clock::now() + std::chrono::seconds(30);   // the wait used the call's time
+        if (ended == "cancelled" || (!starts_with(final_url, "http://") && !starts_with(final_url, "https://"))) {
+            ToolResult r;
+            r.title = "show " + url;
+            r.output = lead;
+            r.metadata["ended"] = ended;
+            if (!final_url.empty()) r.metadata["url"] = final_url;
+            return r;
+        }
+        // The tab goes on from where the user left off.
+        if (!cur) {
+            auto t = std::make_unique<Tab>();
+            t->id = b.next_tab++;
+            t->ref_base = (t->id - 1) * 1000;
+            b.tabs.push_back(std::move(t));
+            b.current = (int)b.tabs.size() - 1;
+        }
+        b.asked_ok.push_back("webfetch " + final_url);
+        Nav n;
+        n.url = final_url;
+        std::string err = load_page(b, *b.tab(), n);
+        Tab* t = b.tab();
+        if (!t->ctx) return ToolResult::fail(lead + "\n" + cap_first(err));
+        ToolResult r = done(err, t, lead);
+        r.metadata["ended"] = ended;
+        return r;
     }
 
     // The tab's URL as Chrome on the paired PC draws it, with the browser's cookies.

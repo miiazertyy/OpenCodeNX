@@ -83,6 +83,24 @@ void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);
 // The same, but false (and fn not run) when no thread could be made.
 bool try_spawn_thread(std::function<void()> fn, size_t stack_size);
 
+// The console's own web browser (the web applet), for pages the user must see
+// on the screen: sign-ins, captchas. It runs on the UI thread (the caller
+// waits); `until` is a URL prefix that closes it when a page reaches it.
+struct WebPage {
+    std::string url, until;
+    int64_t timeout_ms = 0;              // 0: until the user closes it
+    std::function<bool()> cancelled;     // polled while it is open
+};
+struct WebPageResult {
+    bool shown = false;
+    std::string error;
+    std::string ended;      // "until", "closed", "timeout", "cancelled", "error"
+    std::string last_url;   // with "until": the URL that matched
+};
+WebPageResult show_web_page(const WebPage& page);
+// Called by the UI's main loop each pass: runs what show_web_page asked for.
+void run_ui_requests();
+
 // Set when the app must exit (e.g. after scheduling an NRO launch).
 bool exit_requested();
 void request_exit();

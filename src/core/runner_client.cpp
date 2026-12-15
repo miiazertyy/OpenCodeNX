@@ -386,6 +386,7 @@ Json find_tools() {
     // The browser tool's screenshots: `$OPENCODENX screenshot` with this Chrome.
     std::string chrome = screenshot::find_chrome();
     if (!chrome.empty()) t["screenshot"] = chrome;
+    if (!chrome.empty()) t["show"] = chrome;   // `$OPENCODENX show`: windows for sign-ins
     return t;
 }
 

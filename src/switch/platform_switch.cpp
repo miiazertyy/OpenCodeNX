@@ -4,8 +4,10 @@
 #include <switch.h>
 
 #include <atomic>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
+#include <mutex>
 
 #include "core/util.hpp"
 #include "core/vfs.hpp"
@@ -441,6 +443,141 @@ bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
     if (!ok) delete heap;
     pthread_attr_destroy(&attr);
     return ok;
+}
+
+// --- The web applet -----------------------------------------------------------
+// A tool thread asks; the UI thread shows it (its loop stops drawing while the
+// applet is in front, as with the keyboard) and the tool thread waits, asking
+// the applet to close when the call is cancelled or runs out of time.
+namespace {
+struct WebJob {
+    WebPage page;
+    WebPageResult result;
+    bool done = false;
+    bool abort = false;            // set before it starts: it never opens
+    std::string stop;              // why the waiting thread closed it
+    WebCommonConfig* cfg = nullptr;   // while the applet is open
+};
+std::mutex g_web_mu;
+std::condition_variable g_web_cv;
+WebJob* g_web_job = nullptr;
+std::atomic<bool> g_ui_loop{false};
+
+std::string hex_of(Result rc) {
+    char b[16];
+    snprintf(b, sizeof b, "%X", (unsigned)rc);
+    return b;
+}
+
+void run_web_job(WebJob& j) {
+    AppletType at = appletGetAppletType();
+    bool application = at == AppletType_Application || at == AppletType_SystemApplication;
+    if (!application) {
+        // Started as an applet (the Album): the captive-portal browser works
+        // there, without the closing URL or the last page.
+        WebWifiConfig wc;
+        Uuid none{};
+        webWifiCreate(&wc, nullptr, j.page.url.c_str(), none, 0);
+        WebWifiReturnValue rv{};
+        Result rc = webWifiShow(&wc, &rv);
+        if (R_FAILED(rc)) {
+            j.result.ended = "error";
+            j.result.error = "the console's browser did not open (error 0x" + hex_of(rc) + ")";
+            return;
+        }
+        j.result.shown = true;
+        j.result.ended = "closed";
+        return;
+    }
+    WebCommonConfig cfg;
+    Result rc = webPageCreate(&cfg, j.page.url.c_str());
+    if (R_SUCCEEDED(rc)) rc = webConfigSetWhitelist(&cfg, "^http*");
+    if (R_SUCCEEDED(rc) && !j.page.until.empty()) rc = webConfigSetCallbackUrl(&cfg, j.page.until.c_str());
+    if (R_FAILED(rc)) {
+        j.result.ended = "error";
+        j.result.error = "the console's browser could not be set up (error 0x" + hex_of(rc) + ")";
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lk(g_web_mu);
+        if (j.abort) { j.result.ended = "cancelled"; return; }   // the waiter names why
+        j.cfg = &cfg;
+    }
+    WebCommonReply reply;
+    memset(&reply, 0, sizeof reply);
+    rc = webConfigShow(&cfg, &reply);
+    {
+        std::lock_guard<std::mutex> lk(g_web_mu);
+        j.cfg = nullptr;
+    }
+    if (R_FAILED(rc)) {
+        j.result.ended = "error";
+        j.result.error = "the console's browser did not open (error 0x" + hex_of(rc) + ")";
+        return;
+    }
+    j.result.shown = true;
+    WebExitReason why = WebExitReason_ExitButton;
+    webReplyGetExitReason(&reply, &why);
+    if (why == WebExitReason_LastUrl) {
+        std::string last(0x1000, '\0');
+        size_t n = 0;
+        if (R_SUCCEEDED(webReplyGetLastUrl(&reply, last.data(), last.size(), &n))) last.resize(strlen(last.c_str()));
+        else last.clear();
+        j.result.last_url = last;
+        j.result.ended = "until";
+    } else if (why == WebExitReason_Requested) {
+        j.result.ended = "cancelled";
+    } else if (why == WebExitReason_ErrorDialog) {
+        j.result.ended = "error";
+        j.result.error = "the console's browser showed an error and closed";
+    } else
+        j.result.ended = "closed";
+}
+}  // namespace
+
+WebPageResult show_web_page(const WebPage& page) {
+    WebJob j;
+    j.page = page;
+    if (!g_ui_loop.load()) {   // no UI loop (yet): this thread shows it
+        run_web_job(j);
+        return j.result;
+    }
+    std::unique_lock<std::mutex> lk(g_web_mu);
+    g_web_cv.wait(lk, [] { return g_web_job == nullptr; });
+    g_web_job = &j;
+    int64_t end = page.timeout_ms > 0 ? now_ms() + page.timeout_ms : 0;
+    bool asked = false;
+    while (!j.done) {
+        g_web_cv.wait_for(lk, std::chrono::milliseconds(250));
+        if (j.done || asked) continue;
+        bool stop = page.cancelled && page.cancelled();
+        bool late = end && now_ms() > end;
+        if (stop || late) {
+            j.stop = late ? "timeout" : "cancelled";
+            j.abort = true;
+            if (j.cfg) webConfigRequestExit(j.cfg);
+            asked = true;
+        }
+    }
+    if (g_web_job == &j) g_web_job = nullptr;
+    g_web_cv.notify_all();
+    if (!j.stop.empty() && j.result.ended == "cancelled") j.result.ended = j.stop;
+    return j.result;
+}
+
+void run_ui_requests() {
+    g_ui_loop = true;
+    WebJob* j;
+    {
+        std::lock_guard<std::mutex> lk(g_web_mu);
+        j = g_web_job;
+        if (!j || j->done) return;
+    }
+    run_web_job(*j);
+    std::lock_guard<std::mutex> lk(g_web_mu);
+    j->done = true;
+    g_web_job = nullptr;
+    g_web_cv.notify_all();
 }
 
 bool exit_requested() { return g_exit.load(); }

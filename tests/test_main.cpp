@@ -56,6 +56,9 @@
 #include "core/zip.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#ifndef __SWITCH__
+#include "core/screenshot.hpp"
+#endif
 #include "ui/scroll.hpp"
 
 using namespace oc;
@@ -1711,6 +1714,12 @@ TEST(runner_pc) {
             CHECK(!r.error && contains(r.output, "Chrome on Desk drew " + page + " with the browser's cookies; saved to /switch/OpenCodeNX/screenshots/browser-"));
             std::string png;
             CHECK(r.metadata.has("saved") && vfs::read_file(r.metadata["saved"].str(), png) && png.compare(0, 8, "\x89PNG\r\n\x1a\n") == 0);
+            // show: a window on the PC (headless here) that ends where `until` says.
+            CHECK(pcs[0].tools.has("show"));
+            setenv("OCNX_SHOW_HEADLESS", "1", 1);
+            r = bt->execute(Json::parse_or(R"({"action": "show", "on": "pc", "until": "/", "timeout": 30})"), bc);
+            unsetenv("OCNX_SHOW_HEADLESS");
+            CHECK(!r.error && starts_with(r.output, "The page reached " + page + " in Chrome on Desk: " + page + ".\n0 cookies came back from Chrome on Desk into this browser.\n"));
             bt->execute(Json::parse_or(R"({"action": "close"})"), bc);
         }
     }
@@ -2348,6 +2357,10 @@ static void serve_browser_site(int fd, std::atomic<bool>* stop) {
         }
         size_t h = in.find("\r\n\r\n");
         std::string head = h == std::string::npos ? in : in.substr(0, h), body = h == std::string::npos ? "" : in.substr(h + 4);
+        if (head.find(' ') == std::string::npos) {   // a connection that sent nothing (a browser's spare one)
+            close(c);
+            continue;
+        }
         std::string method = head.substr(0, head.find(' '));
         std::string path = head.substr(method.size() + 1, head.find(' ', method.size() + 1) - method.size() - 1);
         std::string cookie;
@@ -2381,6 +2394,9 @@ static void serve_browser_site(int fd, std::atomic<bool>* stop) {
             out = "<title>Search</title><p>Results for " + path.substr(path.find('=') + 1) + "</p>";
         } else if (path == "/new") {
             out = "<title>New</title><p>A new tab</p>";
+        } else if (path == "/handoff") {   // a sign-in the user does in Chrome
+            out = "<title>Sign in</title><script>document.cookie = 'seen=chrome; path=/';"
+                  "setTimeout(() => location.href = '/account', 300)</script>";
         } else if (path == "/mod") {
             out = "<title>Mod</title><div id=o>none</div><script type=module>import { x } from './m.js'; o.textContent = x;"
                   "if (confirm('Go?')) console.log('ok'); setTimeout(() => document.body.append('Late'), 3000);</script>";
@@ -2480,6 +2496,26 @@ TEST(browser_tool_site) {
     CHECK(r.error && contains(r.output, "no element e99"));
     r = call(R"({"action": "open", "url": "/nothing"})");
     CHECK(contains(r.output, "Status: 404\n"));
+#ifndef __SWITCH__
+    // show: a page the user works in, in Chrome (headless here); its cookies
+    // come back and the tab goes on from where it ended.
+    if (!screenshot::find_chrome().empty()) {
+        setenv("OCNX_SHOW_HEADLESS", "1", 1);
+        r = call(R"({"action": "show", "url": "/handoff", "until": "/account", "timeout": 30})");   // until: from the page's origin
+        CHECK(!r.error);
+        // The signed-in cookie (HttpOnly) went to Chrome and came back with the page's own.
+        CHECK(starts_with(r.output, "The page reached " + base + "/account in Chrome: " + base + "/account.\n2 cookies came back from Chrome into this browser.\n"));
+        CHECK(contains(r.output, "Page: Account\nURL: " + base + "/account\n") && contains(r.output, "# Hello ann"));
+        CHECK_EQ(r.metadata["ended"].str(), "until");
+        CHECK(starts_with(call(R"({"action": "eval", "script": "document.cookie"})").output, "Result: seen=chrome\n"));
+        // Without until it lasts until the user closes it, or the timeout.
+        r = call(R"({"action": "show", "timeout": 10})");
+        CHECK(!r.error && starts_with(r.output, "The page was open in Chrome for 10 s; it is closed now.\n"));
+        unsetenv("OCNX_SHOW_HEADLESS");
+    }
+#endif
+    r = call(R"({"action": "show", "url": "/handoff", "on": "console"})");
+    CHECK(r.error && contains(r.output, "The console's browser did not open: the web applet is the Nintendo Switch's own browser"));
     CHECK(contains(call(R"({"action": "close"})").output, "The browser is closed"));
     CHECK(call(R"({"action": "snapshot"})").error);
     stop = true;
