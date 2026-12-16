@@ -138,7 +138,7 @@ W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c)))
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
              server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o mcp.o \
-             engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o \
+             engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o ttf.o \
              app_files.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
              llm_anthropic.o llm_openai.o llm_responses.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \

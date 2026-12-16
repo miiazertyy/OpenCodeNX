@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../src/core/json.hpp"
+#include "../../src/core/ttf.hpp"
 
 namespace ovl {
 
@@ -34,7 +35,7 @@ constexpr int kWidth = 448, kHeight = 720;   // the panel, as Tesla overlays hav
 // Pixels are RGBA4444 as the console's layer takes them (red in the low
 // nibble), straight alpha; colours given to the canvas are 0xAARRGGBB.
 // The canvas draws into its own buffer, or straight into the layer's.
-struct Canvas {
+struct Canvas : oc::MaskTarget {
     int w = 0, h = 0, pitch = 0;   // pitch in pixels
     uint16_t* px = nullptr;
     Canvas(int w_, int h_) : w(w_), h(h_), pitch(w_), own_((size_t)w_ * h_, 0) { px = own_.data(); }
@@ -43,7 +44,7 @@ struct Canvas {
     void fill(int x, int y, int w, int h, uint32_t c);   // blends by c's alpha
     void frame(int x, int y, int w, int h, uint32_t c, int t = 1);
     // An 8-bit coverage mask (a glyph) in colour c.
-    void mask(int x, int y, const uint8_t* m, int mw, int mh, uint32_t c);
+    void mask(int x, int y, const uint8_t* m, int mw, int mh, uint32_t c) override;
     unsigned alpha(int x, int y) const { return (px[(size_t)y * pitch + x] >> 12) * 17; }
     // A PNG of the canvas (for tests).
     std::string png() const;
@@ -53,29 +54,7 @@ private:
 };
 
 // ── Text, from TrueType fonts (the console's system fonts) ──
-class Font {
-public:
-    Font();
-    ~Font();
-    // Adds a face; a character comes from the first face that has it.
-    bool add(const uint8_t* ttf, size_t size);
-    bool ok() const { return !faces_.empty(); }
-    int width(const std::string& s, int px);
-    int line(int px) const { return px + px / 3; }   // line height
-    // Draws s with its top at y; returns the x after it.
-    int draw(Canvas& c, int x, int y, const std::string& s, int px, uint32_t color, int max_w = 0);
-    // Splits s into lines of at most w pixels (at spaces when it can).
-    std::vector<std::string> wrap(const std::string& s, int px, int w);
-    // s cut to w pixels with "…".
-    std::string fit(const std::string& s, int px, int w);
-
-private:
-    struct Glyph { int w = 0, h = 0, xoff = 0, yoff = 0, adv = 0; std::vector<uint8_t> bits; };
-    struct Face;
-    const Glyph& glyph(uint32_t cp, int px);
-    std::vector<std::unique_ptr<Face>> faces_;
-    std::map<uint64_t, Glyph> cache_;
-};
+using Font = oc::TtfFont;
 
 // Next code point of UTF-8 text at i (advances i).
 uint32_t utf8_next(const std::string& s, size_t& i);
