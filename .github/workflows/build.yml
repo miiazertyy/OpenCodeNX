@@ -34,7 +34,10 @@ jobs:
     # The NRO carries CPython for python3 (the python job's python-wasi.zip).
     needs: python
     runs-on: ubuntu-latest
-    container: devkitpro/devkita64:latest
+    # devkitPro's image through Google's Docker Hub mirror (the same image,
+    # by digest): Docker Hub turns away anonymous pulls from GitHub's
+    # runners when they are busy (429, or "authentication required").
+    container: mirror.gcr.io/devkitpro/devkita64:latest
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
