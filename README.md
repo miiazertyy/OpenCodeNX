@@ -772,7 +772,9 @@ working when the app is closed, and updates it with the app.
 * **One address:** while the app is closed, the sysmodule answers at the
   WebUI's address with a page to see and drive the console (the screen,
   the buttons, typing, closing the running game), for the browsers you
-  allowed. Open the app and the same tab turns back into the WebUI.
+  allowed. Open the app and the same tab turns back into the WebUI. If
+  the address doesn't answer while the app is closed, send
+  `/switch/OpenCodeNX/sysmodule/web.log` with the report.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
   **Console** tab has a live view: a tap, a long press or a drag on the

@@ -282,6 +282,23 @@ private:
     // couldn't start and the console stopped with an Atmosphere error.
     void start_workers();
     void worker();
+    // The serving loop keeps a connection until its request starts, so a
+    // browser's spare connections (opened ahead, often never used) hold no
+    // thread; and after the answer it reads what the browser still sends
+    // until it closes, since closing a socket with unread data resets the
+    // connection and the browser drops the answer ("connection reset").
+    struct Held { int fd; bool web, closing; uint64_t since; };
+    std::vector<Held> held_;           // the serving loop's own
+    std::mutex closing_mu_;
+    std::vector<int> closing_in_;      // answered by a worker, to be drained
+    void done_with(int fd);            // a worker hands an answered connection back
+    void reject(int fd, int status);
+    // A short log of the Web UI's port (sysmodule/web.log), for reports.
+    void note(const std::string& line);
+    std::mutex note_mu_;
+    std::string note_last_;
+    int note_repeats_ = 0;
+    int web_bind_errno_ = -1;
     std::mutex q_mu_;
     std::condition_variable q_cv_;
     std::deque<std::pair<int, bool>> queue_;   // fd, on the Web UI's port

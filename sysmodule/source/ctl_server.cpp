@@ -20,7 +20,12 @@ namespace ocnxd {
 namespace {
 
 constexpr size_t kMaxBody = 1 << 20;
-constexpr int kMaxConns = 4;
+// Connections kept at once: waiting for their request, being answered, or
+// read to their end after the answer. Past it a new one is answered 503.
+constexpr size_t kMaxHeld = 24;
+constexpr uint64_t kIdleMs = 15000;     // a connection that sends nothing is closed
+constexpr uint64_t kDrainMs = 3000;     // the most an answered one is read after
+constexpr int kWorkers = 4;   // threads answering requests
 // The virtual controller is unplugged after this long unused.
 constexpr uint64_t kPadIdleMs = 120000;
 constexpr size_t kMaxRead = 64 * 1024;
@@ -95,9 +100,13 @@ const char* status_text(int s) {
     }
 }
 
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
+
 bool send_all(int fd, const char* p, size_t n) {
     while (n > 0) {
-        ssize_t w = send(fd, p, n, 0);
+        ssize_t w = send(fd, p, n, MSG_NOSIGNAL);
         if (w <= 0) {
             if (w < 0 && errno == EINTR) continue;
             return false;
@@ -159,11 +168,47 @@ Server::~Server() {
     q_cv_.notify_all();
     for (pthread_t t : workers_) pthread_join(t, nullptr);
     while (conns_ > 0) nap(10);
+    for (auto& h : held_) close(h.fd);
+    held_.clear();
+    std::lock_guard<std::mutex> g(closing_mu_);
+    for (int fd : closing_in_) close(fd);
+    closing_in_.clear();
+}
+
+void Server::done_with(int fd) {
+    shutdown(fd, SHUT_WR);
+    std::lock_guard<std::mutex> g(closing_mu_);
+    closing_in_.push_back(fd);
+}
+
+void Server::reject(int fd, int status) {
+    std::string m = "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) +
+                    "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+    send_all(fd, m.data(), m.size());
+    done_with(fd);
+}
+
+void Server::note(const std::string& line) {
+    std::lock_guard<std::mutex> g(note_mu_);
+    if (line == note_last_) {
+        note_repeats_++;
+        return;
+    }
+    std::string path = data_dir_ + "/sysmodule/web.log";
+    struct stat st;
+    if (stat(path.c_str(), &st) == 0 && st.st_size > 64 * 1024) rename(path.c_str(), (path + ".1").c_str());
+    FILE* f = fopen(path.c_str(), "ab");
+    if (!f) return;
+    if (note_repeats_) fprintf(f, "  (%d more times)\n", note_repeats_);
+    fprintf(f, "%8.1f  %s\n", (double)(be_.now_ms() - started_) / 1000.0, line.c_str());
+    fclose(f);
+    note_last_ = line;
+    note_repeats_ = 0;
 }
 
 void Server::start_workers() {
     if (!workers_.empty()) return;
-    for (int i = 0; i < kMaxConns; i++) {
+    for (int i = 0; i < kWorkers; i++) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
         pthread_attr_setstacksize(&attr, 128 * 1024);
@@ -251,7 +296,17 @@ void Server::web_step() {
     if (web_fd_ >= 0 && (web_release_ || want != web_bound_port_)) {
         close(web_fd_);
         web_fd_ = -1;
+        note(web_release_ ? "port " + std::to_string(web_bound_port_) + ": given to the app"
+                          : "port " + std::to_string(web_bound_port_) + ": closed (the settings changed)");
         web_bound_port_ = 0;
+        web_bind_errno_ = -1;
+        // A browser's spare connections to the sysmodule: closed, so its next
+        // request opens one to the app.
+        for (size_t i = 0; i < held_.size();)
+            if (held_[i].web && !held_[i].closing) {
+                close(held_[i].fd);
+                held_.erase(held_.begin() + (long)i);
+            } else i++;
     }
     web_release_ = false;
     if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t - web_tried_ < 3000) return;
@@ -264,12 +319,18 @@ void Server::web_step() {
     a.sin_family = AF_INET;
     a.sin_port = htons((uint16_t)want);
     a.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 8) != 0) {
+    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 16) != 0) {
+        int e = errno;
         close(fd);   // the app has it
+        if (e != web_bind_errno_)
+            note("port " + std::to_string(want) + ": not free yet (" + strerror(e) + "), trying every 3 s");
+        web_bind_errno_ = e;
         return;
     }
     web_bound_port_ = want;
+    web_bind_errno_ = 0;
     web_fd_ = fd;
+    note("port " + std::to_string(want) + ": answering while OpenCodeNX is closed");
 }
 
 // The picker lists the users left to right and keeps the cursor where it
@@ -318,11 +379,33 @@ void Server::pick_step() {
 void Server::serve() {
     start_workers();
     uint64_t checked = real_ms();
+    std::vector<pollfd> p;
+    auto dispatch = [&](int fd, bool web) {
+        conns_++;
+        if (workers_.empty()) {
+            connection(fd, web);   // no thread could start: serve it here
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> g(q_mu_);
+            queue_.push_back({fd, web});
+        }
+        q_cv_.notify_one();
+    };
     while (!stop_ && !relisten_) {
         web_step();
-        pollfd p[2] = {{listen_fd_, POLLIN, 0}, {web_fd_, POLLIN, 0}};
-        int np = web_fd_ >= 0 ? 2 : 1;
-        int r = poll(p, np, 200);
+        {
+            std::lock_guard<std::mutex> g(closing_mu_);
+            for (int fd : closing_in_) held_.push_back({fd, false, true, real_ms()});
+            closing_in_.clear();
+        }
+        int wfd = web_fd_;
+        p.clear();
+        p.push_back({listen_fd_, POLLIN, 0});
+        if (wfd >= 0) p.push_back({wfd, POLLIN, 0});
+        size_t base = p.size();
+        for (auto& h : held_) p.push_back({h.fd, POLLIN, 0});
+        int r = poll(p.data(), p.size(), 200);
         pick_step();
         input_.idle(kPadIdleMs);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
@@ -331,8 +414,32 @@ void Server::serve() {
             std::lock_guard<std::mutex> g(cfg_mu_);
             if (cfg_.token.empty()) { relisten_ = true; break; }
         }
+        uint64_t now = real_ms();
+        // The connections kept here: a request starting goes to a worker; an
+        // answered one is read until the browser closes it.
+        std::vector<Held> keep;
+        for (size_t i = 0; i < held_.size(); i++) {
+            Held h = held_[i];
+            short ev = r > 0 ? p[base + i].revents : 0;
+            if (h.closing) {
+                bool done = now - h.since > kDrainMs;
+                if (!done && ev) {
+                    char scratch[2048];
+                    if (recv(h.fd, scratch, sizeof scratch, 0) <= 0) done = true;
+                }
+                if (done) close(h.fd);
+                else keep.push_back(h);
+            } else if (ev & POLLIN) {
+                dispatch(h.fd, h.web);
+            } else if ((ev & (POLLHUP | POLLERR | POLLNVAL)) || now - h.since > kIdleMs) {
+                close(h.fd);
+            } else {
+                keep.push_back(h);
+            }
+        }
+        held_.swap(keep);
         if (r <= 0) continue;
-        for (int k = 0; k < np; k++) {
+        for (size_t k = 0; k < base; k++) {
             if (!(p[k].revents & POLLIN)) continue;
             bool web = k == 1;
             sockaddr_in peer{};
@@ -345,24 +452,24 @@ void Server::serve() {
                 lan = cfg_.lan || web;   // the Web UI's port is for the local network
             }
             uint32_t ip = ntohl(peer.sin_addr.s_addr);
-            if (!private_addr(ip) || (!lan && (ip >> 24) != 127) || conns_ >= kMaxConns) {
-                const char* busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                const char* no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-                const char* m = conns_ >= kMaxConns ? busy : no;
-                send_all(fd, m, strlen(m));
+            size_t busy = held_.size() + (size_t)conns_.load();
+            if (busy >= 2 * kMaxHeld) {
                 close(fd);
                 continue;
             }
-            conns_++;
-            if (workers_.empty()) {
-                connection(fd, web);   // no thread could start: serve it here
+            if (!private_addr(ip) || (!lan && (ip >> 24) != 127)) {
+                char who[24];
+                snprintf(who, sizeof who, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+                if (web) note(std::string("refused ") + who + ": not on the local network");
+                reject(fd, 403);
                 continue;
             }
-            {
-                std::lock_guard<std::mutex> g(q_mu_);
-                queue_.push_back({fd, web});
+            if (busy >= kMaxHeld) {
+                if (web) note("busy: " + std::to_string(busy) + " connections open, answered 503");
+                reject(fd, 503);
+                continue;
             }
-            q_cv_.notify_one();
+            held_.push_back({fd, web, false, now});
         }
     }
     if (web_fd_ >= 0) {
@@ -370,10 +477,18 @@ void Server::serve() {
         web_fd_ = -1;
         web_bound_port_ = 0;
     }
+    // Spare connections: closed. Answered ones are read a little longer by
+    // the next serve(), or closed with the server.
+    std::vector<Held> keep;
+    for (auto& h : held_)
+        if (h.closing) keep.push_back(h);
+        else close(h.fd);
+    held_.swap(keep);
 }
 
 void Server::run(const std::string& config_path) {
     config_path_ = config_path;
+    note(std::string("started, version ") + kVersion);
     while (!stop_) {
         relisten_ = false;
         config_mtime_ = -1;
@@ -427,14 +542,20 @@ void Server::connection(int fd, bool web_port) {
     };
     while ((head_end = req.find("\r\n\r\n")) == std::string::npos && req.size() < 16384)
         if (!readsome()) break;
+    if (req.empty()) {   // the browser closed a connection it didn't use
+        close(fd);
+        conns_--;
+        return;
+    }
     int status = 400;
     std::string type = "application/json", out;
+    std::string method, path;
     if (head_end != std::string::npos) {
         std::string head = req.substr(0, head_end);
         size_t sp1 = head.find(' '), sp2 = head.find(' ', sp1 + 1);
-        std::string method = head.substr(0, sp1);
+        method = head.substr(0, sp1);
         std::string target = sp1 == std::string::npos ? "" : head.substr(sp1 + 1, sp2 - sp1 - 1);
-        std::string path = target.substr(0, target.find('?'));
+        path = target.substr(0, target.find('?'));
         std::string query = target.find('?') == std::string::npos ? "" : target.substr(target.find('?') + 1);
         std::string auth;
         size_t clen = 0;
@@ -479,9 +600,11 @@ void Server::connection(int fd, bool web_port) {
     std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) +
                        "\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(out.size()) +
                        "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-    if (send_all(fd, resp.data(), resp.size())) send_all(fd, out.data(), out.size());
-    shutdown(fd, SHUT_WR);
-    close(fd);
+    bool sent = send_all(fd, resp.data(), resp.size()) && send_all(fd, out.data(), out.size());
+    if (web_port && (status != 200 || path == "/" || !sent))
+        note((method.empty() ? std::string("(no request)") : method + " " + path) + ": " + std::to_string(status) +
+             (sent ? "" : ", the browser left before the answer was sent"));
+    done_with(fd);
     conns_--;
 }
 

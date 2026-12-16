@@ -35,7 +35,15 @@ closes (`POST /v1/web/take`).
 
 Four threads, started once, serve the connections: a thread per connection
 leaked on the console (libnx frees a thread only when it is joined), and the
-system's thread limit, shared by every system module, ran out.
+system's thread limit, shared by every system module, ran out. The serving
+loop keeps each connection until its request starts, so the spare
+connections browsers open ahead hold no thread, and reads what a browser
+still sends after the answer until it closes (closing with unread data
+resets the connection, and the browser drops the answer).
+
+`/switch/OpenCodeNX/sysmodule/web.log` says what happened on the WebUI's
+port: when the sysmodule took it or gave it to the app, why it couldn't
+take it, the page loads and every answer other than 200.
 
 Using any of this in online games can get a console banned from Nintendo's
 online services. Use it offline.

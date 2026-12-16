@@ -10,6 +10,7 @@
 #include <thread>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
@@ -9193,6 +9194,46 @@ TEST(ocnxd_web) {
         if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     CHECK(st == 200 && page.find("OpenCodeNX is closed on the console") != std::string::npos);
+    // A browser's spare connections, opened ahead and never used, hold no
+    // thread: more of them than there are workers, and the page still loads.
+    {
+        auto dial = [&](int port) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)port);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return -1; }
+            return fd;
+        };
+        std::vector<int> spare;
+        for (int i = 0; i < 8; i++) spare.push_back(dial(webp));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        auto t0 = std::chrono::steady_clock::now();
+        page = http_call(webp, "GET", "/", "", "", &st);
+        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(st == 200 && ms < 1500);
+        // A request with bytes the server never reads (a body with no
+        // Content-Length): the answer still arrives whole, not reset.
+        int fd = dial(webp);
+        std::string rq = "GET / HTTP/1.1\r\nHost: x\r\n\r\n" + std::string(3000, 'x');
+        CHECK(send(fd, rq.data(), rq.size(), 0) == (ssize_t)rq.size());
+        std::string got;
+        char b[4096];
+        for (;;) {
+            pollfd pf{fd, POLLIN, 0};
+            if (poll(&pf, 1, 3000) <= 0) break;
+            ssize_t n = recv(fd, b, sizeof b, 0);
+            if (n <= 0) break;
+            got.append(b, (size_t)n);
+        }
+        close(fd);
+        CHECK(got.compare(0, 15, "HTTP/1.1 200 OK") == 0 && got.find("</html>") != std::string::npos);
+        for (int s : spare) if (s >= 0) close(s);
+        std::string log;
+        vfs::read_file("/ocw/switch/OpenCodeNX/sysmodule/web.log", log);
+        CHECK(log.find("answering while OpenCodeNX is closed") != std::string::npos && log.find("GET /: 200") != std::string::npos);
+    }
     // The app's routes say it is closed: the Web UI reloads into this page.
     Json r = Json::parse_or(http_call(webp, "GET", "/app", "", tok, &st));
     CHECK(st == 503 && r["closed"].boolean(false));
