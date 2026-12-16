@@ -1,0 +1,241 @@
+// ctl.hpp: ocnxd, OpenCodeNX's console control service.
+//
+// ocnxd is an Atmosphere sysmodule that gives the agent the console itself:
+// screenshots, a virtual controller (buttons, sticks, touch, a keyboard),
+// the running game's memory and cheats (through Atmosphere's dmnt:cht), and
+// the installed apps. It serves a small JSON API over HTTP on 127.0.0.1 (and
+// on the local network when asked), behind a token from
+// /switch/OpenCodeNX/console-control.json.
+//
+// Everything here is portable C++: the Switch side is one Backend
+// (backend_switch.cpp), and the host build runs the same server over a fake
+// backend for tests (backend_fake.cpp).
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "../../src/core/json.hpp"
+
+namespace ocnxd {
+
+using oc::Json;
+
+constexpr const char* kVersion = "1.0.0";
+constexpr int kDefaultPort = 4097;
+
+// HID button bits, as the console numbers them.
+enum : uint64_t {
+    BTN_A = 1ull << 0, BTN_B = 1ull << 1, BTN_X = 1ull << 2, BTN_Y = 1ull << 3,
+    BTN_LSTICK = 1ull << 4, BTN_RSTICK = 1ull << 5, BTN_L = 1ull << 6, BTN_R = 1ull << 7,
+    BTN_ZL = 1ull << 8, BTN_ZR = 1ull << 9, BTN_PLUS = 1ull << 10, BTN_MINUS = 1ull << 11,
+    BTN_LEFT = 1ull << 12, BTN_UP = 1ull << 13, BTN_RIGHT = 1ull << 14, BTN_DOWN = 1ull << 15,
+    BTN_HOME = 1ull << 18, BTN_CAPTURE = 1ull << 19,
+};
+
+struct PadState {
+    uint64_t buttons = 0;
+    int32_t lx = 0, ly = 0, rx = 0, ry = 0;  // -32767..32767
+    bool operator==(const PadState& o) const {
+        return buttons == o.buttons && lx == o.lx && ly == o.ly && rx == o.rx && ry == o.ry;
+    }
+    bool operator!=(const PadState& o) const { return !(*this == o); }
+};
+
+struct TouchPoint { int32_t x = 0, y = 0; };  // 0..1279, 0..719
+
+struct MemRegion {
+    uint64_t base = 0, size = 0;
+    uint32_t type = 0, perm = 0;  // perm: 1 read, 2 write, 4 execute
+};
+
+struct ProcInfo {
+    uint64_t pid = 0, program_id = 0;
+    uint8_t build_id[32] = {};
+    uint64_t main_base = 0, main_size = 0, heap_base = 0, heap_size = 0;
+    uint64_t alias_base = 0, alias_size = 0, aslr_base = 0, aslr_size = 0;
+};
+
+struct Cheat {
+    uint32_t id = 0;
+    bool enabled = false;
+    std::string name;
+    std::vector<uint32_t> opcodes;
+};
+
+struct Frozen { uint64_t address = 0, value = 0; int width = 0; };
+
+struct AppInfo {
+    uint64_t id = 0;
+    std::string name, publisher, version;
+};
+
+// What the console does. Every call returns false and sets err on failure.
+class Backend {
+public:
+    virtual ~Backend() {}
+    virtual Json info() = 0;  // firmware, Atmosphere, what works
+    virtual bool screen_jpeg(std::string& out, bool overlays, std::string& err) = 0;
+
+    // The virtual controller. pad_set attaches it on first use.
+    virtual bool pad_set(const PadState& s, std::string& err) = 0;
+    virtual void pad_detach() = 0;
+    virtual bool pad_attached() = 0;
+    // The player's own controller (handheld or player 1), for recording.
+    virtual bool pad_read(PadState& out, std::string& err) = 0;
+    virtual bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) = 0;  // empty: lift
+    virtual bool keys_set(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err) = 0;
+    virtual void sleep_ms(int ms) = 0;
+    virtual uint64_t now_ms() = 0;
+
+    // The running game, through dmnt:cht.
+    virtual bool process(ProcInfo& out, std::string& err) = 0;
+    virtual bool regions(std::vector<MemRegion>& out, std::string& err) = 0;
+    virtual bool read(uint64_t addr, void* buf, size_t n, std::string& err) = 0;
+    virtual bool write(uint64_t addr, const void* buf, size_t n, std::string& err) = 0;
+    virtual bool pause(bool paused, std::string& err) = 0;
+    virtual bool freeze(uint64_t addr, int width, uint64_t& value, std::string& err) = 0;
+    virtual bool unfreeze(uint64_t addr, std::string& err) = 0;
+    virtual bool frozen(std::vector<Frozen>& out, std::string& err) = 0;
+    virtual bool cheats(std::vector<Cheat>& out, std::string& err) = 0;
+    virtual bool cheat_add(const Cheat& c, bool master, uint32_t& id, std::string& err) = 0;
+    virtual bool cheat_toggle(uint32_t id, std::string& err) = 0;
+    virtual bool cheat_remove(uint32_t id, std::string& err) = 0;
+
+    // Apps.
+    virtual bool apps(std::vector<AppInfo>& out, std::string& err) = 0;
+    virtual bool running(uint64_t& program_id, uint64_t& pid, std::string& err) = 0;  // 0: none
+    virtual bool app_close(std::string& err) = 0;
+    virtual bool app_remove(uint64_t id, std::string& err) = 0;
+};
+
+// ---- input sequences (ctl_input.cpp) ----
+
+bool button_bit(const std::string& name, uint64_t& bit);
+std::string button_names(uint64_t buttons);  // "A+ZR"
+// HID keyboard usage for a character, and whether it needs Shift.
+bool key_for_char(uint32_t ch, uint8_t& key, bool& shift);
+bool key_for_name(const std::string& name, uint8_t& key);
+
+class Input {
+public:
+    explicit Input(Backend& be) : be_(be) {}
+    // Runs steps (see the README for the step forms). Fails on a bad step
+    // before anything is pressed.
+    bool run(const Json& steps, Json& report, std::string& err);
+    bool check(const Json& steps, std::string& err, int depth = 0);
+    void release();  // everything up, and the controller detached
+    void cancel() { cancel_ = true; }
+    // Records the player's controller for ms milliseconds, as "set"/"wait" steps.
+    bool record(int ms, Json& steps, std::string& err);
+
+private:
+    bool step(const Json& s, std::string& err, int depth);
+    bool wait(int ms);
+    bool apply(std::string& err);
+    Backend& be_;
+    std::mutex run_mu_;
+    std::atomic<bool> cancel_{false};
+    PadState pad_;
+    int64_t elapsed_ = 0;
+    int pressed_ = 0;
+};
+
+// ---- memory (ctl_memory.cpp) ----
+
+enum class VType { U8, S8, U16, S16, U32, S32, U64, S64, F32, F64 };
+bool vtype_parse(const std::string& s, VType& t);
+const char* vtype_name(VType t);
+int vtype_size(VType t);
+bool value_encode(VType t, const Json& v, uint64_t& raw, std::string& err);
+Json value_decode(VType t, uint64_t raw);
+
+// "main+0x1234", "[heap+0x10]+0x8", "0x80000000": resolved against the
+// process's regions; [x] reads a pointer at x.
+bool address_eval(Backend& be, const ProcInfo& p, const std::string& expr, uint64_t& out, std::string& err);
+
+class Search {
+public:
+    Search(Backend& be, std::string dir) : be_(be), dir_(std::move(dir)) {}
+    // cmp: eq ne gt lt ge le (with value), changed unchanged increased
+    // decreased (against the previous values), unknown (a first search that
+    // keeps every value).
+    bool start(VType t, const std::string& cmp, const Json& value, const std::string& where, Json& out, std::string& err);
+    bool next(const std::string& cmp, const Json& value, Json& out, std::string& err);
+    bool results(size_t offset, size_t limit, Json& out, std::string& err);
+    void clear();
+    Json state();
+
+private:
+    bool scan_ranges(const std::string& where, std::vector<MemRegion>& out, std::string& err);
+    Backend& be_;
+    std::string dir_;
+    std::mutex mu_;
+    bool active_ = false, snapshot_ = false;
+    VType type_ = VType::U32;
+    uint64_t count_ = 0, pid_ = 0;
+    std::vector<MemRegion> snap_ranges_;
+};
+
+// Atmosphere's cheat text: "[Name]" or "{Master}" then 8-digit hex words.
+bool cheats_parse(const std::string& text, std::vector<Cheat>& out, std::vector<bool>& master, std::string& err);
+std::string cheats_format(const std::vector<Cheat>& cs);
+std::string build_id_hex(const ProcInfo& p);  // first 8 bytes, as Atmosphere names cheat files
+
+// ---- the server (ctl_server.cpp) ----
+
+struct Config {
+    std::string token;
+    int port = kDefaultPort;
+    bool lan = false;
+};
+bool config_load(const std::string& path, Config& out);
+
+class Server {
+public:
+    // data_dir: /switch/OpenCodeNX (console-control.json, ocnxd/ for search files).
+    Server(Backend& be, std::string data_dir, std::string sd_root = "");
+    ~Server();
+    // Listens on cfg.port (127.0.0.1, or every address with lan) and serves
+    // until stop(). Returns false if it can't listen.
+    bool listen(const Config& cfg, std::string& err);
+    void serve();  // runs until stop()
+    void stop();
+    // The sysmodule's whole life: waits until config_path has a token,
+    // listens, follows changes to it (port, lan, token, "enabled": false),
+    // and serves until stop().
+    void run(const std::string& config_path);
+    int port() const { return port_; }
+    // One request, for tests and for the app's own proxy.
+    void handle(const std::string& method, const std::string& path, const std::string& query,
+                const std::string& body, int& status, std::string& type, std::string& out);
+    bool authorized(const std::string& auth_header, const std::string& query);
+    void set_token(const std::string& t) { std::lock_guard<std::mutex> g(cfg_mu_); cfg_.token = t; }
+
+private:
+    void connection(int fd);
+    bool proc(ProcInfo& p, std::string& err);
+    Backend& be_;
+    std::string data_dir_, sd_root_;
+    Input input_;
+    Search search_;
+    std::mutex cfg_mu_;
+    Config cfg_;
+    int listen_fd_ = -1, port_ = 0;
+    std::atomic<bool> stop_{false}, relisten_{false};
+    std::string config_path_;
+    int64_t config_mtime_ = -1;
+    bool reload_config();
+    std::atomic<int> conns_{0};
+    uint64_t started_ = 0;
+};
+
+// The fake console for host tests (backend_fake.cpp).
+Backend* fake_backend();
+
+}  // namespace ocnxd

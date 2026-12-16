@@ -181,8 +181,9 @@ $(DATA)/webui.bin: data/webui.html
 	@gzip -9 -n -c $< > $@
 
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
-# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), the console's fonts
-# and the built-in model list packed with
+# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), the console's fonts,
+# ocnxd (the console control sysmodule, built from sysmodule/ first; the app
+# installs it in /atmosphere/contents) and the built-in model list packed with
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
 # (zip::read_bundled); gzip where there is no brotli tool. Before that,
 # tools/strip_js.py takes the comments and indentation out of the JavaScript
@@ -198,6 +199,11 @@ romfs:
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
+	@$(MAKE) --no-print-directory -C sysmodule
+	@mkdir -p $(DATA)/romfs/ocnxd
+	@rm -f $(DATA)/romfs/ocnxd/exefs.nsp.br $(DATA)/romfs/ocnxd/exefs.nsp.gz
+	@cp sysmodule/ocnxd.nsp $(DATA)/romfs/ocnxd/exefs.nsp
+	@cp sysmodule/toolbox.json $(DATA)/romfs/ocnxd/toolbox.json
 ifneq ($(PYTHON3),)
 	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
 else
@@ -206,10 +212,10 @@ endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
-	                              $(DATA)/romfs/models.tsv
+	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/ocnxd/exefs.nsp
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 
@@ -220,6 +226,7 @@ $(BUILD): $(DATA)/webui.bin romfs
 clean:
 	@echo clean ...
 	@rm -fr $(BUILD) $(DATA) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
+	@$(MAKE) --no-print-directory -C sysmodule clean
 
 #---------------------------------------------------------------------------------
 else

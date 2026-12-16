@@ -1,0 +1,74 @@
+# ocnxd: OpenCodeNX's console control service
+
+`ocnxd` is an Atmosphère sysmodule (program id `420000000000C0DE`) that lets
+OpenCodeNX's agent use the console itself while a game runs:
+
+* **Screen:** JPEG screenshots of what's on the TV (`caps:sc`, firmware 9.0.0+).
+* **Controller:** a virtual Pro Controller (`hid:dbg`'s HDLS, 7.0.0+): buttons,
+  sticks, timed sequences, recording the player's own controller and playing it
+  back; touch (taps and swipes) and a keyboard (typing into the system
+  keyboard) through `hid:dbg`'s auto-pilot states.
+* **Game memory:** through Atmosphère's cheat service `dmnt:cht`: the running
+  game's memory map, reads and writes (with addresses like `main+0x1234` or
+  pointer paths like `[heap+0x10]+0x8`), searches (a value, or an unknown one
+  narrowed with changed/unchanged/increased/decreased), frozen addresses,
+  pausing the game, and cheats in Atmosphère's own format (added, toggled,
+  removed, and saved to `/atmosphere/contents/<program id>/cheats/<build id>.txt`).
+* **Apps:** the installed games and apps, the running one, closing it, and
+  removing one (with a typed confirmation).
+
+It is **off by default**. OpenCodeNX installs it (Settings, Console control),
+writes `/switch/OpenCodeNX/console-control.json` with a random token, and
+starts it. It listens on `127.0.0.1:4097` only, unless the user turns on
+local-network access; even then it answers private addresses only, and every
+request needs the token (`Authorization: Bearer <token>`, or `?token=`).
+
+Using any of this in online games can get a console banned from Nintendo's
+online services. Use it offline.
+
+## The API
+
+All bodies are JSON; replies are `{"ok": true, ...}` or
+`{"ok": false, "error": "..."}`.
+
+| Route | What it does |
+| --- | --- |
+| `GET /v1/ping` | `{"name":"ocnxd","version":...}`, no token needed |
+| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search |
+| `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
+| `POST /v1/input` `{"steps":[...]}` | runs input steps (below) |
+| `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |
+| `POST /v1/input/record` `{"seconds":5}` | records the player's controller as steps |
+| `GET /v1/process/info` | the game's program id, build id and memory areas |
+| `POST /v1/process/pause`, `/resume` | pauses or resumes the game |
+| `GET /v1/memory/regions` | the game's memory map |
+| `POST /v1/memory/read` `{"address", "size"}` or `{"address", "type"}` | bytes as hex, or a typed value |
+| `POST /v1/memory/write` `{"address", "hex"}` or `{"address", "type", "value"}` | writes |
+| `POST /v1/memory/search` `{"new", "type", "cmp", "value", "where"}` | starts or narrows a search |
+| `GET /v1/memory/results?offset=&limit=` | the matches with their values now |
+| `POST /v1/memory/freeze` `{"address", "type", "value"?}`, `/unfreeze`; `GET /v1/memory/frozen` | frozen addresses |
+| `GET /v1/cheats`; `POST /v1/cheats/add` `{"text", "enabled"}`, `/toggle` `{"id"}`, `/remove` `{"id"}`, `/save` | cheats |
+| `GET /v1/apps`; `POST /v1/apps/close`; `POST /v1/apps/remove` `{"id", "confirm"}` | apps |
+
+Types are `u8 s8 u16 s16 u32 s32 u64 s64 f32 f64`. Search comparisons are
+`eq ne gt lt ge le` (with a value), `changed unchanged increased decreased`,
+and `unknown` for a first search that keeps every value (256 MB at most; the
+results live in `/switch/OpenCodeNX/ocnxd/`).
+
+Input steps: `{"press": "A"}` (or `["ZL","R"]`, `"A+B"`, with `ms` and `gap`),
+`{"hold": [...]}`, `{"release": [...] | "all"}`,
+`{"stick": "left", "x": -1..1, "y": -1..1, "ms"?}`,
+`{"set": {"buttons": [...], "left": [x, y], "right": [x, y]}}`,
+`{"wait": ms}`, `{"touch": [x, y], "ms"?}`, `{"swipe": [[x, y], ...], "ms"?}`,
+`{"type": "text"}`, `{"key": "Enter"}`, `{"repeat": n, "steps": [...]}`.
+Buttons: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE`.
+
+## Building
+
+`make` in this folder with devkitPro (`devkitpro/devkita64`) builds
+`ocnxd.nsp`; the app's own `make` builds it first and carries it in its romfs.
+The server, the input sequences, the memory search and the cheat parser are
+portable C++ (`ctl_*.cpp`); the host build runs them over a pretend console
+(`backend_fake.cpp`) in `oc_tests` (`ocnxd_server`, `ocnxd_config`).
+`dmntcht.c` is OpenCodeNX's own client for `dmnt:cht`, written from the
+service's command ids and argument layouts.

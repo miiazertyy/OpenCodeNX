@@ -20,3 +20,6 @@
 auth.json
 .env
 node_modules/
+/sysmodule/build/
+*.nsp
+*.npdm

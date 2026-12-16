@@ -64,6 +64,7 @@
 #include "core/screenshot.hpp"
 #endif
 #include "ui/scroll.hpp"
+#include "../sysmodule/source/backend_fake.hpp"
 
 using namespace oc;
 
@@ -8027,6 +8028,207 @@ TEST(server_task_routes) {
     srv.stop();
     e.shutdown();
     vfs::remove_tree("/tsr");
+}
+
+// ocnxd, the console control sysmodule, on a pretend console.
+TEST(ocnxd_server) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocx/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocx");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123";
+    cfg.port = 0;
+    std::string err;
+    CHECK(srv.listen(cfg, err));
+    int port = srv.port();
+    std::thread th([&] { srv.serve(); });
+    const std::string tok = cfg.token;
+    int st = 0;
+    auto call = [&](const std::string& m, const std::string& path, const std::string& body) {
+        return Json::parse_or(http_call(port, m, path, body, tok, &st));
+    };
+
+    Json ping = Json::parse_or(http_call(port, "GET", "/v1/ping", "", "", &st));
+    CHECK(st == 200 && ping["name"].str() == "ocnxd");
+    http_call(port, "GET", "/v1/status", "", "", &st);
+    CHECK_EQ(st, 401);
+    http_call(port, "GET", "/v1/status", "", "0123456789abcdef0124", &st);
+    CHECK_EQ(st, 401);
+    http_call(port, "GET", "/v1/status?token=" + tok, "", "", &st);
+    CHECK_EQ(st, 200);
+    Json s = call("GET", "/v1/status", "");
+    CHECK(st == 200 && s["app"]["name"].str() == "Demo Quest" && s["app"]["build_id"].str() == "A0A1A2A3A4A5A6A7");
+    CHECK_EQ(s["app"]["program_id"].str(), "0100000000010000");
+    std::string jpg = http_call(port, "GET", "/v1/screen.jpg", "", tok, &st);
+    CHECK(st == 200 && jpg.size() > 100 && (unsigned char)jpg[0] == 0xFF && (unsigned char)jpg[1] == 0xD8);
+
+    // The controller.
+    Json r = call("POST", "/v1/input", R"({"steps":[{"press":"A"},{"stick":"left","x":1,"y":-0.5,"ms":200},{"type":"Hi!"},{"touch":[100,200]},{"key":"Enter"},{"repeat":2,"steps":[{"press":["ZL","R"],"ms":50}]}]})");
+    CHECK_EQ(st, 200);
+    std::vector<std::string> ev;
+    for (auto& e : be.events()) ev.push_back(e.what);
+    std::vector<std::string> want = {
+        "pad A 0 0 0 0", "pad - 0 0 0 0", "pad - 32767 -16384 0 0", "pad - 0 0 0 0",
+        "keys 2 11,225", "keys 0", "keys 0 12", "keys 0", "keys 2 30,225", "keys 0",
+        "touch 100,200", "touch -", "keys 0 40", "keys 0",
+        "pad R+ZL 0 0 0 0", "pad - 0 0 0 0", "pad R+ZL 0 0 0 0", "pad - 0 0 0 0"};
+    CHECK(ev == want);
+    if (ev != want) for (auto& e : ev) printf("  event: %s\n", e.c_str());
+    CHECK(r["ms"].number() >= 100 + 60 + 200 + 160 * 1 + 100 + 60 + 80 + 220);
+    be.clear_events();
+    r = call("POST", "/v1/input", R"({"steps":[{"press":"A"},{"press":"Q"}]})");
+    CHECK(st == 400 && r["error"].str().find("step 2: unknown button \"Q\"") == 0);
+    CHECK(be.events().empty());
+    r = call("POST", "/v1/input", R"({"steps":[{"swipe":[[10,10],[110,10]],"ms":64}]})");
+    CHECK_EQ(st, 200);
+    auto sw = be.events();
+    CHECK(sw.size() >= 5 && sw.front().what == "touch 10,10" && sw[sw.size() - 2].what == "touch 110,10" && sw.back().what == "touch -");
+    PadState a; a.buttons = BTN_A;
+    PadState l; l.ly = 30000;
+    be.set_player({{0, PadState()}, {100, a}, {300, PadState()}, {400, l}, {600, PadState()}});
+    r = call("POST", "/v1/input/record", R"({"seconds":0.8})");
+    CHECK_EQ(st, 200);
+    std::string rec = r["steps"].dump();
+    CHECK(rec.find(R"({"set":{"buttons":["A"]}})") != std::string::npos);
+    CHECK(rec.find(R"("left":[0,30000])") != std::string::npos);
+    CHECK(r["steps"][r["steps"].size() - 1].dump() == R"({"set":{}})");
+    be.clear_events();
+    // A recording plays back.
+    call("POST", "/v1/input", "{\"steps\":" + r["steps"].dump() + "}");
+    CHECK_EQ(st, 200);
+    bool saw_a = false;
+    for (auto& e : be.events()) if (e.what == "pad A 0 0 0 0") saw_a = true;
+    CHECK(saw_a);
+    call("POST", "/v1/input/release", "");
+    CHECK(st == 200 && be.events().back().what == "detach");
+
+    // Memory.
+    r = call("GET", "/v1/memory/regions", "");
+    CHECK(st == 200 && r["regions"].size() == 3 && r["regions"][2]["in"].str() == "heap" && r["regions"][0]["perm"].str() == "r-x");
+    r = call("POST", "/v1/memory/read", R"({"address":"[main+0x5000]+0x30","type":"u32"})");
+    CHECK(st == 200 && r["value"].number() == 100 && r["address"].str() == "0x20001230");
+    r = call("POST", "/v1/memory/read", R"({"address":"heap+0x1230","size":4})");
+    CHECK(st == 200 && r["hex"].str() == "64000000");
+    r = call("POST", "/v1/memory/read", R"({"address":"nowhere+1","type":"u32"})");
+    CHECK(st == 400 && r["error"].str().find("unknown base \"nowhere\"") != std::string::npos);
+    r = call("POST", "/v1/memory/search", R"({"new":true,"type":"u32","value":100,"where":"heap"})");
+    CHECK(st == 200 && r["count"].number() >= 1);
+    be.game_tick();
+    r = call("POST", "/v1/memory/search", R"({"value":93})");
+    CHECK(st == 200 && r["count"].number() == 1 && r["results"][0]["address"].str() == "0x20001230");
+    CHECK(r["results"][0]["value"].number() == 93 && r["results"][0]["previous"].number() == 93);
+    r = call("POST", "/v1/memory/search", R"({"new":true,"type":"u32","cmp":"unknown","where":"heap"})");
+    CHECK(st == 200 && r["count"].number() == 0x400000 / 4);
+    be.game_tick();
+    r = call("POST", "/v1/memory/search", R"({"cmp":"increased"})");
+    CHECK(st == 200 && r["count"].number() == 1 && r["results"][0]["address"].str() == "0x20002000");
+    r = call("POST", "/v1/memory/search", R"({"new":true,"type":"f32","value":1.5,"where":"heap"})");
+    CHECK(st == 200 && r["count"].number() == 1 && r["results"][0]["address"].str() == "0x20003004" && r["results"][0]["value"].number() == 1.5);
+    r = call("GET", "/v1/memory/results?offset=0&limit=5", "");
+    CHECK(st == 200 && r["count"].number() == 1 && r["type"].str() == "f32");
+    r = call("POST", "/v1/memory/write", R"({"address":"heap+0x1230","type":"u32","value":999})");
+    CHECK_EQ(st, 200);
+    r = call("POST", "/v1/memory/read", R"({"address":"heap+0x1230","type":"u32"})");
+    CHECK(r["value"].number() == 999);
+    r = call("POST", "/v1/memory/write", R"({"address":"heap+0x1230","type":"u8","value":300})");
+    CHECK(st == 400 && r["error"].str() == "300 doesn't fit in u8");
+    r = call("POST", "/v1/memory/write", R"({"address":"main+0x10","hex":"00"})");
+    CHECK(st == 400 && r["error"].str().find("isn't writable") != std::string::npos);
+    r = call("POST", "/v1/memory/freeze", R"({"address":"heap+0x1230","type":"u32","value":500})");
+    CHECK(st == 200 && r["value"].number() == 500);
+    be.game_tick();
+    r = call("POST", "/v1/memory/read", R"({"address":"heap+0x1230","type":"u32"})");
+    CHECK(r["value"].number() == 500);
+    r = call("GET", "/v1/memory/frozen", "");
+    CHECK(r["frozen"].size() == 1 && r["frozen"][0]["address"].str() == "0x20001230" && r["frozen"][0]["width"].number() == 4);
+    call("POST", "/v1/memory/unfreeze", R"({"address":"0x20001230"})");
+    CHECK_EQ(st, 200);
+    call("POST", "/v1/process/pause", "");
+    CHECK(st == 200 && be.events().back().what == "pause");
+
+    // Cheats.
+    r = call("POST", "/v1/cheats/add", R"({"text":"[Inf HP]\n04000000 00001230 000003E7\n\n[Fast]\r\n04000000 00003004 40000000\n"})");
+    CHECK(st == 200 && r["ids"].size() == 2);
+    r = call("POST", "/v1/cheats/add", R"({"text":"[Bad]\n0400 0000\n"})");
+    CHECK(st == 400 && r["error"].str().find("line 2: cheat codes are 8-digit hex words") == 0);
+    r = call("GET", "/v1/cheats", "");
+    CHECK(st == 200 && r["cheats"].size() == 2 && r["cheats"][0]["name"].str() == "Inf HP" && r["cheats"][0]["enabled"].boolean());
+    CHECK_EQ(r["file"].str(), "/atmosphere/contents/0100000000010000/cheats/A0A1A2A3A4A5A6A7.txt");
+    call("POST", "/v1/cheats/toggle", "{\"id\":" + std::to_string((int)r["cheats"][1]["id"].number()) + "}");
+    r = call("GET", "/v1/cheats", "");
+    CHECK(!r["cheats"][1]["enabled"].boolean());
+    r = call("POST", "/v1/cheats/save", "");
+    CHECK(st == 200 && r["cheats"].number() == 2);
+    std::string saved;
+    vfs::read_file("/ocx/atmosphere/contents/0100000000010000/cheats/A0A1A2A3A4A5A6A7.txt", saved);
+    CHECK_EQ(saved, std::string("[Inf HP]\n04000000 00001230 000003E7\n\n[Fast]\n04000000 00003004 40000000\n\n"));
+
+    // Apps.
+    r = call("GET", "/v1/apps", "");
+    CHECK(st == 200 && r["apps"].size() == 2 && r["apps"][1]["name"].str() == "Puzzle Garden" && r["apps"][1]["id"].str() == "01000000000A0000");
+    r = call("POST", "/v1/apps/remove", R"({"id":"01000000000A0000"})");
+    CHECK(st == 400 && r["error"].str().find("confirm") != std::string::npos);
+    call("POST", "/v1/apps/remove", R"({"id":"01000000000A0000","confirm":"01000000000A0000"})");
+    CHECK_EQ(st, 200);
+    CHECK(call("GET", "/v1/apps", "")["apps"].size() == 1);
+    call("POST", "/v1/apps/close", "");
+    CHECK_EQ(st, 200);
+    s = call("GET", "/v1/status", "");
+    CHECK(st == 200 && s["app"].is_null());
+    r = call("POST", "/v1/memory/read", R"({"address":"heap","size":4})");
+    CHECK(st == 409 && r["error"].str() == "no game is running");
+    call("GET", "/v1/nothing", "");
+    CHECK_EQ(st, 404);
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocx");
+}
+
+// ocnxd follows console-control.json: off without a token, on when the app
+// writes one, and off again with "enabled": false.
+TEST(ocnxd_config) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocy/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocy");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    ocnxd::Config c;
+    CHECK(!config_load(conf, c));
+    vfs::write_file("/ocy/switch/OpenCodeNX/console-control.json", "{\"token\": \"short\"}");
+    CHECK(!config_load(conf, c));
+    int port = 0;
+    for (int p = 47931; p < 47951 && !port; p++) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+        close(fd);
+    }
+    CHECK(port != 0);
+    std::string on = "{\"token\": \"abcdefabcdefabcdef12\", \"port\": " + std::to_string(port) + "}";
+    vfs::write_file("/ocy/switch/OpenCodeNX/console-control.json", on);
+    CHECK(config_load(conf, c) && c.port == port && !c.lan && c.token == "abcdefabcdefabcdef12");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    int st = 0;
+    for (int i = 0; i < 100 && st != 200; i++) {
+        http_call(port, "GET", "/v1/status", "", "abcdefabcdefabcdef12", &st);
+        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK_EQ(st, 200);
+    vfs::write_file("/ocy/switch/OpenCodeNX/console-control.json", "{\"enabled\": false, \"token\": \"abcdefabcdefabcdef12\", \"port\": " + std::to_string(port) + "}");
+    for (int i = 0; i < 80 && st != 0; i++) {
+        http_call(port, "GET", "/v1/status", "", "abcdefabcdefabcdef12", &st);
+        if (st != 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 0);   // nothing listens
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocy");
 }
 
 TEST(server_mcp_routes) {

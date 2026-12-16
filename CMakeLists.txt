@@ -22,6 +22,8 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp
   src/core/tools/*.cpp
   src/server/*.cpp
+  sysmodule/source/ctl_*.cpp
+  sysmodule/source/backend_fake.cpp
 )
 
 # The One True AWK, run inside the app (src/third_party/awk/nxawk.h).

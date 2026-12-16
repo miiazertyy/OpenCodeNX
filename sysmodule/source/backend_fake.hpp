@@ -1,0 +1,69 @@
+// backend_fake.hpp: a pretend console for ocnxd's host tests and the
+// desktop preview. A "game" with a main module and a heap, a controller log,
+// cheats, frozen addresses and two installed apps. Its clock is virtual:
+// sleep_ms moves it on at once.
+#pragma once
+
+#include "ctl.hpp"
+
+#include <map>
+
+namespace ocnxd {
+
+class FakeBackend : public Backend {
+public:
+    FakeBackend();
+    Json info() override;
+    bool screen_jpeg(std::string& out, bool overlays, std::string& err) override;
+    bool pad_set(const PadState& s, std::string& err) override;
+    void pad_detach() override;
+    bool pad_attached() override;
+    bool pad_read(PadState& out, std::string& err) override;
+    bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) override;
+    bool keys_set(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err) override;
+    void sleep_ms(int ms) override;
+    uint64_t now_ms() override;
+    bool process(ProcInfo& out, std::string& err) override;
+    bool regions(std::vector<MemRegion>& out, std::string& err) override;
+    bool read(uint64_t addr, void* buf, size_t n, std::string& err) override;
+    bool write(uint64_t addr, const void* buf, size_t n, std::string& err) override;
+    bool pause(bool paused, std::string& err) override;
+    bool freeze(uint64_t addr, int width, uint64_t& value, std::string& err) override;
+    bool unfreeze(uint64_t addr, std::string& err) override;
+    bool frozen(std::vector<Frozen>& out, std::string& err) override;
+    bool cheats(std::vector<Cheat>& out, std::string& err) override;
+    bool cheat_add(const Cheat& c, bool master, uint32_t& id, std::string& err) override;
+    bool cheat_toggle(uint32_t id, std::string& err) override;
+    bool cheat_remove(uint32_t id, std::string& err) override;
+    bool apps(std::vector<AppInfo>& out, std::string& err) override;
+    bool running(uint64_t& program_id, uint64_t& pid, std::string& err) override;
+    bool app_close(std::string& err) override;
+    bool app_remove(uint64_t id, std::string& err) override;
+
+    // For tests.
+    struct Event { uint64_t t; std::string what; };
+    std::vector<Event> events();      // "pad A+B lx ly rx ry", "touch x,y", "keys mods k1,k2", "detach"
+    void clear_events();
+    void game_tick();                 // the game's health goes down by 7, its timer up by 1
+    void set_player(std::vector<std::pair<uint64_t, PadState>> script);  // the player's pad over time
+    void set_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); screen_ = std::move(jpg); }
+    static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
+    static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
+
+private:
+    void log(const std::string& s);
+    std::mutex mu_;
+    uint64_t clock_ = 1000000;
+    bool attached_ = false, running_ = true, paused_ = false;
+    std::vector<uint8_t> main_, heap_;
+    std::map<uint64_t, Frozen> frozen_;
+    std::vector<Cheat> cheats_;
+    uint32_t next_cheat_ = 1;
+    std::vector<Event> events_;
+    std::vector<std::pair<uint64_t, PadState>> player_;
+    uint64_t player_t0_ = 0;
+    std::vector<AppInfo> apps_;
+    std::string screen_;
+};
+
+}  // namespace ocnxd

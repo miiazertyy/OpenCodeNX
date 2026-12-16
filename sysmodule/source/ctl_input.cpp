@@ -1,0 +1,430 @@
+// ctl_input.cpp: button names, the keyboard map, and input sequences.
+#include "ctl.hpp"
+
+#include <cmath>
+#include <cstring>
+
+namespace ocnxd {
+
+namespace {
+
+struct Name { const char* name; uint64_t bit; };
+const Name kButtons[] = {
+    {"A", BTN_A}, {"B", BTN_B}, {"X", BTN_X}, {"Y", BTN_Y},
+    {"LSTICK", BTN_LSTICK}, {"RSTICK", BTN_RSTICK}, {"L", BTN_L}, {"R", BTN_R},
+    {"ZL", BTN_ZL}, {"ZR", BTN_ZR}, {"PLUS", BTN_PLUS}, {"MINUS", BTN_MINUS},
+    {"LEFT", BTN_LEFT}, {"UP", BTN_UP}, {"RIGHT", BTN_RIGHT}, {"DOWN", BTN_DOWN},
+    {"HOME", BTN_HOME}, {"CAPTURE", BTN_CAPTURE},
+};
+
+std::string upper(std::string s) {
+    for (auto& c : s) if (c >= 'a' && c <= 'z') c = (char)(c - 32);
+    return s;
+}
+
+constexpr uint64_t kShiftMod = 1ull << 1;   // HidKeyboardModifier_Shift
+constexpr uint8_t kLeftShift = 0xE1;
+constexpr int kMaxMs = 120000;              // one request presses for two minutes at most
+constexpr int kMaxSteps = 20000;
+
+int clamp_axis(double v) {
+    // -1..1 as a fraction of the stick's range; bigger numbers are raw units.
+    double r = std::fabs(v) <= 1.0 ? v * 32767.0 : v;
+    if (r > 32767) r = 32767;
+    if (r < -32767) r = -32767;
+    return (int)std::lround(r);
+}
+
+bool buttons_of(const Json& v, uint64_t& out, std::string& err) {
+    out = 0;
+    auto one = [&](const std::string& s) {
+        // "A+B" works too.
+        size_t i = 0;
+        while (i <= s.size()) {
+            size_t j = s.find('+', i);
+            if (j == std::string::npos) j = s.size();
+            std::string n = s.substr(i, j - i);
+            uint64_t b;
+            if (!button_bit(n, b)) { err = "unknown button \"" + n + "\" (A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE)"; return false; }
+            out |= b;
+            i = j + 1;
+        }
+        return true;
+    };
+    if (v.is_string()) return one(v.string_ref());
+    if (v.is_array()) {
+        for (size_t i = 0; i < v.size(); i++) {
+            if (!v[i].is_string()) { err = "buttons are names like \"A\""; return false; }
+            if (!one(v[i].string_ref())) return false;
+        }
+        return true;
+    }
+    err = "buttons are a name or a list of names";
+    return false;
+}
+
+int ms_of(const Json& s, const char* key, int def) {
+    const Json& v = s[key];
+    if (!v.is_number()) return def;
+    double d = v.number();
+    if (d < 0) d = 0;
+    if (d > kMaxMs) d = kMaxMs;
+    return (int)d;
+}
+
+bool point_of(const Json& v, TouchPoint& p) {
+    if (!v.is_array() || v.size() != 2 || !v[0].is_number() || !v[1].is_number()) return false;
+    double x = v[0].number(), y = v[1].number();
+    if (x < 0 || y < 0 || x > 1279 || y > 719) return false;
+    p.x = (int32_t)x;
+    p.y = (int32_t)y;
+    return true;
+}
+
+}  // namespace
+
+bool button_bit(const std::string& name, uint64_t& bit) {
+    std::string n = upper(name);
+    if (n == "+" ) n = "PLUS";
+    if (n == "-") n = "MINUS";
+    if (n == "DLEFT" || n == "DPAD_LEFT") n = "LEFT";
+    if (n == "DRIGHT" || n == "DPAD_RIGHT") n = "RIGHT";
+    if (n == "DUP" || n == "DPAD_UP") n = "UP";
+    if (n == "DDOWN" || n == "DPAD_DOWN") n = "DOWN";
+    if (n == "L3" || n == "LS") n = "LSTICK";
+    if (n == "R3" || n == "RS") n = "RSTICK";
+    if (n == "START") n = "PLUS";
+    if (n == "SELECT") n = "MINUS";
+    for (const auto& b : kButtons)
+        if (n == b.name) { bit = b.bit; return true; }
+    return false;
+}
+
+std::string button_names(uint64_t buttons) {
+    std::string s;
+    for (const auto& b : kButtons)
+        if (buttons & b.bit) { if (!s.empty()) s += "+"; s += b.name; }
+    return s;
+}
+
+bool key_for_char(uint32_t ch, uint8_t& key, bool& shift) {
+    shift = false;
+    if (ch >= 'a' && ch <= 'z') { key = (uint8_t)(4 + ch - 'a'); return true; }
+    if (ch >= 'A' && ch <= 'Z') { key = (uint8_t)(4 + ch - 'A'); shift = true; return true; }
+    if (ch >= '1' && ch <= '9') { key = (uint8_t)(30 + ch - '1'); return true; }
+    if (ch == '0') { key = 39; return true; }
+    static const char* plain = "\n\x1b\b\t -=[]\\#;'`,./";
+    static const uint8_t pk[] = {40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56};
+    for (int i = 0; plain[i]; i++)
+        if ((uint32_t)(unsigned char)plain[i] == ch) { key = pk[i]; return true; }
+    if (ch == '\r') { key = 40; return true; }
+    static const char* shifted = "!@#$%^&*()_+{}|:\"~<>?";
+    static const uint8_t sk[] = {30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 45, 46, 47, 48, 49, 51, 52, 53, 54, 55, 56};
+    for (int i = 0; shifted[i]; i++)
+        if ((uint32_t)(unsigned char)shifted[i] == ch) { key = sk[i]; shift = true; return true; }
+    return false;
+}
+
+bool key_for_name(const std::string& name, uint8_t& key) {
+    std::string n = upper(name);
+    struct K { const char* n; uint8_t k; };
+    static const K keys[] = {
+        {"ENTER", 40}, {"RETURN", 40}, {"ESCAPE", 41}, {"ESC", 41}, {"BACKSPACE", 42},
+        {"TAB", 43}, {"SPACE", 44}, {"DELETE", 76}, {"HOME", 74}, {"END", 77},
+        {"PAGEUP", 75}, {"PAGEDOWN", 78}, {"RIGHT", 79}, {"LEFT", 80}, {"DOWN", 81}, {"UP", 82},
+        {"F1", 58}, {"F2", 59}, {"F3", 60}, {"F4", 61}, {"F5", 62}, {"F6", 63},
+        {"F7", 64}, {"F8", 65}, {"F9", 66}, {"F10", 67}, {"F11", 68}, {"F12", 69},
+    };
+    for (const auto& k : keys)
+        if (n == k.n) { key = k.k; return true; }
+    if (name.size() == 1) {
+        bool shift;
+        return key_for_char((unsigned char)name[0], key, shift);
+    }
+    return false;
+}
+
+bool Input::check(const Json& steps, std::string& err, int depth) {
+    if (!steps.is_array()) { err = "steps are a list"; return false; }
+    if (depth > 4) { err = "repeat goes 4 levels deep at most"; return false; }
+    for (size_t i = 0; i < steps.size(); i++) {
+        const Json& s = steps[i];
+        std::string where = "step " + std::to_string(i + 1) + ": ";
+        if (!s.is_object()) { err = where + "each step is an object"; return false; }
+        uint64_t b;
+        TouchPoint p;
+        if (s.has("press")) { if (!buttons_of(s["press"], b, err)) { err = where + err; return false; } }
+        else if (s.has("hold")) { if (!buttons_of(s["hold"], b, err)) { err = where + err; return false; } }
+        else if (s.has("release")) {
+            if (!(s["release"].is_string() && upper(s["release"].string_ref()) == "ALL") && !buttons_of(s["release"], b, err)) { err = where + err; return false; }
+        } else if (s.has("stick")) {
+            std::string w = s["stick"].is_string() ? upper(s["stick"].string_ref()) : "";
+            if (w != "LEFT" && w != "RIGHT" && w != "L" && w != "R") { err = where + "stick is \"left\" or \"right\""; return false; }
+            if (!s["x"].is_number() && !s["y"].is_number()) { err = where + "a stick step needs x and y (-1 to 1)"; return false; }
+        } else if (s.has("set")) {
+            const Json& v = s["set"];
+            if (!v.is_object()) { err = where + "set is an object"; return false; }
+            if (v.has("buttons") && !buttons_of(v["buttons"], b, err)) { err = where + err; return false; }
+        } else if (s.has("wait")) {
+            if (!s["wait"].is_number()) { err = where + "wait is milliseconds"; return false; }
+        } else if (s.has("touch")) {
+            if (!point_of(s["touch"], p)) { err = where + "touch is [x, y] on the 1280x720 screen"; return false; }
+        } else if (s.has("swipe")) {
+            const Json& v = s["swipe"];
+            if (!v.is_array() || v.size() < 2) { err = where + "swipe is a list of two or more [x, y] points"; return false; }
+            for (size_t k = 0; k < v.size(); k++)
+                if (!point_of(v[k], p)) { err = where + "swipe points are [x, y] on the 1280x720 screen"; return false; }
+        } else if (s.has("type")) {
+            if (!s["type"].is_string()) { err = where + "type is text"; return false; }
+            const std::string& t = s["type"].string_ref();
+            for (size_t k = 0; k < t.size(); k++) {
+                uint8_t key; bool sh;
+                if (!key_for_char((unsigned char)t[k], key, sh)) { err = where + "type takes ASCII text (letters, digits, punctuation, spaces, newlines)"; return false; }
+            }
+        } else if (s.has("key")) {
+            uint8_t key;
+            if (!s["key"].is_string() || !key_for_name(s["key"].string_ref(), key)) { err = where + "unknown key (Enter, Escape, Backspace, Tab, Space, Delete, arrows, F1-F12 or one character)"; return false; }
+        } else if (s.has("repeat")) {
+            if (!s["repeat"].is_number() || s["repeat"].number() < 1 || s["repeat"].number() > 1000) { err = where + "repeat is 1 to 1000"; return false; }
+            if (!check(s["steps"], err, depth + 1)) { err = where + err; return false; }
+        } else {
+            err = where + "a step is one of press, hold, release, stick, set, wait, touch, swipe, type, key, repeat";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Input::wait(int ms) {
+    while (ms > 0) {
+        if (cancel_) return false;
+        int d = ms > 10 ? 10 : ms;
+        be_.sleep_ms(d);
+        ms -= d;
+        elapsed_ += d;
+        if (elapsed_ > kMaxMs) return false;
+    }
+    return !cancel_;
+}
+
+bool Input::apply(std::string& err) { return be_.pad_set(pad_, err); }
+
+bool Input::step(const Json& s, std::string& err, int depth) {
+    if (cancel_) { err = "stopped"; return false; }
+    if (++pressed_ > kMaxSteps) { err = "too many steps (20000 at most)"; return false; }
+    uint64_t b = 0;
+    if (s.has("press")) {
+        buttons_of(s["press"], b, err);
+        pad_.buttons |= b;
+        if (!apply(err)) return false;
+        if (!wait(ms_of(s, "ms", 100))) { err = "stopped"; return false; }
+        pad_.buttons &= ~b;
+        if (!apply(err)) return false;
+        if (!wait(ms_of(s, "gap", 60))) { err = "stopped"; return false; }
+        return true;
+    }
+    if (s.has("hold")) {
+        buttons_of(s["hold"], b, err);
+        pad_.buttons |= b;
+        if (!apply(err)) return false;
+        return wait(ms_of(s, "ms", 0)) || (err = "stopped", false);
+    }
+    if (s.has("release")) {
+        if (s["release"].is_string() && upper(s["release"].string_ref()) == "ALL") pad_ = PadState();
+        else { buttons_of(s["release"], b, err); pad_.buttons &= ~b; }
+        if (!apply(err)) return false;
+        return wait(ms_of(s, "ms", 0)) || (err = "stopped", false);
+    }
+    if (s.has("stick")) {
+        std::string w = upper(s["stick"].string_ref());
+        bool left = w == "LEFT" || w == "L";
+        int x = clamp_axis(s["x"].is_number() ? s["x"].number() : 0);
+        int y = clamp_axis(s["y"].is_number() ? s["y"].number() : 0);
+        (left ? pad_.lx : pad_.rx) = x;
+        (left ? pad_.ly : pad_.ry) = y;
+        if (!apply(err)) return false;
+        if (s["ms"].is_number()) {
+            if (!wait(ms_of(s, "ms", 0))) { err = "stopped"; return false; }
+            (left ? pad_.lx : pad_.rx) = 0;
+            (left ? pad_.ly : pad_.ry) = 0;
+            if (!apply(err)) return false;
+        }
+        return true;
+    }
+    if (s.has("set")) {
+        const Json& v = s["set"];
+        PadState p;
+        if (v.has("buttons")) buttons_of(v["buttons"], p.buttons, err);
+        auto axis = [](const Json& a, int i) { return a.is_array() && a.size() == 2 && a[i].is_number() ? clamp_axis(a[i].number()) : 0; };
+        p.lx = axis(v["left"], 0); p.ly = axis(v["left"], 1);
+        p.rx = axis(v["right"], 0); p.ry = axis(v["right"], 1);
+        pad_ = p;
+        return apply(err);
+    }
+    if (s.has("wait")) {
+        if (!wait(ms_of(s, "wait", 0))) { err = "stopped"; return false; }
+        return true;
+    }
+    if (s.has("touch") || s.has("swipe")) {
+        std::vector<TouchPoint> path;
+        TouchPoint p;
+        if (s.has("touch")) { point_of(s["touch"], p); path.push_back(p); }
+        else for (size_t k = 0; k < s["swipe"].size(); k++) { point_of(s["swipe"][k], p); path.push_back(p); }
+        int ms = ms_of(s, "ms", s.has("touch") ? 100 : 300);
+        if (path.size() == 1) {
+            if (!be_.touch_set(path, err)) return false;
+            bool ok = wait(ms);
+            be_.touch_set({}, err);
+            if (!ok) { err = "stopped"; return false; }
+        } else {
+            // Moves along the path a frame at a time.
+            int frames = ms / 16;
+            if (frames < (int)path.size()) frames = (int)path.size();
+            for (int f = 0; f <= frames; f++) {
+                double t = (double)f / frames * (path.size() - 1);
+                size_t i = (size_t)t;
+                if (i >= path.size() - 1) i = path.size() - 2;
+                double u = t - i;
+                TouchPoint q;
+                q.x = (int32_t)std::lround(path[i].x + (path[i + 1].x - path[i].x) * u);
+                q.y = (int32_t)std::lround(path[i].y + (path[i + 1].y - path[i].y) * u);
+                if (!be_.touch_set({q}, err)) return false;
+                if (!wait(16)) { be_.touch_set({}, err); err = "stopped"; return false; }
+            }
+            be_.touch_set({}, err);
+        }
+        return wait(ms_of(s, "gap", 60)) || (err = "stopped", false);
+    }
+    if (s.has("type") || s.has("key")) {
+        std::vector<std::pair<uint8_t, bool>> seq;
+        if (s.has("type")) {
+            const std::string& t = s["type"].string_ref();
+            for (size_t k = 0; k < t.size(); k++) {
+                uint8_t key; bool sh;
+                key_for_char((unsigned char)t[k], key, sh);
+                seq.push_back({key, sh});
+            }
+        } else {
+            uint8_t key;
+            key_for_name(s["key"].string_ref(), key);
+            bool sh = false;
+            if (s["key"].string_ref().size() == 1) { uint8_t k2; key_for_char((unsigned char)s["key"].string_ref()[0], k2, sh); }
+            seq.push_back({key, sh});
+        }
+        int hold = ms_of(s, "ms", 40);
+        for (auto& k : seq) {
+            std::vector<uint8_t> keys{k.first};
+            if (k.second) keys.push_back(kLeftShift);
+            if (!be_.keys_set(k.second ? kShiftMod : 0, keys, err)) return false;
+            bool ok = wait(hold);
+            be_.keys_set(0, {}, err);
+            if (!ok || !wait(hold)) { err = "stopped"; return false; }
+        }
+        return true;
+    }
+    if (s.has("repeat")) {
+        int n = (int)s["repeat"].number();
+        for (int r = 0; r < n; r++) {
+            const Json& sub = s["steps"];
+            for (size_t i = 0; i < sub.size(); i++)
+                if (!step(sub[i], err, depth + 1)) return false;
+        }
+        return true;
+    }
+    err = "unknown step";
+    return false;
+}
+
+bool Input::run(const Json& steps, Json& report, std::string& err) {
+    if (!check(steps, err)) return false;
+    std::lock_guard<std::mutex> g(run_mu_);
+    cancel_ = false;
+    elapsed_ = 0;
+    pressed_ = 0;
+    uint64_t t0 = be_.now_ms();
+    bool ok = true;
+    for (size_t i = 0; i < steps.size() && ok; i++)
+        if (!step(steps[i], err, 0)) {
+            ok = false;
+            if (err == "stopped" && elapsed_ > kMaxMs) err = "the steps ran past two minutes; stopped there";
+            err = "step " + std::to_string(i + 1) + ": " + err;
+        }
+    if (!ok) {
+        // Nothing stays held after a failure.
+        std::string e2;
+        pad_ = PadState();
+        be_.pad_set(pad_, e2);
+        be_.touch_set({}, e2);
+        be_.keys_set(0, {}, e2);
+    }
+    report = Json::object();
+    report["ms"] = (double)(be_.now_ms() - t0);
+    report["held"] = button_names(pad_.buttons);
+    return ok;
+}
+
+void Input::release() {
+    cancel_ = true;
+    std::lock_guard<std::mutex> g(run_mu_);
+    std::string err;
+    pad_ = PadState();
+    if (be_.pad_attached()) be_.pad_set(pad_, err);
+    be_.touch_set({}, err);
+    be_.keys_set(0, {}, err);
+    be_.pad_detach();
+    cancel_ = false;
+}
+
+bool Input::record(int ms, Json& steps, std::string& err) {
+    if (ms <= 0 || ms > 60000) { err = "record for 1 to 60 seconds"; return false; }
+    steps = Json::array();
+    PadState last;
+    bool first = true;
+    uint64_t t0 = be_.now_ms(), changed = t0;
+    auto near = [](int a, int b) { return std::abs(a - b) < 2000; };
+    while (be_.now_ms() - t0 < (uint64_t)ms) {
+        PadState p;
+        if (!be_.pad_read(p, err)) return false;
+        // Small stick wobble isn't worth a step.
+        auto dz = [](int v) { return std::abs(v) < 3000 ? 0 : v; };
+        p.lx = dz(p.lx); p.ly = dz(p.ly); p.rx = dz(p.rx); p.ry = dz(p.ry);
+        bool diff = first || p.buttons != last.buttons || !near(p.lx, last.lx) || !near(p.ly, last.ly) ||
+                    !near(p.rx, last.rx) || !near(p.ry, last.ry) ||
+                    ((p.lx == 0) != (last.lx == 0)) || ((p.ly == 0) != (last.ly == 0)) ||
+                    ((p.rx == 0) != (last.rx == 0)) || ((p.ry == 0) != (last.ry == 0));
+        if (diff) {
+            uint64_t now = be_.now_ms();
+            if (!first && now > changed) {
+                Json w = Json::object();
+                w["wait"] = (double)(now - changed);
+                steps.push_back(w);
+            }
+            Json set = Json::object();
+            Json btn = Json::array();
+            for (const auto& b : kButtons)
+                if (p.buttons & b.bit) btn.push_back(b.name);
+            set["buttons"] = btn;
+            if (p.lx || p.ly) { Json a = Json::array(); a.push_back((double)p.lx); a.push_back((double)p.ly); set["left"] = a; }
+            if (p.rx || p.ry) { Json a = Json::array(); a.push_back((double)p.rx); a.push_back((double)p.ry); set["right"] = a; }
+            Json st = Json::object();
+            st["set"] = set;
+            steps.push_back(st);
+            last = p;
+            changed = now;
+            first = false;
+        }
+        be_.sleep_ms(16);
+    }
+    uint64_t now = be_.now_ms();
+    if (now > changed) {
+        Json w = Json::object();
+        w["wait"] = (double)(now - changed);
+        steps.push_back(w);
+    }
+    Json st = Json::object();
+    st["set"] = Json::object();
+    steps.push_back(st);
+    return true;
+}
+
+}  // namespace ocnxd

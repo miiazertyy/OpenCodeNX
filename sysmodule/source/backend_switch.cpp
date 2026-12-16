@@ -1,0 +1,431 @@
+// backend_switch.cpp: ocnxd's Backend on the console, with libnx.
+#include <switch.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <mutex>
+
+#include "ctl.hpp"
+#include "dmntcht.h"
+
+namespace ocnxd {
+
+namespace {
+
+std::string rc_text(const char* what, Result rc) {
+    char b[96];
+    snprintf(b, sizeof b, "%s failed (%04d-%04d, 0x%x)", what, 2000 + R_MODULE(rc), R_DESCRIPTION(rc), rc);
+    return b;
+}
+
+class SwitchBackend : public Backend {
+public:
+    Json info() override {
+        Json j = Json::object();
+        u32 v = hosversionGet();
+        char fw[32];
+        snprintf(fw, sizeof fw, "%u.%u.%u", HOSVER_MAJOR(v), HOSVER_MINOR(v), HOSVER_MICRO(v));
+        j["firmware"] = fw;
+        j["atmosphere"] = hosversionIsAtmosphere();
+        Json f = Json::object();
+        f["screen"] = hosversionAtLeast(9, 0, 0);
+        f["controller"] = hosversionAtLeast(7, 0, 0);
+        {
+            std::lock_guard<std::mutex> g(cht_mu_);
+            f["memory"] = cht_open();
+        }
+        f["apps"] = true;
+        j["features"] = f;
+        return j;
+    }
+
+    bool screen_jpeg(std::string& out, bool overlays, std::string& err) override {
+        if (!hosversionAtLeast(9, 0, 0)) { err = "screenshots need firmware 9.0.0 or later"; return false; }
+        std::lock_guard<std::mutex> g(caps_mu_);
+        if (!caps_) {
+            Result rc = capsscInitialize();
+            if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
+            caps_ = true;
+        }
+        const size_t cap = 0x80000;
+        void* buf = malloc(cap);
+        if (!buf) { err = "out of memory for the screenshot"; return false; }
+        u64 size = 0;
+        Result rc = capsscCaptureJpegScreenShot(&size, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
+        if (R_SUCCEEDED(rc)) out.assign((const char*)buf, size);
+        free(buf);
+        if (R_FAILED(rc)) { err = rc_text("the screenshot", rc); return false; }
+        return true;
+    }
+
+    bool pad_set(const PadState& s, std::string& err) override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (!hdls_ready(err)) return false;
+        if (!attached_) {
+            HiddbgHdlsDeviceInfo info = {};
+            info.deviceType = HidDeviceType_FullKey3;
+            info.npadInterfaceType = HidNpadInterfaceType_Bluetooth;
+            info.singleColorBody = RGBA8_MAXALPHA(0x23, 0x23, 0x23);
+            info.singleColorButtons = RGBA8_MAXALPHA(0xE6, 0xE6, 0xE6);
+            info.colorLeftGrip = RGBA8_MAXALPHA(0x3B, 0x6E, 0xA5);
+            info.colorRightGrip = RGBA8_MAXALPHA(0x3B, 0x6E, 0xA5);
+            Result rc = hiddbgAttachHdlsVirtualDevice(&handle_, &info);
+            if (R_FAILED(rc)) { err = rc_text("attaching the virtual controller", rc); return false; }
+            attached_ = true;
+        }
+        HiddbgHdlsState st = {};
+        st.battery_level = 4;
+        st.flags = BIT(0);
+        st.buttons = s.buttons;
+        st.analog_stick_l.x = s.lx;
+        st.analog_stick_l.y = s.ly;
+        st.analog_stick_r.x = s.rx;
+        st.analog_stick_r.y = s.ry;
+        Result rc = hiddbgSetHdlsState(handle_, &st);
+        if (R_FAILED(rc)) { err = rc_text("setting the controller", rc); return false; }
+        return true;
+    }
+
+    void pad_detach() override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (attached_) hiddbgDetachHdlsVirtualDevice(handle_);
+        attached_ = false;
+    }
+
+    bool pad_attached() override { std::lock_guard<std::mutex> g(hid_mu_); return attached_; }
+
+    bool pad_read(PadState& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (!hid_) {
+            Result rc = hidInitialize();
+            if (R_FAILED(rc)) { err = rc_text("hid", rc); return false; }
+            padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+            padInitialize(&player_, HidNpadIdType_No1, HidNpadIdType_Handheld);
+            hid_ = true;
+        }
+        padUpdate(&player_);
+        out = PadState();
+        out.buttons = padGetButtons(&player_) & 0xFFFF;
+        HidAnalogStickState l = padGetStickPos(&player_, 0), r = padGetStickPos(&player_, 1);
+        out.lx = l.x; out.ly = l.y; out.rx = r.x; out.ry = r.y;
+        return true;
+    }
+
+    bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (!hiddbg_init(err)) return false;
+        if (pts.empty()) { hiddbgUnsetTouchScreenAutoPilotState(); return true; }
+        HidTouchState st[4] = {};
+        int n = pts.size() > 4 ? 4 : (int)pts.size();
+        for (int i = 0; i < n; i++) {
+            st[i].finger_id = i;
+            st[i].x = pts[i].x;
+            st[i].y = pts[i].y;
+            st[i].diameter_x = 15;
+            st[i].diameter_y = 15;
+        }
+        Result rc = hiddbgSetTouchScreenAutoPilotState(st, n);
+        if (R_FAILED(rc)) { err = rc_text("touching the screen", rc); return false; }
+        return true;
+    }
+
+    bool keys_set(uint64_t mods, const std::vector<uint8_t>& keys, std::string& err) override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (!hiddbg_init(err)) return false;
+        if (!mods && keys.empty()) { hiddbgUnsetKeyboardAutoPilotState(); return true; }
+        HiddbgKeyboardAutoPilotState st = {};
+        st.modifiers = mods;
+        for (uint8_t k : keys) st.keys[k / 64] |= 1ull << (k % 64);
+        Result rc = hiddbgSetKeyboardAutoPilotState(&st);
+        if (R_FAILED(rc)) { err = rc_text("typing", rc); return false; }
+        return true;
+    }
+
+    void sleep_ms(int ms) override { svcSleepThread((s64)ms * 1000000ll); }
+    uint64_t now_ms() override { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
+
+    bool process(ProcInfo& p, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        if (!cht_open()) { err = "Atmosphere's cheat service (dmnt:cht) isn't there"; return false; }
+        bool has = false;
+        dmntchtHasCheatProcess(&has);
+        if (!has && R_FAILED(dmntchtForceOpenCheatProcess())) { err = "no game is running"; return false; }
+        DmntCheatProcessMetadata md;
+        Result rc = dmntchtGetCheatProcessMetadata(&md);
+        if (R_FAILED(rc)) { err = "no game is running"; return false; }
+        p = ProcInfo();
+        p.pid = md.process_id;
+        p.program_id = md.program_id;
+        memcpy(p.build_id, md.main_nso_build_id, 32);
+        p.main_base = md.main_nso_extents.base; p.main_size = md.main_nso_extents.size;
+        p.heap_base = md.heap_extents.base; p.heap_size = md.heap_extents.size;
+        p.alias_base = md.alias_extents.base; p.alias_size = md.alias_extents.size;
+        p.aslr_base = md.address_space_extents.base; p.aslr_size = md.address_space_extents.size;
+        return true;
+    }
+
+    bool regions(std::vector<MemRegion>& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        out.clear();
+        u64 count = 0;
+        Result rc = dmntchtGetCheatProcessMappingCount(&count);
+        if (R_FAILED(rc)) { err = rc_text("listing memory", rc); return false; }
+        MemoryInfo mi[32];
+        for (u64 off = 0; off < count;) {
+            u64 got = 0;
+            rc = dmntchtGetCheatProcessMappings(mi, 32, off, &got);
+            if (R_FAILED(rc) || got == 0) break;
+            for (u64 i = 0; i < got; i++)
+                if (mi[i].type != MemType_Unmapped && mi[i].perm)
+                    out.push_back({mi[i].addr, mi[i].size, mi[i].type, mi[i].perm & 7});
+            off += got;
+        }
+        return true;
+    }
+
+    bool read(uint64_t addr, void* buf, size_t n, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtReadCheatProcessMemory(addr, buf, n);
+        if (R_FAILED(rc)) {
+            char b[64];
+            snprintf(b, sizeof b, "reading 0x%llx", (unsigned long long)addr);
+            err = rc_text(b, rc);
+            return false;
+        }
+        return true;
+    }
+
+    bool write(uint64_t addr, const void* buf, size_t n, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtWriteCheatProcessMemory(addr, buf, n);
+        if (R_FAILED(rc)) {
+            char b[64];
+            snprintf(b, sizeof b, "writing 0x%llx", (unsigned long long)addr);
+            err = rc_text(b, rc);
+            return false;
+        }
+        return true;
+    }
+
+    bool pause(bool on, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = on ? dmntchtPauseCheatProcess() : dmntchtResumeCheatProcess();
+        if (R_FAILED(rc)) { err = rc_text(on ? "pausing the game" : "resuming the game", rc); return false; }
+        return true;
+    }
+
+    bool freeze(uint64_t addr, int width, uint64_t& value, std::string& err) override {
+        if (width != 1 && width != 2 && width != 4 && width != 8) { err = "width is 1, 2, 4 or 8"; return false; }
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtEnableFrozenAddress(addr, (u64)width, &value);
+        if (R_FAILED(rc)) { err = rc_text("freezing", rc); return false; }
+        return true;
+    }
+
+    bool unfreeze(uint64_t addr, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtDisableFrozenAddress(addr);
+        if (R_FAILED(rc)) { err = rc_text("unfreezing", rc); return false; }
+        return true;
+    }
+
+    bool frozen(std::vector<Frozen>& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        out.clear();
+        u64 count = 0;
+        Result rc = dmntchtGetFrozenAddressCount(&count);
+        if (R_FAILED(rc)) { err = rc_text("listing frozen addresses", rc); return false; }
+        DmntFrozenAddressEntry e[32];
+        for (u64 off = 0; off < count;) {
+            u64 got = 0;
+            if (R_FAILED(dmntchtGetFrozenAddresses(e, 32, off, &got)) || !got) break;
+            for (u64 i = 0; i < got; i++) out.push_back({e[i].address, e[i].value.value, e[i].value.width});
+            off += got;
+        }
+        return true;
+    }
+
+    bool cheats(std::vector<Cheat>& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        out.clear();
+        u64 count = 0;
+        Result rc = dmntchtGetCheatCount(&count);
+        if (R_FAILED(rc)) { err = rc_text("listing cheats", rc); return false; }
+        auto* e = (DmntCheatEntry*)malloc(sizeof(DmntCheatEntry) * 8);
+        if (!e) { err = "out of memory"; return false; }
+        for (u64 off = 0; off < count;) {
+            u64 got = 0;
+            if (R_FAILED(dmntchtGetCheats(e, 8, off, &got)) || !got) break;
+            for (u64 i = 0; i < got; i++) {
+                Cheat c;
+                c.id = e[i].cheat_id;
+                c.enabled = e[i].enabled;
+                c.name.assign(e[i].definition.readable_name, strnlen(e[i].definition.readable_name, 0x40));
+                u32 n = e[i].definition.num_opcodes > 0x100 ? 0x100 : e[i].definition.num_opcodes;
+                c.opcodes.assign(e[i].definition.opcodes, e[i].definition.opcodes + n);
+                out.push_back(c);
+            }
+            off += got;
+        }
+        free(e);
+        return true;
+    }
+
+    bool cheat_add(const Cheat& c, bool master, uint32_t& id, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        auto* d = (DmntCheatDefinition*)calloc(1, sizeof(DmntCheatDefinition));
+        if (!d) { err = "out of memory"; return false; }
+        strncpy(d->readable_name, c.name.c_str(), 0x3F);
+        d->num_opcodes = (u32)(c.opcodes.size() > 0x100 ? 0x100 : c.opcodes.size());
+        memcpy(d->opcodes, c.opcodes.data(), d->num_opcodes * 4);
+        Result rc = master ? dmntchtSetMasterCheat(d) : dmntchtAddCheat(d, true, &id);
+        free(d);
+        if (master) id = 0;
+        if (R_FAILED(rc)) { err = rc_text("adding the cheat", rc); return false; }
+        return true;
+    }
+
+    bool cheat_toggle(uint32_t id, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtToggleCheat(id);
+        if (R_FAILED(rc)) { err = rc_text("toggling the cheat", rc); return false; }
+        return true;
+    }
+
+    bool cheat_remove(uint32_t id, std::string& err) override {
+        std::lock_guard<std::mutex> g(cht_mu_);
+        Result rc = dmntchtRemoveCheat(id);
+        if (R_FAILED(rc)) { err = rc_text("removing the cheat", rc); return false; }
+        return true;
+    }
+
+    bool apps(std::vector<AppInfo>& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(ns_mu_);
+        if (!ns_) {
+            Result rc = nsInitialize();
+            if (R_FAILED(rc)) { err = rc_text("ns", rc); return false; }
+            ns_ = true;
+        }
+        out.clear();
+        NsApplicationRecord recs[32];
+        s32 off = 0, got = 0;
+        NsApplicationControlData* cd = nullptr;
+        while (R_SUCCEEDED(nsListApplicationRecord(recs, 32, off, &got)) && got > 0) {
+            for (s32 i = 0; i < got; i++) {
+                u64 id = recs[i].application_id;
+                auto it = names_.find(id);
+                if (it == names_.end()) {
+                    AppInfo a;
+                    a.id = id;
+                    if (!cd) cd = (NsApplicationControlData*)malloc(sizeof(NsApplicationControlData));
+                    u64 size = 0;
+                    if (cd && R_SUCCEEDED(nsGetApplicationControlData(NsApplicationControlSource_Storage, id, cd, sizeof(*cd), &size))) {
+                        for (int l = 0; l < 16; l++) {
+                            const NacpLanguageEntry& e = cd->nacp.lang[l];
+                            if (e.name[0]) {
+                                a.name.assign(e.name, strnlen(e.name, sizeof e.name));
+                                a.publisher.assign(e.author, strnlen(e.author, sizeof e.author));
+                                break;
+                            }
+                        }
+                        a.version.assign(cd->nacp.display_version, strnlen(cd->nacp.display_version, sizeof cd->nacp.display_version));
+                    }
+                    it = names_.emplace(id, a).first;
+                }
+                out.push_back(it->second);
+            }
+            off += got;
+        }
+        free(cd);
+        return true;
+    }
+
+    bool running(uint64_t& prog, uint64_t& pid, std::string& err) override {
+        std::lock_guard<std::mutex> g(pm_mu_);
+        if (!pm_) {
+            Result rc = pmdmntInitialize();
+            if (R_SUCCEEDED(rc)) rc = pminfoInitialize();
+            if (R_FAILED(rc)) { err = rc_text("pm", rc); return false; }
+            pm_ = true;
+        }
+        prog = pid = 0;
+        u64 p = 0;
+        if (R_FAILED(pmdmntGetApplicationProcessId(&p))) return true;
+        u64 t = 0;
+        if (R_FAILED(pminfoGetProgramId(&t, p))) return true;
+        pid = p;
+        prog = t;
+        return true;
+    }
+
+    bool app_close(std::string& err) override {
+        uint64_t prog = 0, pid = 0;
+        if (!running(prog, pid, err)) return false;
+        if (!prog) { err = "no game or app is running"; return false; }
+        std::lock_guard<std::mutex> g(pm_mu_);
+        if (!pmshell_) {
+            Result rc = pmshellInitialize();
+            if (R_FAILED(rc)) { err = rc_text("pm:shell", rc); return false; }
+            pmshell_ = true;
+        }
+        Result rc = pmshellTerminateProgram(prog);
+        if (R_FAILED(rc)) { err = rc_text("closing the app", rc); return false; }
+        return true;
+    }
+
+    bool app_remove(uint64_t id, std::string& err) override {
+        uint64_t prog = 0, pid = 0;
+        if (running(prog, pid, err) && prog == id) { err = "close the app first"; return false; }
+        std::lock_guard<std::mutex> g(ns_mu_);
+        if (!ns_) {
+            Result rc = nsInitialize();
+            if (R_FAILED(rc)) { err = rc_text("ns", rc); return false; }
+            ns_ = true;
+        }
+        Result rc = nsDeleteApplicationCompletely(id);
+        if (R_FAILED(rc)) { err = rc_text("removing the app", rc); return false; }
+        names_.erase(id);
+        return true;
+    }
+
+private:
+    bool cht_open() {
+        if (!cht_) cht_ = R_SUCCEEDED(dmntchtInitialize());
+        return cht_;
+    }
+    bool hiddbg_init(std::string& err) {
+        if (hiddbg_) return true;
+        Result rc = hiddbgInitialize();
+        if (R_FAILED(rc)) { err = rc_text("hid:dbg", rc); return false; }
+        hiddbg_ = true;
+        return true;
+    }
+    bool hdls_ready(std::string& err) {
+        if (hdls_) return true;
+        if (!hosversionAtLeast(7, 0, 0)) { err = "the virtual controller needs firmware 7.0.0 or later"; return false; }
+        if (!hiddbg_init(err)) return false;
+        if (!work_) work_ = aligned_alloc(0x1000, 0x1000);
+        if (!work_) { err = "out of memory"; return false; }
+        Result rc = hiddbgAttachHdlsWorkBuffer(&session_, work_, 0x1000);
+        if (R_FAILED(rc)) { err = rc_text("the virtual controller", rc); return false; }
+        hdls_ = true;
+        return true;
+    }
+
+    std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_;
+    bool caps_ = false, hiddbg_ = false, hdls_ = false, attached_ = false, hid_ = false;
+    bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false;
+    HiddbgHdlsSessionId session_ = {};
+    HiddbgHdlsHandle handle_ = {};
+    void* work_ = nullptr;
+    ::PadState player_ = {};
+    std::map<uint64_t, AppInfo> names_;
+};
+
+}  // namespace
+
+Backend* switch_backend() { return new SwitchBackend(); }
+
+}  // namespace ocnxd

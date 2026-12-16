@@ -1,0 +1,659 @@
+// ctl_server.cpp: ocnxd's HTTP server and its routes.
+#include "ctl.hpp"
+
+#include <arpa/inet.h>
+#include <cerrno>
+#include <chrono>
+#include <thread>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace ocnxd {
+
+namespace {
+
+constexpr size_t kMaxBody = 1 << 20;
+constexpr int kMaxConns = 4;
+constexpr size_t kMaxRead = 64 * 1024;
+
+std::string hex(uint64_t v) {
+    char b[24];
+    snprintf(b, sizeof b, "0x%llx", (unsigned long long)v);
+    return b;
+}
+
+std::string tid(uint64_t v) {
+    char b[24];
+    snprintf(b, sizeof b, "%016llX", (unsigned long long)v);
+    return b;
+}
+
+std::string to_hex(const uint8_t* p, size_t n) {
+    static const char* d = "0123456789abcdef";
+    std::string s;
+    s.reserve(n * 2);
+    for (size_t i = 0; i < n; i++) { s += d[p[i] >> 4]; s += d[p[i] & 15]; }
+    return s;
+}
+
+bool from_hex(const std::string& s, std::vector<uint8_t>& out) {
+    std::string h;
+    for (char c : s)
+        if (!isspace((unsigned char)c)) h += c;
+    if (h.size() % 2) return false;
+    out.clear();
+    for (size_t i = 0; i < h.size(); i += 2) {
+        if (!isxdigit((unsigned char)h[i]) || !isxdigit((unsigned char)h[i + 1])) return false;
+        out.push_back((uint8_t)strtoul(h.substr(i, 2).c_str(), nullptr, 16));
+    }
+    return true;
+}
+
+std::string query_get(const std::string& q, const std::string& key) {
+    size_t i = 0;
+    while (i <= q.size()) {
+        size_t j = q.find('&', i);
+        if (j == std::string::npos) j = q.size();
+        std::string kv = q.substr(i, j - i);
+        size_t eq = kv.find('=');
+        if (kv.substr(0, eq) == key) return eq == std::string::npos ? "" : kv.substr(eq + 1);
+        i = j + 1;
+    }
+    return "";
+}
+
+bool private_addr(uint32_t a) {  // host order
+    return (a >> 24) == 127 || (a >> 24) == 10 || (a >> 20) == 0xAC1 || (a >> 16) == 0xC0A8 || (a >> 16) == 0xA9FE;
+}
+
+void mkdirs(const std::string& path) {
+    for (size_t i = 1; i <= path.size(); i++)
+        if (i == path.size() || path[i] == '/') mkdir(path.substr(0, i).c_str(), 0755);
+}
+
+const char* status_text(int s) {
+    switch (s) {
+        case 200: return "OK";
+        case 400: return "Bad Request";
+        case 401: return "Unauthorized";
+        case 403: return "Forbidden";
+        case 404: return "Not Found";
+        case 405: return "Method Not Allowed";
+        case 409: return "Conflict";
+        case 413: return "Payload Too Large";
+        case 503: return "Service Unavailable";
+        default: return "Error";
+    }
+}
+
+bool send_all(int fd, const char* p, size_t n) {
+    while (n > 0) {
+        ssize_t w = send(fd, p, n, 0);
+        if (w <= 0) {
+            if (w < 0 && errno == EINTR) continue;
+            return false;
+        }
+        p += w;
+        n -= (size_t)w;
+    }
+    return true;
+}
+
+struct ConnArg { Server* s; int fd; };
+
+// Wall-clock time: the backend's clock may be a test's virtual one.
+uint64_t real_ms() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+void nap(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+}  // namespace
+
+bool config_load(const std::string& path, Config& out) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    std::string text;
+    char buf[1024];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < 65536) text.append(buf, n);
+    fclose(f);
+    Json j;
+    if (!Json::parse(text, j) || !j.is_object()) return false;
+    if (!j["enabled"].boolean(true)) return false;
+    out.token = j["token"].str();
+    out.port = (int)j["port"].integer(kDefaultPort);
+    if (out.port <= 0 || out.port > 65535) out.port = kDefaultPort;
+    out.lan = j["lan"].boolean(false);
+    return out.token.size() >= 16;
+}
+
+Server::Server(Backend& be, std::string data_dir, std::string sd_root)
+    : be_(be), data_dir_(std::move(data_dir)), sd_root_(std::move(sd_root)), input_(be),
+      search_(be, data_dir_ + "/ocnxd") {
+    mkdirs(data_dir_ + "/ocnxd");
+    started_ = be_.now_ms();
+}
+
+Server::~Server() {
+    stop();
+    if (listen_fd_ >= 0) close(listen_fd_);
+    while (conns_ > 0) nap(10);
+}
+
+bool Server::listen(const Config& cfg, std::string& err) {
+    {
+        std::lock_guard<std::mutex> g(cfg_mu_);
+        cfg_ = cfg;
+    }
+    if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { err = "socket: " + std::string(strerror(errno)); return false; }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)cfg.port);
+    a.sin_addr.s_addr = htonl(cfg.lan ? INADDR_ANY : INADDR_LOOPBACK);
+    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 8) != 0) {
+        err = "port " + std::to_string(cfg.port) + ": " + strerror(errno);
+        close(fd);
+        return false;
+    }
+    socklen_t len = sizeof a;
+    getsockname(fd, (sockaddr*)&a, &len);
+    port_ = ntohs(a.sin_port);
+    listen_fd_ = fd;
+    stop_ = false;
+    return true;
+}
+
+void Server::stop() { stop_ = true; }
+
+bool Server::reload_config() {
+    if (config_path_.empty()) return false;
+    struct stat st;
+    int64_t mt = stat(config_path_.c_str(), &st) == 0 ? (int64_t)st.st_mtime * 1000 + (int64_t)st.st_size : -2;
+    if (mt == config_mtime_) return false;
+    config_mtime_ = mt;
+    Config c;
+    bool on = config_load(config_path_, c);
+    std::lock_guard<std::mutex> g(cfg_mu_);
+    if (!on) { cfg_.token.clear(); return true; }
+    bool moved = c.port != cfg_.port || c.lan != cfg_.lan;
+    cfg_.token = c.token;
+    if (moved) { cfg_.port = c.port; cfg_.lan = c.lan; }
+    return moved;
+}
+
+void Server::serve() {
+    uint64_t checked = real_ms();
+    while (!stop_ && !relisten_) {
+        pollfd p{listen_fd_, POLLIN, 0};
+        int r = poll(&p, 1, 500);
+        if (!config_path_.empty() && real_ms() - checked > 2000) {
+            checked = real_ms();
+            if (reload_config()) { relisten_ = true; break; }
+            std::lock_guard<std::mutex> g(cfg_mu_);
+            if (cfg_.token.empty()) { relisten_ = true; break; }
+        }
+        if (r <= 0 || !(p.revents & POLLIN)) continue;
+        sockaddr_in peer{};
+        socklen_t len = sizeof peer;
+        int fd = accept(listen_fd_, (sockaddr*)&peer, &len);
+        if (fd < 0) continue;
+        bool lan;
+        {
+            std::lock_guard<std::mutex> g(cfg_mu_);
+            lan = cfg_.lan;
+        }
+        uint32_t ip = ntohl(peer.sin_addr.s_addr);
+        if (!private_addr(ip) || (!lan && (ip >> 24) != 127) || conns_ >= kMaxConns) {
+            const char* busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            const char* no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            const char* m = conns_ >= kMaxConns ? busy : no;
+            send_all(fd, m, strlen(m));
+            close(fd);
+            continue;
+        }
+        conns_++;
+        auto* arg = new ConnArg{this, fd};
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 128 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_t th;
+        if (pthread_create(&th, &attr, [](void* p) -> void* {
+                auto* a = (ConnArg*)p;
+                a->s->connection(a->fd);
+                delete a;
+                return nullptr;
+            }, arg) != 0) {
+            conns_--;
+            close(fd);
+            delete arg;
+        }
+        pthread_attr_destroy(&attr);
+    }
+}
+
+void Server::run(const std::string& config_path) {
+    config_path_ = config_path;
+    while (!stop_) {
+        relisten_ = false;
+        config_mtime_ = -1;
+        reload_config();
+        Config c;
+        {
+            std::lock_guard<std::mutex> g(cfg_mu_);
+            c = cfg_;
+        }
+        if (c.token.empty()) {
+            if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
+            input_.release();
+            nap(1000);
+            continue;
+        }
+        if (c.port <= 0) c.port = kDefaultPort;
+        std::string err;
+        if (!listen(c, err)) { nap(3000); continue; }
+        serve();
+    }
+}
+
+bool Server::authorized(const std::string& auth, const std::string& query) {
+    std::string tok;
+    {
+        std::lock_guard<std::mutex> g(cfg_mu_);
+        tok = cfg_.token;
+    }
+    if (tok.empty()) return false;
+    std::string given;
+    if (auth.compare(0, 7, "Bearer ") == 0) given = auth.substr(7);
+    else given = query_get(query, "token");
+    if (given.size() != tok.size()) return false;
+    unsigned char d = 0;
+    for (size_t i = 0; i < tok.size(); i++) d |= (unsigned char)(given[i] ^ tok[i]);
+    return d == 0;
+}
+
+void Server::connection(int fd) {
+    std::string req;
+    char buf[4096];
+    size_t head_end = std::string::npos;
+    uint64_t t0 = real_ms();
+    auto readsome = [&]() {
+        pollfd p{fd, POLLIN, 0};
+        if (poll(&p, 1, 1000) <= 0) return real_ms() - t0 < 15000;
+        ssize_t n = recv(fd, buf, sizeof buf, 0);
+        if (n <= 0) return false;
+        req.append(buf, (size_t)n);
+        return true;
+    };
+    while ((head_end = req.find("\r\n\r\n")) == std::string::npos && req.size() < 16384)
+        if (!readsome()) break;
+    int status = 400;
+    std::string type = "application/json", out;
+    if (head_end != std::string::npos) {
+        std::string head = req.substr(0, head_end);
+        size_t sp1 = head.find(' '), sp2 = head.find(' ', sp1 + 1);
+        std::string method = head.substr(0, sp1);
+        std::string target = sp1 == std::string::npos ? "" : head.substr(sp1 + 1, sp2 - sp1 - 1);
+        std::string path = target.substr(0, target.find('?'));
+        std::string query = target.find('?') == std::string::npos ? "" : target.substr(target.find('?') + 1);
+        std::string auth;
+        size_t clen = 0;
+        size_t i = head.find("\r\n");
+        while (i != std::string::npos && i < head.size()) {
+            size_t e = head.find("\r\n", i + 2);
+            std::string line = head.substr(i + 2, (e == std::string::npos ? head.size() : e) - i - 2);
+            size_t colon = line.find(':');
+            if (colon != std::string::npos) {
+                std::string k = line.substr(0, colon), v = line.substr(colon + 1);
+                while (!v.empty() && v[0] == ' ') v.erase(0, 1);
+                for (auto& c : k) c = (char)tolower((unsigned char)c);
+                if (k == "content-length") clen = (size_t)strtoull(v.c_str(), nullptr, 10);
+                else if (k == "authorization") auth = v;
+            }
+            i = e;
+        }
+        if (clen > kMaxBody) {
+            status = 413;
+            out = "{\"ok\":false,\"error\":\"the body is over 1 MB\"}";
+        } else {
+            while (req.size() - head_end - 4 < clen)
+                if (!readsome()) break;
+            std::string body = req.substr(head_end + 4, clen);
+            if (path == "/v1/ping") {
+                Json j = Json::object();
+                j["ok"] = true;
+                j["name"] = "ocnxd";
+                j["version"] = kVersion;
+                status = 200;
+                out = j.dump();
+            } else if (!authorized(auth, query)) {
+                status = 401;
+                out = "{\"ok\":false,\"error\":\"a token is needed (Authorization: Bearer ...)\"}";
+            } else {
+                handle(method, path, query, body, status, type, out);
+            }
+        }
+    }
+    std::string resp = "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) +
+                       "\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(out.size()) +
+                       "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    if (send_all(fd, resp.data(), resp.size())) send_all(fd, out.data(), out.size());
+    shutdown(fd, SHUT_WR);
+    close(fd);
+    conns_--;
+}
+
+bool Server::proc(ProcInfo& p, std::string& err) { return be_.process(p, err); }
+
+namespace {
+
+Json proc_json(const ProcInfo& p) {
+    Json j = Json::object();
+    j["pid"] = (double)p.pid;
+    j["program_id"] = tid(p.program_id);
+    j["build_id"] = build_id_hex(p);
+    auto ext = [&](const char* k, uint64_t b, uint64_t s) {
+        Json e = Json::object();
+        e["base"] = hex(b);
+        e["size"] = hex(s);
+        j[k] = e;
+    };
+    ext("main", p.main_base, p.main_size);
+    ext("heap", p.heap_base, p.heap_size);
+    ext("alias", p.alias_base, p.alias_size);
+    ext("aslr", p.aslr_base, p.aslr_size);
+    return j;
+}
+
+const char* region_kind(const ProcInfo& p, const MemRegion& r) {
+    if (r.base >= p.main_base && r.base < p.main_base + p.main_size) return "main";
+    if (r.base >= p.heap_base && r.base < p.heap_base + p.heap_size) return "heap";
+    if (r.base >= p.alias_base && r.base < p.alias_base + p.alias_size) return "alias";
+    return "other";
+}
+
+std::string perm_str(uint32_t p) {
+    std::string s;
+    s += p & 1 ? 'r' : '-';
+    s += p & 2 ? 'w' : '-';
+    s += p & 4 ? 'x' : '-';
+    return s;
+}
+
+}  // namespace
+
+void Server::handle(const std::string& method, const std::string& path, const std::string& query,
+                    const std::string& body, int& status, std::string& type, std::string& out) {
+    Json req = Json::object(), res = Json::object();
+    std::string err;
+    type = "application/json";
+    status = 200;
+    if (!body.empty() && (!Json::parse(body, req) || !req.is_object())) {
+        status = 400;
+        out = "{\"ok\":false,\"error\":\"the body is a JSON object\"}";
+        return;
+    }
+    bool post = method == "POST", get = method == "GET";
+    auto fail = [&](int st, const std::string& e) {
+        status = st;
+        Json j = Json::object();
+        j["ok"] = false;
+        j["error"] = e;
+        out = j.dump();
+    };
+    auto addr_of = [&](const Json& v, const ProcInfo& p, uint64_t& a) {
+        if (v.is_number()) { a = (uint64_t)v.number(); return true; }
+        if (v.is_string()) return address_eval(be_, p, v.string_ref(), a, err);
+        err = "address is a number or an expression like \"main+0x1234\" or \"[heap+0x10]+0x8\"";
+        return false;
+    };
+    bool ok = true;
+
+    if (path == "/v1/status" && get) {
+        res = be_.info();
+        res["version"] = kVersion;
+        res["uptime_s"] = (double)((be_.now_ms() - started_) / 1000);
+        uint64_t prog = 0, pid = 0;
+        std::string e;
+        if (be_.running(prog, pid, e) && prog) {
+            Json app = Json::object();
+            app["program_id"] = tid(prog);
+            app["pid"] = (double)pid;
+            std::vector<AppInfo> apps;
+            if (be_.apps(apps, e))
+                for (auto& a : apps)
+                    if (a.id == prog) { app["name"] = a.name; app["version"] = a.version; }
+            ProcInfo p;
+            if (be_.process(p, e)) app["build_id"] = build_id_hex(p);
+            res["app"] = app;
+        } else res["app"] = nullptr;
+        res["controller"] = be_.pad_attached();
+        res["search"] = search_.state();
+    } else if (path == "/v1/screen.jpg" && get) {
+        std::string jpg;
+        if (!be_.screen_jpeg(jpg, query_get(query, "overlays") == "1", err)) return fail(503, err);
+        type = "image/jpeg";
+        out = std::move(jpg);
+        return;
+    } else if (path == "/v1/input" && post) {
+        Json rep;
+        if (!input_.run(req["steps"], rep, err)) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
+        res = rep;
+    } else if (path == "/v1/input/release" && post) {
+        input_.release();
+    } else if (path == "/v1/input/record" && post) {
+        Json steps;
+        double secs = req["seconds"].number(5);
+        if (!input_.record((int)(secs * 1000), steps, err)) return fail(400, err);
+        res["steps"] = steps;
+    } else if (path.compare(0, 11, "/v1/memory/") == 0 || path.compare(0, 12, "/v1/process/") == 0 ||
+               path.compare(0, 10, "/v1/cheats") == 0) {
+        ProcInfo p;
+        if (!proc(p, err)) return fail(409, err);
+        if (path == "/v1/process/info" && get) {
+            res = proc_json(p);
+        } else if (path == "/v1/process/pause" && post) {
+            ok = be_.pause(true, err);
+        } else if (path == "/v1/process/resume" && post) {
+            ok = be_.pause(false, err);
+        } else if (path == "/v1/memory/regions" && get) {
+            std::vector<MemRegion> rs;
+            ok = be_.regions(rs, err);
+            Json arr = Json::array();
+            for (auto& r : rs) {
+                if (!r.perm) continue;
+                Json j = Json::object();
+                j["base"] = hex(r.base);
+                j["size"] = hex(r.size);
+                j["perm"] = perm_str(r.perm);
+                j["type"] = (double)r.type;
+                j["in"] = region_kind(p, r);
+                arr.push_back(j);
+            }
+            res["process"] = proc_json(p);
+            res["regions"] = arr;
+        } else if (path == "/v1/memory/read" && post) {
+            uint64_t a;
+            if (!addr_of(req["address"], p, a)) return fail(400, err);
+            res["address"] = hex(a);
+            if (req.has("type")) {
+                VType t;
+                if (!vtype_parse(req["type"].str(), t)) return fail(400, "type is u8 s8 u16 s16 u32 s32 u64 s64 f32 or f64");
+                uint64_t v = 0;
+                if (!be_.read(a, &v, vtype_size(t), err)) return fail(400, err);
+                res["type"] = vtype_name(t);
+                res["value"] = value_decode(t, v);
+                res["hex"] = hex(v);
+            } else {
+                size_t n = (size_t)req["size"].integer(16);
+                if (n == 0 || n > kMaxRead) return fail(400, "size is 1 to 65536 bytes");
+                std::vector<uint8_t> b(n);
+                if (!be_.read(a, b.data(), n, err)) return fail(400, err);
+                res["hex"] = to_hex(b.data(), n);
+            }
+        } else if (path == "/v1/memory/write" && post) {
+            uint64_t a;
+            if (!addr_of(req["address"], p, a)) return fail(400, err);
+            std::vector<uint8_t> b;
+            if (req.has("hex")) {
+                if (!from_hex(req["hex"].str(), b) || b.empty() || b.size() > kMaxRead) return fail(400, "hex is 1 to 65536 bytes of hex digits");
+            } else {
+                VType t;
+                if (!vtype_parse(req["type"].str(), t)) return fail(400, "write takes hex, or a type (u8 s8 u16 s16 u32 s32 u64 s64 f32 f64) and a value");
+                uint64_t raw;
+                if (!value_encode(t, req["value"], raw, err)) return fail(400, err);
+                b.resize(vtype_size(t));
+                memcpy(b.data(), &raw, b.size());
+            }
+            if (!be_.write(a, b.data(), b.size(), err)) return fail(400, err);
+            res["address"] = hex(a);
+            res["bytes"] = (double)b.size();
+        } else if (path == "/v1/memory/search" && post) {
+            std::string cmp = req["cmp"].str("eq");
+            if (req["new"].boolean(false) || !search_.state()["active"].boolean()) {
+                VType t;
+                if (!vtype_parse(req["type"].str("u32"), t)) return fail(400, "type is u8 s8 u16 s16 u32 s32 u64 s64 f32 or f64");
+                if (!search_.start(t, cmp, req["value"], req["where"].str("all"), res, err)) return fail(400, err);
+            } else if (!search_.next(cmp, req["value"], res, err)) return fail(400, err);
+            Json list;
+            search_.results(0, 20, list, err);
+            res["results"] = list;
+            Json st = search_.state();
+            res["type"] = st["type"];
+        } else if (path == "/v1/memory/results" && get) {
+            Json list;
+            size_t off = (size_t)strtoull(query_get(query, "offset").c_str(), nullptr, 10);
+            std::string ls = query_get(query, "limit");
+            size_t lim = ls.empty() ? 100 : (size_t)strtoull(ls.c_str(), nullptr, 10);
+            if (!search_.results(off, lim, list, err)) return fail(400, err);
+            res = search_.state();
+            res["results"] = list;
+        } else if (path == "/v1/memory/clear" && post) {
+            search_.clear();
+        } else if (path == "/v1/memory/freeze" && post) {
+            uint64_t a;
+            if (!addr_of(req["address"], p, a)) return fail(400, err);
+            VType t;
+            if (!vtype_parse(req["type"].str("u32"), t)) return fail(400, "type is u8 s8 u16 s16 u32 s32 u64 s64 f32 or f64");
+            if (req.has("value")) {
+                uint64_t raw;
+                if (!value_encode(t, req["value"], raw, err)) return fail(400, err);
+                if (!be_.write(a, &raw, vtype_size(t), err)) return fail(400, err);
+            }
+            uint64_t v = 0;
+            if (!be_.freeze(a, vtype_size(t), v, err)) return fail(400, err);
+            res["address"] = hex(a);
+            res["value"] = value_decode(t, v);
+        } else if (path == "/v1/memory/unfreeze" && post) {
+            uint64_t a;
+            if (!addr_of(req["address"], p, a)) return fail(400, err);
+            ok = be_.unfreeze(a, err);
+        } else if (path == "/v1/memory/frozen" && get) {
+            std::vector<Frozen> fs;
+            ok = be_.frozen(fs, err);
+            Json arr = Json::array();
+            for (auto& f : fs) {
+                Json j = Json::object();
+                j["address"] = hex(f.address);
+                j["width"] = f.width;
+                j["value"] = hex(f.value);
+                arr.push_back(j);
+            }
+            res["frozen"] = arr;
+        } else if (path == "/v1/cheats" && get) {
+            std::vector<Cheat> cs;
+            ok = be_.cheats(cs, err);
+            Json arr = Json::array();
+            for (auto& c : cs) {
+                Json j = Json::object();
+                j["id"] = (double)c.id;
+                j["name"] = c.name;
+                j["enabled"] = c.enabled;
+                j["words"] = (double)c.opcodes.size();
+                arr.push_back(j);
+            }
+            res["cheats"] = arr;
+            res["file"] = "/atmosphere/contents/" + tid(p.program_id) + "/cheats/" + build_id_hex(p) + ".txt";
+        } else if (path == "/v1/cheats/add" && post) {
+            std::vector<Cheat> cs;
+            std::vector<bool> master;
+            if (!cheats_parse(req["text"].str(), cs, master, err)) return fail(400, err);
+            if (cs.empty()) return fail(400, "text holds cheats in Atmosphere's format: [Name] then 8-digit hex words");
+            Json ids = Json::array();
+            bool en = req["enabled"].boolean(true);
+            for (size_t i = 0; i < cs.size(); i++) {
+                if (cs[i].opcodes.empty()) continue;
+                uint32_t id = 0;
+                if (!be_.cheat_add(cs[i], master[i], id, err)) return fail(400, "\"" + cs[i].name + "\": " + err);
+                if (!master[i] && !en) be_.cheat_toggle(id, err);
+                ids.push_back((double)id);
+            }
+            res["ids"] = ids;
+        } else if (path == "/v1/cheats/toggle" && post) {
+            ok = be_.cheat_toggle((uint32_t)req["id"].integer(), err);
+        } else if (path == "/v1/cheats/remove" && post) {
+            ok = be_.cheat_remove((uint32_t)req["id"].integer(), err);
+        } else if (path == "/v1/cheats/save" && post) {
+            std::vector<Cheat> cs;
+            if (!be_.cheats(cs, err)) return fail(400, err);
+            std::string dir = sd_root_ + "/atmosphere/contents/" + tid(p.program_id) + "/cheats";
+            mkdirs(dir);
+            std::string file = dir + "/" + build_id_hex(p) + ".txt";
+            FILE* f = fopen(file.c_str(), "wb");
+            if (!f) return fail(400, "can't write " + file);
+            std::string text = cheats_format(cs);
+            fwrite(text.data(), 1, text.size(), f);
+            fclose(f);
+            res["file"] = file.substr(sd_root_.size());
+            res["cheats"] = (double)cs.size();
+        } else {
+            return fail(404, "no such route: " + method + " " + path);
+        }
+    } else if (path == "/v1/apps" && get) {
+        std::vector<AppInfo> apps;
+        ok = be_.apps(apps, err);
+        Json arr = Json::array();
+        for (auto& a : apps) {
+            Json j = Json::object();
+            j["id"] = tid(a.id);
+            j["name"] = a.name;
+            j["publisher"] = a.publisher;
+            j["version"] = a.version;
+            arr.push_back(j);
+        }
+        res["apps"] = arr;
+    } else if (path == "/v1/apps/close" && post) {
+        uint64_t prog = 0, pid = 0;
+        if (!be_.running(prog, pid, err)) return fail(400, err);
+        if (!prog) return fail(409, "no game or app is running");
+        input_.release();
+        ok = be_.app_close(err);
+        res["program_id"] = tid(prog);
+    } else if (path == "/v1/apps/remove" && post) {
+        std::string id = req["id"].str();
+        uint64_t v = strtoull(id.c_str(), nullptr, 16);
+        if (id.size() != 16 || !v) return fail(400, "id is the 16-digit program id, like 0100000000010000");
+        if (req["confirm"].str() != id) return fail(400, "set confirm to the same id to remove the app and its data");
+        ok = be_.app_remove(v, err);
+    } else {
+        return fail(404, "no such route: " + method + " " + path);
+    }
+    if (!ok) return fail(400, err);
+    res["ok"] = true;
+    out = res.dump();
+}
+
+}  // namespace ocnxd
