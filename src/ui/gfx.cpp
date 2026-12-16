@@ -2,6 +2,7 @@
 #include "gfx.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 
 #include "core/util.hpp"
@@ -317,6 +318,33 @@ void Gfx::fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha) {
     // The white square's middle: every texel around it is white too.
     static const SDL_Rect white{2, 2, 0, 0};
     quad(batch_page_ >= 0 ? batch_page_ : (int)pages_.size() - 1, white, (float)x, (float)y, (float)w, (float)h, color, alpha);
+}
+
+void Gfx::fill_round(int x, int y, int w, int h, int r, uint32_t color, uint8_t alpha) {
+    if (w <= 0 || h <= 0) return;
+    r = std::min({r, w / 2, h / 2});
+    if (r <= 0) {
+        fill(x, y, w, h, color, alpha);
+        return;
+    }
+    // Each corner row is inset by where the circle crosses it; the pixel the
+    // edge cuts gets the part of it that is covered.
+    for (int i = 0; i < r; i++) {
+        float dy = (float)r - (float)i - 0.5f;
+        float in = (float)r - std::sqrt(std::max(0.0f, (float)(r * r) - dy * dy));
+        int full = (int)std::ceil(in);
+        float part = (float)full - in;
+        int span = w - 2 * full;
+        for (int yy : {y + i, y + h - 1 - i}) {
+            if (span > 0) fill(x + full, yy, span, 1, color, alpha);
+            if (full > 0 && part > 0.08f) {
+                uint8_t pa = (uint8_t)std::lround((float)alpha * part);
+                fill(x + full - 1, yy, 1, 1, color, pa);
+                fill(x + w - full, yy, 1, 1, color, pa);
+            }
+        }
+    }
+    fill(x, y + r, w, h - 2 * r, color, alpha);
 }
 
 void Gfx::rect(int x, int y, int w, int h, uint32_t color) {

@@ -25,6 +25,7 @@ struct Line {
     uint32_t bar = 0;     // a coloured bar at the left edge (user messages)
     bool has_bar = false;
     int indent = 0;       // pixels
+    uint8_t act = 0;      // a tap on it: 1 shows or hides the thinking
 };
 
 using Measure = std::function<int(const std::string& text, uint8_t style)>;

@@ -177,6 +177,15 @@ private:
     void draw_chat();
     void draw_home();
     void draw_input();
+    // The prompt box at (x, y), w by h: at the bottom in a session, under
+    // the logo on the home screen, as in OpenCode's TUI.
+    void draw_prompt(int x, int y, int w, int h);
+    int prompt_w() const;
+    void toggle_thinking();
+    // The session tabs along the top, like OpenCode's: the sessions opened
+    // since the app started, the current one highlighted.
+    void note_tab(const std::string& id, const std::string& title);
+    void close_tab(const std::string& id);
     void draw_status();
     void draw_line(const Line& l, int x, int y, int w);
     void draw_permission();
@@ -397,6 +406,9 @@ private:
     std::vector<const Line*> lines_;
     bool last_compact_ = false;   // the previous block was a one-line tool
     bool has_visible_ = false;    // the session has something to show
+    struct SessionTab { std::string id, title; };
+    std::vector<SessionTab> stabs_;
+    size_t example_ = 0;          // the example question in the empty prompt
     kb::Editor in_;   // the prompt
     std::vector<std::string> history_;
     int history_pos_ = -1;

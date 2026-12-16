@@ -285,7 +285,8 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
     AgentInfo build;
     build.name = "build";
     build.description = "The default agent. Reads, edits, runs commands and installs things on the console.";
-    build.color = "#fab283";
+    // No colour: the TUI's palette gives Build blue and Plan purple, as
+    // OpenCode's own built-in agents get theirs.
     build.builtin = true;
     agents_.push_back(build);
 
@@ -293,7 +294,6 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
     plan.name = "plan";
     plan.description = "Read-only planning: investigates and proposes changes without making them.";
     plan.prompt = plan_system_prompt();
-    plan.color = "#9d7cd8";
     plan.builtin = true;
     plan.permissions.push_back({"edit", "*", Effect::Deny});
     plan.permissions.push_back({"edit", "/switch/OpenCodeNX/plans/*", Effect::Allow});

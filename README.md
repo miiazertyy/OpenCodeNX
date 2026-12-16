@@ -47,7 +47,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser, in OpenCode's design: session tabs at the top, the sessions on the left, a chat with tool calls and diffs, and the prompt box"></td>
-<td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console: the OpenCodeNX logo, the agent and model, the buttons, and the WebUI address with a QR code beside it"></td>
+<td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console, like OpenCode's terminal app: the OpenCodeNX logo, the prompt with the agent and model under it, the buttons, and the WebUI address with a QR code beside it"></td>
 </tr>
 <tr>
 <td valign="top">
@@ -134,7 +134,7 @@ Nothing else needed, and nothing else on the network.
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
-<td width="50%"><img src="assets/screenshots/console-keyboard-floating.png" alt="The floating keyboard in AZERTY, holding e to show è é ê ë and more"></td>
+<td width="50%"><img src="assets/screenshots/console-keyboard-floating.png" alt="The floating keyboard, small like the iPad's, in AZERTY, holding e to show è é ê ë and more"></td>
 </tr>
 </table>
 
@@ -157,6 +157,14 @@ Nothing else needed, and nothing else on the network.
 | **← / →** | Previous and next prompt from history |
 | **B** twice | Stop the agent while it works |
 | Touch | Tap to press, drag to scroll, flick to fling |
+
+The screens follow OpenCode's terminal app, made for touch and the
+controller: the sessions you opened sit as tabs along the top (tap one to
+switch, **×** to close it, **+ New session** for a new one), the home screen
+has the prompt under the logo with the buttons beside it, and each answer
+ends with `■ Build · model · time · speed in tokens per second`. When
+thinking is hidden, a `+ 2 thoughts` line stands for it: tap it to show
+the thinking.
 
 In a permission prompt: **A** allows once, **X** allows always, **B**
 rejects, and **Y** rejects with a message for the agent.
@@ -200,8 +208,9 @@ last prompts when the prompt is empty.
 
 **+ › Keyboard** sets the rest:
 
-* **Where it sits:** docked at the bottom, floating (drag it by its bar,
-  or hold **ZL** and push the right stick; it snaps to the edges), split
+* **Where it sits:** docked at the bottom, floating like the iPad's small
+  keyboard (drag it by the bar at its bottom, or hold **ZL** and push the
+  right stick; it snaps to the edges), split
   for thumbs, or one-handed on the left or the right.
 * **Key size and opacity**, and a row of **code keys**: Tab, Esc, Ctrl,
   arrows and brackets. Ctrl + A, C, X, V, Z and Y select all, copy, cut,

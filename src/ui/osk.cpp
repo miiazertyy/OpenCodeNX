@@ -224,7 +224,7 @@ void Osk::build(Gfx& g, int sw, int sh) {
     gap_ = std::max(4, (int)std::lround(6 * s));
     const int pad = 8;
     const int code_h = (int)std::lround(kh_ * 0.78f);
-    const int handle_h = 22;
+    const int handle_h = 24;   // the floating keyboard's grab bar, at its bottom as on an iPad
     sug_h_ = set_.suggest ? g.line_h() + 16 : 0;
     auto rs = rows();
     int rows_h = 0;
@@ -236,7 +236,8 @@ void Osk::build(Gfx& g, int sw, int sh) {
     int px, py, pw;
     int vw, x0, shift_right = 0;
     if (floating) {
-        pw = std::min(sw - 16, (int)std::lround(660 * s));
+        // Phone-sized, like the iPad's floating keyboard.
+        pw = std::min(sw - 16, (int)std::lround(560 * s));
         if (set_.float_x < 0 || set_.float_y < 0) {
             set_.float_x = sw - pw - 16;
             set_.float_y = sh - total - 16;
@@ -268,8 +269,8 @@ void Osk::build(Gfx& g, int sw, int sh) {
         }
     }
     panels_.assign(1, SDL_Rect{px, py, pw, total});
-    handle_ = floating ? SDL_Rect{px, py, pw, handle_h} : SDL_Rect{0, 0, 0, 0};
-    int y = py + (floating ? handle_h : 0);
+    handle_ = floating ? SDL_Rect{px, py + total - handle_h, pw, handle_h} : SDL_Rect{0, 0, 0, 0};
+    int y = py;
     sug_rc_.clear();
     int sug_y = y;
     y += sug_h_ + pad;
@@ -393,32 +394,44 @@ void Osk::draw(Gfx& g, const Theme& th, int sw, int sh, const kb::Editor& ed, in
     build(g, sw, sh);
     const uint8_t a = (uint8_t)std::lround(255 * set_.opacity);
     const int lh = g.line_h();
+    const bool floating = set_.place == "floating";
+    // The iPad's keyboard: a tray a little lighter than the page, letter keys
+    // lighter still, the other keys between, each with a thin shadow.
+    const bool light = (((th.bg >> 16) & 255) * 299 + ((th.bg >> 8) & 255) * 587 + (th.bg & 255) * 114) / 1000 > 128;
+    const uint32_t tray = blend(th.bg, th.text, light ? 0.13f : 0.11f);
+    const uint32_t key_c = light ? th.bg : blend(th.bg, th.text, 0.33f);
+    const uint32_t key2_c = blend(th.bg, th.text, light ? 0.30f : 0.20f);
+    const uint32_t shade = blend(tray, 0x000000, light ? 0.28f : 0.6f);
+    const int rad = std::max(4, (int)std::lround(7 * set_.scale));
     for (const auto& p : panels_) {
-        g.fill(p.x, p.y, p.w, p.h, th.panel, a);
-        g.hline(p.x, p.y, p.w, th.border);
-        if (set_.place == "left" || set_.place == "right") g.vline(set_.place == "left" ? p.x + p.w - 1 : p.x, p.y, p.h, th.border);
-        if (set_.place == "floating") {
-            g.vline(p.x, p.y, p.h, th.border);
-            g.vline(p.x + p.w - 1, p.y, p.h, th.border);
-            g.hline(p.x, p.y + p.h - 1, p.w, th.border);
+        if (floating) {
+            // Floating: rounded, lifted off the page by a soft shadow.
+            for (int k = 3; k >= 1; k--)
+                g.fill_round(p.x - k * 3, p.y - k * 3 + 6, p.w + k * 6, p.h + k * 6, 16 + k * 3, 0x000000,
+                             (uint8_t)std::lround((double)a * (0.07 * (4 - k))));
+            g.fill_round(p.x - 1, p.y - 1, p.w + 2, p.h + 2, 17, th.border, a);
+            g.fill_round(p.x, p.y, p.w, p.h, 16, tray, a);
+        } else {
+            g.fill(p.x, p.y, p.w, p.h, tray, a);
+            g.hline(p.x, p.y, p.w, th.border);
+            if (set_.place == "left" || set_.place == "right") g.vline(set_.place == "left" ? p.x + p.w - 1 : p.x, p.y, p.h, th.border);
         }
     }
     if (handle_.w) {
-        g.fill(handle_.x, handle_.y, handle_.w, handle_.h, th.element, a);
-        int gx = handle_.x + handle_.w / 2 - 24;
-        g.fill(gx, handle_.y + 8, 48, 2, th.muted);
-        g.fill(gx, handle_.y + 12, 48, 2, th.muted);
+        // The grab bar: a pill at the bottom, as on an iPad.
+        int gw = 64, gh = 6;
+        g.fill_round(handle_.x + (handle_.w - gw) / 2, handle_.y + (handle_.h - gh) / 2 - 2, gw, gh, 3, th.muted, a);
     }
 
     // The suggestion bar, or what the buttons do.
     if (set_.suggest && !panels_.empty()) {
         const SDL_Rect& p = panels_[0];
-        int by = p.y + (handle_.w ? handle_.h : 0);
+        int by = p.y;
         if (!sugs_.empty()) {
             for (size_t i = 0; i < sug_rc_.size() && i < sugs_.size(); i++) {
                 const SDL_Rect& r = sug_rc_[i];
                 bool hot = (show_focus_ && focus_sug_ == (int)i) || (touch_ == Touch::Suggestion && sug_pressed_ == (int)i);
-                if (hot) g.fill(r.x, r.y + 4, r.w, r.h - 8, th.element);
+                if (hot) g.fill_round(r.x + 2, r.y + 4, r.w - 4, r.h - 8, rad, key_c);
                 if (i) g.vline(r.x, r.y + 8, r.h - 16, th.border);
                 int tx = r.x + 12, ty = r.y + (r.h - lh) / 2;
                 tx = g.text(tx, ty, sugs_[i].label, i == 0 ? th.text : th.text, i == 0 ? kBold : kRegular, r.w - 24);
@@ -456,16 +469,26 @@ void Osk::draw(Gfx& g, const Theme& th, int sw, int sh, const kb::Editor& ed, in
         bool down = (touch_ == Touch::Key || touch_ == Touch::Popup || touch_ == Touch::Cursor) && pressed_ == (int)i;
         if (!down && a_down_ && a_key_ == (int)i) down = true;
         bool plain = k.action == Action::Char || k.action == Action::Space;
-        uint32_t bg = plain ? th.element : th.bg, fg = th.text;
-        uint8_t style = kBold;
-        if (k.action == Action::Enter) { bg = th.primary; fg = th.bg; }
-        if (k.action == Action::Shift && shift_ == 1) fg = th.primary;
-        if (k.action == Action::Shift && shift_ == 2) { bg = th.primary; fg = th.bg; }
+        uint32_t bg = plain ? key_c : key2_c, fg = th.text;
+        uint8_t style = kRegular;
+        // Send in the iPad's blue; shift turns white while it's on.
+        if (k.action == Action::Enter) { bg = th.secondary; fg = 0xffffff; }
+        if (k.action == Action::Shift && shift_ >= 1) { bg = light ? th.text : blend(th.text, 0xffffff, 0.5f); fg = th.bg; }
         if (k.action == Action::Ctrl && ctrl_) { bg = th.warning; fg = th.bg; }
-        if (k.action == Action::Space || k.action == Action::Enter || (k.action != Action::Char && k.label.size() > 3)) style = kRegular;
         if (k.action == Action::Space) fg = th.muted;
-        if (down) bg = blend(bg, th.text, 0.18f);
-        g.fill(r.x, r.y, r.w, r.h, bg, a);
+        if (down) bg = plain ? key2_c : key_c;
+        bool ring = false;
+        uint32_t ring_c = th.primary;
+        if (set_.dual && ((int)i == dual_l_ || (int)i == dual_r_)) {
+            ring = true;
+            ring_c = (int)i == dual_l_ ? th.primary : th.accent;
+        } else if (show_focus_ && focus_sug_ < 0 && focus_ == (int)i && !set_.dual) {
+            ring = true;
+            ring_c = k.action == Action::Enter || (k.action == Action::Shift && shift_ >= 1) ? th.text : th.primary;
+        }
+        if (ring) g.fill_round(r.x - 3, r.y - 3, r.w + 6, r.h + 6, rad + 3, ring_c);
+        else g.fill_round(r.x, r.y + 1, r.w, r.h, rad, shade, a);
+        g.fill_round(r.x, r.y, r.w, r.h, rad, bg, a);
         std::string label = k.action == Action::Char ? k.shown(shifted()) : k.label;
         int tw = g.width(label, style);
         if (k.action == Action::Space && tw > r.w - 16) {
@@ -474,15 +497,8 @@ void Osk::draw(Gfx& g, const Theme& th, int sw, int sh, const kb::Editor& ed, in
         }
         int tx = r.x + std::max(4, (r.w - tw) / 2), ty = r.y + (r.h - lh) / 2;
         g.text(tx, ty, label, fg, style, r.w - 8);
-        if (set_.dual && ((int)i == dual_l_ || (int)i == dual_r_)) {
-            uint32_t ring = (int)i == dual_l_ ? th.primary : th.accent;
-            g.rect(r.x - 2, r.y - 2, r.w + 4, r.h + 4, ring);
-            g.rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2, ring);
-        } else if (show_focus_ && focus_sug_ < 0 && focus_ == (int)i && !set_.dual) {
-            uint32_t ring = k.action == Action::Enter || (k.action == Action::Shift && shift_ == 2) ? th.text : th.primary;
-            g.rect(r.x - 2, r.y - 2, r.w + 4, r.h + 4, ring);
-            g.rect(r.x - 1, r.y - 1, r.w + 2, r.h + 2, ring);
-        }
+        // Caps lock: a bar under the arrow.
+        if (k.action == Action::Shift && shift_ == 2) g.fill(r.x + r.w / 2 - 8, ty + lh - 2, 16, 2, fg);
     }
 
     // The key under the finger, larger above it.
@@ -490,25 +506,26 @@ void Osk::draw(Gfx& g, const Theme& th, int sw, int sh, const kb::Editor& ed, in
         keys_[(size_t)pressed_].key.action == Action::Char) {
         const Placed& p = keys_[(size_t)pressed_];
         std::string label = p.key.shown(shifted());
-        int bw = std::max(p.rc.w + 12, g.width(label, kBold) + 24), bh = p.rc.h + 8;
+        int bw = std::max(p.rc.w + 16, g.width(label, kBold) + 28), bh = p.rc.h + 12;
         int bx = std::clamp(p.rc.x + p.rc.w / 2 - bw / 2, 0, sw - bw), by = std::max(0, p.rc.y - bh - 6);
-        g.fill(bx, by, bw, bh, th.element);
-        g.rect(bx, by, bw, bh, th.border);
+        g.fill_round(bx - 1, by, bw + 2, bh + 3, rad + 2, shade);
+        g.fill_round(bx, by, bw, bh, rad + 2, key_c);
         g.text(bx + (bw - g.width(label, kBold)) / 2, by + (bh - lh) / 2, label, th.text, kBold);
     }
 
-    // Long-press alternatives.
+    // Long-press alternatives, on a key-coloured tray.
     if (popup_) {
-        for (size_t i = 0; i < pop_rc_.size() && i < pop_.size(); i++) {
-            const SDL_Rect& r = pop_rc_[i];
-            bool sel = (int)i == pop_sel_;
-            g.fill(r.x, r.y, r.w, r.h, sel ? th.primary : th.element);
-            g.text(r.x + (r.w - g.width(pop_[i], kBold)) / 2, r.y + (r.h - lh) / 2, pop_[i], sel ? th.bg : th.text, kBold);
-        }
         if (!pop_rc_.empty()) {
             const SDL_Rect& f = pop_rc_.front();
             const SDL_Rect& l = pop_rc_.back();
-            g.rect(f.x - 1, f.y - 1, l.x + l.w - f.x + 2, f.h + 2, th.border);
+            g.fill_round(f.x - 4, f.y - 4, l.x + l.w - f.x + 8, f.h + 11, rad + 4, shade);
+            g.fill_round(f.x - 4, f.y - 4, l.x + l.w - f.x + 8, f.h + 8, rad + 4, key_c);
+        }
+        for (size_t i = 0; i < pop_rc_.size() && i < pop_.size(); i++) {
+            const SDL_Rect& r = pop_rc_[i];
+            bool sel = (int)i == pop_sel_;
+            if (sel) g.fill_round(r.x + 2, r.y + 2, r.w - 4, r.h - 4, rad, th.secondary);
+            g.text(r.x + (r.w - g.width(pop_[i], kBold)) / 2, r.y + (r.h - lh) / 2, pop_[i], sel ? 0xffffff : th.text, kBold);
         }
     }
 }

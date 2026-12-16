@@ -146,6 +146,7 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
         }
     });
     // File transfer that was on last time comes back on.
+    example_ = (size_t)(now_ms() / 1000);
     if (eng_.config().ftp_enabled) start_ftp();
     if (eng_.config().mtp_enabled && mtp::supported()) {
         std::string err;
@@ -434,7 +435,8 @@ uint32_t App::agent_color(const std::string& name) const {
         if (c == "error") return th.error;
         if (c == "info") return th.info;
     }
-    const uint32_t palette[] = {th.primary, th.secondary, th.accent, th.success, th.warning, th.info};
+    // OpenCode's TUI order: Build blue, Plan purple, then green, yellow, peach, red.
+    const uint32_t palette[] = {th.secondary, th.accent, th.success, th.warning, th.primary, th.error};
     auto prim = eng_.agents().primaries();
     for (size_t i = 0; i < prim.size(); i++)
         if (prim[i]->name == name) return palette[i % 6];
@@ -452,6 +454,7 @@ std::string App::model_label(const std::string& ref) const {
 void App::refresh_status(const SessionInfo& s) {
     agent_ = s.agent;
     title_ = s.title;
+    if (s.parent_id.empty()) note_tab(s.id, s.title);
     cwd_ = s.cwd.empty() ? "/" : s.cwd;
     {
         std::set<std::string> paths;
@@ -670,10 +673,27 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
 
     Line proto;
     proto.indent = ch * 2;
+    // Hidden thinking shows as "+ 2 thoughts", as in OpenCode's TUI; a tap
+    // on the line shows it all.
+    int hidden = 0;
+    auto flush_thoughts = [&] {
+        if (hidden == 0) return;
+        int k = hidden;
+        hidden = 0;
+        add_spacer();
+        add_block("", [&](std::vector<Line>& out) {
+            Line l = proto;
+            l.act = 1;
+            l.runs = {run("+ " + std::to_string(k) + (k == 1 ? " thought" : " thoughts"), th.muted)};
+            out.push_back(l);
+        });
+        last_compact_ = false;
+    };
     for (size_t pi = 0; pi < m.parts.size(); pi++) {
         const Part& p = m.parts[pi];
         if (p.synthetic) continue;
         std::string key = p.id + "#" + std::to_string(p.version) + gen;
+        if (p.type != "reasoning" && (p.type != "text" || !trim(p.text).empty())) flush_thoughts();
         if (p.type == "text") {
             if (trim(p.text).empty()) continue;
             add_spacer();
@@ -683,7 +703,11 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             if (trim(p.text).empty()) continue;
             bool streaming = m.completed == 0 && pi + 1 == m.parts.size();
             if (!cfg.show_thinking) {
-                if (!streaming) continue;
+                if (!streaming) {
+                    hidden++;
+                    continue;
+                }
+                flush_thoughts();
                 add_spacer();
                 add_block("", [&](std::vector<Line>& out) {
                     Line l = proto;
@@ -718,6 +742,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
         }
     }
 
+    flush_thoughts();
     if (!m.error.empty() && m.error != "Aborted") {
         add_spacer();
         add_block(m.id + ":err" + std::to_string(m.error.size()) + gen, [&](std::vector<Line>& out) {
@@ -735,15 +760,33 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
     bool end_of_turn = last || s.messages[index + 1].role == "user";
     if (end_of_turn && m.completed > 0 && !(last && busy_)) {
         int64_t start = m.created;
-        for (size_t j = index; j-- > 0;)
-            if (s.messages[j].role == "user") { start = s.messages[j].created; break; }
+        // Output speed over the turn's answers: output tokens over the time
+        // the model took to write them.
+        int64_t out_tokens = 0, gen_ms = 0;
+        for (size_t j = index + 1; j-- > 0;) {
+            const MessageInfo& mj = s.messages[j];
+            if (mj.role == "user") {
+                start = mj.created;
+                break;
+            }
+            if (mj.completed > mj.created) {
+                out_tokens += mj.tokens.output;
+                gen_ms += mj.completed - mj.created;
+            }
+        }
         add_spacer();
         add_block("", [&](std::vector<Line>& out) {
             Line l = proto;
-            l.runs.push_back(run(capitalize(m.agent), agent_color(m.agent)));
+            l.runs.push_back(run("■ ", agent_color(m.agent)));
+            l.runs.push_back(run(capitalize(m.agent), th.text));
             if (!m.model.empty()) l.runs.push_back(run(" · " + model_label(m.model), th.muted));
             if (!m.variant.empty()) l.runs.push_back(run(" · " + m.variant, th.muted));
             if (m.completed > start) l.runs.push_back(run(" · " + fmt_duration(m.completed - start), th.muted));
+            if (out_tokens > 0 && gen_ms > 0) {
+                char tps[32];
+                snprintf(tps, sizeof tps, " · %.1f tok/s", (double)out_tokens * 1000.0 / (double)gen_ms);
+                l.runs.push_back(run(tps, th.muted));
+            }
             if (m.finish == "aborted" || m.error == "Aborted") l.runs.push_back(run(" · interrupted", th.warning));
             out.push_back(l);
         });
@@ -1019,12 +1062,14 @@ void App::render() {
     osk_h_ = osk_on() ? osk_.reserved(g_, w_, h_) : 0;
     if (osk_h_ > 0) status_h = osk_h_;
     // Input height depends on the wrapped prompt.
+    bool home = !has_visible_;
     {
-        int n = std::clamp((int)wrap_edit(g_, in_.text, w_ - 32 - 48).size(), 1, 5);
+        int n = std::clamp((int)wrap_edit(g_, in_.text, prompt_w() - 48).size(), 1, 5);
         input_h_ = n * lh + lh + 40;   // text + the agent/model line
     }
     chat_y_ = top_h;
-    chat_h_ = h_ - top_h - input_h_ - status_h;
+    // On the home screen the prompt sits under the logo, inside the chat area.
+    chat_h_ = h_ - top_h - (home ? 0 : input_h_) - status_h;
     scroll_areas_.clear();
     chat_sc_.set_max((float)max_scroll());
     if (follow_ && !chat_sc_.held && !chat_sc_.moving()) chat_sc_.pos = chat_sc_.max;
@@ -1036,7 +1081,7 @@ void App::render() {
     if (from == 0) {
         draw_chat();
         draw_top();
-        draw_input();
+        if (!home) draw_input();
         if (osk_h_ == 0) draw_status();
     } else {
         from--;
@@ -1060,11 +1105,9 @@ void App::draw_top() {
     const Theme& th = *th_;
     int lh = g_.line_h();
     int h = lh + 16;
-    g_.fill(0, 0, w_, h, th.panel);
-    g_.hline(0, h - 1, w_, th.border);
+    g_.fill(0, 0, w_, h, th.bg);
     int y = 8;
-    int cell = std::max(2, (lh - 4) / 7);
-    int x = draw_wordmark(22, (h - 7 * cell) / 2, cell, true);
+    int cw = g_.char_w();
 
     // Right side: server, clock, battery.
     int rx = w_ - 22;
@@ -1083,24 +1126,104 @@ void App::draw_top() {
         g_.fill(rx + 2, by + 2, (bw - 4) * battery_ / 100, bh - 4, c);
         rx -= 20;
     }
-    int cw = g_.width(clock_);
-    rx -= cw;
-    g_.text(rx, y, clock_, th.text);
+    int clw = g_.width(clock_);
+    rx -= clw;
+    g_.text(rx, y, clock_, th.muted);
     rx -= 24;
     if (server_ && server_->running()) {
         std::string u = server_->url();
         int uw = g_.width("■ " + u);
-        rx -= uw;
-        g_.text(rx, y, "■ ", th.success);
-        g_.text(rx + g_.width("■ "), y, u, th.muted);
-        add_hit(rx, 0, uw, h, [this] { open_phone(); });
-        rx -= 24;
+        if (rx - uw > w_ / 2) {
+            rx -= uw;
+            g_.text(rx, y, "■ ", th.success);
+            g_.text(rx + g_.width("■ "), y, u, th.muted);
+            add_hit(rx, 0, uw, h, [this] { open_phone(); });
+            rx -= 24;
+        }
     }
-    if (!title_.empty()) {
-        x += 24;
-        int maxw = rx - x;
-        if (maxw > 60) g_.text(x, y, title_, th.text, kRegular, maxw);
+
+    // Left: the session tabs, like OpenCode's, then "+ New session".
+    const int pad = 14;
+    auto tab_label = [](const std::string& t) { return t.empty() ? std::string("New session") : shorten(t, 28); };
+    bool home_tab = sid_.empty();
+    std::string plus = home_tab ? "+ New session" : "+";
+    int plus_w = g_.width(plus) + pad * 2;
+    std::string close = "×";
+    int close_w = g_.width(close) + cw;
+    struct T { size_t i; int w; };
+    std::vector<T> shown;
+    int total = plus_w;
+    for (size_t i = 0; i < stabs_.size(); i++) {
+        int w = g_.width(tab_label(stabs_[i].title)) + pad * 2 + (stabs_[i].id == sid_ ? close_w : 0);
+        shown.push_back({i, w});
+        total += w;
     }
+    // Too many to fit: the oldest go first, never the current one.
+    int room = rx - 12;
+    for (size_t k = 0; total > room && k < shown.size();) {
+        if (stabs_[shown[k].i].id == sid_) { k++; continue; }
+        total -= shown[k].w;
+        shown.erase(shown.begin() + (long)k);
+    }
+    int x = 12, ty = 5, th_h = h - 10;
+    for (const T& t : shown) {
+        const SessionTab& tab = stabs_[t.i];
+        bool cur = tab.id == sid_;
+        if (cur) g_.fill(x, ty, t.w, th_h, th.element);
+        g_.text(x + pad, y, tab_label(tab.title), cur ? th.text : th.muted);
+        std::string id = tab.id;
+        add_hit(x, 0, t.w, h, [this, id] { if (id != sid_) open_session(id); });
+        if (cur) {
+            int cx = x + t.w - pad - close_w + cw;
+            g_.text(cx, y, close, th.muted);
+            add_hit(cx - cw, 0, close_w + pad, h, [this, id] { close_tab(id); });
+        }
+        x += t.w;
+    }
+    if (home_tab) g_.fill(x, ty, plus_w, th_h, th.element);
+    g_.text(x + pad, y, plus, home_tab ? th.text : th.muted);
+    add_hit(x, 0, plus_w, h, [this] { new_session(); });
+}
+
+void App::note_tab(const std::string& id, const std::string& title) {
+    if (id.empty()) return;
+    for (auto& t : stabs_)
+        if (t.id == id) {
+            t.title = title;
+            return;
+        }
+    stabs_.push_back({id, title});
+    // Eight at most: the oldest one that isn't open goes.
+    if (stabs_.size() > 8)
+        for (size_t i = 0; i < stabs_.size(); i++)
+            if (stabs_[i].id != sid_) {
+                stabs_.erase(stabs_.begin() + (long)i);
+                break;
+            }
+}
+
+void App::close_tab(const std::string& id) {
+    for (size_t i = 0; i < stabs_.size(); i++) {
+        if (stabs_[i].id != id) continue;
+        stabs_.erase(stabs_.begin() + (long)i);
+        if (id == sid_) {
+            // The tab beside it takes its place, or the home screen.
+            if (stabs_.empty()) new_session();
+            else open_session(stabs_[std::min(i, stabs_.size() - 1)].id);
+        }
+        dirty_ = true;
+        return;
+    }
+}
+
+int App::prompt_w() const { return has_visible_ ? w_ - 32 : std::min(w_ - 96, 880); }
+
+void App::toggle_thinking() {
+    Config& c = eng_.config();
+    c.show_thinking = !c.show_thinking;
+    layout_gen_++;
+    save_state();
+    dirty_ = true;
 }
 
 void App::draw_line(const Line& l, int x, int y, int w) {
@@ -1120,6 +1243,7 @@ void App::draw_line(const Line& l, int x, int y, int w) {
 
 void App::draw_chat() {
     const Theme& th = *th_;
+    add_hit(0, chat_y_, w_, chat_h_, nullptr);
     g_.clip(0, chat_y_, w_, chat_h_);
     if (!has_visible_) draw_home();
     else {
@@ -1128,8 +1252,10 @@ void App::draw_chat() {
         int sc = (int)std::floor(chat_sc_.pos);
         int first = std::max(0, (sc - top_pad) / lh);
         int y = chat_y_ + top_pad + first * lh - sc;
-        for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh)
+        for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh) {
             draw_line(*lines_[i], chat_x(), y, chat_w());
+            if (lines_[i]->act == 1) add_hit(chat_x() - 12, y, chat_w() + 24, lh, [this] { toggle_thinking(); });
+        }
 
         // Scrollbar.
         if (content_h_ > chat_h_) {
@@ -1149,7 +1275,6 @@ void App::draw_chat() {
         }
     }
     g_.unclip();
-    add_hit(0, chat_y_, w_, chat_h_, nullptr);
     add_scroll(0, chat_y_, w_, chat_h_, Area::Chat);
 }
 
@@ -1189,72 +1314,68 @@ void App::draw_mark(int x, int y, int cell) {
 void App::draw_home() {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    int cell = std::max(5, lh / 3);
-    int block_h = 7 * cell + lh * 9 + (server_ && server_->running() ? lh * 3 : 0);
-    int y = chat_y_ + std::max(20, (chat_h_ - block_h) / 2);
-    draw_wordmark((w_ - 49 * cell) / 2, y, cell, true);
-    y += 7 * cell + lh;
+    int bw = prompt_w(), bh = input_h_ - 12;
+    int cell = std::max(4, lh / 3);
+    int logo_h = 7 * cell + lh * 2;
 
-    auto center = [&](const std::string& s, uint32_t c, uint8_t st = 0) {
-        int tw = g_.width(s, st);
-        g_.text((w_ - tw) / 2, y, s, c, st);
-        y += lh;
-    };
-    center(std::string(kVersion) + " · an AI coding agent for your Switch", th.muted);
-    y += lh / 2;
-
+    // What goes under the prompt: a warning, an update or a tip.
     bool any_key = false;
     for (const auto& p : eng_.config().providers)
         if (p.needs_key && p.has_key()) any_key = true;
     const ProviderInfo* cur_p = nullptr;
     ModelInfo cur_m;
     bool free_ready = eng_.config().resolve_model(model_ref_, cur_p, cur_m) && cur_p->usable(cur_m);
-    if (!any_key && !free_ready) {
-        center("No API key yet: press + and pick \"Providers & API keys\"", th.warning, kBold);
-        center("(OpenCode Zen, DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
-    } else {
-        std::string an = capitalize(agent_), ml = " · " + model_label(model_ref_);
-        int tw = g_.width(an) + g_.width(ml);
-        int x = (w_ - tw) / 2;
-        x = g_.text(x, y, an, agent_color(agent_));
-        g_.text(x, y, ml, th.text);
-        y += lh;
-    }
-    y += lh / 2;
+    bool no_key = !any_key && !free_ready;
+    updater::State us = updater::state();
+    bool update = us == updater::State::UpdateAvailable || us == updater::State::Ready || us == updater::State::Downloading;
+    int under_h = lh + 10 + lh + (no_key ? lh * 2 : lh);
 
-    // Button hints, centred.
+    // The address and a QR code for the phone, when there's room.
+    bool server = server_ && server_->running();
+    std::string link = server ? server_->pair_url() : "";
+    int n = server ? qr_modules(link) : 0;
+    int mp = std::max(2, std::min(4, (lh * 4) / std::max(1, n + 8)));
+    int qpx = n ? (n + 8) * mp : 0;
+    int qr_h = server ? std::max(qpx, 3 * lh) + lh * 2 : 0;
+
+    int avail = chat_h_ - 16;
+    int block = logo_h + bh + under_h + qr_h;
+    if (block > avail && qr_h) { block -= qr_h; qr_h = 0; }
+    if (block > avail) { block -= logo_h; logo_h = 0; }
+    // A little above the middle, as in OpenCode.
+    int y = chat_y_ + std::max(8, (avail - block) * 2 / 5);
+    if (logo_h) {
+        draw_wordmark((w_ - 49 * cell) / 2, y, cell, true);
+        y += logo_h;
+    }
+    int bx = (w_ - bw) / 2;
+    draw_prompt(bx, y, bw, bh);
+    y += bh + 10;
+
+    // Hints under the box, on the right: what OpenCode shows as
+    // "shift+tab agents  ctrl+p commands", with the console's buttons.
     struct H { const char* b; const char* l; Btn btn; };
-    const H hs[] = {{"A", "Ask", Btn::A}, {"X", "Commands", Btn::X}, {"Y", "Sessions", Btn::Y},
-                    {"R", "Agent", Btn::R}, {"+", "Menu", Btn::Plus}, {"-", "Help", Btn::Minus}};
+    const H hs[] = {{"A", "type", Btn::A}, {"R", "agents", Btn::R}, {"X", "commands", Btn::X}, {"Y", "sessions", Btn::Y},
+                    {"+", "menu", Btn::Plus}};
     int total = 0;
     for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
-    int x = (w_ - total) / 2;
+    total -= g_.char_w() * 3;
+    int x = std::max(bx, bx + bw - total);
     for (const auto& h : hs) {
         Btn b = h.btn;
         x = hint(x, y, h.b, h.l, [this, b] { press(b); });
     }
     y += lh * 2;
 
-    if (server_ && server_->running()) {
-        // The address with a QR code beside it: scanning signs the phone in.
-        std::string link = server_->pair_url();
-        int n = qr_modules(link);
-        int mp = std::max(2, std::min(4, (lh * 4) / std::max(1, n + 8)));
-        int qpx = n ? (n + 8) * mp : 0;
-        std::string l1 = "Type from your phone or PC", l2 = server_->url(),
-                    l3 = server_->auth_required() ? "Scan to sign in · code " + server_->pairing_code() : "Scan to open it";
-        int tw = std::max({g_.width(l1, kBold), g_.width(l2), g_.width(l3)});
-        int bx = (w_ - (qpx + 20 + tw)) / 2;
-        if (n) draw_qr(bx, y, mp, link);
-        int ty = y + std::max(0, (qpx - 3 * lh) / 2);
-        g_.text(bx + qpx + 20, ty, l1, th.text, kBold);
-        g_.text(bx + qpx + 20, ty + lh, l2, th.info);
-        g_.text(bx + qpx + 20, ty + 2 * lh, l3, th.muted);
-        add_hit(bx, y, qpx + 20 + tw, std::max(qpx, 3 * lh), [this] { open_phone(); });
-        y += std::max(qpx, 3 * lh) + lh / 2;
-    }
-    updater::State us = updater::state();
-    if (us == updater::State::UpdateAvailable || us == updater::State::Ready || us == updater::State::Downloading) {
+    auto center = [&](const std::string& s, uint32_t c, uint8_t st = 0) {
+        int tw = g_.width(s, st);
+        g_.text((w_ - tw) / 2, y, s, c, st);
+        y += lh;
+    };
+    if (no_key) {
+        center("No API key yet: press + and pick \"Providers & API keys\"", th.warning, kBold);
+        center("(OpenCode Zen, DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
+    } else if (update) {
         std::string v = updater::latest().version;
         std::string s = us == updater::State::Ready ? "■ v" + v + " is ready: it installs when you close OpenCodeNX"
                         : us == updater::State::Downloading ? "■ Downloading v" + v + "…"
@@ -1263,22 +1384,53 @@ void App::draw_home() {
         int ux = (w_ - tw) / 2;
         g_.text(ux, y, s, th.primary, kBold);
         add_hit(ux, y, tw, lh, [this] { open_update(); });
-        return;
+        y += lh;
+    } else {
+        size_t nt = sizeof(kTips) / sizeof(kTips[0]);
+        size_t tip = (size_t)(frame_ms_ / 8000) % nt;
+        int tw = g_.width("■ Tip ") + g_.width(kTips[tip]);
+        int tx = std::max(16, (w_ - tw) / 2);
+        tx = g_.text(tx, y, "■ Tip ", th.warning);
+        g_.text(tx, y, kTips[tip], th.muted, kRegular, w_ - 16 - tx);
+        y += lh;
     }
-    size_t n = sizeof(kTips) / sizeof(kTips[0]);
-    size_t tip = (size_t)(frame_ms_ / 8000) % n;
-    int tw = g_.width("■ Tip ") + g_.width(kTips[tip]);
-    int tx = (w_ - tw) / 2;
-    tx = g_.text(tx, y, "■ Tip ", th.warning);
-    g_.text(tx, y, kTips[tip], th.muted);
+
+    if (qr_h) {
+        // The address with a QR code beside it: scanning signs the phone in.
+        y += lh;
+        std::string l1 = "Type from your phone or PC", l2 = server_->url(),
+                    l3 = server_->auth_required() ? "Scan to sign in · code " + server_->pairing_code() : "Scan to open it";
+        int tw = std::max({g_.width(l1, kBold), g_.width(l2), g_.width(l3)});
+        int qx = (w_ - (qpx + 20 + tw)) / 2;
+        if (n) draw_qr(qx, y, mp, link);
+        int ty = y + std::max(0, (qpx - 3 * lh) / 2);
+        g_.text(qx + qpx + 20, ty, l1, th.text, kBold);
+        g_.text(qx + qpx + 20, ty + lh, l2, th.info);
+        g_.text(qx + qpx + 20, ty + 2 * lh, l3, th.muted);
+        add_hit(qx, y, qpx + 20 + tw, std::max(qpx, 3 * lh), [this] { open_phone(); });
+    }
 }
 
 void App::draw_input() {
-    const Theme& th = *th_;
     int lh = g_.line_h();
     int y0 = h_ - (osk_h_ > 0 ? osk_h_ : lh + 16) - input_h_;
-    g_.fill(0, y0, w_, input_h_, th.bg);
-    int bx = 16, bw = w_ - 32, by = y0 + 6, bh = input_h_ - 12;
+    g_.fill(0, y0, w_, input_h_, th_->bg);
+    draw_prompt(16, y0 + 6, w_ - 32, input_h_ - 12);
+}
+
+// Examples for the empty prompt, as OpenCode's TUI shows one.
+static const char* kExamples[] = {
+    "What is the tech stack of this project?",
+    "Fix a TODO in the codebase",
+    "Write a small homebrew app that shows the battery",
+    "Clone a git repo and explain how it is organised",
+    "Find the biggest files on the SD card",
+    "Add tests for the last change",
+};
+
+void App::draw_prompt(int bx, int by, int bw, int bh) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
     uint32_t ac = agent_color(agent_);
     g_.fill(bx, by, bw, bh, th.element);
     g_.fill(bx, by, 3, bh, ac);
@@ -1286,8 +1438,8 @@ void App::draw_input() {
     bool editing = typing() && modals_.empty();
     bool caret = editing && (frame_ms_ / 500) % 2 == 0;
     if (in_.empty()) {
-        std::string ph = !editing ? "Press A to ask anything…   @file to attach · /command · !shell"
-                                  : "Ask anything…   @file to attach · /command · !shell";
+        size_t ne = sizeof(kExamples) / sizeof(kExamples[0]);
+        std::string ph = std::string("Ask anything… \"") + kExamples[example_ % ne] + "\"";
         if (busy_) ph = "The agent is working. You can queue another prompt…";
         g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 48);
         if (caret) g_.fill(tx - 4, ty + 3, 2, lh - 6, th.primary);
@@ -1391,13 +1543,22 @@ void App::draw_status() {
         add_hit(tx - 6, y0, x - tx + 12, sh, [this] { open_tasks(); });
     }
 
-    // Right: context use, cost, key hints.
+    // The home screen shows the version on the right, as OpenCode does.
+    if (!has_visible_) {
+        int vw = g_.width(kVersion);
+        if (w_ - 22 - vw > x + cw * 2) g_.text(w_ - 22 - vw, y, kVersion, th.muted);
+        return;
+    }
+
+    // Right: context use and cost ("8.2K (1%) · $0.00"), then key hints.
     std::string info;
     if (ctx_tokens_ > 0) {
         info = fmt_tokens(ctx_tokens_);
         if (ctx_limit_ > 0) info += " (" + std::to_string((int)(100.0 * (double)ctx_tokens_ / (double)ctx_limit_)) + "%)";
+        info += " · " + fmt_cost(cost_);
+    } else if (cost_ > 0) {
+        info = fmt_cost(cost_);
     }
-    if (cost_ > 0) info += (info.empty() ? "" : "  ") + fmt_cost(cost_);
     struct H { const char* b; const char* l; Btn btn; };
     const H hs[] = {{"X", "commands", Btn::X}, {"Y", "sessions", Btn::Y}, {"+", "menu", Btn::Plus}};
     int total = 0;
@@ -2554,6 +2715,7 @@ void App::ensure_session() {
 
 void App::new_session() {
     sid_.clear();
+    example_++;
     seen_version_ = ~0ull;
     follow_ = true;
     chat_sc_ = Scroller{};
@@ -2563,6 +2725,7 @@ void App::new_session() {
 void App::open_session(const std::string& id) {
     if (!eng_.has_session(id)) {
         toast("That session no longer exists", th_->error);
+        close_tab(id);
         return;
     }
     sid_ = id;
@@ -2822,6 +2985,7 @@ void App::open_sessions() {
         std::string id = it.id;
         confirm("Delete session?", "**" + it.label + "** and its history will be deleted.", [this, id] {
             eng_.delete_session(id);
+            close_tab(id);
             if (id == sid_) new_session();
             open_sessions();
         });

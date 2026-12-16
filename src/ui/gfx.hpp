@@ -70,6 +70,9 @@ public:
 
     void fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha = 255);
     void rect(int x, int y, int w, int h, uint32_t color);
+    // A filled rectangle with its corners rounded by r pixels, the edges
+    // smoothed (the built-in keyboard's keys).
+    void fill_round(int x, int y, int w, int h, int r, uint32_t color, uint8_t alpha = 255);
     void hline(int x, int y, int w, uint32_t color);
     void vline(int x, int y, int h, uint32_t color);
     void clip(int x, int y, int w, int h);
