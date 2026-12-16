@@ -1,7 +1,9 @@
 // automation.hpp — prompts that run on a schedule, like OpenCode's
 // Automations: "every day at 9:00", "weekdays", "Mondays and Fridays",
 // "every hour", "every 30 minutes" or once. They run while OpenCodeNX is
-// open; a run missed while it was closed is skipped, not caught up.
+// open (on the console, or `opencodenx serve` on a PC, which can drive the
+// console through ocnxd while the app is closed); a run missed while it
+// was closed is skipped, not caught up.
 #pragma once
 #include <atomic>
 #include <cstdint>

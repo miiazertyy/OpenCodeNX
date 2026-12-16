@@ -77,7 +77,8 @@ permission prompts and model and agent pickers as the console.
   page, or go to **Settings › Folders**.
 * **Automations**: prompts that run on a schedule, like "every weekday at
   9:00, check the SD card's free space". They run on the console while
-  OpenCodeNX is open.
+  OpenCodeNX is open, or on a PC that controls the console while the app
+  is closed (see **Console control**).
 * **Notifications**: the tab's title, a sound or a browser notification
   when the agent finishes or needs you.
 * **Settings**: as in OpenCode, a message sent while the agent works can
@@ -738,6 +739,16 @@ console and keeps working when the app is closed.
   the settings in `opencodenx.json` as
   `"console": {"url": "http://CONSOLE-IP:4097", "token": "..."}`.
   `opencodenx console-sim` runs a pretend console for trying it on a PC.
+* **With the app closed:** ocnxd keeps working without OpenCodeNX, so a
+  PC set up as above can run automations on the console while you play
+  ("every morning at 7:05, collect the daily reward"). Run
+  `opencodenx serve` on the PC and make the automation in its WebUI. To
+  let it press buttons with nobody there to answer, add
+  `"permission": {"console": "allow"}` to the PC's `opencodenx.json`;
+  otherwise answer its prompts in the PC's WebUI or in the overlay, which
+  finds the PC's server by itself. From a PC, the agent starts a game
+  from the HOME menu with the controller, as you would. The console has to
+  be awake and on the network.
 * Each action asks first, like the shell. **Using console control in
   online games can get the console banned from Nintendo's online
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).

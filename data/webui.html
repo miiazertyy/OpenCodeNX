@@ -2847,7 +2847,7 @@ function renderAutos() {
   $("#alist").innerHTML = h || (q ? `<div class="hempty">No automations match your search.</div>` : "");
   const a = S.autos.find(x => x.id === S.autoSel);
   $("#adetail").innerHTML = a ? autoDetail(a) :
-    `<div class="pempty aempty">${icon("clock")}<div class="pt">No automations yet</div><div class="pd">Describe a trigger and what should happen in a new session. They run on the console while OpenCodeNX is open.</div>` +
+    `<div class="pempty aempty">${icon("clock")}<div class="pt">No automations yet</div><div class="pd">Describe a trigger and what should happen in a new session. ${S.app && S.app.platform === "Nintendo Switch" ? "They run on the console while OpenCodeNX is open." : "They run on this PC while opencodenx serve runs, and can control the console while the app is closed."}</div>` +
     `<button class="btn pri" data-anew>Create an automation</button></div>`;
 }
 function autoDetail(a) {

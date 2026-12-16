@@ -8351,6 +8351,80 @@ TEST(console_tool) {
     vfs::remove_tree("/atmosphere/contents/420000000000C0DE");
 }
 
+// Automations with the app closed: a PC's OpenCodeNX, with the console's
+// address and token in opencodenx.json, runs an automation whose agent uses
+// the console tool on ocnxd (here on the fake backend). The config's
+// "permission" lets it press buttons without anyone there to answer.
+TEST(automation_drives_remote_console) {
+    using namespace ocnxd;
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    const std::string press_call =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"type\":\"function\",\"function\":{\"name\":\"console\","
+        "\"arguments\":\"{\\\"action\\\":\\\"press\\\",\\\"buttons\\\":[\\\"A\\\"],\\\"settle\\\":0}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    ScriptedLlm llm;
+    llm.replies = {press_call, text_reply("Collected the daily reward.")};
+    CHECK(llm.start());
+
+    FakeBackend be;
+    vfs::mkdirs("/apc/sd/switch/OpenCodeNX");
+    ocnxd::Server cs(be, vfs::real("/apc/sd/switch/OpenCodeNX"), vfs::real("/apc/sd"));
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123456789abcdef";
+    cfg.port = 0;
+    std::string err;
+    CHECK(cs.listen(cfg, err));
+    std::thread cth([&] { cs.serve(); });
+
+    vfs::mkdirs("/apc/pc");
+    vfs::write_file("/apc/pc/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\","
+                        " \"console\": {\"url\": \"127.0.0.1:" + std::to_string(cs.port()) + "\", \"token\": \"" + cfg.token + "\"},"
+                        " \"permission\": {\"console\": \"allow\"}}");
+    {
+        Engine e;
+        e.init("/apc/pc", "/apc");
+        e.config().auto_approve = false;
+        e.config().auto_compact = false;
+        console::Target t;
+        CHECK(console::target(e, t, err) && !t.local && t.base == "http://127.0.0.1:" + std::to_string(cs.port()));
+        CHECK(e.tools().get("console")->offered(e));
+        Automations& au = e.automations();
+        au.clock_ticks = false;
+        Automation a;
+        CHECK(au.create(Json::parse_or(R"({"prompt":"Collect the daily reward in the game","schedule":{"kind":"daily","hour":7,"minute":5}})"),
+                        a, &err, now_ms()));
+        std::string sid;
+        CHECK(au.run_now(a.id, &sid, &err, now_ms()));
+        std::string all;
+        for (int i = 0; i < 500; i++) {
+            SessionInfo si;
+            all = e.session_copy(sid, si) ? si.to_json().dump() : "";
+            if (!e.busy(sid) && contains(all, "Collected the daily reward.")) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(!e.busy(sid));
+        CHECK(!be.events().empty() && be.events()[0].what == "pad A 0 0 0 0");
+        CHECK(contains(all, "Collected the daily reward.") && contains(all, "Done in "));
+        // Starting a game from a PC goes through the HOME menu.
+        ToolContext ctx;
+        ctx.engine = &e;
+        ctx.session_id = sid;
+        ctx.cwd = "/apc";
+        ToolResult r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"launch","id":"0100000000010000"})"), ctx);
+        CHECK(r.error && contains(r.output, "HOME"));
+        CHECK(au.remove(a.id));
+        e.shutdown();
+    }
+    cs.stop();
+    cth.join();
+    vfs::remove_tree("/apc");
+}
+
 // The in-game overlay against a pretend console (ocnxd on the fake backend)
 // and a real OpenCodeNX server whose agent asks a permission: the server
 // tells ocnxd where it is, and the overlay finds it there, shows the prompt
