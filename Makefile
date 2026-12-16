@@ -44,6 +44,7 @@ OPT      := -O2 -ffunction-sections -fdata-sections -flto=auto
 # have an older Mbed TLS and libssh2 1.10).
 CFLAGS   := -g -Wall $(OPT) $(ARCH) $(DEFINES) -I$(TOPDIR)/src/third_party/mbedtls/include \
             -I$(TOPDIR)/src/third_party/libssh2/include -I$(TOPDIR)/src/third_party/brotli/c/include \
+            -I$(TOPDIR)/src/third_party/zstd \
             -DMBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\" \
             $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --cflags sdl2 SDL2_ttf libcurl)
 CFLAGS   += $(INCLUDE) -DNGHTTP2_STATICLIB -D__SWITCH__ -DOC_SWITCH=1 -DOC_HAVE_BZ2=1 -DOC_HAVE_LZMA=1 -DOC_HAVE_ZSTD=1 -DAPP_VERSION=\"$(APP_VERSION)\"
@@ -102,6 +103,20 @@ $(1)_%.o: $$(TOPDIR)/$$(BROTLI)/$(2)/%.c
 endef
 $(foreach e,$(BR_DIRS),$(eval $(call BR_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
 BR_OBJS = $(foreach e,$(BR_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(BROTLI)/$(call git2_split,$(e),2)/*.c)))))
+# Zstandard (src/third_party/zstd), for zstd, tar and node's zlib, built for
+# size without the legacy formats or threads (devkitPro's libzstd is built
+# for speed: 527 KB). The same bytes either way.
+ZSTD      := src/third_party/zstd
+ZS_DIRS   := zsc:common zsx:compress zsd:decompress
+ZS_FLAGS  := -w -Os -DZSTD_LEGACY_SUPPORT=0 -DZSTD_NO_INLINE -DZSTD_DISABLE_ASM -DZSTD_TRACE=0 \
+             -DHUF_FORCE_DECOMPRESS_X1 -DZSTD_FORCE_DECOMPRESS_SEQUENCES_SHORT
+define ZS_RULE
+$(1)_%.o: $$(TOPDIR)/$$(ZSTD)/$(2)/%.c
+	$$(SILENTMSG) $$(notdir $$<)
+	$$(SILENTCMD)$$(CC) -MMD -MP -MF $$(DEPSDIR)/$(1)_$$*.d $$(CFLAGS) $$(ZS_FLAGS) -c $$< -o $$@ $$(ERROR_FILTER)
+endef
+$(foreach e,$(ZS_DIRS),$(eval $(call ZS_RULE,$(call git2_split,$(e),1),$(call git2_split,$(e),2))))
+ZS_OBJS = $(foreach e,$(ZS_DIRS),$(addprefix $(call git2_split,$(e),1)_,$(notdir $(patsubst %.c,%.o,$(wildcard $(ZSTD)/$(call git2_split,$(e),2)/*.c)))))
 # wasm3 (src/third_party/wasm3), node's WebAssembly. Its objects get a w3_
 # prefix; nxsh_wasm.cpp (node's WebAssembly) and nxsh_wasi.cpp (WASI, for
 # python3) use its headers.
@@ -135,7 +150,7 @@ $(SIZE_OBJS): CXXFLAGS += -Os
 awk_%.o nghttp2_%.o ssh2_%.o: CFLAGS += -Os
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
-LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -lzstd -llzma -lbz2 -lz -lnx
+LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -llzma -lbz2 -lz -lnx
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
 #---------------------------------------------------------------------------------
@@ -156,7 +171,7 @@ export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
 export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
-                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS) $(W3_OBJS)
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS) $(ZS_OBJS) $(W3_OBJS)
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 
