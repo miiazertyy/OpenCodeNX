@@ -164,6 +164,7 @@ jobs:
       - name: CPU drawing matches SDL2's
         env:
           SDL_VIDEODRIVER: dummy
+          OC_CLOCK: "12:00"   # the home screen's clock, the same in both
         run: |
           for open in "" settings help; do
             args="--root sdcard --romfs romfs --no-server${open:+ --open $open}"

@@ -252,6 +252,8 @@ void App::update() {
         char b[16];
         strftime(b, sizeof b, "%H:%M", &lt);
         clock_ = b;
+        // A fixed time, for screenshots compared with each other.
+        if (const char* fixed = getenv("OC_CLOCK")) clock_ = fixed;
         battery_ = platform::battery_percent(&charging_);
         last_info_ = frame_ms_;
     }
