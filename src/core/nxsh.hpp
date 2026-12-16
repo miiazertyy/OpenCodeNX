@@ -35,6 +35,10 @@ struct Options {
     // /undo, runtime permission checks). Throw nxsh::Denied to stop the script.
     std::function<void(const std::string& vpath)> before_write;
     std::function<void(const std::string& chunk)> on_output;      // live output
+    // Asks the person (the session's permission prompt) before a command
+    // installs something it needs: `what` names it ("python"), `title` says
+    // what happens. True: go ahead. Null where no one can be asked.
+    std::function<bool(const std::string& what, const std::string& title)> confirm;
     // A person reads the output on a real terminal: ls prints columns and tty
     // answers. Off for the agent and the ! command, which (as in OpenCode)
     // read output as through a pipe.

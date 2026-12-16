@@ -2530,7 +2530,7 @@ bool Engine::redo(const std::string& id, std::string* err) {
 
 bool Engine::run_shell(const std::string& id, const std::string& command, std::string* err) {
     if (busy(id)) { if (err) *err = "the session is busy"; return false; }
-    std::string cwd, msg_id, part_id;
+    std::string cwd, msg_id, part_id, call_id, agent;
     {
         Lock lk(mu_);
         SessionRt* r = rt(id);
@@ -2580,6 +2580,8 @@ bool Engine::run_shell(const std::string& id, const std::string& command, std::s
         touch(*r);
         emit_message(s, s.messages[s.messages.size() - 2]);
         emit_message(s, s.messages.back());
+        call_id = p.call_id;
+        agent = s.agent;
     }
     nxsh::Options opt;
     opt.cwd = cwd;
@@ -2590,6 +2592,24 @@ bool Engine::run_shell(const std::string& id, const std::string& command, std::s
     opt.env["HOME"] = vfs::home();
     opt.before_write = [&](const std::string& vp) {
         record_snapshot(id, msg_id, vp);
+    };
+    // python3 unpacking CPython from the app: the session's prompt asks.
+    opt.confirm = [&](const std::string& what, const std::string& question) {
+        ToolContext ctx;
+        ctx.engine = this;
+        ctx.session_id = id;
+        ctx.message_id = msg_id;
+        ctx.part_id = part_id;
+        ctx.call_id = call_id;
+        ctx.agent = agent;
+        ctx.cwd = cwd;
+        PermissionNeed n;
+        n.action = "install";
+        n.resources = {what};
+        n.always = {what};
+        n.title = question;
+        std::string why;
+        return check_permission(ctx, "shell", n, &why);
     };
     nxsh::Result res = nxsh::run(command, opt);
     Lock lk(mu_);

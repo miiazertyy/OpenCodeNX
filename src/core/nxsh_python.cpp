@@ -1,11 +1,13 @@
 // nxsh_python.cpp — python3: CPython for WASI on wasm3, through nxsh_wasi.
 //
-// The runtime isn't in the NRO. tools/python_wasi.sh builds it in CI, and a
-// release carries it as python-wasi.zip: python.wasm, the standard library
-// as lib/python315.zip, and lib/python3.15/site-packages for what pip puts
-// there. The first python3 unpacks it into /switch/OpenCodeNX/python, from
-// /switch/OpenCodeNX/python-wasi.zip when that is on the SD card, else from
-// the newest release that has it (checked against the digest GitHub gives).
+// tools/python_wasi.sh builds the runtime in CI as python-wasi.zip:
+// python.wasm, the standard library as lib/python315.zip, and
+// lib/python3.15/site-packages for what pip puts there. The NRO carries it
+// after its assets (tools/nro_python.py). The first python3 unpacks it into
+// /switch/OpenCodeNX/python: from /switch/OpenCodeNX/python-wasi.zip when
+// that is on the SD card, else from the NRO once the person says yes (at a
+// terminal, or the session's permission prompt), else (a build without it)
+// from the newest release that has it, checked against GitHub's digest.
 //
 // nxsh's own modules (romfs/python) go to python/nxsh, first on sys.path:
 // sitecustomize starts the guest in the shell's directory, and turns
@@ -51,6 +53,7 @@
 #include "nxsh_cmd.hpp"
 #include "nxsh_python.hpp"
 #include "nxsh_tls.hpp"
+#include "nxsh_tty.hpp"
 #include "nxsh_wasi.hpp"
 #include "updater.hpp"
 #include "util.hpp"
@@ -115,6 +118,86 @@ bool install_zip(const std::string& zip_vpath, std::string& err) {
     vfs::mkdirs(vfs::join(lib, "site-packages"));
     vfs::mkdirs(vfs::join(lib, "lib-dynload"));
     return true;
+}
+
+// The runtime the NRO carries after its assets:
+//   [python-wasi.zip][u64 unpacked size][u64 zip size]["OCNXPY01"]
+struct Bundled {
+    std::string file;   // the NRO's real path
+    uint64_t offset = 0, size = 0, unpacked = 0;
+};
+
+uint64_t le64_at(const unsigned char* p) {
+    uint64_t v = 0;
+    for (int i = 7; i >= 0; i--) v = (v << 8) | p[i];
+    return v;
+}
+
+std::string bundle_stamp(const Bundled& b) { return std::to_string(b.size) + " " + std::to_string(b.unpacked) + "\n"; }
+
+bool bundled_runtime(Bundled& b) {
+    std::string self = updater::self_path();
+    if (self.empty()) return false;
+    b.file = vfs::real(self);
+    FILE* f = fopen(b.file.c_str(), "rb");
+    if (!f) return false;
+    unsigned char foot[24];
+    bool ok = fseeko(f, 0, SEEK_END) == 0;
+    off_t end = ok ? ftello(f) : -1;
+    ok = ok && end >= 24 && fseeko(f, end - 24, SEEK_SET) == 0 && fread(foot, 1, 24, f) == 24 &&
+         memcmp(foot + 16, "OCNXPY01", 8) == 0;
+    fclose(f);
+    if (!ok) return false;
+    b.unpacked = le64_at(foot);
+    b.size = le64_at(foot + 8);
+    if (b.size == 0 || b.size > (uint64_t)end - 24) return false;
+    b.offset = (uint64_t)end - 24 - b.size;
+    return true;
+}
+
+// Copies the NRO's runtime out to a zip on the SD card and unpacks that.
+bool install_bundled(Cmd& c, const Bundled& b, std::string& err) {
+    std::string tmp = vfs::join(vfs::join(vfs::home(), "tmp"), kRuntimeAsset);
+    vfs::mkdirs(vfs::dirname(tmp));
+    FILE* in = fopen(b.file.c_str(), "rb");
+    FILE* out = in ? fopen(vfs::real(tmp).c_str(), "wb") : nullptr;
+    bool ok = in && out && fseeko(in, (off_t)b.offset, SEEK_SET) == 0;
+    std::vector<char> buf(1u << 20);
+    for (uint64_t left = b.size; ok && left > 0;) {
+        size_t n = (size_t)std::min<uint64_t>(left, buf.size());
+        ok = fread(buf.data(), 1, n, in) == n && fwrite(buf.data(), 1, n, out) == n && c.alive();
+        left -= n;
+    }
+    if (in) fclose(in);
+    if (out && fclose(out) != 0) ok = false;
+    if (!ok) {
+        vfs::remove_file(tmp);
+        err = c.alive() ? "couldn't copy it out of " + b.file + " (is the SD card full?)" : "stopped";
+        return false;
+    }
+    ok = install_zip(tmp, err);
+    vfs::remove_file(tmp);
+    // Which runtime this is, so a newer app's can be offered over it.
+    if (ok) vfs::write_file(vfs::join(py_home(), "BUNDLE"), bundle_stamp(b));
+    return ok;
+}
+
+// Whether to unpack the NRO's runtime: asked at a terminal, else through the
+// shell's confirm (the session's permission prompt). Nobody to ask: no.
+bool ask_install(Cmd& c, const Bundled& b, bool update = false) {
+    std::string what = update ? "this OpenCodeNX comes with a newer Python 3: unpack it over the one on the SD card (" + size_str(b.unpacked, true) + ")?"
+                              : "Python 3 comes with OpenCodeNX: unpack it onto the SD card (" + size_str(b.unpacked, true) + ")?";
+    if (Tty* t = c.sh->opt.tty) {
+        std::string line;
+        Tty::LineOpts lo;
+        if (!t->read_line("python3: " + what + " [Y/n] ", line, lo)) return false;
+        line = trim(line);
+        return line.empty() || line[0] == 'y' || line[0] == 'Y';
+    }
+    if (c.sh->opt.confirm)
+        return c.sh->opt.confirm("python", std::string(update ? "Update Python 3" : "Install Python 3") +
+                                               ": unpack it from the app onto the SD card (" + size_str(b.unpacked, true) + ")");
+    return false;
 }
 
 // The newest release with python-wasi.zip: its URL, size and digest.
@@ -194,7 +277,20 @@ bool download_runtime(Cmd& c, std::string& err) {
 // The runtime, installed first when it isn't yet. False (and a message)
 // when it can't be.
 bool ensure_runtime(Cmd& c) {
-    if (!runtime_version().empty()) return true;
+    if (!runtime_version().empty()) {
+        // Unpacked from an older app: this one's is offered, once.
+        Bundled b;
+        std::string stamp, err, path = vfs::join(py_home(), "BUNDLE");
+        if (!vfs::read_file(path, stamp, 64) || !bundled_runtime(b) || stamp == bundle_stamp(b)) return true;
+        if (!ask_install(c, b, true)) {
+            vfs::write_file(path, bundle_stamp(b));
+            live_err(c, "python3: keeping the Python installed (`python3 --runtime install` updates it)\n");
+            return true;
+        }
+        live_err(c, "python3: unpacking Python from the app...\n");
+        if (!install_bundled(c, b, err)) live_err(c, "python3: " + err + "\n");
+        return !runtime_version().empty();
+    }
     std::string err, offline = vfs::join(vfs::home(), kRuntimeAsset);
     if (vfs::is_file(offline)) {
         live_err(c, "python3: installing CPython from " + offline + "...\n");
@@ -203,6 +299,18 @@ bool ensure_runtime(Cmd& c) {
             return true;
         }
         live_err(c, "python3: " + offline + ": " + err + "\n");
+        return false;
+    }
+    Bundled b;
+    if (bundled_runtime(b)) {
+        if (!ask_install(c, b)) {
+            live_err(c, "python3: Python isn't installed yet: `python3 --runtime install` unpacks it from the app (" +
+                            size_str(b.unpacked, true) + " on the SD card)\n");
+            return false;
+        }
+        live_err(c, "python3: unpacking Python from the app...\n");
+        if (install_bundled(c, b, err)) return true;
+        live_err(c, "python3: " + err + "\n");
         return false;
     }
     if (download_runtime(c, err)) return true;
@@ -776,8 +884,11 @@ int c_python(Cmd& c) {
             return 0;
         }
         if (what == "install") {
+            Bundled b;
             if (c.args.size() > 3) {
                 if (!install_zip(c.path(c.args[3]), err)) return c.fail(c.args[3] + ": " + err);
+            } else if (bundled_runtime(b)) {   // the one the app carries
+                if (!install_bundled(c, b, err)) return c.fail(err);
             } else if (!download_runtime(c, err)) {
                 return c.fail(err);
             }

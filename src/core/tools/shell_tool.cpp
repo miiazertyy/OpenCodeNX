@@ -143,6 +143,17 @@ public:
             }
             if (ctx.snapshot) ctx.snapshot(vpath);
         };
+        // python3 unpacking CPython from the app, the first time it runs.
+        opt.confirm = [&](const std::string& what, const std::string& question) {
+            if (!ctx.ask) return true;
+            PermissionNeed n;
+            n.action = "install";
+            n.resources = {what};
+            n.always = {what};
+            n.title = question;
+            std::string why;
+            return ctx.ask(n, &why);
+        };
         std::string live;
         int64_t last_update = 0;
         opt.on_output = [&](const std::string& chunk) {

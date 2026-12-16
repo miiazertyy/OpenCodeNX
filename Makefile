@@ -248,6 +248,22 @@ else
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 
+# CPython for python3 (python-wasi.zip, made by tools/python_wasi.sh; CI
+# builds it first) goes after the NRO's assets, where python3 finds it and
+# asks to unpack it the first time it is needed (tools/nro_python.py). Without
+# the zip, the NRO carries no Python.
+PYTHON_WASI ?= python-wasi.zip
+all:
+ifneq ($(wildcard $(PYTHON_WASI)),)
+ifneq ($(PYTHON3),)
+	@$(PYTHON3) tools/nro_python.py $(TARGET).nro $(PYTHON_WASI)
+else
+	@echo "python3 not found: the NRO carries no Python"
+endif
+else
+	@echo "$(PYTHON_WASI) not found: the NRO carries no Python"
+endif
+
 $(BUILD): $(DATA)/webui.bin romfs
 	@[ -d $@ ] || mkdir -p $@
 	@$(MAKE) --no-print-directory -C $(BUILD) -f $(CURDIR)/Makefile

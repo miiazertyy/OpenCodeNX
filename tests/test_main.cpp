@@ -5348,6 +5348,66 @@ TEST(nxsh_lua) {
     sh("rm -rf /lu");
 }
 
+// The NRO carries CPython after its assets (tools/nro_python.py): python3
+// asks before unpacking it, and --runtime install takes it from there.
+TEST(python_bundled) {
+    sh("rm -rf /pyb /switch/OpenCodeNX/python; mkdir -p /pyb/python/lib && cd /pyb && printf '\\0asm\\1\\0\\0\\0' > python/python.wasm"
+       " && echo 3.15.9 > python/VERSION && : > python/lib/python315.zip && zip -qr pw.zip python");
+    std::string zipb;
+    CHECK(vfs::read_file("/pyb/pw.zip", zipb) && !zipb.empty());
+    auto le64 = [](uint64_t v) {
+        std::string s;
+        for (int i = 0; i < 8; i++) s += (char)((v >> (8 * i)) & 0xff);
+        return s;
+    };
+    std::string nro(0x80, '\0');
+    nro.replace(0x10, 4, "NRO0");
+    nro += "ASET and the rest";
+    const std::string self = updater::self_path();
+    CHECK(vfs::write_file(self, nro + zipb + le64(3u << 20) + le64(zipb.size()) + "OCNXPY01"));
+    // No one to ask (a script): it says how to install it.
+    int code = 0;
+    std::string out = sh("python3 -c 1", &code);
+    CHECK_EQ(code, 1);
+    CHECK(contains(out, "python3: Python isn't installed yet: `python3 --runtime install` unpacks it from the app ("));
+    CHECK(!vfs::exists("/switch/OpenCodeNX/python/python.wasm"));
+    // The session's prompt: no, then yes.
+    std::string asked;
+    bool answer = false;
+    nxsh::Options o;
+    o.cwd = "/";
+    o.env["HOME"] = "/switch/OpenCodeNX";
+    o.confirm = [&](const std::string& what, const std::string& title) {
+        asked = what + "|" + title;
+        return answer;
+    };
+    nxsh::Result r = nxsh::run("python3 -c 1", o);
+    CHECK_EQ(r.exit_code, 1);
+    CHECK(starts_with(asked, "python|Install Python 3: unpack it from the app onto the SD card ("));
+    CHECK(!vfs::exists("/switch/OpenCodeNX/python/python.wasm"));
+    answer = true;
+    r = nxsh::run("python3 -c 1", o);
+    CHECK(contains(r.output, "python3: unpacking Python from the app...\n"));
+    CHECK_EQ(sh("python3 --runtime version"), std::string("CPython 3.15.9 for WASI in /switch/OpenCodeNX/python\n"));
+    CHECK(!vfs::exists("/switch/OpenCodeNX/tmp/python-wasi.zip"));
+    // Removed, then installed again from the app without a prompt.
+    sh("python3 --runtime remove");
+    CHECK(!vfs::exists("/switch/OpenCodeNX/python"));
+    CHECK_EQ(sh("python3 --runtime install"), std::string("CPython 3.15.9 installed in /switch/OpenCodeNX/python\n"));
+    // A newer app's runtime is offered over it, once.
+    CHECK(vfs::write_file(self, nro + zipb + le64(4u << 20) + le64(zipb.size()) + "OCNXPY01"));
+    asked.clear();
+    answer = false;
+    r = nxsh::run("python3 -c 1", o);
+    CHECK(starts_with(asked, "python|Update Python 3: unpack it from the app onto the SD card ("));
+    CHECK(contains(r.output, "python3: keeping the Python installed (`python3 --runtime install` updates it)\n"));
+    asked.clear();
+    nxsh::run("python3 -c 1", o);
+    CHECK(asked.empty());
+    sh("rm -r /pyb /switch/OpenCodeNX/python");
+    vfs::remove_file(self);
+}
+
 TEST(nxsh_tcc) {
     sh("rm -rf /tc; mkdir -p /tc/inc");
     auto put = [](const std::string& vp, const std::string& text) { vfs::write_file(vp, text); };

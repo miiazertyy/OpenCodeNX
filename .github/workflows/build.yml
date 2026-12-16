@@ -31,6 +31,8 @@ concurrency:
 jobs:
   switch:
     name: Switch NRO
+    # The NRO carries CPython for python3 (the python job's python-wasi.zip).
+    needs: python
     runs-on: ubuntu-latest
     container: devkitpro/devkita64:latest
     outputs:
@@ -59,10 +61,14 @@ jobs:
       # takes the comments out of its JavaScript with python3 first.
       - name: Install brotli and python3
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends brotli python3-minimal
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-wasi
+          path: python-wasi
       - name: Build OpenCodeNX.nro
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: make -j"$(nproc)" APP_VERSION="$VERSION"
+        run: make -j"$(nproc)" APP_VERSION="$VERSION" PYTHON_WASI=python-wasi/python-wasi.zip
       # A release whose app reports an older version would offer itself again
       # forever, so the version must be inside the file.
       - name: Check the version inside the NRO
@@ -84,16 +90,20 @@ jobs:
       # git: libgit2 with llhttp (about 0.4 MB) and the git commands. Raised
       # from 19 MB for the rest of git: log --graph, colors, rebase, archive
       # and submodules. Raised from 19.5 MB for `tcc`: TinyCC's compiler,
-      # its C library table and headers (about 0.3 MB).
+      # its C library table and headers (about 0.3 MB). CPython, which the
+      # NRO carries after its assets, is counted apart: the limit is the app's.
       - name: Check the size
         env:
           MAX_BYTES: 19800000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
-          echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"
-          echo "### OpenCodeNX.nro: $(numfmt --to=si --suffix=B "$size")" >> "$GITHUB_STEP_SUMMARY"
-          if [ "$size" -gt "$MAX_BYTES" ]; then
-            echo "::error::OpenCodeNX.nro is $size bytes, over the $MAX_BYTES limit."
+          py=$(( $(stat -c %s python-wasi/python-wasi.zip) + 24 ))
+          tail -c 8 OpenCodeNX.nro | grep -q OCNXPY01 || { echo "::error::OpenCodeNX.nro carries no CPython."; exit 1; }
+          app=$(( size - py ))
+          echo "OpenCodeNX.nro: $size bytes: the app $app (limit $MAX_BYTES), CPython $py"
+          echo "### OpenCodeNX.nro: $(numfmt --to=si --suffix=B "$size") (the app $(numfmt --to=si --suffix=B "$app"), CPython $(numfmt --to=si --suffix=B "$py"))" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$app" -gt "$MAX_BYTES" ]; then
+            echo "::error::The app in OpenCodeNX.nro is $app bytes, over the $MAX_BYTES limit."
             exit 1
           fi
       - uses: actions/upload-artifact@v4
@@ -156,8 +166,8 @@ jobs:
 
   # The CPython python3 runs (tools/python_wasi.sh): CPython built for WASI,
   # which nxsh runs on its WebAssembly interpreter. Kept between runs while
-  # the script is unchanged; a release attaches python-wasi.zip, which the
-  # app downloads the first time python3 runs.
+  # the script is unchanged; the Switch job packs python-wasi.zip into the
+  # NRO, which unpacks it the first time python3 runs.
   python:
     name: CPython for WASI
     runs-on: ubuntu-latest
@@ -234,10 +244,6 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: OpenCodeNX-${{ needs.switch.outputs.version }}
-      # python-wasi.zip: what python3 downloads the first time it runs.
-      - uses: actions/download-artifact@v4
-        with:
-          name: python-wasi
       # A release made on GitHub gets the NRO attached. For a pushed tag the
       # release is made here, named like the tag (0.2.0), and published
       # straight away (the updater only sees published releases). GitHub adds
@@ -247,7 +253,7 @@ jobs:
       - name: Publish the release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" OpenCodeNX.nro python-wasi.zip --clobber
+            gh release upload "$TAG" OpenCodeNX.nro --clobber
             exit 0
           fi
           ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' || true)
@@ -255,9 +261,9 @@ jobs:
             gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > notes.md || true
           fi
           if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
-            gh release create "$TAG" OpenCodeNX.nro python-wasi.zip --title "$VERSION" --notes-file notes.md
+            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --notes-file notes.md
           else
-            gh release create "$TAG" OpenCodeNX.nro python-wasi.zip --title "$VERSION" --generate-notes
+            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --generate-notes
           fi
       # What the app reads when it checks: the newest release, its tag, and
       # OpenCodeNX.nro with its size and SHA-256.

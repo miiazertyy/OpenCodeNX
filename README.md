@@ -438,12 +438,13 @@ chat.
     PKCS#12 in `tls`; `cluster`, `inspector` and `trace_events` load and
     answer like Node's in a program with one process;
   * `python3` (and `python`): CPython 3.15 built for WASI, on the same
-    wasm3 interpreter. It isn't in the NRO: the first `python3` downloads
-    it (`python-wasi.zip`, about 18 MB, from the newest release that has
-    it, checked against GitHub's digest) into `/switch/OpenCodeNX/python`,
-    or unpacks `/switch/OpenCodeNX/python-wasi.zip` when that is on the SD
-    card; `python3 --runtime install [ZIP]`, `remove` and `version` look
-    after it. Scripts, `-c`, `-m`, the REPL and `#!/usr/bin/env python3`
+    wasm3 interpreter. The NRO carries it (about 18 MB): the first time
+    `python3` runs, it asks (at a terminal, or with the session's
+    permission prompt) and unpacks it into `/switch/OpenCodeNX/python`.
+    After an update that brings a newer one, it asks once more. A
+    `python-wasi.zip` put in `/switch/OpenCodeNX` is used instead;
+    `python3 --runtime install [ZIP]`, `remove` and `version` look after
+    it. Scripts, `-c`, `-m`, the REPL and `#!/usr/bin/env python3`
     files run in the shell's folder with its variables; `threading` runs
     each thread on a thread of its own (wasi-threads: wasm3 instances on
     one shared memory); `subprocess` and `os.system` run nxsh commands;
@@ -859,7 +860,10 @@ docker run --rm -v "$PWD":/src -w /src devkitpro/devkita64:latest sh -c "apt-get
 ```
 
 Or natively with devkitA64, libnx and the `switch-sdl2`, `switch-sdl2_ttf`,
-`switch-curl` and `switch-zlib` portlibs. With the `brotli` tool installed,
+`switch-curl` and `switch-zlib` portlibs. A `python-wasi.zip` in the
+repository's folder (from `tools/python_wasi.sh`, or the build workflow's
+`python-wasi` artifact) goes into the NRO for `python3`; `PYTHON_WASI=path`
+names another. With the `brotli` tool installed,
 the files in the NRO's romfs are packed with Brotli; without it, with gzip,
 and the NRO is about 270 KB bigger:
 
@@ -871,7 +875,8 @@ A build is a development build (0.0.0-dev) unless it is made for a release.
 To release, publish a release on GitHub with a new tag like `0.2.0` (named
 `0.2.0` too). The build workflow starts by itself, builds that version (the
 app, the Homebrew Menu and the WebUI all show it) and attaches
-`OpenCodeNX.nro`, which the app's updater then finds. Pushing a tag
+`OpenCodeNX.nro`, which the app's updater then finds. It is the only file a
+release needs: CPython and the console-control sysmodule are inside it. Pushing a tag
 (`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`) does the same
 and makes the release itself, with the tag's message as its notes.
 
@@ -948,7 +953,7 @@ screenshot) in DIR.
 | [OpenBSD netcat](https://man.openbsd.org/nc.1) | `nc` is a port of its netcat.c and socks.c, as Debian's netcat-openbsd builds them (BSD licenses, see `src/third_party/netcat/LICENSE`) |
 | [iputils](https://github.com/iputils/iputils) | `ping` follows its ping.c and ping_common.c: options, messages, schedule and statistics (BSD License, notice in `src/core/nxsh_ping.cpp`) |
 | [procps-ng](https://gitlab.com/procps-ng/procps) | `watch` follows its watch.c: options, title line and exit codes (GNU LGPL v2.1+) |
-| [CPython](https://www.python.org) | `python3` is CPython for WASI, built by `tools/python_wasi.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), zlib, bzip2, liblzma, zstd and SQLite, and downloaded on first use (PSF License, `LICENSE-CPython.txt` in the runtime) |
+| [CPython](https://www.python.org) | `python3` is CPython for WASI, built by `tools/python_wasi.sh` with the [WASI SDK](https://github.com/WebAssembly/wasi-sdk), zlib, bzip2, liblzma, zstd and SQLite, carried in the NRO and unpacked on first use (PSF License, `LICENSE-CPython.txt` in the runtime) |
 | [pip](https://pip.pypa.io) | `pip` follows its commands, options and messages, and the version, specifier, marker and wheel rules of the Python packaging standards (MIT License) |
 | [Python's http.server](https://docs.python.org/3/library/http.server.html) | `serve` answers as it does; the MIME table and error page are Python's (PSF License, see `src/third_party/python/LICENSE`) |
 | zlib, bzip2, XZ Utils' liblzma, zstd | The compressors behind `gzip`, `bzip2`, `xz`, `zstd`, `tar` and `zip` |

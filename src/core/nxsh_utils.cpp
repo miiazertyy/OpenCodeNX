@@ -106,7 +106,7 @@ void util_help(std::map<std::string, std::string>& h) {
     h["ping6"] = h["ping"];
     h["tcping"] = "tcping [-c count] [-i secs] [-W secs] [-p port] [-nqD46] host [port]   time TCP connections to a port: open, closed or silent";
     h["watch"] = "watch [-n secs] [-g] [-e] [-q cycles] [-t] [-x] [-p] command   run a command every N seconds; prints each screen that changes (procps watch)";
-    h["python3"] = "python3 [-c CODE | -m MODULE | SCRIPT] [ARGS...]   Python (CPython for WASI, downloaded on first use; python3 --runtime install|remove|version)";
+    h["python3"] = "python3 [-c CODE | -m MODULE | SCRIPT] [ARGS...]   Python (CPython for WASI, unpacked from the app on first use; python3 --runtime install|remove|version)";
     h["python"] = "python ...   the same as python3";
     h["pip"] = "pip install|download|uninstall|list|freeze|show|check|hash ...   Python packages for python3: pure-Python wheels from PyPI (or -i URL, -f DIR); console scripts become commands";
     h["runner"] = "runner [-n] [-t] [--install FILE.nro] [--] COMMAND...   run COMMAND on the paired PC (opencodenx runner) in its copy of this folder, synced both ways; -t: at a terminal there (bash with no COMMAND); alone: the paired PCs";

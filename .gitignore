@@ -25,3 +25,6 @@ node_modules/
 *.npdm
 /overlay/build/
 *.ovl
+# CPython for WASI, packed into the NRO by the Makefile when present
+/python-wasi.zip
+/python-wasi/
