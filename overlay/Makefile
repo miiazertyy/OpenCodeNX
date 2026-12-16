@@ -131,6 +131,11 @@ else
 	export APP_JSON := $(TOPDIR)/$(CONFIG_JSON)
 endif
 
+# The app's Makefile builds this one with its own NROFLAGS exported (its
+# icon, nacp and the whole romfs): start from none, or they end up in the .ovl.
+NROFLAGS :=
+NACPFLAGS :=
+
 ifeq ($(strip $(ICON)),)
 	icons := $(wildcard *.jpg)
 	ifneq (,$(findstring $(TARGET).jpg,$(icons)))
