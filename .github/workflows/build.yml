@@ -83,10 +83,11 @@ jobs:
       # ssh, scp, sftp and ssh-keygen (about 0.5 MB). Raised from 18 MB for
       # git: libgit2 with llhttp (about 0.4 MB) and the git commands. Raised
       # from 19 MB for the rest of git: log --graph, colors, rebase, archive
-      # and submodules.
+      # and submodules. Raised from 19.5 MB for `tcc`: TinyCC's compiler,
+      # its C library table and headers (about 0.3 MB).
       - name: Check the size
         env:
-          MAX_BYTES: 19500000
+          MAX_BYTES: 19800000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           echo "OpenCodeNX.nro: $size bytes (limit $MAX_BYTES)"
