@@ -231,6 +231,11 @@ private:
     std::string config_path_;
     int64_t config_mtime_ = -1;
     bool reload_config();
+    // OpenCodeNX servers that control this console (an agent on a PC, or the
+    // app itself) and tell it where they are, for the in-game overlay.
+    struct Agent { std::string url, token, name; uint64_t seen = 0; };
+    std::mutex agents_mu_;
+    std::vector<Agent> agents_;
     std::atomic<int> conns_{0};
     uint64_t started_ = 0;
 };

@@ -103,6 +103,9 @@ Json state(Engine& e) {
     s["here"] = platform::is_switch();
     s["installed"] = vfs::is_file(std::string(kProgramDir) + "/exefs.nsp");
     s["boot"] = vfs::is_file(std::string(kProgramDir) + "/flags/boot2.flag");
+    // The overlay, and what loads it: nx-ovlloader and a menu for overlays.
+    s["overlay"] = vfs::is_file(std::string(kOverlayDir) + "/opencodenx.ovl");
+    s["overlay_loader"] = vfs::is_dir("/atmosphere/contents/420000000007E51A") && vfs::is_file(std::string(kOverlayDir) + "/ovlmenu.ovl");
     s["enabled"] = c["enabled"].boolean(true) && c["token"].str().size() >= 16;
     s["lan"] = c["lan"].boolean(false);
     s["port"] = (double)c["port"].integer(kPort);
@@ -135,6 +138,14 @@ bool enable(Engine& e, bool lan, std::string& err) {
     } else if (platform::is_switch() && !vfs::is_file(dir + "/exefs.nsp")) {
         err = "this build of OpenCodeNX doesn't carry ocnxd";
         return false;
+    }
+    // The in-game overlay, for nx-ovlloader (the Tesla menu or Ultrahand).
+    std::string ovl;
+    if (zip::read_bundled("romfs:/ocnxd/opencodenx.ovl", ovl, 8u << 20) && !ovl.empty()) {
+        bool ch;
+        vfs::mkdirs(kOverlayDir);
+        std::string e2;
+        write_if_changed(std::string(kOverlayDir) + "/opencodenx.ovl", ovl, ch, e2);
     }
     vfs::mkdirs(dir + "/flags");
     if (!vfs::is_file(dir + "/flags/boot2.flag") && !vfs::write_file(dir + "/flags/boot2.flag", "")) {
@@ -172,6 +183,7 @@ bool disable(Engine& e, std::string& err) {
     c["enabled"] = false;
     if (!vfs::write_file(conf_path(e), c.dump(2) + "\n")) { err = "can't write " + conf_path(e); return false; }
     vfs::remove_file(std::string(kProgramDir) + "/flags/boot2.flag");
+    vfs::remove_file(std::string(kOverlayDir) + "/opencodenx.ovl");
     if (platform::is_switch()) platform::stop_program(kProgramId);
     return true;
 }

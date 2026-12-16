@@ -198,7 +198,8 @@ $(DATA)/webui.bin: data/webui.html
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
 # of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), the console's fonts,
 # ocnxd (the console control sysmodule, built from sysmodule/ first; the app
-# installs it in /atmosphere/contents) and the built-in model list packed with
+# installs it in /atmosphere/contents), the in-game overlay (built from
+# overlay/; the app puts it in /switch/.overlays) and the built-in model list packed with
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
 # (zip::read_bundled); gzip where there is no brotli tool. Before that,
 # tools/strip_js.py takes the comments and indentation out of the JavaScript
@@ -216,8 +217,10 @@ romfs:
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
 	@$(MAKE) --no-print-directory -C sysmodule
 	@mkdir -p $(DATA)/romfs/ocnxd
-	@rm -f $(DATA)/romfs/ocnxd/exefs.nsp.br $(DATA)/romfs/ocnxd/exefs.nsp.gz
+	@$(MAKE) --no-print-directory -C overlay APP_VERSION=$(APP_VERSION)
+	@rm -f $(DATA)/romfs/ocnxd/exefs.nsp.br $(DATA)/romfs/ocnxd/exefs.nsp.gz $(DATA)/romfs/ocnxd/opencodenx.ovl.br $(DATA)/romfs/ocnxd/opencodenx.ovl.gz
 	@cp sysmodule/ocnxd.nsp $(DATA)/romfs/ocnxd/exefs.nsp
+	@cp overlay/opencodenx.ovl $(DATA)/romfs/ocnxd/opencodenx.ovl
 	@cp sysmodule/toolbox.json $(DATA)/romfs/ocnxd/toolbox.json
 ifneq ($(PYTHON3),)
 	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
@@ -227,10 +230,11 @@ endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
-	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp
+	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp $(DATA)/romfs/ocnxd/opencodenx.ovl
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/ocnxd/exefs.nsp
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/ocnxd/exefs.nsp \
+	              $(DATA)/romfs/ocnxd/opencodenx.ovl
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 
@@ -242,6 +246,7 @@ clean:
 	@echo clean ...
 	@rm -fr $(BUILD) $(DATA) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
 	@$(MAKE) --no-print-directory -C sysmodule clean
+	@$(MAKE) --no-print-directory -C overlay clean
 
 #---------------------------------------------------------------------------------
 else

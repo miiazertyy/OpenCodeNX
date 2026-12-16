@@ -14,6 +14,8 @@ namespace console {
 
 constexpr uint64_t kProgramId = 0x420000000000C0DEull;
 constexpr const char* kProgramDir = "/atmosphere/contents/420000000000C0DE";
+// Where nx-ovlloader's menus (the Tesla menu, Ultrahand) look for overlays.
+constexpr const char* kOverlayDir = "/switch/.overlays";
 constexpr int kPort = 4097;
 
 // Where ocnxd answers: OCNXD_URL / OCNXD_TOKEN, or opencodenx.json's

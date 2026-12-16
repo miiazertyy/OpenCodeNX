@@ -622,6 +622,34 @@ void Server::handle(const std::string& method, const std::string& path, const st
         } else {
             return fail(404, "no such route: " + method + " " + path);
         }
+    } else if (path == "/v1/agent" && get) {
+        // Newest first, with how long ago each said it was there.
+        std::lock_guard<std::mutex> g(agents_mu_);
+        Json arr = Json::array();
+        for (auto& a : agents_) {
+            Json j = Json::object();
+            j["url"] = a.url;
+            j["token"] = a.token;
+            j["name"] = a.name;
+            j["age_s"] = (double)((real_ms() - a.seen) / 1000);
+            arr.push_back(j);
+        }
+        res["agents"] = arr;
+    } else if (path == "/v1/agent" && post) {
+        std::string url = req["url"].str();
+        if (url.compare(0, 7, "http://") != 0 || url.size() > 200) return fail(400, "url is the agent's http:// address");
+        std::lock_guard<std::mutex> g(agents_mu_);
+        for (size_t i = 0; i < agents_.size(); i++)
+            if (agents_[i].url == url) { agents_.erase(agents_.begin() + (long)i); break; }
+        if (!req["gone"].boolean(false)) {
+            Agent a;
+            a.url = url;
+            a.token = req["token"].str().substr(0, 128);
+            a.name = req["name"].str().substr(0, 60);
+            a.seen = real_ms();
+            agents_.insert(agents_.begin(), a);
+            if (agents_.size() > 4) agents_.resize(4);
+        }
     } else if (path == "/v1/apps" && get) {
         std::vector<AppInfo> apps;
         ok = be_.apps(apps, err);

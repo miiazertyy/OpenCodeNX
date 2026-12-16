@@ -47,6 +47,9 @@ public:
     std::vector<PairedDevice> devices();
     bool remove_device(const std::string& id);
     bool token_valid(const std::string& token);
+    // The in-game overlay's token for this run: the server gives it to ocnxd
+    // (console control) with its address, and the overlay signs in with it.
+    const std::string& overlay_token() const { return overlay_token_; }
     // A PC running `opencodenx runner` pairs with the same code (core/runner.hpp).
     Json pair_runner(const Json& body, std::string* err);
 
@@ -74,6 +77,9 @@ private:
     std::atomic<bool> running_{false};
     std::atomic<bool> accepting_{false};   // the accept thread is still running
     std::atomic<int> connections_{0};
+    std::string overlay_token_;
+    std::atomic<bool> announcing_{false};   // the thread that tells ocnxd where this server is
+    void announce_loop();
 
     // Pending claude.ai logins started from the WebUI, one per provider.
     // The timestamp lets a stale one (user walked away) be replaced.

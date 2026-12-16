@@ -2355,6 +2355,7 @@ function consoleHTML() {
   h += conPad();
   if (c.here) h += `<div class="conmeta"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Also from the local network${c.lan && c.address ? " (" + esc(c.address) + ":" + c.port + ")" : ""}</label><span class="sp"></span>` +
     `<button class="btn" data-con="token" title="Copy the token a PC needs">Copy token</button><button class="btn" data-con="disable">Turn off</button></div>`;
+  if (c.here) h += `<div class="pnote">${c.overlay_loader ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, its prompts and tasks, cheats and macros." : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand."}</div>`;
   return h + `<div class="pnote">A click on the picture touches the screen there. ${warn}</div>`;
 }
 let conBusy = false, conTick = 0;

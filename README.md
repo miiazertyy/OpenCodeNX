@@ -727,6 +727,12 @@ console and keeps working when the app is closed.
   or off, remove, and save to the game's cheat file.
 * **Apps:** what runs, the installed games, starting one (from the app),
   closing it and removing it (asked each time).
+* **In a game:** with nx-ovlloader and the Tesla menu or Ultrahand, the
+  overlay menu has OpenCodeNX: a panel over the game with the agent's
+  sessions (ask it something from its keyboard, answer its permission
+  prompts and questions), its tasks, the game's cheats (on or off), frozen
+  values, and macros to record and play. While it's hidden, a banner says
+  when the agent asks something.
 * **From a PC:** with "Also from the local network" on, a PC running
   OpenCodeNX can control the console: put the address and the token from
   the settings in `opencodenx.json` as

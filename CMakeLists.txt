@@ -24,6 +24,9 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/server/*.cpp
   sysmodule/source/ctl_*.cpp
   sysmodule/source/backend_fake.cpp
+  overlay/source/ovl_app.cpp
+  overlay/source/ovl_draw.cpp
+  overlay/source/ovl_net.cpp
 )
 
 # The One True AWK, run inside the app (src/third_party/awk/nxawk.h).

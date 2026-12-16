@@ -251,6 +251,47 @@ Json messages_json(Engine& e, const std::string& id) {
     return arr;
 }
 
+// The last `limit` messages in short, for the in-game overlay (a few MB of
+// memory): role, text (its last 1500 bytes), the tools' titles and errors.
+Json brief_json(Engine& e, const std::string& id, size_t limit) {
+    Json arr = Json::array();
+    e.with_session(id, [&](const SessionInfo& s) {
+        std::vector<const MessageInfo*> shown;
+        for (const auto& m : s.messages)
+            if (!m.synthetic) shown.push_back(&m);
+        size_t from = shown.size() > limit ? shown.size() - limit : 0;
+        for (size_t i = from; i < shown.size(); i++) {
+            const MessageInfo& m = *shown[i];
+            std::string text;
+            Json tools = Json::array();
+            for (const auto& p : m.parts) {
+                if (p.synthetic) continue;
+                if (p.type == "text" && !p.text.empty()) text += (text.empty() ? "" : "\n\n") + p.text;
+                else if (p.type == "tool") {
+                    Json t = Json::object();
+                    t["title"] = utf8_truncate(p.state.title.empty() ? p.tool : p.state.title, 120);
+                    t["status"] = p.state.status;
+                    tools.push_back(t);
+                }
+            }
+            if (text.size() > 1500) {
+                size_t cut = text.size() - 1500;
+                while (cut < text.size() && ((unsigned char)text[cut] & 0xC0) == 0x80) cut++;
+                text = "…" + text.substr(cut);
+            }
+            Json j = Json::object();
+            j["id"] = m.id;
+            j["role"] = m.role;
+            j["text"] = text;
+            j["tools"] = tools;
+            if (!m.error.empty()) j["error"] = utf8_truncate(m.error, 300);
+            j["done"] = m.role == "user" || m.completed > 0;
+            arr.push_back(j);
+        }
+    });
+    return arr;
+}
+
 // "provider/model" from either a string or {providerID, modelID}.
 std::string model_ref(const Json& j) {
     if (j.is_string()) return j.str();
@@ -509,6 +550,7 @@ Json Server::pair_runner(const Json& body, std::string* err) {
 
 bool Server::token_valid(const std::string& token) {
     if (token.size() != 48) return false;
+    if (!overlay_token_.empty() && token == overlay_token_) return true;
     std::string h = sha256_hex(token);
     Lock lk(pair_mu_);
     load_devices();
@@ -552,7 +594,44 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     accepting_ = true;
     int lfd = listen_fd_;
     platform::spawn_thread([this, lfd] { accept_loop(lfd); }, 128 * 1024);
+    overlay_token_ = platform::random_hex(24);
+    announcing_ = true;
+    platform::spawn_thread([this] { announce_loop(); }, 128 * 1024);
     return true;
+}
+
+// With console control, tells ocnxd every minute where this server is and
+// with which token, so the in-game overlay can chat with this agent; and
+// that it's gone when the server stops.
+void Server::announce_loop() {
+    std::string said;   // the ocnxd it last told
+    int64_t next = 0;
+    while (running_) {
+        if (now_ms() >= next) {
+            next = now_ms() + 60 * 1000;
+            console::Target t;
+            std::string err;
+            if (console::target(engine_, t, err)) {
+                Json b = Json::object();
+                b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
+                b["token"] = overlay_token_;
+                b["name"] = platform::name();
+                if (console::call(t, "POST", "/v1/agent", b.dump(), 3).ok()) said = t.base;
+            }
+        }
+        for (int i = 0; i < 10 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!said.empty()) {
+        console::Target t;
+        std::string err;
+        if (console::target(engine_, t, err) && t.base == said) {
+            Json b = Json::object();
+            b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
+            b["gone"] = true;
+            console::call(t, "POST", "/v1/agent", b.dump(), 2);
+        }
+    }
+    announcing_ = false;
 }
 
 // Waits for the accept thread and the connections: on the console, a thread
@@ -572,6 +651,7 @@ void Server::stop() {
     }
     runner::hub().drop();
     for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    for (int i = 0; i < 300 && announcing_.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
 }
 
 void Server::accept_loop(int lfd) {
@@ -1374,8 +1454,15 @@ void Server::handle(int fd) {
 
     // ── Permissions / questions ──
     if (m == "GET" && req.path == "/permission") {
+        // ?brief=1 leaves out the metadata (an edit's whole diff), for the
+        // in-game overlay.
+        bool brief = req.param("brief") == "1";
         Json arr = Json::array();
-        for (const auto& p : e.pending_permissions()) arr.push_back(p.to_json());
+        for (const auto& p : e.pending_permissions()) {
+            Json j = p.to_json();
+            if (brief) j.erase("metadata");
+            arr.push_back(j);
+        }
         json(fd, arr);
         return;
     }
@@ -1608,7 +1695,9 @@ void Server::handle(int fd) {
     if (parts.size() == 1) {
         if (m == "GET") {
             Json arr = Json::array();
+            long limit = atol(req.param("limit").c_str());
             for (const auto& s : e.list_sessions(req.param("children") == "true")) {
+                if (limit > 0 && (long)arr.size() >= limit) break;
                 Json j = Json::object();
                 j["id"] = s.id;
                 j["title"] = s.title;
@@ -1648,6 +1737,11 @@ void Server::handle(int fd) {
         }
     }
     if (action == "message" && m == "GET") { json(fd, messages_json(e, sid)); return; }
+    if (action == "brief" && m == "GET") {
+        long lim = atol(req.param("limit").c_str());
+        json(fd, brief_json(e, sid, lim > 0 && lim <= 100 ? (size_t)lim : 12));
+        return;
+    }
     if ((action == "message" || action == "prompt") && m == "POST") {
         PromptInput in = prompt_from(sid, body);
         if (trim(in.text).empty() && in.files.empty()) { error(fd, 400, "empty prompt"); return; }

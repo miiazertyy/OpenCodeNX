@@ -66,6 +66,7 @@
 #endif
 #include "ui/scroll.hpp"
 #include "../sysmodule/source/backend_fake.hpp"
+#include "../overlay/source/ovl.hpp"
 
 using namespace oc;
 
@@ -8346,6 +8347,187 @@ TEST(console_tool) {
     e.shutdown();
     vfs::remove_tree("/occ");
     vfs::remove_tree("/atmosphere/contents/420000000000C0DE");
+}
+
+// The in-game overlay against a pretend console (ocnxd on the fake backend)
+// and a real OpenCodeNX server whose agent asks a permission: the server
+// tells ocnxd where it is, and the overlay finds it there, shows the prompt
+// (as a banner while hidden), answers it, toggles a cheat, lets go of a
+// frozen value, plays a macro and starts a session from its keyboard.
+// OCNX_OVERLAY_PNG=<dir> saves what it draws.
+TEST(overlay_app) {
+    using namespace ocnxd;
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    const std::string write_reply =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"w1\",\"type\":\"function\",\"function\":{\"name\":\"write\","
+        "\"arguments\":\"{\\\"filePath\\\":\\\"/atmosphere/config/oc_ovl_test.ini\\\",\\\"content\\\":\\\"[a]\\\\n\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    ScriptedLlm llm;
+    llm.replies = {write_reply, text_reply("A is done"), text_reply("Q done")};
+    CHECK(llm.start());
+    vfs::mkdirs("/ovt/data");
+    vfs::mkdirs("/ovt/sd/switch/OpenCodeNX/console/sequences");
+    vfs::remove_file("/atmosphere/config/oc_ovl_test.ini");
+    vfs::write_file("/ovt/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+
+    // ocnxd, and its settings where the app and the overlay read them.
+    FakeBackend be;
+    ocnxd::Server cs(be, vfs::real("/ovt/sd/switch/OpenCodeNX"), vfs::real("/ovt/sd"));
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123456789abcdef";
+    cfg.port = 0;
+    std::string err;
+    CHECK(cs.listen(cfg, err));
+    std::thread cth([&] { cs.serve(); });
+    Json conf = Json::object();
+    conf["token"] = cfg.token;
+    conf["port"] = cs.port();
+    conf["enabled"] = true;
+    vfs::write_file("/ovt/data/console-control.json", conf.dump());
+    vfs::write_file("/ovt/sd/switch/OpenCodeNX/console-control.json", conf.dump());
+    std::string ob = "http://127.0.0.1:" + std::to_string(cs.port());
+    auto ocx = [&](const std::string& path, const std::string& body) {
+        return ovl::http("POST", ob + path, body, cfg.token, 5000);
+    };
+    CHECK(ocx("/v1/cheats/add", "{\"text\":\"[Inf HP]\\n04000000 00001230 000003E7\\n\"}").ok());
+    CHECK(ocx("/v1/memory/freeze", "{\"address\":\"heap+0x2000\",\"type\":\"u32\",\"value\":999}").ok());
+    vfs::write_file("/ovt/sd/switch/OpenCodeNX/console/sequences/jump.json", "{\"steps\":[{\"press\":\"A\",\"ms\":50}]}");
+
+    // The agent's server, which tells ocnxd where it is.
+    Engine e;
+    e.init("/ovt/data", "/ovt");
+    e.config().auto_approve = false;
+    e.config().auto_compact = false;
+    e.config().server_pairing = true;   // the overlay signs in with its token
+    oc::Server srv(e);
+    int port = 0;
+    for (int p = 47961; p < 47990 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    Json agents;
+    for (int i = 0; i < 100; i++) {
+        agents = ovl::http("GET", ob + "/v1/agent", "", cfg.token, 2000).json["agents"];
+        if (agents.size() == 1) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    CHECK(agents.size() == 1 && agents[0]["url"].str() == "http://127.0.0.1:" + std::to_string(port) + "/" &&
+          agents[0]["token"].str() == srv.overlay_token());
+    CHECK(ovl::http("GET", "http://127.0.0.1:" + std::to_string(port) + "/session", "", "", 2000).status == 401);
+    CHECK(ovl::http("GET", "http://127.0.0.1:" + std::to_string(port) + "/session", "", srv.overlay_token(), 2000).ok());
+
+    std::string sid = e.create_session("", "Fix the config");
+    CHECK(e.set_session_model(sid, "fake/m"));
+
+    // The overlay, with the fonts the console's system font stands in for.
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = vfs::real("/ovt/sd");
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+    auto step = [&](uint64_t keys = 0, const char* shot = nullptr) {
+        ovl::Input in;
+        in.down = keys;
+        app.tick(in, now);
+        app.settle();
+        app.tick(ovl::Input(), now);
+        app.settle();
+        now += 1600;
+        app.tick(ovl::Input(), now);
+        app.settle();
+        if (png_dir && shot) {
+            ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+            app.draw(c);
+            std::string png = c.png();
+            if (FILE* f = fopen((std::string(png_dir) + "/" + shot + ".png").c_str(), "wb")) {
+                fwrite(png.data(), 1, png.size(), f);
+                fclose(f);
+            }
+        }
+        return app.describe();
+    };
+    std::string d = step(0, "agent");
+    CHECK(d.find("home agent\n") == 0 && d.find("New session") != std::string::npos && d.find("Fix the config") != std::string::npos);
+
+    // Cheats: on, then off with A.
+    step(ovl::K_R);
+    d = step(ovl::K_R, "cheats");
+    CHECK(d.find("home cheats\n> Inf HP | On\n") == 0);
+    d = step(ovl::K_A);
+    CHECK(d.find("> Inf HP | Off") != std::string::npos && d.find("toast: Inf HP: off") != std::string::npos);
+    // Frozen values: A lets go.
+    d = step(ovl::K_R, "values");
+    CHECK(d.find("home values\n> 0x20002000 = 999 | 4 bytes") == 0);
+    d = step(ovl::K_A);
+    CHECK(d.find("toast: Let go") != std::string::npos && d.find("0x20002000") == std::string::npos);
+    // Macros: A hides the panel and plays it on the game.
+    d = step(ovl::K_R, "macros");
+    CHECK(d.find("home macros\n> Record a macro") == 0 && d.find("  jump | ") != std::string::npos);
+    be.clear_events();
+    step(ovl::K_DOWN);
+    d = step(ovl::K_A);
+    CHECK(d == "hidden");
+    step();
+    CHECK(!be.events().empty() && be.events()[0].what == "pad A 0 0 0 0");
+    app.show(true);
+    step(ovl::K_R);   // back to the agent's tab
+
+    // The agent asks; hidden, the overlay shows it as a banner.
+    PromptInput in;
+    in.session_id = sid;
+    in.text = "set a";
+    CHECK(e.prompt(in));
+    for (int i = 0; i < 500 && e.pending_permissions(sid).empty(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(e.pending_permissions(sid).size() == 1);
+    app.show(false);
+    d = step(0, "banner");
+    CHECK(d.find("hidden: OpenCodeNX asks: ") == 0);
+    {
+        ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+        app.draw(c);
+        CHECK(c.alpha(0, 0) != 0 && c.alpha(0, 600) == 0);   // a banner at the top, the rest clear
+    }
+    app.show(true);
+    d = step();
+    CHECK(d.find("> Allow? ") != std::string::npos);
+    d = step(ovl::K_A, "prompt");
+    CHECK(d.find("session ") == 0 && d.find("ASK edit: ") != std::string::npos);
+    step(ovl::K_A);   // once
+    e.wait_idle(sid);
+    d = step(0, "session");
+    CHECK(d.find("assistant: A is done") != std::string::npos && d.find("ASK") == std::string::npos);
+    std::string got;
+    CHECK(vfs::read_file("/atmosphere/config/oc_ovl_test.ini", got) && got == "[a]\n");
+
+    // A new session from the keyboard: "q", then + sends it.
+    d = step(ovl::K_B);
+    d = step(ovl::K_Y);
+    CHECK(d.find("keyboard new: ") == 0);
+    d = step(ovl::K_A, "keyboard");
+    CHECK(d.find("keyboard new: q\n") == 0);
+    d = step(ovl::K_PLUS);
+    for (int i = 0; i < 300 && d.find("Q done") == std::string::npos; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        d = step();
+    }
+    CHECK(d.find("session ") == 0 && d.find("user: q\n") != std::string::npos && d.find("assistant: Q done") != std::string::npos);
+
+    // The server says it's gone when it stops.
+    srv.stop();
+    CHECK(ovl::http("GET", ob + "/v1/agent", "", cfg.token, 2000).json["agents"].size() == 0);
+    cs.stop();
+    cth.join();
+    e.shutdown();
+    vfs::remove_file("/atmosphere/config/oc_ovl_test.ini");
+    vfs::remove_tree("/ovt");
 }
 
 TEST(server_mcp_routes) {
