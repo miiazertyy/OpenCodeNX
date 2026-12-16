@@ -2317,13 +2317,13 @@ function filesHTML() {
 }
 // Background tasks: subagents and shell commands the agent started with
 // `background`, this session's first, then the others'.
-function fmtDur(ms) {
+function fmtTaskDur(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor(s / 60 % 60) + "m";
 }
 function taskRow(t, others) {
   const end = t.time.ended || Date.now();
-  const meta = [t.kind === "agent" ? "@" + t.agent : "shell", TASK_LABEL[t.status] || t.status, fmtDur(end - t.time.started)];
+  const meta = [t.kind === "agent" ? "@" + t.agent : "shell", TASK_LABEL[t.status] || t.status, fmtTaskDur(end - t.time.started)];
   if (t.kind === "shell" && t.status !== "running") meta.push("exit " + t.exit);
   if (t.kind === "shell" && t.outputBytes) meta.push(fmtSize(t.outputBytes));
   if (others) meta.push(sessionTitle(t.sessionID));

@@ -8403,6 +8403,34 @@ TEST(nxsh_ssh_agent) {
         vfs::remove_file(std::string("/switch/OpenCodeNX/.ssh/") + f);
 }
 
+// The WebUI and the sysmodule's console page are classic scripts, where a
+// second `function x()` silently replaces the first everywhere (the answer
+// footer once showed the background tasks' durations). Names stay unique.
+TEST(web_pages_unique_functions) {
+    namespace fs = std::filesystem;
+    const fs::path root = OC_SOURCE_DIR;
+    for (const fs::path& f : {root / "data" / "webui.html", root / "sysmodule" / "source" / "ctl_web.cpp"}) {
+        std::ifstream in(f, std::ios::binary);
+        std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(!text.empty());
+        std::map<std::string, int> seen;
+        for (const auto& line : split_lines(text)) {
+            // Top level only: no indentation.
+            const char* starts[] = {"function ", "async function "};
+            for (const char* st : starts) {
+                if (!starts_with(line, st)) continue;
+                std::string name = line.substr(strlen(st));
+                name = name.substr(0, name.find('('));
+                if (++seen[name] == 2) {
+                    fprintf(stderr, "  %s: function %s is declared twice\n", f.filename().c_str(), name.c_str());
+                    CHECK(false);
+                }
+            }
+        }
+        CHECK(seen.size() > 3);
+    }
+}
+
 TEST(name_written_opencode) {
     CHECK(lowercase_name_uses("like opencode does").size() == 1);
     CHECK(lowercase_name_uses("opencode's tools").size() == 1);
