@@ -460,6 +460,18 @@ chat.
     -f`, `check` and `hash`, with pip's messages. Packages come as wheels
     that are pure Python (`py3-none-any` and the like); console scripts
     become commands. Packages that need compiling can't be installed;
+  * `tcc`: TinyCC, a C compiler. `tcc -run prog.c [args]` compiles a C
+    program into memory and runs it in the shell's folder with its
+    stdin, stdout, files and variables; `-c` writes `.o` files that a
+    later `-run` links in, `-E` prints the preprocessed source, and `-I`,
+    `-D`, `-U`, `-W`, `-g`, `-O` and `-std` work as in tcc. Its C library
+    has stdio, stdlib (`malloc` up to 256 MB, `qsort`, `system`),
+    string, ctype, math, time, setjmp and the basics of unistd, with the
+    headers in `/switch/OpenCodeNX/tcc/include`. **Ctrl C** stops a
+    program while it reads, writes, sleeps or allocates. On the console
+    the code runs in the code memory the system gives JIT compilers (not
+    tried on a console yet). There are no threads, sockets or
+    executables;
   * files: `ls`, `find` (with `-exec`, `-printf`, `-o`, `!`, `-prune`,
     `-delete`), `xargs`, `stat -c`, `touch -d`, `dd`, `mktemp`, `diff`,
     `cmp`, `od`, `xxd`, `hexdump`;
@@ -913,6 +925,7 @@ screenshot) in DIR.
 | [The One True AWK](https://www.cs.princeton.edu/~bwk/btl.mirror/) | `awk`, by Aho, Weinberger and Kernighan, run inside the app (see `src/third_party/awk/LICENSE`) |
 | [Lua](https://www.lua.org) | `lua`, by PUC-Rio, run inside the app (MIT License, see `src/third_party/lua/LICENSE`) |
 | [QuickJS](https://bellard.org/quickjs/) | The JavaScript engine under `node`, by Fabrice Bellard and Charlie Gordon (MIT License, see `src/third_party/quickjs/LICENSE`) |
+| [TinyCC](https://repo.or.cz/tinycc.git) | `tcc`, the Tiny C Compiler by Fabrice Bellard and its contributors, with a few changes marked "OpenCodeNX" (GNU LGPL v2.1, see `src/third_party/tinycc/COPYING`) |
 | [wasm3](https://github.com/wasm3/wasm3) | The WebAssembly interpreter under `node`'s `WebAssembly`, by Volodymyr Shymanskyy and Steven Massey, with a few changes marked "OpenCodeNX" (MIT License, see `src/third_party/wasm3/LICENSE`) |
 | [Node.js](https://nodejs.org) | `node`'s library is Node's own lib/, its natives written for the console; its HTTP parser follows llhttp's rules (MIT License, see `romfs/js/node/LICENSE`) |
 | [Unicode CLDR](https://cldr.unicode.org) and [ICU](https://icu.unicode.org) | `node`'s `Intl` in English: number and date patterns, names and time zones read from Node 22's ICU by `tools/intl_*.js`, the root collation order from CLDR's `allkeys_CLDR.txt`, its likely subtags from `likelySubtags.xml`, and the break properties of the Unicode Character Database (Unicode License v3, see `romfs/js/node/LICENSE-unicode.txt`) |

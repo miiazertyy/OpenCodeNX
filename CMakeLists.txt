@@ -20,6 +20,7 @@ endif()
 
 file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/core/*.cpp
+  src/core/*.c
   src/core/tools/*.cpp
   src/server/*.cpp
   sysmodule/source/ctl_*.cpp
@@ -94,7 +95,12 @@ file(GLOB WASM3_SOURCES CONFIGURE_DEPENDS ${WASM3_DIR}/*.c)
 add_library(wasm3 OBJECT ${WASM3_SOURCES})
 target_compile_options(wasm3 PRIVATE -w)
 
-add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> $<TARGET_OBJECTS:brotli> $<TARGET_OBJECTS:wasm3> src/platform/platform_host.cpp)
+# TinyCC, nxsh's tcc (src/core/nxsh_tcc.cpp, src/third_party/tinycc/README.md):
+# one compile unit, plus x86-64's va_arg helper for the programs it builds.
+add_library(tinycc OBJECT src/third_party/tinycc/libtcc.c src/third_party/tinycc/lib/va_list.c)
+target_compile_options(tinycc PRIVATE -w)
+
+add_library(occore STATIC ${CORE_SOURCES} ${AWK_SOURCES} ${LUA_SOURCES} ${QJS_SOURCES} ${NGHTTP2_SOURCES} ${MBEDTLS_SOURCES} ${LIBSSH2_SOURCES} ${TWEETNACL_SOURCES} $<TARGET_OBJECTS:git2> $<TARGET_OBJECTS:brotli> $<TARGET_OBJECTS:wasm3> $<TARGET_OBJECTS:tinycc> src/platform/platform_host.cpp)
 target_include_directories(occore PUBLIC src src/core src/third_party/nghttp2/includes src/third_party/mbedtls/include src/third_party/libssh2/include ${LIBGIT2_DIR}/include ${BROTLI_DIR}/include)
 target_compile_definitions(occore PUBLIC NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\"")
 target_compile_definitions(occore PUBLIC APP_VERSION="${APP_VERSION}" OC_HOST=1)

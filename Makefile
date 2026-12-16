@@ -126,6 +126,13 @@ w3_%.o: $(TOPDIR)/$(WASM3)/%.c
 	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/w3_$*.d $(CFLAGS) -w -Os -c $< -o $@ $(ERROR_FILTER)
 nxsh_wasm.o nxsh_wasi.o: CXXFLAGS += -I$(TOPDIR)/$(WASM3)
 W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c))))
+# TinyCC (src/third_party/tinycc), nxsh's tcc: one compile unit (libtcc.c
+# includes the rest of the compiler, the AArch64 back end and the command
+# line, ocnx_driver.c), built for size.
+TINYCC    := src/third_party/tinycc
+tcc_libtcc.o: $(TOPDIR)/$(TINYCC)/libtcc.c
+	$(SILENTMSG) $(notdir $<)
+	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/tcc_libtcc.d $(CFLAGS) -w -Os -c $< -o $@ $(ERROR_FILTER)
 # Built for size: what isn't on the UI's or the agent's hot path. That is the
 # shell and its commands (git included), the tools, the WebUI server, the
 # paired PC, sessions, config, the providers' stream parsers (they wait on
@@ -138,7 +145,7 @@ W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c)))
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
              server.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o mcp.o \
-             engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o ttf.o miniapp.o miniapp_lua.o miniapp_js.o \
+             nxsh_tcc_libc.o engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o ttf.o miniapp.o miniapp_lua.o miniapp_js.o \
              app_files.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
              llm_anthropic.o llm_openai.o llm_responses.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
@@ -171,7 +178,7 @@ export LD := $(CXX)
 
 export OFILES_BIN  := $(addsuffix .o,$(BINFILES))
 export OFILES_SRC  := $(CPPFILES:.cpp=.o) $(CFILES:.c=.o) $(SFILES:.s=.o) \
-                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS) $(ZS_OBJS) $(W3_OBJS)
+                      $(addprefix ssh2_,$(notdir $(patsubst %.c,%.o,$(wildcard $(LIBSSH2_DIR)/*.c)))) $(GIT2_OBJS) $(BR_OBJS) $(ZS_OBJS) $(W3_OBJS) tcc_libtcc.o
 export OFILES      := $(OFILES_BIN) $(OFILES_SRC)
 export HFILES_BIN  := $(addsuffix .h,$(subst .,_,$(BINFILES)))
 
@@ -196,7 +203,8 @@ $(DATA)/webui.bin: data/webui.html
 	@gzip -9 -n -c $< > $@
 
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
-# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), the console's fonts,
+# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), tcc's headers
+# (romfs/tcc/include), the console's fonts,
 # ocnxd (the console control sysmodule, built from sysmodule/ first; the app
 # installs it in /atmosphere/contents), the in-game overlay (built from
 # overlay/; the app puts it in /switch/.overlays) and the built-in model list packed with
@@ -230,11 +238,12 @@ endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
-	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp $(DATA)/romfs/ocnxd/opencodenx.ovl
+	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp $(DATA)/romfs/ocnxd/opencodenx.ovl \
+	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
 	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/ocnxd/exefs.nsp \
-	              $(DATA)/romfs/ocnxd/opencodenx.ovl
+	              $(DATA)/romfs/ocnxd/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 

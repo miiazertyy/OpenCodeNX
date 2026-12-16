@@ -5348,6 +5348,120 @@ TEST(nxsh_lua) {
     sh("rm -rf /lu");
 }
 
+TEST(nxsh_tcc) {
+    sh("rm -rf /tc; mkdir -p /tc/inc");
+    auto put = [](const std::string& vp, const std::string& text) { vfs::write_file(vp, text); };
+    // A program runs in memory with its arguments; main's value is the status.
+    put("/tc/hello.c",
+        "#include <stdio.h>\n#include <math.h>\n"
+        "int main(int argc, char **argv) {\n"
+        "  printf(\"%s %d %s %.3f\\n\", argv[0], argc, argv[1], sqrt(2.0));\n"
+        "  unsigned long long u = 18446744073709551615ULL; long double ld = 1.5L * 3;\n"
+        "  printf(\"%.0f %.2Lf\\n\", (double)u, ld);\n  return 3;\n}\n");
+    int code = 0;
+    CHECK_EQ(sh("cd /tc && tcc -run hello.c x", &code), std::string("hello.c 2 x 1.414\n18446744073709551616 4.50\n"));
+    CHECK_EQ(code, 3);
+    // stdin, files on the SD card from the shell's folder, the environment, system().
+    put("/tc/io.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n#include <errno.h>\n"
+        "int main(void) {\n"
+        "  char line[64]; fgets(line, sizeof line, stdin);\n"
+        "  FILE *f = fopen(\"out.txt\", \"w\"); fprintf(f, \"got %s\", line); fclose(f);\n"
+        "  if (!fopen(\"missing/x\", \"r\")) printf(\"%d %s\\n\", errno == ENOENT, strerror(errno));\n"
+        "  printf(\"%s\\n\", getenv(\"GREETING\")); fflush(stdout);\n"
+        "  int st = system(\"cat out.txt; exit 4\");\n"
+        "  printf(\"%d\\n\", st >> 8); return 0;\n}\n");
+    CHECK_EQ(sh("cd /tc && export GREETING=hi && echo hello | tcc -run io.c"),
+             std::string("1 No such file or directory\nhi\ngot hello\n4\n"));
+    // exit() runs atexit's functions and ends the program, not the app; abort() is 134.
+    put("/tc/ex.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <assert.h>\n"
+        "static void bye(void) { puts(\"bye\"); }\n"
+        "int main(int argc, char **argv) {\n"
+        "  atexit(bye);\n  if (argc > 1) assert(argc == 1);\n  exit(7);\n}\n");
+    CHECK_EQ(sh("cd /tc && tcc -run ex.c; echo $?"), std::string("bye\n7\n"));
+    CHECK_EQ(sh("cd /tc && tcc -run ex.c a 2>&1; echo $?"),
+             std::string("ex.c: ex.c:7: main: Assertion `argc == 1' failed.\n134\n"));
+    // Varargs, setjmp, qsort's callbacks and struct values cross into the C library.
+    put("/tc/lib.c",
+        "#include <stdio.h>\n#include <stdlib.h>\n#include <stdarg.h>\n#include <setjmp.h>\n#include <time.h>\n"
+        "static jmp_buf jb;\n"
+        "static double sum(int n, ...) { va_list ap; va_start(ap, n); double s = 0;\n"
+        "  while (n--) s += va_arg(ap, double); va_end(ap); return s; }\n"
+        "static int cmp(const void *a, const void *b) { return *(const int *)a - *(const int *)b; }\n"
+        "int main(void) {\n"
+        "  int a[] = {5, 3, 9, 1}; qsort(a, 4, sizeof *a, cmp);\n"
+        "  div_t d = div(17, 5);\n"
+        "  int j = setjmp(jb); if (!j) longjmp(jb, 6);\n"
+        "  time_t t = 86400L * 365; char buf[32];\n"
+        "  strftime(buf, sizeof buf, \"%Y-%m-%d\", gmtime(&t));\n"
+        "  printf(\"%.1f %d%d%d%d %d,%d %d %s\\n\", sum(3, 0.5, 1.5, 2.0), a[0], a[1], a[2], a[3], d.quot, d.rem, j, buf);\n"
+        "  char *big = malloc((size_t)1 << 40); printf(\"%s\\n\", big ? \"big\" : \"no memory\");\n"
+        "  return 0;\n}\n");
+    CHECK_EQ(sh("cd /tc && tcc -run lib.c"), std::string("4.0 1359 3,2 6 1971-01-01\nno memory\n"));
+    // Errors as tcc prints them; -c, -I, -D and -E; the source from stdin.
+    put("/tc/bad.c", "int main(void) { int x = ; }\n");
+    CHECK_EQ(sh("cd /tc && tcc -run bad.c 2>&1; echo $?"), std::string("bad.c:1: error: expression expected before ';'\n1\n"));
+    put("/tc/inc/answer.h", "#define ANSWER 42\n");
+    put("/tc/util.c", "int twice(int x) { return x * 2; }\n");
+    put("/tc/m.c", "#include <stdio.h>\n#include \"answer.h\"\nint twice(int);\n"
+                   "int main(void) { printf(\"%d %d %s\\n\", ANSWER, twice(21), NAME); return 0; }\n");
+    CHECK_EQ(sh("cd /tc && tcc -c util.c && tcc -Iinc '-DNAME=\"nx\"' util.o -run m.c"), std::string("42 42 nx\n"));
+    CHECK(vfs::is_file("/tc/util.o"));
+    CHECK_EQ(sh("cd /tc && tcc -run m.c 2>&1; echo $?"), std::string("m.c:2: error: include file 'answer.h' not found\n1\n"));
+    CHECK_EQ(sh("cd /tc && tcc -E -P -Iinc -DNAME=1 m.c | tail -n 1"),
+             std::string("int main(void) { printf(\"%d %d %s\\n\", 42, twice(21), 1); return 0; }\n"));
+    CHECK_EQ(sh("echo 'int main(void) { return 9; }' | tcc -run -; echo $?"), std::string("9\n"));
+    CHECK_EQ(sh("cd /tc && tcc m.c 2>&1; echo $?"),
+             std::string("tcc: error: the console runs C programs in memory: use -run (or -c for an object file)\n1\n"));
+    CHECK(sh("tcc -v").find("tcc version 0.9.28rc (") == 0);
+    // The headers are in the data folder, for the agent to read.
+    CHECK(vfs::is_file("/switch/OpenCodeNX/tcc/include/stdio.h"));
+    CHECK(vfs::is_file("/switch/OpenCodeNX/tcc/include/errno.h"));
+    {
+        // A program that never ends stops at the time limit when it calls the C library.
+        put("/tc/loop.c", "#include <stdio.h>\nint main(void) { for (;;) putchar('x'); }\n");
+        nxsh::Options o;
+        o.cwd = "/tc";
+        o.timeout_ms = 300;
+        auto t0 = std::chrono::steady_clock::now();
+        nxsh::Result r = nxsh::run("tcc -run loop.c > /dev/null", o);
+        double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        CHECK(r.timed_out);
+        CHECK(secs < 10);
+    }
+    {
+        // A write the user refuses stops the program, as in the shell.
+        put("/tc/w.c", "#include <stdio.h>\nint main(void) { fopen(\"protected.txt\", \"w\"); puts(\"still here\"); return 0; }\n");
+        nxsh::Options o;
+        o.cwd = "/tc";
+        o.before_write = [](const std::string& p) {
+            if (starts_with(p, "/tc/protected")) throw nxsh::Denied{"no writes to " + p};
+        };
+        nxsh::Result r = nxsh::run("tcc -run w.c; echo after", o);
+        CHECK_EQ(r.exit_code, 126);
+        CHECK(!vfs::exists("/tc/protected.txt"));
+        CHECK(r.output.find("still here") == std::string::npos);
+        CHECK(r.output.find("after") == std::string::npos);
+    }
+    {
+        // Two sessions at once: each program is its own.
+        put("/tc/sum.c", "#include <stdio.h>\n#include <stdlib.h>\n"
+                         "int main(int c, char **v) { long n = atol(v[1]), s = 0; for (long i = 1; i <= n; i++) s += i; printf(\"%ld\", s); return 0; }\n");
+        std::string a, b;
+        auto job = [](std::string* out, const char* n) {
+            nxsh::Options o;
+            o.cwd = "/tc";
+            *out = nxsh::run(std::string("tcc -run sum.c ") + n, o).output;
+        };
+        std::thread t1(job, &a, "3000000"), t2(job, &b, "2000000");
+        t1.join();
+        t2.join();
+        CHECK_EQ(a, std::string("4500001500000"));
+        CHECK_EQ(b, std::string("2000001000000"));
+    }
+}
+
 TEST(nxsh_patch) {
     sh("rm -rf /pt; mkdir -p /pt && cd /pt && seq 1 5 > k && printf -- '--- k\\n+++ k\\n@@ -1,3 +1,3 @@\\n 1\\n-2\\n+TWO\\n 3\\n' > k.diff");
     // A file named on the command line that isn't there: the hunks fail and

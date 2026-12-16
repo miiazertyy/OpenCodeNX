@@ -13,6 +13,7 @@ namespace oc::nxsh {
 
 int c_awk(Cmd& c);   // nxsh_awk.cpp
 int c_lua(Cmd& c);   // nxsh_lua.cpp
+int c_tcc(Cmd& c);   // nxsh_tcc.cpp
 int c_js(Cmd& c);    // nxsh_js.cpp
 void text_builtins(std::map<std::string, Builtin>& m);   // nxsh_text.cpp
 void text_help(std::map<std::string, std::string>& h);
@@ -50,6 +51,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["mawk"] = c_awk;
     m["lua"] = c_lua;
     m["lua5.4"] = c_lua;
+    m["tcc"] = c_tcc;
     m["node"] = c_js;
     m["qjs"] = c_js;
     text_builtins(m);
