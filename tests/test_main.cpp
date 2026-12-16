@@ -1490,6 +1490,32 @@ TEST(server_pairing) {
     std::string c2 = srv.pairing_code();
     for (int i = 0; i < 5; i++) srv.pair("ZZZZ-ZZZZ", "x");
     CHECK(srv.pairing_code() != c2);
+    // Allowed from the console: the browser asks, the console says yes.
+    CHECK(Json::parse_or(http_call(port, "GET", "/pair", "", "", &st))["ask"].boolean(false));
+    Json a = Json::parse_or(http_call(port, "POST", "/pair/ask", "{\"name\":\"Firefox on Windows\"}", "", &st), Json::object());
+    CHECK(st == 200 && a["id"].str().size() == 32);
+    std::string aid = a["id"].str();
+    CHECK_EQ(Json::parse_or(http_call(port, "GET", "/pair/ask?id=" + aid, "", "", &st))["state"].str(), std::string("waiting"));
+    Server::Ask shown;
+    CHECK(srv.next_ask(shown) && shown.id == aid && shown.name == "Firefox on Windows" && shown.ip == "127.0.0.1");
+    CHECK(!srv.next_ask(shown));   // shown once
+    CHECK(srv.ask_waiting(aid));
+    srv.answer_ask(aid, true);
+    CHECK(!srv.ask_waiting(aid));
+    Json got = Json::parse_or(http_call(port, "GET", "/pair/ask?id=" + aid, "", "", &st));
+    CHECK(got["state"].str() == "allowed" && got["token"].str().size() == 48);
+    http_call(port, "GET", "/session", "", got["token"].str(), &st);
+    CHECK_EQ(st, 200);
+    CHECK(!Json::parse_or(http_call(port, "GET", "/pair/ask?id=" + aid, "", "", &st))["token"].is_string());   // collected once
+    // Denied, and unknown ids.
+    std::string bid = Json::parse_or(http_call(port, "POST", "/pair/ask", "{}", "", &st))["id"].str();
+    srv.answer_ask(bid, false);
+    CHECK_EQ(Json::parse_or(http_call(port, "GET", "/pair/ask?id=" + bid, "", "", &st))["state"].str(), std::string("denied"));
+    CHECK_EQ(Json::parse_or(http_call(port, "GET", "/pair/ask?id=nope", "", "", &st))["state"].str(), std::string("expired"));
+    // Three waiting at most.
+    for (int i = 0; i < 3; i++) http_call(port, "POST", "/pair/ask", "{}", "", &st);
+    http_call(port, "POST", "/pair/ask", "{}", "", &st);
+    CHECK_EQ(st, 429);
     srv.stop();
     vfs::remove_file("/switch/OpenCodeNX/devices.json");
 }

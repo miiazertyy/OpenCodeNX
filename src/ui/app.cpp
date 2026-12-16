@@ -202,6 +202,10 @@ void App::update() {
         }
     }
     if (buzz_.exchange(false)) platform::haptic_notify();
+    if (server_ && frame_ms_ - asks_checked_ >= 500) {
+        asks_checked_ = frame_ms_;
+        show_ask();
+    }
     if (frame_ms_ - work_checked_ >= 250) {
         // Awake, and running behind the HOME menu, while anything works.
         work_checked_ = frame_ms_;
@@ -2655,6 +2659,39 @@ void App::ask_text(const std::string& title, const std::string& initial, bool mu
         osk_.multiline = multiline;
         osk_.show(!tapping_);
     }
+}
+
+// A browser on the network asks to use OpenCodeNX (and this console): the
+// person here allows it or not, and it signs in with no code to type.
+void App::show_ask() {
+    Server::Ask a;
+    if (!server_->next_ask(a)) return;
+    ListModal l;
+    l.title = "Allow a new device?";
+    l.tag = "ask:" + a.id;
+    ListItem who;
+    who.note = true;
+    who.label = "\u201c" + a.name + "\u201d" + (a.ip.empty() ? "" : " at " + a.ip) +
+                " wants to use OpenCodeNX from its browser: your chats, your files and this console.";
+    ListItem yes, no;
+    yes.id = "allow";
+    yes.label = "Allow";
+    yes.detail = "it stays signed in (+ › Phone & PC lists it)";
+    no.id = "deny";
+    no.label = "Don't allow";
+    l.items = {who, yes, no};
+    std::string id = a.id;
+    l.on_pick = [this, id](const ListItem& it) {
+        server_->answer_ask(id, it.id == "allow");
+        toast(it.id == "allow" ? "Allowed" : "Not allowed", it.id == "allow" ? th_->success : th_->muted);
+    };
+    // Gone (answered elsewhere, or too old): the question goes away.
+    l.tick = [this, id] {
+        if (!server_->ask_waiting(id) && !modals_.empty() && modals_.back().list.tag == "ask:" + id) modals_.pop_back();
+    };
+    push_list(std::move(l));
+    platform::haptic_notify();
+    dirty_ = true;
 }
 
 void App::confirm(const std::string& title, const std::string& body, std::function<void()> yes) {

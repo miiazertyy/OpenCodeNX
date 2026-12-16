@@ -53,6 +53,23 @@ public:
     // A PC running `opencodenx runner` pairs with the same code (core/runner.hpp).
     Json pair_runner(const Json& body, std::string* err);
 
+    // ── Allowing a browser from the console ──
+    // A browser that isn't signed in asks (POST /pair/ask) and waits; the
+    // console shows each request once (next_ask) and answers it (answer_ask).
+    // Allowed, the browser gets a device token as with a code.
+    struct Ask {
+        std::string id, name, ip;
+        int64_t created = 0;
+        int state = 0;   // 0 waiting, 1 allowed, 2 denied
+        std::string token;
+        bool shown = false;
+    };
+    bool next_ask(Ask& out);
+    bool ask_waiting(const std::string& id);
+    void answer_ask(const std::string& id, bool allow);
+    std::string ask(const std::string& name, const std::string& ip, std::string* err);   // the request's id
+    Json ask_state(const std::string& id);
+
 private:
     void accept_loop(int listen_fd);
     void handle(int fd);
@@ -64,6 +81,8 @@ private:
     int64_t pair_code_ms_ = 0;
     int pair_failures_ = 0;
     std::vector<PairedDevice> devices_;
+    std::vector<Ask> asks_;   // with pair_mu_ held
+    std::string add_device(const std::string& name);   // with pair_mu_ held; the token
     bool devices_loaded_ = false;
     int64_t devices_saved_ms_ = 0;
     // OpenRouter sign-in in progress: state → {PKCE verifier, started}.

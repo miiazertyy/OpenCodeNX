@@ -507,6 +507,12 @@ std::string Server::pair(const std::string& code, const std::string& device_name
         if (++pair_failures_ >= 5) pair_code_.clear();
         return "";
     }
+    std::string token = add_device(device_name);
+    pair_code_.clear();   // one use
+    return token;
+}
+
+std::string Server::add_device(const std::string& device_name) {
     load_devices();
     PairedDevice d;
     d.id = new_id("dev");
@@ -516,8 +522,78 @@ std::string Server::pair(const std::string& code, const std::string& device_name
     d.created = d.last_seen = now_ms();
     devices_.push_back(d);
     save_devices();
-    pair_code_.clear();   // one use
     return token;
+}
+
+// A request lasts two minutes; an answered one is kept a minute more for the
+// browser to collect.
+static void prune_asks(std::vector<Server::Ask>& asks) {
+    int64_t t = now_ms();
+    asks.erase(std::remove_if(asks.begin(), asks.end(), [&](const Server::Ask& a) {
+        return t - a.created > (a.state == 0 ? 120 : 180) * 1000;
+    }), asks.end());
+}
+
+std::string Server::ask(const std::string& name, const std::string& ip, std::string* err) {
+    Lock lk(pair_mu_);
+    prune_asks(asks_);
+    int waiting = 0;
+    for (const auto& a : asks_) waiting += a.state == 0;
+    if (waiting >= 3) {
+        if (err) *err = "the console already has requests waiting: answer them first";
+        return "";
+    }
+    Ask a;
+    a.id = platform::random_hex(16);
+    a.name = name.empty() ? "Browser" : utf8_truncate(name, 60);
+    a.ip = ip;
+    a.created = now_ms();
+    asks_.push_back(a);
+    return a.id;
+}
+
+Json Server::ask_state(const std::string& id) {
+    Lock lk(pair_mu_);
+    prune_asks(asks_);
+    for (auto& a : asks_) {
+        if (a.id != id) continue;
+        Json j = Json::object().set("state", a.state == 1 ? "allowed" : a.state == 2 ? "denied" : "waiting");
+        if (a.state == 1 && !a.token.empty()) {
+            j["token"] = a.token;
+            a.token.clear();   // collected once
+        }
+        return j;
+    }
+    return Json::object().set("state", "expired");
+}
+
+bool Server::next_ask(Ask& out) {
+    Lock lk(pair_mu_);
+    prune_asks(asks_);
+    for (auto& a : asks_)
+        if (a.state == 0 && !a.shown) {
+            a.shown = true;
+            out = a;
+            return true;
+        }
+    return false;
+}
+
+bool Server::ask_waiting(const std::string& id) {
+    Lock lk(pair_mu_);
+    prune_asks(asks_);
+    for (const auto& a : asks_)
+        if (a.id == id) return a.state == 0;
+    return false;
+}
+
+void Server::answer_ask(const std::string& id, bool allow) {
+    Lock lk(pair_mu_);
+    for (auto& a : asks_) {
+        if (a.id != id || a.state != 0) continue;
+        a.state = allow ? 1 : 2;
+        if (allow) a.token = add_device(a.name);
+    }
 }
 
 std::vector<PairedDevice> Server::devices() {
@@ -732,7 +808,27 @@ void Server::handle(int fd) {
         return;
     }
     if (m == "GET" && req.path == "/pair") {
-        json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()));
+        json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()).set("ask", true));
+        return;
+    }
+    // A browser asks the console to let it in; someone at the console allows it.
+    if (m == "POST" && req.path == "/pair/ask") {
+        std::string ip;
+        struct sockaddr_in peer;
+        socklen_t plen = sizeof peer;
+        if (getpeername(fd, (struct sockaddr*)&peer, &plen) == 0) {
+            char b[INET_ADDRSTRLEN] = {0};
+            inet_ntop(AF_INET, &peer.sin_addr, b, sizeof b);
+            ip = b;
+        }
+        std::string err;
+        std::string id = ask(body["name"].str(), ip, &err);
+        if (id.empty()) { error(fd, 429, err); return; }
+        json(fd, Json::object().set("id", id));
+        return;
+    }
+    if (m == "GET" && req.path == "/pair/ask") {
+        json(fd, ask_state(req.param("id")));
         return;
     }
     // ── A paired PC (core/runner.hpp): it pairs with the code, then its

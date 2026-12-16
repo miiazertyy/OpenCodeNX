@@ -236,6 +236,8 @@ private:
     std::atomic<bool> buzz_{false};      // rumble for a notification (on the UI thread)
     bool working_ = false;               // any session or background task at work
     int64_t work_checked_ = 0;
+    int64_t asks_checked_ = 0;   // browsers asking to be allowed (Server::next_ask)
+    void show_ask();
     int running_tasks_ = 0;
     void open_tasks();                   // background tasks: their state, open one, stop one
     void open_console_control();         // ocnxd, the console control sysmodule: on/off, local network, token

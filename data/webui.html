@@ -994,11 +994,41 @@ async function pair(code) {
   if (!r.ok || !d.token) throw new Error(d.error || "pairing failed");
   PW = d.token; localStorage.setItem("oc.pw", PW);
 }
+// Asks the console to let this browser in: someone there presses Allow.
+// Rejects with "code" when the person would rather type a code.
+function askConsole() {
+  return new Promise(async (resolve, reject) => {
+    let id = "", over = false;
+    try {
+      const r = await fetch("/pair/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: deviceName() }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok || !d.id) throw new Error(d.error || "the console didn't answer");
+      id = d.id;
+    } catch (e) { reject(e); return; }
+    openModal("Sign in", `<div class="form"><p>On the console, choose <b>Allow</b> for “${esc(deviceName())}”.</p>` +
+      `<p style="color:var(--muted)">Waiting for the console…</p>` +
+      `<div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="acode">Type a code instead</button></div></div>`,
+      () => { if (!over) { over = true; reject(new Error("code")); } });
+    $("#acode").onclick = closeModal;
+    const end = () => { over = true; modalResolve = null; closeModal(); };
+    while (!over) {
+      await new Promise(r => setTimeout(r, 1000));
+      if (over) return;
+      const st = await fetch("/pair/ask?id=" + encodeURIComponent(id)).then(r => r.json()).catch(() => ({ state: "waiting" }));
+      if (st.state === "allowed" && st.token) { end(); PW = st.token; localStorage.setItem("oc.pw", PW); resolve(); return; }
+      if (st.state === "denied" || st.state === "expired") { end(); reject(new Error(st.state === "denied" ? "The console said no" : "Nobody answered on the console")); return; }
+    }
+  });
+}
 let signingIn = null;
 function signIn() {
   if (signingIn) return signingIn;
   signingIn = (async () => {
     const st = await fetch("/pair").then(r => r.json()).catch(() => ({}));
+    if (st.ask) {
+      try { await askConsole(); toast("This browser is signed in", "success"); return; }
+      catch (e) { if (e.message !== "code") toast(e.message, "error"); }
+    }
     for (;;) {
       const v = await promptText("Sign in", st.password
         ? "Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC). The password works too."
