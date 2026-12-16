@@ -1,14 +1,15 @@
-// miniapp.hpp: small apps the agent writes in Lua or JavaScript.
+// miniapp.hpp: the homebrew apps the agent writes in Lua or JavaScript.
 //
-// A mini-app is a folder, <data>/apps/<id>/, holding app.json
+// An app's sources sit next to its .nro: /switch/<id>/source holds app.json
 // ({"name", "author", "version", "main": "main.lua" or "main.js",
-// "description"}) and its scripts and PNG images. It draws a 1280x720 screen
-// with `gfx`, reads the controller and the touch screen with `input`, builds
-// menus with the `ui` kit, keeps data with `storage` and fetches with
-// `http`. The app runs it full screen (+ and - together go back), the
-// `miniapp` tool runs it without a screen and looks at the picture, and
-// export makes it a homebrew .nro of its own (a copy of OpenCodeNX's that
-// starts straight into the mini-app).
+// "description"}) and its scripts and PNG images, and the build is
+// /switch/<id>/<id>.nro, a homebrew app like any other (the homebrew menu
+// shows it). It draws a 1280x720 screen with `gfx`, reads the controller and
+// the touch screen with `input`, builds menus with the `ui` kit, keeps data
+// with `storage` (/config/<id>/storage.json) and fetches with `http`. The
+// `homebrew` tool makes, runs (without a screen, to look at the picture) and
+// builds them; the .nro is a copy of OpenCodeNX's that starts straight into
+// the app.
 //
 // The screen is drawn by the program (image.hpp, ttf.hpp), so the same
 // code runs in the app, in tools and in tests.
@@ -48,21 +49,26 @@ struct Pad {
 
 struct Info {
     std::string id, name, author = "OpenCodeNX", version = "1.0.0", description, main = "main.lua";
-    std::string dir;            // where it is (empty for an exported one)
+    std::string dir;            // its sources (empty for a built one)
+    std::string nro;            // where it builds: /switch/<id>/<id>.nro
     std::string lang() const;   // "lua" or "js"
+    std::string storage() const;   // /config/<id>/storage.json
 };
 
-// A mini-app's files: path inside the app -> bytes.
+// An app's files: path inside the app -> bytes.
 using Files = std::map<std::string, std::string>;
 
-std::string apps_dir(const std::string& data_dir);   // <data>/apps
+std::string apps_root();   // /switch
 bool read_info(const std::string& dir, Info& out, std::string* err = nullptr);
-std::vector<Info> list(const std::string& data_dir);
-// The app's folder from an id, a name, or a path.
-bool find(const std::string& data_dir, const std::string& cwd, const std::string& what, Info& out, std::string* err);
+// The apps with sources in root/<id>/source.
+std::vector<Info> list(const std::string& root);
+// The app's sources from an id, a name, a folder or its .nro.
+bool find(const std::string& root, const std::string& cwd, const std::string& what, Info& out, std::string* err);
 bool load_files(const std::string& dir, Files& out, std::string* err = nullptr);
-// A new app from a template; returns its folder.
-bool create(const std::string& data_dir, const std::string& name, const std::string& lang, Info& out, std::string* err);
+// The id a new app called name gets: a folder in root no other app has.
+std::string new_id(const std::string& root, const std::string& name);
+// A new app from a template, in root/<id>/source (a folder no other app has).
+bool create(const std::string& root, const std::string& name, const std::string& lang, Info& out, std::string* err);
 
 // Fonts: the system's (the console's shared fonts, added by the app at
 // start) and JetBrains Mono from the romfs.
@@ -119,21 +125,20 @@ private:
     friend struct Impl;
 };
 
-// ── Export as a homebrew .nro ──
-// base_nro: OpenCodeNX's own .nro. The copy keeps its code and romfs, gets
-// the app's name, author, version and icon (icon.png or icon.jpg in the
-// app, else one drawn from its name), and carries the app's files.
-bool export_nro(const std::string& base_nro, const Info& info, const Files& files, const std::string& out_vpath,
-                std::string* err);
-// The mini-app an exported .nro carries (false for OpenCodeNX itself).
+// ── The .nro ──
+// base_nro: OpenCodeNX's own .nro. The copy keeps its code and romfs (not the
+// Python it carries), gets the app's name, author, version and icon
+// (icon.png or icon.jpg in the app, else one drawn from its name), and
+// carries the app's files.
+bool build_nro(const std::string& base_nro, const Info& info, const Files& files, const std::string& out_vpath,
+               std::string* err);
+// True for an .nro built here (it carries an app).
+bool carries_app(const std::string& nro_vpath);
+// Starts an .nro when OpenCodeNX quits; one built here comes back after.
+bool launch(const std::string& nro_vpath, std::string* err);
+// The app a built .nro carries (false for OpenCodeNX itself).
 bool bundled(const std::string& nro_vpath, Info& info, Files& files);
 // A 256x256 icon for the app.
 img::Image make_icon(const Info& info, const Files& files, Fonts& fonts);
-
-// ── Opening one on the screen ──
-// The app registers how it opens a mini-app full screen (from any thread);
-// the tool's "open" uses it.
-void set_opener(std::function<bool(const std::string& dir, std::string* err)> fn);
-bool open(const std::string& dir, std::string* err);
 
 }  // namespace oc::miniapp

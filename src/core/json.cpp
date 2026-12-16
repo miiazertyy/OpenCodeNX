@@ -115,9 +115,43 @@ bool Json::operator==(const Json& o) const {
 
 // ─── Serialisation ───────────────────────────────────────────────────────────
 
+// The length of the well-formed UTF-8 sequence at s[i] (RFC 3629: no
+// overlong forms, no surrogates, nothing past U+10FFFF), or 0.
+static size_t utf8_seq(std::string_view s, size_t i) {
+    unsigned char c = (unsigned char)s[i];
+    size_t n;
+    uint32_t cp;
+    if (c >= 0xC2 && c <= 0xDF) { n = 2; cp = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { n = 3; cp = c & 0x0F; }
+    else if (c >= 0xF0 && c <= 0xF4) { n = 4; cp = c & 0x07; }
+    else return 0;
+    if (i + n > s.size()) return 0;
+    for (size_t k = 1; k < n; k++) {
+        unsigned char cc = (unsigned char)s[i + k];
+        if ((cc & 0xC0) != 0x80) return 0;
+        cp = (cp << 6) | (cc & 0x3F);
+    }
+    if ((n == 3 && cp < 0x800) || (n == 4 && cp < 0x10000) || (cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) return 0;
+    return n;
+}
+
+// Always valid JSON in valid UTF-8: bytes that are not UTF-8 (binary output,
+// a character cut in half) become U+FFFD. Model providers refuse a request
+// with one invalid byte, and every later turn of that session with it.
 static void append_escaped(std::string& out, std::string_view s) {
     out += '"';
-    for (unsigned char c : s) {
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80) {
+            size_t n = utf8_seq(s, i);
+            if (n) {
+                out.append(s.data() + i, n);
+                i += n - 1;
+            } else {
+                out += "\xEF\xBF\xBD";
+            }
+            continue;
+        }
         switch (c) {
             case '"': out += "\\\""; break;
             case '\\': out += "\\\\"; break;

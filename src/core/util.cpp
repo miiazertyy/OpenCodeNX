@@ -199,15 +199,20 @@ uint32_t utf8_next(std::string_view s, size_t& i) {
     if (c < 0x80) { i++; return c; }
     int n = 0;
     uint32_t cp = 0;
-    if ((c & 0xE0) == 0xC0) { n = 1; cp = c & 0x1F; }
-    else if ((c & 0xF0) == 0xE0) { n = 2; cp = c & 0x0F; }
-    else if ((c & 0xF8) == 0xF0) { n = 3; cp = c & 0x07; }
+    if (c >= 0xC2 && c <= 0xDF) { n = 1; cp = c & 0x1F; }
+    else if (c >= 0xE0 && c <= 0xEF) { n = 2; cp = c & 0x0F; }
+    else if (c >= 0xF0 && c <= 0xF4) { n = 3; cp = c & 0x07; }
     else { i++; return 0xFFFD; }
     for (int k = 1; k <= n; k++) {
         if (i + (size_t)k >= s.size()) { i++; return 0xFFFD; }
         unsigned char cc = (unsigned char)s[i + (size_t)k];
         if ((cc & 0xC0) != 0x80) { i++; return 0xFFFD; }
         cp = (cp << 6) | (cc & 0x3F);
+    }
+    // Overlong forms, surrogates and code points past U+10FFFF are not UTF-8.
+    if ((n == 2 && cp < 0x800) || (n == 3 && cp < 0x10000) || (cp >= 0xD800 && cp < 0xE000) || cp > 0x10FFFF) {
+        i++;
+        return 0xFFFD;
     }
     i += (size_t)n + 1;
     return cp;

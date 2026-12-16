@@ -73,6 +73,11 @@ public:
     // A filled rectangle with its corners rounded by r pixels, the edges
     // smoothed (the built-in keyboard's keys).
     void fill_round(int x, int y, int w, int h, int r, uint32_t color, uint8_t alpha = 255);
+    // Pictures (bytes R, G, B, A, w x h), drawn at their own size: an id,
+    // or -1.
+    int add_image(const uint32_t* rgba, int w, int h);
+    void image(int id, int x, int y);
+    void drop_image(int id);
     void hline(int x, int y, int w, uint32_t color);
     void vline(int x, int y, int h, uint32_t color);
     void clip(int x, int y, int w, int h);
@@ -126,6 +131,13 @@ private:
     std::unordered_map<std::string, std::string> unpacked_;
     std::unordered_map<uint64_t, Glyph> cache_;
     std::vector<SDL_Texture*> pages_;
+    struct Pic {
+        SDL_Texture* tex = nullptr;
+        std::vector<uint32_t> px;   // drawing into a Canvas
+        int w = 0, h = 0;
+        bool used = false;
+    };
+    std::vector<Pic> pics_;
     int page_w_ = 1024, page_h_ = 1024;
     int pen_x_ = 0, pen_y_ = 0, row_h_ = 0;
     int calls_ = 0;

@@ -13,6 +13,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <algorithm>
+#include <array>
 #include <mutex>
 #include <sys/stat.h>
 #include <cctype>
@@ -1905,7 +1906,7 @@ TEST(claude_oauth_tool_names) {
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
                           "todoread", "task", "task_status", "task_wait", "task_cancel", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
-                          "homebrew", "appstore", "github_install", "titles", "console", "miniapp"})
+                          "homebrew", "appstore", "github_install", "titles", "console"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
 
@@ -2150,6 +2151,71 @@ struct OneShotServer {
         if (fd >= 0) close(fd);
     }
 };
+
+// Model providers refuse a request with one byte that is not UTF-8 ("invalid
+// unicode code point"), and every later turn of that session with it: what
+// the JSON writer puts out is always valid UTF-8.
+TEST(json_always_valid_utf8) {
+    struct Case { std::string in, out; };
+    const std::string bad = "\xEF\xBF\xBD";
+    const Case cases[] = {
+        {"plain \xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80", "plain \xC3\xA9 \xE2\x82\xAC \xF0\x9F\x98\x80"},   // é € 😀 kept
+        {"a\xFF" "b", "a" + bad + "b"},                    // not a lead byte
+        {"\xC0\x80", bad + bad},                          // overlong NUL
+        {"\xE0\x80\xAF", bad + bad + bad},                // overlong '/'
+        {"\xED\xA0\x80", bad + bad + bad},                // a surrogate, in UTF-8
+        {"\xF4\x90\x80\x80", bad + bad + bad + bad},      // past U+10FFFF
+        {"cut \xE2\x82", "cut " + bad + bad},             // a character cut in half
+        {"\x80 lone", bad + " lone"},
+        {std::string("nul\0x", 5), std::string("nul\\u0000x")},
+    };
+    for (const auto& c : cases) {
+        std::string d = Json(c.in).dump();
+        CHECK(utf8_valid(d));
+        CHECK_EQ(d, "\"" + c.out + "\"");
+    }
+    std::string bin;
+    for (int i = 0; i < 4096; i++) bin += (char)((i * 7919) & 255);
+    Json j = Json::object().set("k", bin).set(bin, [&] { Json a = Json::array(); a.push_back(bin); return a; }());
+    CHECK(utf8_valid(j.dump()) && utf8_valid(j.dump(2)));
+    CHECK(utf8_valid(json_quote(bin)));
+    CHECK(utf8_valid(utf8_sanitize(bin)) && utf8_valid(utf8_sanitize("\xED\xA0\x80")));
+
+    // A tool's binary output (a log, a save) on its way to each API.
+    for (const char* api : {"openai", "openai-responses", "anthropic"}) {
+        OneShotServer srv;
+        CHECK(srv.start("data: [DONE]\n\n"));
+        llm::ProviderConfig pc;
+        pc.api = api;
+        pc.base_url = "http://127.0.0.1:" + std::to_string(srv.port) + "/v1";
+        pc.api_key = "public";
+        auto prov = llm::make_provider(pc);
+        llm::Request req;
+        req.model = "m";
+        req.system = "s";
+        llm::Message u;
+        u.role = llm::Role::User;
+        u.text = "read the log \xFF";
+        req.messages.push_back(u);
+        llm::Message a;
+        a.role = llm::Role::Assistant;
+        a.tool_calls.push_back({"call_1", "bash", "{\"command\":\"cat log\xC0\"}"});
+        req.messages.push_back(a);
+        llm::Message t;
+        t.role = llm::Role::Tool;
+        t.tool_call_id = "call_1";
+        t.text = "SaltyNX " + bin;
+        req.messages.push_back(t);
+        llm::Callbacks cb;
+        prov->chat(req, cb, nullptr);
+        if (srv.th.joinable()) srv.th.join();
+        size_t h = srv.request.find("\r\n\r\n");
+        CHECK(h != std::string::npos);
+        std::string body = h == std::string::npos ? "" : srv.request.substr(h + 4);
+        CHECK(body.size() > 4096 && utf8_valid(body));
+        if (!utf8_valid(body)) printf("  %s: the request body is not UTF-8\n", api);
+    }
+}
 
 // Accepts one connection and answers `count` requests on it (keep-alive).
 static void serve_keepalive(int fd, int count, std::vector<std::string>* paths) {
@@ -9122,6 +9188,79 @@ TEST(overlay_app) {
     vfs::remove_tree("/ovt");
 }
 
+// The icons of homebrew .nro files are JPEGs.
+TEST(jpeg_decode) {
+    auto pattern = [](int x, int y) {
+        return std::array<int, 3>{(x * 10) % 256, (y * 12) % 256, ((x / 8 + y / 8) % 2) ? 128 : 30};
+    };
+    auto unhex = [](const std::string& h) {
+        std::string out;
+        for (size_t i = 0; i + 1 < h.size(); i += 2) out += (char)std::stoi(h.substr(i, 2), nullptr, 16);
+        return out;
+    };
+    // Made by Pillow: 24x20, 4:2:0, a restart marker after every MCU.
+    std::string j420 = unhex(
+        "ffd8ffe000104a46494600010100000100010000ffdb0043000302020302020303030304030304050805050404050a070706080c0a0c0c0b0a0b0b0d"
+        "0e12100d0e110e0b0b1016101113141515150c0f171816141812141514ffdb00430103040405040509050509140d0b0d141414141414141414141414"
+        "1414141414141414141414141414141414141414141414141414141414141414141414141414ffc00011080014001803012200021101031101ffc400"
+        "1f0000010501010101010100000000000000000102030405060708090a0bffc400b5100002010303020403050504040000017d010203000411051221"
+        "31410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a434445464748494a53545556"
+        "5758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6"
+        "c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9faffc4001f0100030101010101010101010000000000000102030405"
+        "060708090a0bffc400b51100020102040403040705040400010277000102031104052131061241510761711322328108144291a1b1c109233352f015"
+        "6272d10a162434e125f11718191a262728292a35363738393a434445464748494a535455565758595a636465666768696a737475767778797a828384"
+        "85868788898a92939495969798999aa2a3a4a5a6a7a8a9aab2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9ea"
+        "f2f3f4f5f6f7f8f9faffdd00040001ffda000c03010002110311003f00f84744f87df77f77fa57af689f0ffeefeebf4af55d13e1ff00ddfddfe95d1e"
+        "89f0ff00eefeeff4ae7c7f127faaf7f7bda7b4ff00b76dcbff00815efcde5b1e6f08f177b7e5f7ad63ffd0f0fd13e1f7ddfdd7e9457d6ba27c3ffbbf"
+        "bbfd28afce6be1fdff00f79ffc97ff00b63fa972ae35ff00665afe27ffd1e9b44d16d7e5fddd7aee89a2dafcbfbba28afc17229cbfda35fe5ffdb8fe"
+        "5de199cfdcd59fffd2fa9b44d16d7e5fddd14515fc0d5a72e7dcfa0caa73fab2d59fffd9");
+    img::Image im;
+    std::string err;
+    CHECK(img::jpeg_decode(j420, im, &err));
+    CHECK(im.w == 24 && im.h == 20 && im.px.size() == 480u);
+    double sum = 0;
+    bool opaque = true;
+    for (int y = 0; y < im.h && im.px.size() == 480u; y++)
+        for (int x = 0; x < im.w; x++) {
+            uint32_t p = im.px[(size_t)y * im.w + x];
+            auto want = pattern(x, y);
+            for (int k = 0; k < 3; k++) sum += std::abs((int)((p >> (k * 8)) & 255) - want[(size_t)k]);
+            opaque = opaque && (p >> 24) == 255;
+        }
+    double mean = sum / (24 * 20 * 3);
+    CHECK(opaque && mean < 9);   // Pillow's own decoding is 4.6 off the pattern
+    if (mean >= 9) printf("  mean error %.2f\n", mean);
+    // Our own encoder's files (4:4:4) come back.
+    img::Image src;
+    src.w = 40;
+    src.h = 24;
+    for (int y = 0; y < src.h; y++)
+        for (int x = 0; x < src.w; x++) {
+            auto c = pattern(x, y);
+            src.px.push_back((uint32_t)c[0] | ((uint32_t)c[1] << 8) | ((uint32_t)c[2] << 16) | 0xFF000000u);
+        }
+    img::Image back;
+    CHECK(img::jpeg_decode(img::jpeg_encode(src, 95), back, &err) && back.w == 40 && back.h == 24);
+    sum = 0;
+    for (size_t i = 0; i < back.px.size() && i < src.px.size(); i++)
+        for (int k = 0; k < 3; k++) sum += std::abs((int)((back.px[i] >> (k * 8)) & 255) - (int)((src.px[i] >> (k * 8)) & 255));
+    CHECK(sum / (40 * 24 * 3) < 4);
+    // Not JPEGs, cut short, progressive.
+    CHECK(!img::jpeg_decode("not a jpeg", im, &err) && err == "not a JPEG" && im.w == 0);
+    CHECK(!img::jpeg_decode(j420.substr(0, 300), im, &err));
+    std::string prog = j420;
+    size_t sof = prog.find("\xFF\xC0");
+    CHECK(sof != std::string::npos);
+    if (sof != std::string::npos) prog[sof + 1] = (char)0xC2;
+    CHECK(!img::jpeg_decode(prog, im, &err) && err == "progressive JPEG");
+    // Smaller, without aliasing: a 4x4 checkerboard averages to grey.
+    img::Image cb;
+    cb.w = cb.h = 4;
+    for (int i = 0; i < 16; i++) cb.px.push_back(((i / 4 + i % 4) % 2) ? 0xFFFFFFFFu : 0xFF000000u);
+    img::Image g = img::shrink(cb, 1, 1);
+    CHECK(g.w == 1 && (g.px[0] & 255) == 128);
+}
+
 TEST(miniapp_runtime) {
     auto read_file_or_empty = [](const std::string& p) {
         std::string s;
@@ -9129,7 +9268,8 @@ TEST(miniapp_runtime) {
         return s;
     };
     vfs::mkdirs("/mat/data");
-    vfs::remove_tree("/mat/data/apps");
+    vfs::remove_tree("/mat/sw");
+    vfs::remove_tree("/config/snake");
     const char* png_dir = getenv("OCNX_MINIAPP_PNG");
     auto shot = [&](const miniapp::Runtime& rt, const char* name) {
         if (png_dir) {
@@ -9145,18 +9285,21 @@ TEST(miniapp_runtime) {
     // A new app from the template, in Lua: the counter.
     miniapp::Info info;
     std::string err;
-    CHECK(miniapp::create("/mat/data", "Tap Counter", "lua", info, &err));
+    CHECK(miniapp::create("/mat/sw", "Tap Counter", "lua", info, &err));
     CHECK_EQ(info.id, std::string("tap-counter"));
-    CHECK(vfs::is_file("/mat/data/apps/tap-counter/main.lua") && info.lang() == "lua");
+    CHECK(vfs::is_file("/mat/sw/tap-counter/source/main.lua") && info.lang() == "lua");
+    CHECK_EQ(info.dir, std::string("/mat/sw/tap-counter/source"));
+    CHECK_EQ(info.nro, std::string("/mat/sw/tap-counter/tap-counter.nro"));
+    CHECK_EQ(info.storage(), std::string("/config/tap-counter/storage.json"));
     miniapp::Info again;
-    CHECK(miniapp::create("/mat/data", "Tap Counter", "js", again, &err) && again.id == "tap-counter-2" && again.lang() == "js");
-    CHECK(miniapp::list("/mat/data").size() == 2);
+    CHECK(miniapp::create("/mat/sw", "Tap Counter", "js", again, &err) && again.id == "tap-counter-2" && again.lang() == "js");
+    CHECK(miniapp::list("/mat/sw").size() == 2);
     miniapp::Info found;
-    CHECK(miniapp::find("/mat/data", "/", "Tap Counter", found, &err) && found.dir == info.dir);
-    CHECK(!miniapp::find("/mat/data", "/", "nope", found, &err) && err.find("no mini-app called \"nope\"") == 0);
+    CHECK(miniapp::find("/mat/sw", "/", "Tap Counter", found, &err) && found.dir == info.dir);
+    CHECK(!miniapp::find("/mat/sw", "/", "nope", found, &err) && err.find("no app called \"nope\"") == 0);
     for (const char* id : {"tap-counter", "tap-counter-2"}) {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", id, i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", id, i, &err));
         miniapp::Files files;
         CHECK(miniapp::load_files(i.dir, files, &err) && files.size() == 2);
         miniapp::Runtime rt(*fonts);
@@ -9185,11 +9328,11 @@ TEST(miniapp_runtime) {
     img::Image dot;
     dot.w = dot.h = 2;
     dot.px = {img::to_pixel(0xFFFF0000), img::to_pixel(0xFF00FF00), img::to_pixel(0xFF0000FF), img::to_pixel(0x00000000)};
-    vfs::mkdirs("/mat/data/apps/paint");
-    vfs::write_file("/mat/data/apps/paint/dot.png", img::png_encode(dot));
-    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\", \"version\": \"0.2\"}");
-    vfs::write_file("/mat/data/apps/paint/lib/colors.lua", "return {bg = 0x102030, fg = \"#ff8800\"}\n");
-    vfs::write_file("/mat/data/apps/paint/main.lua",
+    vfs::mkdirs("/mat/sw/paint/source");
+    vfs::write_file("/mat/sw/paint/source/dot.png", img::png_encode(dot));
+    vfs::write_file("/mat/sw/paint/source/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\", \"version\": \"0.2\"}");
+    vfs::write_file("/mat/sw/paint/source/lib/colors.lua", "return {bg = 0x102030, fg = \"#ff8800\"}\n");
+    vfs::write_file("/mat/sw/paint/source/main.lua",
                     "local colors = require('lib.colors')\n"
                     "local x = 100\n"
                     "function init() print('hello', 1 + 1, json.encode({a = {1, 2}})) end\n"
@@ -9212,7 +9355,7 @@ TEST(miniapp_runtime) {
                     "end\n");
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", "paint", i, &err));
         miniapp::Files files;
         CHECK(miniapp::load_files(i.dir, files, &err) && files.count("lib/colors.lua") && files.count("dot.png"));
         miniapp::Runtime rt(*fonts);
@@ -9220,7 +9363,7 @@ TEST(miniapp_runtime) {
             out = title + ":" + initial + "Ann";
             return true;
         };
-        CHECK(rt.start(i, files, "/mat/data/apps/paint/storage.json", &err));
+        CHECK(rt.start(i, files, "/mat/sw/paint/source/storage.json", &err));
         miniapp::Pad pad;
         rt.frame(pad, 1.0 / 60);
         CHECK_EQ(px(rt, 5, 5), 0x102030u);
@@ -9257,14 +9400,14 @@ TEST(miniapp_runtime) {
         shot(rt, "paint");
         CHECK(rt.error().empty());
         rt.stop();
-        Json st = Json::parse_or(read_file_or_empty("/mat/data/apps/paint/storage.json"));
+        Json st = Json::parse_or(read_file_or_empty("/mat/sw/paint/source/storage.json"));
         CHECK_EQ(st["name"].str(), std::string("Name:Ann"));
         CHECK(st["mode"].integer() == 2);
         CHECK(st["tap"].dump() == "[300,300]");
     }
-    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.js\"}");
-    vfs::write_file("/mat/data/apps/paint/lib/colors.js", "module.exports = {bg: 0x102030, fg: '#ff8800'};\n");
-    vfs::write_file("/mat/data/apps/paint/main.js",
+    vfs::write_file("/mat/sw/paint/source/app.json", "{\"name\": \"Paint\", \"main\": \"main.js\"}");
+    vfs::write_file("/mat/sw/paint/source/lib/colors.js", "module.exports = {bg: 0x102030, fg: '#ff8800'};\n");
+    vfs::write_file("/mat/sw/paint/source/main.js",
                     "const colors = require('./lib/colors');\n"
                     "let x = 100;\n"
                     "function init() { console.log('hello', 1 + 1, {a: [1, 2]}); }\n"
@@ -9279,14 +9422,14 @@ TEST(miniapp_runtime) {
                     "  const mode = ui.choice('Mode', ['easy', 'hard'], storage.get('mode', 0));\n"
                     "  storage.set('mode', mode);\n"
                     "}\n");
-    vfs::remove_file("/mat/data/apps/paint/storage.json");
+    vfs::remove_file("/mat/sw/paint/source/storage.json");
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "/mat/data/apps/paint/main.js", i, &err) && i.lang() == "js");
+        CHECK(miniapp::find("/mat/sw", "/", "/mat/sw/paint/source/main.js", i, &err) && i.lang() == "js");
         miniapp::Files files;
         CHECK(miniapp::load_files(i.dir, files, &err));
         miniapp::Runtime rt(*fonts);
-        CHECK(rt.start(i, files, "/mat/data/apps/paint/storage.json", &err));
+        CHECK(rt.start(i, files, "/mat/sw/paint/source/storage.json", &err));
         miniapp::Pad pad;
         rt.frame(pad, 1.0 / 60);
         CHECK_EQ(px(rt, 105, 55), 0xFF8800u);
@@ -9302,10 +9445,10 @@ TEST(miniapp_runtime) {
     }
 
     // Errors: where they happened, and the screen says so; an endless loop stops.
-    vfs::write_file("/mat/data/apps/paint/main.js", "function draw() {\n  gfx.rect(0, 0, 10, 10, 'blue');\n}\n");
+    vfs::write_file("/mat/sw/paint/source/main.js", "function draw() {\n  gfx.rect(0, 0, 10, 10, 'blue');\n}\n");
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", "paint", i, &err));
         miniapp::Files files;
         miniapp::load_files(i.dir, files, &err);
         miniapp::Runtime rt(*fonts);
@@ -9314,11 +9457,11 @@ TEST(miniapp_runtime) {
         CHECK(rt.error().find("TypeError: argument 5: a colour") == 0 && rt.error().find("main.js:2") != std::string::npos);
         shot(rt, "error");
     }
-    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\"}");
-    vfs::write_file("/mat/data/apps/paint/main.lua", "function update() while true do end end\n");
+    vfs::write_file("/mat/sw/paint/source/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\"}");
+    vfs::write_file("/mat/sw/paint/source/main.lua", "function update() while true do end end\n");
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", "paint", i, &err));
         miniapp::Files files;
         miniapp::load_files(i.dir, files, &err);
         miniapp::Runtime rt(*fonts);
@@ -9327,10 +9470,10 @@ TEST(miniapp_runtime) {
         rt.frame(miniapp::Pad(), 1.0 / 60);
         CHECK(rt.error().find("main.lua:1: the script ran for too long") == 0);
     }
-    vfs::write_file("/mat/data/apps/paint/main.lua", "local t = nil\nprint(t.x)\n");
+    vfs::write_file("/mat/sw/paint/source/main.lua", "local t = nil\nprint(t.x)\n");
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", "paint", i, &err));
         miniapp::Files files;
         miniapp::load_files(i.dir, files, &err);
         miniapp::Runtime rt(*fonts);
@@ -9361,10 +9504,11 @@ TEST(miniapp_runtime) {
     vfs::write_file("/mat/OpenCodeNX.nro", nro);
     {
         miniapp::Info i;
-        CHECK(miniapp::find("/mat/data", "/", "tap-counter", i, &err));
+        CHECK(miniapp::find("/mat/sw", "/", "tap-counter", i, &err));
         miniapp::Files files;
         CHECK(miniapp::load_files(i.dir, files, &err));
-        CHECK(miniapp::export_nro("/mat/OpenCodeNX.nro", i, files, "/mat/out/tap.nro", &err));
+        CHECK(miniapp::build_nro("/mat/OpenCodeNX.nro", i, files, "/mat/out/tap.nro", &err));
+        CHECK(!vfs::exists("/mat/out/tap.nro.part"));
         std::string out = read_file_or_empty("/mat/out/tap.nro");
         CHECK(out.compare(0, 0x100, nro, 0, 0x100) == 0 && out.compare(0x100, 4, "ASET") == 0);
         auto rd64 = [&](size_t at) {
@@ -9383,8 +9527,14 @@ TEST(miniapp_runtime) {
         miniapp::Info bi;
         miniapp::Files bf;
         CHECK(miniapp::bundled("/mat/out/tap.nro", bi, bf));
-        CHECK(bi.name == "Tap Counter" && bi.main == "main.lua" && bf == files);
+        CHECK(bi.name == "Tap Counter" && bi.main == "main.lua" && bi.id == "tap-counter" && bf.size() == files.size());
+        CHECK(bf["main.lua"] == files["main.lua"] && Json::parse_or(bf["app.json"])["id"].str() == "tap-counter");
         CHECK(!miniapp::bundled("/mat/OpenCodeNX.nro", bi, bf));
+        CHECK(miniapp::carries_app("/mat/out/tap.nro") && !miniapp::carries_app("/mat/OpenCodeNX.nro"));
+        // Python rides at the end of OpenCodeNX's .nro: the build leaves it out.
+        vfs::write_file("/mat/OpenCodeNX-py.nro", nro + std::string(5000, 'p') + "OCNXPY01");
+        CHECK(miniapp::build_nro("/mat/OpenCodeNX-py.nro", i, files, "/mat/out/tap2.nro", &err));
+        CHECK_EQ(read_file_or_empty("/mat/out/tap2.nro"), out);
         if (png_dir) {
             std::string ic = out.substr(0x100 + ioff, isz);
             FILE* f = fopen((std::string(png_dir) + "/icon.jpg").c_str(), "wb");
@@ -9399,33 +9549,45 @@ TEST(miniapp_runtime) {
     ctx.engine = &e;
     ctx.session_id = e.create_session();
     ctx.cwd = "/mat";
-    Tool* tool = e.tools().get("miniapp");
-    CHECK(tool != nullptr);
+    set_homebrew_root("/mat/sw");
+    Tool* tool = e.tools().get("homebrew");
+    CHECK(tool != nullptr && e.tools().get("miniapp") == nullptr);
     auto run = [&](const std::string& js) { return tool->execute(Json::parse_or(js), ctx); };
     ToolResult r = run(R"({"action":"list"})");
-    CHECK(r.output.find("tap-counter  Tap Counter 1.0.0 (lua, /mat/data/apps/tap-counter)\n") != std::string::npos);
+    CHECK(r.output.find("Tap Counter v1.0.0 — not built yet: sources in /mat/sw/tap-counter/source (build makes "
+                        "/mat/sw/tap-counter/tap-counter.nro)\n") != std::string::npos);
+    auto needs = tool->permissions(Json::parse_or(R"({"action":"new","name":"Snake"})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].action == "edit" && needs[0].resources[0] == "/mat/sw/snake/source");
     r = run(R"({"action":"new","name":"Snake","lang":"js"})");
-    CHECK(!r.error && vfs::is_file("/mat/data/apps/snake/main.js"));
+    CHECK(!r.error && vfs::is_file("/mat/sw/snake/source/main.js") && r.output.find("/mat/sw/snake/snake.nro") != std::string::npos);
     r = run(R"({"action":"run","app":"snake","frames":10,"input":[{"frame":2,"press":["a"]},{"frame":5,"press":"a"}]})");
     CHECK(!r.error && r.images.size() == 1 && r.images[0].mime == "image/png");
     CHECK(r.output.find("Snake (js) ran 10 frames.") == 0 && r.output.find("Count: 2\n> [Add one]") != std::string::npos);
-    CHECK(!vfs::exists("/mat/data/apps/snake/storage.json"));   // a trial run
-    r = run(R"({"action":"run","app":"snake","frames":3,"save":true,"input":[{"frame":1,"tap":[100,170]}]})");
-    CHECK(Json::parse_or(read_file_or_empty("/mat/data/apps/snake/storage.json"))["count"].integer() == 1);
-    r = run(R"({"action":"open","app":"snake"})");
-    CHECK(r.error && r.output.find("no screen") != std::string::npos);
-    std::string opened;
-    miniapp::set_opener([&](const std::string& dir, std::string*) { opened = dir; return true; });
-    r = run(R"({"action":"open","app":"Snake"})");
-    CHECK(!r.error && opened == "/mat/data/apps/snake");
-    miniapp::set_opener(nullptr);
-    r = run(R"({"action":"export","app":"snake","base":"/mat/OpenCodeNX.nro","path":"/mat/out"})");
-    CHECK(!r.error && vfs::is_file("/mat/out/snake.nro") && r.output.find("Exported Snake 1.0.0 to /mat/out/snake.nro") == 0);
-    auto needs = tool->permissions(Json::parse_or(R"({"action":"export","app":"snake","base":"/mat/OpenCodeNX.nro"})"), ctx);
-    CHECK(needs.size() == 1 && needs[0].action == "edit" && needs[0].resources[0] == "/switch/snake.nro");
-    r = run(R"({"action":"remove","app":"snake"})");
-    CHECK(!r.error && !vfs::exists("/mat/data/apps/snake"));
+    CHECK(!vfs::exists("/config/snake/storage.json"));   // a trial run
+    r = run(R"({"action":"run","app":"Snake","frames":3,"save":true,"input":[{"frame":1,"tap":[100,170]}]})");
+    CHECK(Json::parse_or(read_file_or_empty("/config/snake/storage.json"))["count"].integer() == 1);
+    needs = tool->permissions(Json::parse_or(R"({"action":"build","app":"snake"})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].action == "edit" && needs[0].resources[0] == "/mat/sw/snake/snake.nro");
+    r = run(R"({"action":"build","app":"snake","base":"/mat/OpenCodeNX.nro"})");
+    CHECK(!r.error && vfs::is_file("/mat/sw/snake/snake.nro") && r.output.find("Built Snake 1.0.0 as /mat/sw/snake/snake.nro") == 0);
+    // Built again after a change: the old .nro is not packed into the new one.
+    r = run(R"({"action":"build","app":"/mat/sw/snake/snake.nro","base":"/mat/OpenCodeNX.nro"})");
+    miniapp::Info si;
+    miniapp::Files sf;
+    CHECK(!r.error && miniapp::bundled("/mat/sw/snake/snake.nro", si, sf) && !sf.count("snake.nro") && si.id == "snake");
+    r = run(R"({"action":"info","app":"/mat/sw/snake/snake.nro"})");
+    CHECK(!r.error && r.output.find("Name: Snake\n") == 0 && r.output.find("Sources: /mat/sw/snake/source (made here)") != std::string::npos);
+    CHECK(r.images.size() == 1 && r.images[0].mime == "image/jpeg");
+    r = run(R"({"action":"launch","app":"snake"})");
+    CHECK(!r.error && r.output.find("/mat/sw/snake/snake.nro") != std::string::npos);
+    needs = tool->permissions(Json::parse_or(R"({"action":"delete","app":"snake","delete_folder":true})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].action == "uninstall" && needs[0].title == "Delete /mat/sw/snake/");
+    r = run(R"({"action":"delete","app":"/mat/sw/snake/snake.nro","delete_folder":true})");
+    CHECK(!r.error && !vfs::exists("/mat/sw/snake"));
+    r = run(R"({"action":"run","app":"nope"})");
+    CHECK(r.error && r.output.find("no app called \"nope\"") != std::string::npos);
     CHECK(tool->description().find("ui.button(label)") != std::string::npos);
+    set_homebrew_root("/switch");
 }
 
 TEST(server_mcp_routes) {

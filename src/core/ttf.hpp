@@ -1,6 +1,6 @@
 // ttf.hpp: text from TrueType fonts, drawn by the program itself
 // (stb_truetype), for pictures made without a GPU: the in-game overlay and
-// the mini-apps. Stands alone (no other OpenCodeNX code), so the overlay's
+// the agent's homebrew apps. Stands alone (no other OpenCodeNX code), so the overlay's
 // own build can take it.
 #pragma once
 

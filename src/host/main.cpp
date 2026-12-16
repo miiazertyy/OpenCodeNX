@@ -697,7 +697,7 @@ int main(int argc, char** argv) {
             tc.call_id = "call_" + std::to_string(i);
             ToolResult r = t->execute(in, tc);
             // OCNX_TOOL_IMAGES=DIR keeps the pictures a tool returns (a
-            // mini-app's screen, a page's screenshot) as DIR/<call>-<n>.png.
+            // homebrew app's screen, a page's screenshot) as DIR/<call>-<n>.png.
             const char* keep = getenv("OCNX_TOOL_IMAGES");
             for (size_t k = 0; keep && *keep && k < r.images.size(); k++) {
                 std::string ext = r.images[k].mime == "image/jpeg" ? ".jpg" : r.images[k].mime == "image/webp" ? ".webp" : ".png";

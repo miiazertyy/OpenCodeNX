@@ -36,6 +36,7 @@ struct ListItem {
     std::string badge;     // a small tag after the label ("Free")
     int indent = 0;        // levels in a tree (the explorer)
     bool dim = false;      // drawn faint (what git ignores)
+    std::string icon;      // an .nro whose icon leads the row (lists with icons)
     bool fixed() const { return header || note; }
 };
 
@@ -122,6 +123,7 @@ private:
         std::function<void()> on_plus;     // + while it is on top
         std::string a_label;               // what A does ("Select" when empty)
         std::string plus_label;
+        bool icons = false;                // tall rows: an icon, the label, the detail under it
     };
     struct TextModal {
         std::string title;
@@ -253,7 +255,7 @@ private:
     bool start_ftp();                                   // with the settings, a toast when it fails
     void open_mtp();                                    // MTP over USB for the SD card: on/off, status
     void open_mcp();                                    // MCP servers: their state, on and off
-    void open_miniapps();                               // the mini-apps the agent made: open one
+    void open_homebrew();                               // every .nro on the SD card: open one
     void open_update();                                 // check, download and install a release
     void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
     int qr_modules(const std::string& text);            // QR side in modules (0 = too long)
@@ -408,6 +410,9 @@ private:
     bool has_visible_ = false;    // the session has something to show
     struct SessionTab { std::string id, title; };
     std::vector<SessionTab> stabs_;
+    // Homebrew icons drawn so far, by .nro and size: a Gfx picture, or -1.
+    std::unordered_map<std::string, int> icons_;
+    int nro_icon(const std::string& nro, int size);
     size_t example_ = 0;          // the example question in the empty prompt
     kb::Editor in_;   // the prompt
     std::vector<std::string> history_;

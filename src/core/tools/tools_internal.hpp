@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "../nro.hpp"
 #include "tool.hpp"
 
 namespace oc {
@@ -18,7 +19,8 @@ void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 void register_runner_tool(ToolRegistry& reg);
 void register_console_tool(ToolRegistry& reg);
-void register_miniapp_tool(ToolRegistry& reg);
+void register_homebrew_tool(ToolRegistry& reg);
+void set_homebrew_root(const std::string& root);   // where apps are made (/switch; tests change it)
 
 // edit: replace old_s by new_s using OpenCode's chain of fallback matchers.
 bool apply_edit(const std::string& content, const std::string& old_s, const std::string& new_s, bool replace_all, std::string& out,
@@ -58,12 +60,6 @@ bool web_session_save(const std::string& data_dir, const WebSession& s, std::str
 std::vector<std::string> web_session_list(const std::string& data_dir);
 std::mutex& web_session_lock(const std::string& name);
 
-// Homebrew metadata from an NRO's NACP.
-struct NroInfo {
-    std::string name, author, version;
-    uint64_t size = 0;
-    bool has_nacp = false;
-};
-bool read_nro_info(const std::string& vpath, NroInfo& out);
+// Homebrew metadata from an NRO: see ../nro.hpp.
 
 }  // namespace oc

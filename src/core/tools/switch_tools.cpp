@@ -1,4 +1,4 @@
-// switch_tools.cpp — console tools: sysinfo, titles, homebrew, appstore,
+// switch_tools.cpp — console tools: sysinfo, titles, appstore,
 // github_install, power. They go through the platform layer, which is real on
 // the Switch and simulated on the host build.
 #include <algorithm>
@@ -18,47 +18,6 @@
 #include "tools_internal.hpp"
 
 namespace oc {
-
-// ─────────────────────────────── NRO metadata ───────────────────────────────
-
-bool read_nro_info(const std::string& vpath, NroInfo& out) {
-    out = NroInfo();
-    FILE* f = fopen(vfs::real(vpath).c_str(), "rb");
-    if (!f) return false;
-    unsigned char hdr[0x80];
-    bool ok = fread(hdr, 1, sizeof hdr, f) == sizeof hdr && memcmp(hdr + 0x10, "NRO0", 4) == 0;
-    if (!ok) { fclose(f); return false; }
-    uint32_t nro_size;
-    memcpy(&nro_size, hdr + 0x18, 4);
-    fseek(f, 0, SEEK_END);
-    out.size = (uint64_t)ftell(f);
-    unsigned char aset[0x38];
-    if (fseek(f, (long)nro_size, SEEK_SET) == 0 && fread(aset, 1, sizeof aset, f) == sizeof aset && memcmp(aset, "ASET", 4) == 0) {
-        uint64_t nacp_off, nacp_size;
-        memcpy(&nacp_off, aset + 0x18, 8);
-        memcpy(&nacp_size, aset + 0x20, 8);
-        if (nacp_size >= 0x3070) {
-            std::vector<unsigned char> nacp(0x4000);
-            if (fseek(f, (long)(nro_size + nacp_off), SEEK_SET) == 0 && fread(nacp.data(), 1, nacp.size(), f) >= 0x3070) {
-                out.has_nacp = true;
-                for (int lang = 0; lang < 16; lang++) {
-                    const char* name = (const char*)nacp.data() + lang * 0x300;
-                    const char* author = name + 0x200;
-                    std::string n(name, strnlen(name, 0x200));
-                    if (n.empty()) continue;
-                    out.name = n;
-                    out.author = std::string(author, strnlen(author, 0x100));
-                    break;
-                }
-                const char* ver = (const char*)nacp.data() + 0x3060;
-                out.version = std::string(ver, strnlen(ver, 0x10));
-            }
-        }
-    }
-    fclose(f);
-    if (out.name.empty()) out.name = vfs::basename(vpath);
-    return true;
-}
 
 namespace {
 
@@ -136,116 +95,6 @@ public:
         if (matched > shown) r.output += "\n(" + std::to_string(matched - shown) + " more; narrow the search)\n";
         r.metadata["titles"] = arr;
         return r;
-    }
-};
-
-// ─────────────────────────────── homebrew ───────────────────────────────
-
-std::vector<std::string> find_nros() {
-    std::vector<std::string> out;
-    if (vfs::is_file("/hbmenu.nro")) out.push_back("/hbmenu.nro");
-    vfs::WalkOptions wo;
-    wo.max_depth = 3;
-    wo.skip_dirs = {".overlays", ".get", "Nintendo"};
-    vfs::walk("/switch", wo, [&](const std::string& vp, const vfs::Entry& e) {
-        if (!e.is_dir && vfs::extension(vp) == ".nro") out.push_back(vp);
-        return out.size() < 2000;
-    });
-    std::sort(out.begin(), out.end());
-    return out;
-}
-
-class HomebrewTool : public Tool {
-public:
-    std::string name() const override { return "homebrew"; }
-    std::string description() const override {
-        return "Manages homebrew apps (.nro files in /switch). action=list shows every NRO with its name, author and version; "
-               "info shows one; launch starts one (OpenCodeNX closes and the app opens — only after the user asked); delete removes "
-               "an NRO (and its folder with delete_folder=true).";
-    }
-    Json schema() const override {
-        return schema_object({{"action", schema_enum("What to do", {"list", "info", "launch", "delete"})},
-                              {"path", schema_string("The .nro path (info/launch/delete)")},
-                              {"search", schema_string("Filter for list")},
-                              {"args", schema_string("Arguments for launch")},
-                              {"delete_folder", schema_bool("Also delete the NRO's folder")}},
-                             {"action"});
-    }
-    std::string title(const Json& in) const override { return in["action"].str() + (in["path"].str().empty() ? "" : " " + in["path"].str()); }
-    std::vector<PermissionNeed> permissions(const Json& in, const ToolContext& ctx) const override {
-        std::string action = in["action"].str();
-        std::string path = resolve_path(ctx, in["path"].str());
-        PermissionNeed n;
-        if (action == "launch") {
-            n.action = "launch";
-            n.resources = {path};
-            n.title = "Launch " + path + " (OpenCodeNX will close)";
-            n.always = {path};
-        } else if (action == "delete") {
-            n.action = "uninstall";
-            n.resources = {path};
-            n.title = "Delete " + (in["delete_folder"].boolean(false) ? vfs::dirname(path) + "/" : path);
-            n.always = {path};
-        } else return {};
-        return {n};
-    }
-    ToolResult execute(const Json& in, ToolContext& ctx) override {
-        std::string action = in["action"].str();
-        ToolResult r;
-        if (action == "list") {
-            std::string q = in["search"].str();
-            std::string out;
-            size_t n = 0;
-            Json arr = Json::array();
-            for (const auto& p : find_nros()) {
-                NroInfo info;
-                if (!read_nro_info(p, info)) continue;
-                if (!q.empty() && !icontains(info.name, q) && !icontains(p, q) && !icontains(info.author, q)) continue;
-                out += info.name + (info.version.empty() ? "" : " v" + info.version) + (info.author.empty() ? "" : " by " + info.author) +
-                       " — " + p + " (" + human_bytes(info.size) + ")\n";
-                Json j = Json::object();
-                j["name"] = info.name;
-                j["version"] = info.version;
-                j["author"] = info.author;
-                j["path"] = p;
-                arr.push_back(j);
-                n++;
-            }
-            r.title = std::to_string(n) + " apps";
-            r.output = out.empty() ? "No homebrew found in /switch" : out;
-            r.metadata["apps"] = arr;
-            return r;
-        }
-        std::string path = resolve_path(ctx, in["path"].str());
-        if (in["path"].str().empty()) return ToolResult::fail("path is required");
-        if (!vfs::is_file(path)) return ToolResult::fail("No such file: " + path);
-        if (action == "info") {
-            NroInfo info;
-            if (!read_nro_info(path, info)) return ToolResult::fail(path + " is not a valid NRO");
-            r.title = info.name;
-            r.output = "Name: " + info.name + "\nAuthor: " + info.author + "\nVersion: " + info.version + "\nSize: " + human_bytes(info.size) +
-                       "\nPath: " + path + "\n";
-            return r;
-        }
-        if (action == "launch") {
-            std::string err;
-            if (!platform::launch_nro(path, in["args"].str(), &err)) return ToolResult::fail("Cannot launch: " + err);
-            r.title = "launch " + path;
-            r.output = platform::is_switch() ? "Launching " + path + ". OpenCodeNX will close now." : "Launch simulated (host build): " + path;
-            return r;
-        }
-        if (action == "delete") {
-            std::string target = in["delete_folder"].boolean(false) ? vfs::dirname(path) : path;
-            if (target == "/switch" || target == "/") return ToolResult::fail("Refusing to delete " + target);
-            if (ctx.snapshot) ctx.snapshot(target);
-            std::string err;
-            bool ok = vfs::is_dir(target) ? vfs::remove_tree(target, &err) : vfs::remove_file(target, &err);
-            if (!ok) return ToolResult::fail("Cannot delete " + target + ": " + err);
-            r.title = "deleted " + target;
-            r.output = "Deleted " + target + " (/undo restores it).";
-            return r;
-        }
-        return ToolResult::fail("Unknown action: " + action);
     }
 };
 
@@ -923,7 +772,6 @@ public:
 void register_switch_tools(ToolRegistry& reg) {
     reg.add(std::make_unique<SysinfoTool>());
     reg.add(std::make_unique<TitlesTool>());
-    reg.add(std::make_unique<HomebrewTool>());
     reg.add(std::make_unique<AppstoreTool>());
     reg.add(std::make_unique<GithubInstallTool>());
     reg.add(std::make_unique<PowerTool>());
@@ -939,7 +787,7 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_switch_tools(reg);
     register_runner_tool(reg);
     register_console_tool(reg);
-    register_miniapp_tool(reg);
+    register_homebrew_tool(reg);
 }
 
 }  // namespace oc

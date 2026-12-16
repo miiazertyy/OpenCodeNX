@@ -1,4 +1,4 @@
-// miniapp_impl.hpp: what the mini-app runtime's script bindings share
+// miniapp_impl.hpp: what the homebrew app runtime's script bindings share
 // (miniapp.cpp, miniapp_lua.cpp, miniapp_js.cpp). Not for other code.
 #pragma once
 

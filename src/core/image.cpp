@@ -1,4 +1,4 @@
-// image.cpp: the mini-apps' drawing surface, PNG in and out, JPEG out.
+// image.cpp: the drawing surface of the agent's homebrew apps, PNG in and out, JPEG out.
 #include "image.hpp"
 
 #include <zlib.h>

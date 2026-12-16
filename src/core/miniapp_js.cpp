@@ -1,4 +1,4 @@
-// miniapp_js.cpp: mini-apps in JavaScript, on QuickJS. The same API as in
+// miniapp_js.cpp: the agent's homebrew apps in JavaScript, on QuickJS. The same API as in
 // Lua (miniapp_lua.cpp), shaped for JavaScript: several results come back
 // as objects, ui.choice counts from 0, JSON is the language's own.
 #include <cmath>

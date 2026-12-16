@@ -1,5 +1,5 @@
-// miniapp.cpp: the mini-app runtime (see miniapp.hpp): files, fonts, the
-// ui kit, storage, http, and export as an .nro. The script bindings are in
+// miniapp.cpp: the runtime of the homebrew apps the agent writes (see
+// miniapp.hpp): files, fonts, the ui kit, storage, http, and the .nro build. The script bindings are in
 // miniapp_lua.cpp and miniapp_js.cpp.
 #include "miniapp_impl.hpp"
 
@@ -10,6 +10,9 @@
 #include <mutex>
 
 #include "http.hpp"
+#include "nro.hpp"
+#include "updater.hpp"
+#include "../platform/platform.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 #include "zip.hpp"
@@ -45,7 +48,6 @@ std::string number_text(double v) {
 
 std::mutex g_mu;
 std::vector<std::pair<const void*, size_t>> g_system_fonts;
-std::function<bool(const std::string&, std::string*)> g_opener;
 
 const std::string& mono_bytes() {
     static std::string bytes;
@@ -97,12 +99,18 @@ bool color_from_string(std::string_view s, uint32_t& out) {
 
 std::string Info::lang() const { return ends_with(to_lower(main), ".js") ? "js" : "lua"; }
 
-std::string apps_dir(const std::string& data_dir) { return vfs::join(data_dir, "apps"); }
+std::string apps_root() { return "/switch"; }
+
+std::string Info::storage() const { return "/config/" + id + "/storage.json"; }
 
 bool read_info(const std::string& dir, Info& out, std::string* err) {
     out = Info();
     out.dir = dir;
-    out.id = vfs::basename(dir);
+    // /switch/<id>/source builds /switch/<id>/<id>.nro; any other folder
+    // builds /switch/<folder>/<folder>.nro.
+    std::string folder = vfs::basename(dir) == "source" ? vfs::dirname(dir) : "";
+    out.id = vfs::basename(folder.empty() ? dir : folder);
+    out.nro = folder.empty() ? vfs::join(vfs::join(apps_root(), out.id), out.id + ".nro") : vfs::join(folder, out.id + ".nro");
     out.name = out.id;
     std::string text, perr;
     if (vfs::read_file(vfs::join(dir, "app.json"), text, 1 << 20)) {
@@ -125,37 +133,47 @@ bool read_info(const std::string& dir, Info& out, std::string* err) {
     return true;
 }
 
-std::vector<Info> list(const std::string& data_dir) {
+std::vector<Info> list(const std::string& root) {
     std::vector<Info> out;
     std::vector<vfs::Entry> ents;
-    vfs::list_dir(apps_dir(data_dir), ents);
+    vfs::list_dir(root, ents);
     for (const auto& e : ents) {
         Info i;
-        if (e.is_dir && read_info(vfs::join(apps_dir(data_dir), e.name), i)) out.push_back(i);
+        std::string src = vfs::join(vfs::join(root, e.name), "source");
+        if (e.is_dir && vfs::is_file(vfs::join(src, "app.json")) && read_info(src, i)) out.push_back(i);
     }
     std::sort(out.begin(), out.end(), [](const Info& a, const Info& b) { return to_lower(a.name) < to_lower(b.name); });
     return out;
 }
 
-bool find(const std::string& data_dir, const std::string& cwd, const std::string& what, Info& out, std::string* err) {
+bool find(const std::string& root, const std::string& cwd, const std::string& what, Info& out, std::string* err) {
     std::string w = trim(what);
     if (w.empty()) {
-        if (err) *err = "name the app (its id, its name or its folder)";
+        if (err) *err = "name the app (its id, its name, its folder or its .nro)";
         return false;
     }
     if (w.find('/') != std::string::npos) {
-        std::string dir = vfs::normalize(cwd, w);
-        if (vfs::is_file(dir) && (ends_with(dir, "/app.json") || ends_with(dir, ".lua") || ends_with(dir, ".js"))) dir = vfs::dirname(dir);
-        return read_info(dir, out, err);
+        std::string p = vfs::normalize(cwd, w);
+        if (vfs::is_file(p) && vfs::extension(p) == ".nro") {
+            std::string src = nro_source_dir(p);
+            if (src.empty()) {
+                if (err) *err = p + " has no sources next to it (" + vfs::join(vfs::dirname(p), "source") + "); only apps made here can be run or built";
+                return false;
+            }
+            return read_info(src, out, err);
+        }
+        if (vfs::is_file(p) && (ends_with(p, "/app.json") || ends_with(p, ".lua") || ends_with(p, ".js"))) p = vfs::dirname(p);
+        if (!vfs::is_file(vfs::join(p, "app.json")) && vfs::is_file(vfs::join(p, "source/app.json"))) p = vfs::join(p, "source");
+        return read_info(p, out, err);
     }
-    std::string dir = vfs::join(apps_dir(data_dir), w);
+    std::string dir = vfs::join(vfs::join(root, w), "source");
     if (vfs::is_dir(dir)) return read_info(dir, out, err);
-    for (const auto& i : list(data_dir))
+    for (const auto& i : list(root))
         if (to_lower(i.name) == to_lower(w)) {
             out = i;
             return true;
         }
-    if (err) *err = "no mini-app called \"" + w + "\" in " + apps_dir(data_dir);
+    if (err) *err = "no app called \"" + w + "\" with sources in " + root + "/<id>/source";
     return false;
 }
 
@@ -175,7 +193,7 @@ bool load_files(const std::string& dir, Files& out, std::string* err) {
                 todo.push_back(r);
                 continue;
             }
-            if (r == "storage.json" || r == "screenshot.png") continue;   // the app's data, not its code
+            if (r == "storage.json" || r == "screenshot.png" || vfs::extension(r) == ".nro") continue;   // not its code
             if (out.size() >= 500 || total + e.size > (16u << 20)) {
                 if (err) *err = "the app is too large (more than 500 files or 16 MB)";
                 return false;
@@ -189,7 +207,7 @@ bool load_files(const std::string& dir, Files& out, std::string* err) {
     return true;
 }
 
-bool create(const std::string& data_dir, const std::string& name, const std::string& lang, Info& out, std::string* err) {
+std::string new_id(const std::string& root, const std::string& name) {
     std::string id;
     for (char c : to_lower(trim(name))) {
         if (isalnum((unsigned char)c)) id += c;
@@ -197,9 +215,15 @@ bool create(const std::string& data_dir, const std::string& name, const std::str
     }
     while (!id.empty() && id.back() == '-') id.pop_back();
     if (id.empty()) id = "app";
+    // A folder of its own: never one another app already has.
     std::string base = id;
-    for (int n = 2; vfs::exists(vfs::join(apps_dir(data_dir), id)); n++) id = base + "-" + std::to_string(n);
-    std::string dir = vfs::join(apps_dir(data_dir), id);
+    for (int n = 2; vfs::exists(vfs::join(root, id)) || id == "opencodenx"; n++) id = base + "-" + std::to_string(n);
+    return id;
+}
+
+bool create(const std::string& root, const std::string& name, const std::string& lang, Info& out, std::string* err) {
+    std::string id = new_id(root, name);
+    std::string dir = vfs::join(vfs::join(root, id), "source");
     bool js = lang == "js" || lang == "javascript";
     Json meta = Json::object();
     meta["name"] = trim(name).empty() ? id : trim(name);
@@ -209,7 +233,7 @@ bool create(const std::string& data_dir, const std::string& name, const std::str
     std::string title = meta["name"].str();
     std::string code;
     if (js) {
-        code = "// " + title + ": a mini-app for OpenCodeNX. + and - together go back.\n"
+        code = "// " + title + ": a homebrew app made with OpenCodeNX. + and - together quit.\n"
                "let count = storage.get(\"count\", 0);\n\n"
                "function update(dt) {}\n\n"
                "function draw() {\n"
@@ -219,7 +243,7 @@ bool create(const std::string& data_dir, const std::string& name, const std::str
                "  if (ui.button(\"Reset\")) storage.set(\"count\", count = 0);\n"
                "}\n";
     } else {
-        code = "-- " + title + ": a mini-app for OpenCodeNX. + and - together go back.\n"
+        code = "-- " + title + ": a homebrew app made with OpenCodeNX. + and - together quit.\n"
                "local count = storage.get(\"count\", 0)\n\n"
                "function update(dt) end\n\n"
                "function draw()\n"
@@ -749,23 +773,39 @@ img::Image make_icon(const Info& info, const Files& files, Fonts& fonts) {
     return s.image();
 }
 
-bool export_nro(const std::string& base_nro, const Info& info, const Files& files, const std::string& out_vpath,
-                std::string* err) {
+bool build_nro(const std::string& base_nro, const Info& info, const Files& files, const std::string& out_vpath,
+               std::string* err) {
     auto fail = [&](const std::string& m) {
         if (err) *err = m;
         return false;
     };
-    std::string base;
-    if (!vfs::read_file(base_nro, base, 256u << 20, err)) return false;
-    if (base.size() < 0x80 || base.compare(0x10, 4, "NRO0") != 0) return fail(base_nro + " is not an .nro");
-    uint32_t nro_size = le32(base, 0x18);
-    if (nro_size + 56 > base.size() || base.compare(nro_size, 4, "ASET") != 0)
+    // Read piece by piece: OpenCodeNX's .nro is tens of megabytes (Python
+    // rides at its end, and the copy leaves it out).
+    FILE* in = fopen(vfs::real(base_nro).c_str(), "rb");
+    if (!in) return fail("cannot open " + base_nro);
+    auto read_at = [&](uint64_t at, uint64_t n, std::string& out) {
+        out.resize(n);
+        return fseek(in, (long)at, SEEK_SET) == 0 && (n == 0 || fread(&out[0], 1, n, in) == n);
+    };
+    std::string head, aset_in, nacp;
+    if (!read_at(0, 0x80, head) || head.compare(0x10, 4, "NRO0") != 0) {
+        fclose(in);
+        return fail(base_nro + " is not an .nro");
+    }
+    uint32_t nro_size = le32(head, 0x18);
+    if (!read_at(nro_size, 56, aset_in) || aset_in.compare(0, 4, "ASET") != 0) {
+        fclose(in);
         return fail(base_nro + " has no assets section (icon, NACP, romfs)");
-    uint64_t nacp_off = le64(base, nro_size + 24), nacp_size = le64(base, nro_size + 32);
-    uint64_t romfs_off = le64(base, nro_size + 40), romfs_size = le64(base, nro_size + 48);
-    if (nacp_size < 0x4000 || nro_size + nacp_off + nacp_size > base.size() || nro_size + romfs_off + romfs_size > base.size())
+    }
+    fseek(in, 0, SEEK_END);
+    uint64_t total = (uint64_t)ftell(in);
+    uint64_t nacp_off = le64(aset_in, 24), nacp_size = le64(aset_in, 32);
+    uint64_t romfs_off = le64(aset_in, 40), romfs_size = le64(aset_in, 48);
+    if (nacp_size < 0x4000 || nacp_size > (1u << 20) || nro_size + nacp_off + nacp_size > total || nro_size + romfs_off + romfs_size > total ||
+        !read_at(nro_size + nacp_off, nacp_size, nacp)) {
+        fclose(in);
         return fail(base_nro + ": its assets section is damaged");
-    std::string nacp = base.substr(nro_size + nacp_off, nacp_size);
+    }
     for (int lang = 0; lang < 16; lang++) {
         set_field(nacp, lang * 0x300, 0x200, info.name);
         set_field(nacp, lang * 0x300 + 0x200, 0x100, info.author);
@@ -778,19 +818,32 @@ bool export_nro(const std::string& base_nro, const Info& info, const Files& file
         auto fonts = make_fonts();
         icon = img::jpeg_encode(make_icon(info, files, *fonts), 92);
     }
-    // The app's files, packed and compressed.
+    // The app's files, packed and compressed; app.json also says its id
+    // (where it keeps its data: /config/<id>).
     std::string pack;
-    put_le32(pack, (uint32_t)files.size());
-    for (const auto& [name, data] : files) {
+    put_le32(pack, (uint32_t)files.size() + (files.count("app.json") ? 0 : 1));
+    auto add = [&](const std::string& name, const std::string& data) {
         put_le32(pack, (uint32_t)name.size());
         pack += name;
         put_le32(pack, (uint32_t)data.size());
         pack += data;
+    };
+    for (const auto& [name, data] : files) {
+        if (name != "app.json") add(name, data);
     }
+    auto meta_it = files.find("app.json");
+    Json meta = meta_it == files.end() ? Json::object() : Json::parse_or(meta_it->second, Json::object());
+    if (!meta.is_object()) meta = Json::object();
+    meta["id"] = info.id;
+    meta["name"] = info.name;
+    meta["main"] = info.main;
+    add("app.json", meta.dump(2) + "\n");
     std::string payload;
-    if (!zip::gzip(pack, payload)) return fail("compressing the app failed");
+    if (!zip::gzip(pack, payload)) {
+        fclose(in);
+        return fail("compressing the app failed");
+    }
 
-    std::string out = base.substr(0, nro_size);
     std::string aset = "ASET";
     put_le32(aset, 0);
     uint64_t at = 56;
@@ -802,17 +855,56 @@ bool export_nro(const std::string& base_nro, const Info& info, const Files& file
     at += nacp.size();
     put_le64(aset, at);
     put_le64(aset, romfs_size);
-    out += aset;
-    out += icon;
-    out += nacp;
-    out.append(base, nro_size + romfs_off, romfs_size);
-    uint64_t payload_at = out.size();
-    out += payload;
-    out.append(kMagic, 8);
-    put_le64(out, payload_at);
-    put_le64(out, payload.size());
+
     vfs::mkdirs(vfs::dirname(out_vpath));
-    return vfs::write_file_atomic(out_vpath, out, err);
+    std::string tmp = out_vpath + ".part";
+    FILE* out = fopen(vfs::real(tmp).c_str(), "wb");
+    if (!out) {
+        fclose(in);
+        return fail("cannot write " + tmp);
+    }
+    std::vector<char> buf(1u << 20);
+    auto copy = [&](uint64_t from, uint64_t n) {
+        if (fseek(in, (long)from, SEEK_SET) != 0) return false;
+        while (n > 0) {
+            size_t k = (size_t)std::min<uint64_t>(n, buf.size());
+            if (fread(buf.data(), 1, k, in) != k || fwrite(buf.data(), 1, k, out) != k) return false;
+            n -= k;
+        }
+        return true;
+    };
+    auto put = [&](const std::string& s) { return s.empty() || fwrite(s.data(), 1, s.size(), out) == s.size(); };
+    uint64_t payload_at = (uint64_t)nro_size + aset.size() + icon.size() + nacp.size() + romfs_size;
+    std::string tail(kMagic, 8);
+    put_le64(tail, payload_at);
+    put_le64(tail, payload.size());
+    bool ok = copy(0, nro_size) && put(aset) && put(icon) && put(nacp) && copy(nro_size + romfs_off, romfs_size) && put(payload) && put(tail);
+    fclose(in);
+    ok = fclose(out) == 0 && ok;
+    if (!ok) {
+        vfs::remove_file(tmp);
+        return fail("writing " + out_vpath + " failed (is the SD card full?)");
+    }
+    if (vfs::exists(out_vpath)) vfs::remove_file(out_vpath);
+    return vfs::rename(tmp, out_vpath, err);
+}
+
+bool carries_app(const std::string& nro_vpath) {
+    FILE* f = fopen(vfs::real(nro_vpath).c_str(), "rb");
+    if (!f) return false;
+    char tail[8];
+    bool ok = fseek(f, -24, SEEK_END) == 0 && fread(tail, 1, 8, f) == 8 && memcmp(tail, kMagic, 8) == 0;
+    fclose(f);
+    return ok;
+}
+
+bool launch(const std::string& nro_vpath, std::string* err) {
+    // An app built here comes back to OpenCodeNX when it quits.
+    std::string args;
+    std::string self = updater::self_path();
+    if (carries_app(nro_vpath) && !self.empty())
+        args = "--return " + (self.find(' ') == std::string::npos ? self : "\"" + self + "\"");
+    return platform::launch_nro(nro_vpath, args, err);
 }
 
 bool bundled(const std::string& nro_vpath, Info& info, Files& files) {
@@ -853,36 +945,17 @@ bool bundled(const std::string& nro_vpath, Info& info, Files& files) {
     info = Info();
     auto meta = files.find("app.json");
     Json j = meta == files.end() ? Json::object() : Json::parse_or(meta->second, Json::object());
-    info.name = j["name"].str("Mini-app");
+    info.name = j["name"].str("App");
     info.author = j["author"].str(info.author);
     info.version = j["version"].str(info.version);
     info.description = j["description"].str();
     info.main = j["main"].str(files.count("main.js") && !files.count("main.lua") ? "main.js" : "main.lua");
-    std::string id;
-    for (char c : to_lower(info.name))
-        if (isalnum((unsigned char)c)) id += c;
-    info.id = id.empty() ? "miniapp" : id;
+    std::string id = j["id"].str();
+    if (id.empty())
+        for (char c : to_lower(info.name))
+            if (isalnum((unsigned char)c)) id += c;
+    info.id = id.empty() ? "app" : id;
     return files.count(info.main) > 0;
-}
-
-// ── Opening one on the screen ──
-
-void set_opener(std::function<bool(const std::string&, std::string*)> fn) {
-    std::lock_guard<std::mutex> l(g_mu);
-    g_opener = std::move(fn);
-}
-
-bool open(const std::string& dir, std::string* err) {
-    std::function<bool(const std::string&, std::string*)> fn;
-    {
-        std::lock_guard<std::mutex> l(g_mu);
-        fn = g_opener;
-    }
-    if (!fn) {
-        if (err) *err = "this OpenCodeNX has no screen to show it on (it runs as a server); use the \"run\" action for a picture";
-        return false;
-    }
-    return fn(dir, err);
 }
 
 }  // namespace oc::miniapp

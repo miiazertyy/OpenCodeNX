@@ -148,7 +148,7 @@ static bool swkbd_input(const std::string& title, const std::string& initial, bo
     return true;
 }
 
-// A mini-app's controller, touch screen and keyboard on the console.
+// A homebrew app's controller, touch screen and keyboard on the console.
 static MiniappHost switch_host(SDL_Renderer* ren, PadState& pad) {
     MiniappHost h;
     h.ren = ren;
@@ -286,7 +286,7 @@ int main(int argc, char** argv) {
     };
     TTF_Init();
 
-    // The console's fonts for mini-apps.
+    // The console's fonts, for the apps the agent builds.
     const PlSharedFontType font_types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
                                            PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
                                            PlSharedFontType_KO, PlSharedFontType_NintendoExt};
@@ -294,14 +294,20 @@ int main(int argc, char** argv) {
         PlFontData fd;
         if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) miniapp::add_system_font(fd.address, fd.size);
     }
-    // An .nro exported from a mini-app is that app, and only that.
+    // An .nro the agent built is that app, and only that. Started from
+    // OpenCodeNX (--return PATH), it goes back there when it quits.
     miniapp::Info solo;
     miniapp::Files solo_files;
     bool standalone = miniapp::bundled(updater::self_path(), solo, solo_files);
     if (standalone) {
         open_sdl();
         MiniappHost host = switch_host(ren, pad);
-        run_miniapp(host, solo, std::move(solo_files), "/config/" + solo.id + "/storage.json");
+        run_miniapp(host, solo, std::move(solo_files), solo.storage());
+        for (int i = 1; i + 1 < argc; i++) {
+            std::string back = argv[i + 1];
+            if (back.size() > 1 && back.front() == '"' && back.back() == '"') back = back.substr(1, back.size() - 2);
+            if (std::string(argv[i]) == "--return" && vfs::is_file(back)) platform::launch_nro(back, "", nullptr);
+        }
     }
 
     // Everything that runs threads lives in this block, and is stopped and
@@ -368,7 +374,6 @@ int main(int argc, char** argv) {
 
         App app(eng, &srv, gfx, 1280, 720);
         app.set_base_font_px(base_px);
-        miniapp_install_opener();
         app.set_keyboard(swkbd_input);
         app.set_osk_allowed(true);
         if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
@@ -379,20 +384,6 @@ int main(int argc, char** argv) {
 
         AppletFocusState focus = appletGetFocusState();
         while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
-            std::string mini;
-            if (miniapp_take_request(mini)) {   // a mini-app, full screen, until + and -
-                MiniappHost host = switch_host(ren, pad);
-                if (cpu)
-                    host.present = [&fb](const uint8_t* rgba, int w, int h) {
-                        u32 stride = 0;
-                        uint8_t* dst = (uint8_t*)framebufferBegin(&fb, &stride);
-                        for (int y = 0; y < h && y < 720; y++) memcpy(dst + (size_t)y * stride, rgba + (size_t)y * w * 4, (size_t)std::min(w, 1280) * 4);
-                        framebufferEnd(&fb);
-                    };
-                if (!run_miniapp(host, mini)) break;
-                app.invalidate();
-                continue;
-            }
             int64_t pass_start = now_us();
             int64_t now = now_ms();
             AppletFocusState f = appletGetFocusState();
@@ -499,7 +490,6 @@ int main(int argc, char** argv) {
 
         // Stop every thread while all the services are still up: the Web UI
         // server, the agent's turns, the update check, the saver.
-        miniapp::set_opener(nullptr);
         srv.stop();
         ftp::shared().stop();
         mtp::stop();
@@ -546,7 +536,7 @@ int main(int argc, char** argv) {
 #else
 // ─── Desktop preview ─────────────────────────────────────────────────────────
 
-// A mini-app on the desktop: keys and a game controller for the console's
+// A homebrew app on the desktop: keys and a game controller for the console's
 // buttons, the mouse for a finger.
 static MiniappHost desktop_host(SDL_Renderer* ren, SDL_GameController*& pad) {
     MiniappHost h;
@@ -630,7 +620,7 @@ static void usage() {
         "  --buttons LIST      with --screenshot: press controller buttons in turn (A,B,X,Y,L,R,ZL,ZR,Plus,Minus,Up,Down,Left,Right)\n"
         "  --taps X,Y;X,Y...   with --screenshot: tap these points in turn (after --buttons)\n"
         "  --places DIR        show DIR's folders as the console's /@ places (a preview)\n"
-        "  --miniapp DIR       run the mini-app in DIR (keys: arrows, Enter/A, Backspace/B, X, Y, Q/W for L/R,\n"
+        "  --app DIR           run the homebrew app whose sources are in DIR (keys: arrows, Enter/A, Backspace/B, X, Y, Q/W for L/R,\n"
         "                      1/2 for ZL/ZR, = and - for + and -, Esc to leave; the mouse is a finger)\n"
         "  --hold X,Y,MS       with --screenshot: hold a finger at X,Y for MS ms and take the shot before it lifts\n"
         "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n"
@@ -677,7 +667,7 @@ int main(int argc, char** argv) {
         else if (a == "--type") type_text = next();
         else if (a == "--taps") taps = next();
         else if (a == "--places") places = next();
-        else if (a == "--miniapp") mini_dir = next();
+        else if (a == "--app") mini_dir = next();
         else if (a == "--tour") tour_dir = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
@@ -722,7 +712,7 @@ int main(int argc, char** argv) {
         with_server = true;
     }
 
-    if (!mini_dir.empty()) {   // one mini-app, in a window of its own
+    if (!mini_dir.empty()) {   // one homebrew app, in a window of its own
         char real_dir[PATH_MAX];
         if (!realpath(mini_dir.c_str(), real_dir)) {
             fprintf(stderr, "no folder %s\n", mini_dir.c_str());
@@ -730,11 +720,11 @@ int main(int argc, char** argv) {
         }
         std::string vdir = std::string(real_dir).rfind(vfs::root(), 0) == 0 ? std::string(real_dir).substr(vfs::root().size()) : "";
         if (vdir.empty()) {
-            fprintf(stderr, "the mini-app's folder must be inside --root (%s)\n", vfs::root().c_str());
+            fprintf(stderr, "the app's folder must be inside --root (%s)\n", vfs::root().c_str());
             return 1;
         }
         SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
-        SDL_Window* mw = SDL_CreateWindow("Mini-app (preview)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
+        SDL_Window* mw = SDL_CreateWindow("Homebrew app (preview)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
         SDL_Renderer* mr = SDL_CreateRenderer(mw, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
         if (!mr) mr = SDL_CreateRenderer(mw, -1, SDL_RENDERER_SOFTWARE);
         SDL_GameController* mpad = nullptr;
@@ -984,15 +974,7 @@ int main(int argc, char** argv) {
 
     SDL_GameController* pad = nullptr;
     bool mouse_down = false;
-    miniapp_install_opener();
     while (!app.quit_requested() && !platform::exit_requested()) {
-        std::string mini;
-        if (miniapp_take_request(mini)) {   // a mini-app over the whole window, until Esc
-            MiniappHost host = desktop_host(ren, pad);
-            if (!run_miniapp(host, mini)) break;
-            app.invalidate();
-            continue;
-        }
         SDL_Event ev;
         bool got = SDL_WaitEventTimeout(&ev, 16);
         while (got) {
@@ -1101,7 +1083,6 @@ int main(int argc, char** argv) {
         app.perf_sample(now_us() - pass_start, drew);
         if (drew) present();
     }
-    miniapp::set_opener(nullptr);
     srv.stop();
     ftp::shared().stop();
     if (!app.session().empty()) eng.abort(app.session());

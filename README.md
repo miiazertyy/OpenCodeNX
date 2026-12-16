@@ -110,7 +110,7 @@ Nothing else needed, and nothing else on the network.
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent read a config file and shows the change it made as a diff"></td>
-<td width="50%"><img src="assets/screenshots/console-miniapp.png" alt="A mini-app the agent wrote in Lua: Split the bill, with sliders for the bill and the people, a tip choice, a toggle, and what each person pays"></td>
+<td width="50%"><img src="assets/screenshots/console-homebrew-app.png" alt="A homebrew app the agent wrote in Lua: Split the bill, with sliders for the bill and the people, a tip choice, a toggle, and what each person pays"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
@@ -805,26 +805,34 @@ console and keeps working when the app is closed.
   online games can get the console banned from Nintendo's online
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).
 
-### Mini-apps
+### Homebrew apps
 
-Ask the agent for a small app ("a tip calculator", "a reaction game", "a
-to-do list for the couch") and it writes one in Lua or JavaScript with the
-`miniapp` tool. Mini-apps live in `/switch/OpenCodeNX/apps/<id>/` and open
-from **Menu › Mini-apps**, full screen; **+** and **−** together come back.
+**Menu › Homebrew** lists every `.nro` on the SD card (`/switch`, like the
+homebrew menu) with its name, version and author; **A** opens one
+(OpenCodeNX closes and the app starts). The agent sees the same list with
+the `homebrew` tool, along with each app's icon, and can start or delete an
+app when you ask.
+
+Ask the agent for a new one ("a tip calculator", "a reaction game", "a
+to-do list for the couch") and it makes a real homebrew app: it writes it
+in Lua or JavaScript and builds `/switch/<id>/<id>.nro`, with its own name,
+version and icon in the homebrew menu. Its sources sit next to it in
+`/switch/<id>/source/`, so you can ask for changes later.
 
 * **What they can do:** draw (rectangles, lines, circles, text in the
   console's font, PNG images), read the buttons, sticks and touch screen,
   build menus with a small ui kit (buttons, toggles, sliders, choices, text
   fields with the keyboard; the D-pad moves between them), keep data across
-  runs, and fetch from the web.
+  runs (in `/config/<id>/`), and fetch from the web.
 * **How the agent checks its work:** it runs the app without a screen,
   presses buttons on given frames, and looks at a picture of the result
-  and at the widgets as text, before it shows you.
-* **Their own .nro:** the agent can export one as a homebrew app of its
-  own, with its name, version and icon in the homebrew menu (a copy of
-  OpenCodeNX's `.nro` that starts straight into the mini-app; its data goes
-  to `/config/<id>/`).
-* On a PC, `opencodenx-ui --miniapp DIR` runs one in a window.
+  and at the widgets as text, before it builds it.
+* **Leaving one:** **+** and **−** together. Started from OpenCodeNX, it
+  comes back to OpenCodeNX; started from the homebrew menu, it goes back
+  there.
+* **Size:** each app is a copy of OpenCodeNX's program (about 20 MB, without
+  Python) that starts straight into the app.
+* On a PC, `opencodenx-ui --app DIR` runs one in a window.
 
 ---
 
@@ -943,7 +951,7 @@ the frames; `tools/tour_webp.py` (it needs Pillow) makes the WebP:
 ```
 
 `opencodenx tool NAME JSON` runs one tool; with `OCNX_TOOL_IMAGES=DIR` it
-keeps the pictures the tool returns (a mini-app's screen, a page's
+keeps the pictures the tool returns (a homebrew app's screen, a page's
 screenshot) in DIR.
 
 </details>

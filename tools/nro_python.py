@@ -7,9 +7,9 @@ python3 finds it by (src/core/nxsh_python.cpp):
     [python-wasi.zip][u64 unpacked size][u64 zip size]["OCNXPY01"]
 
 The loader and the Homebrew Menu read the NRO by its header and its assets
-section, so the bytes after them change nothing there, and a mini-app
-exported from the app (src/core/miniapp.cpp) copies only up to the assets'
-end, so it goes without Python. Run again, it replaces the runtime the NRO
+section, so the bytes after them change nothing there, and a homebrew app
+the agent builds (src/core/miniapp.cpp) copies only up to the assets' end,
+so it goes without Python. Run again, it replaces the runtime the NRO
 carries; with --strip it only takes it off.
 
 Usage: tools/nro_python.py OpenCodeNX.nro [python-wasi.zip | --strip]

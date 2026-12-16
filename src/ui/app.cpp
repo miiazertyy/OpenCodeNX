@@ -13,6 +13,8 @@
 #include "core/claude_oauth.hpp"
 #include "core/console_ctl.hpp"
 #include "core/miniapp.hpp"
+#include "core/image.hpp"
+#include "core/nro.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "server/ftp_server.hpp"
@@ -894,12 +896,6 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         arg = st.title;
         if (starts_with(arg, "console: ")) arg = arg.substr(9);
         if (arg.empty()) arg = in["action"].str();
-    } else if (tool == "miniapp") {
-        icon = "#";
-        label = "Mini-app";
-        arg = st.title;
-        if (starts_with(arg, "miniapp: ")) arg = arg.substr(9);
-        if (arg.empty()) arg = in["action"].str();
     } else if (tool == "browser") {
         icon = "%";
         label = "Browser";
@@ -973,7 +969,7 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
     } else if (tool == "homebrew") {
         icon = "◈";
         label = "Homebrew";
-        arg = in["action"].str("list") + (in["name"].str().empty() ? "" : " " + in["name"].str());
+        arg = st.title.empty() ? in["action"].str("list") : st.title;
     } else if (tool == "appstore" || tool == "github_install") {
         icon = "↓";
         label = tool == "appstore" ? "App Store" : "GitHub";
@@ -1677,7 +1673,9 @@ void App::list_move(ListModal& l, int delta, bool wrap) {
 void App::draw_list(ListModal& l) {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    int row_h = lh + 10;
+    int row_h = l.icons ? 2 * lh + 18 : lh + 10;
+    int icon_px = row_h - 12;
+    int filter_h = lh + 10;
     auto vis = visible_items(l);
     // Keep the selection on a visible, selectable row.
     bool ok = false;
@@ -1689,13 +1687,13 @@ void App::draw_list(ListModal& l) {
     }
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
     bool show_filter = !l.filter.empty() || (physical_kb() && l.items.size() > 8);
-    if (l.side) rows = std::max(1, (h_ - (16 + lh + 12) - (show_filter ? row_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
+    if (l.side) rows = std::max(1, (h_ - (16 + lh + 12) - (show_filter ? filter_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
     std::string qr_text = l.qr ? l.qr() : "";
     int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
     int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
     int qr_px = qr_n ? (qr_n + 8) * qr_mp : 0;
     int pw = std::min(qr_n ? 1180 : 940, w_ - (qr_n ? 60 : 120));
-    int ph = 16 + lh + 12 + (show_filter ? row_h : 0) + rows * row_h + 16 + lh + 20;
+    int ph = 16 + lh + 12 + (show_filter ? filter_h : 0) + rows * row_h + 16 + lh + 20;
     if (qr_n) ph = std::max(ph, 16 + lh + 12 + qr_px + lh + 24 + lh + 20);
     int x, y;
     if (l.side) {
@@ -1722,11 +1720,11 @@ void App::draw_list(ListModal& l) {
         }
     }
     if (show_filter) {
-        g_.fill(x, y, inner, row_h - 4, th.element);
+        g_.fill(x, y, inner, filter_h - 4, th.element);
         int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
         fx = g_.text(fx, y + 3, l.filter, th.text);
         if (physical_kb() && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
-        y += row_h;
+        y += filter_h;
     }
     size_t mi = 0;
     for (size_t k = 0; k < modals_.size(); k++)
@@ -1753,14 +1751,44 @@ void App::draw_list(ListModal& l) {
             continue;
         }
         if (it.note) {
-            int nx = g_.text(x + 12, ry + 4, it.label, th.muted, kRegular, inner - 24);
-            if (!it.detail.empty()) g_.text(nx + 12, ry + 4, it.detail, it.has_color ? it.color : th.text, kBold, inner - (nx - x) - 24);
+            int ny = l.icons ? ry + (row_h - lh) / 2 : ry + 4;
+            int nx = g_.text(x + 12, ny, it.label, th.muted, kRegular, inner - 24);
+            if (!it.detail.empty()) g_.text(nx + 12, ny, it.detail, it.has_color ? it.color : th.text, kBold, inner - (nx - x) - 24);
             continue;
         }
         bool sel = idx == l.sel;
         if (sel) {
             g_.fill(x - 6, ry, inner + 12, row_h - 2, th.element);
             g_.fill(x - 6, ry + 4, 3, row_h - 10, th.primary);
+        }
+        if (l.icons) {
+            // The icon, then the name with its tag, and the detail under it.
+            int ix = x + 12, iy = ry + 5;
+            int pic = it.icon.empty() ? -1 : nro_icon(it.icon, icon_px);
+            if (pic >= 0) {
+                g_.image(pic, ix, iy);
+            } else {
+                g_.fill(ix, iy, icon_px, icon_px, blend(th.element, th.text, 0.12f));
+                size_t i = 0;
+                std::string first = it.label.empty() ? "?" : it.label.substr(0, (utf8_next(it.label, i), i));
+                g_.text(ix + (icon_px - g_.width(first, kBold)) / 2, iy + (icon_px - lh) / 2, first, th.muted, kBold);
+            }
+            int tx = ix + icon_px + 16, top = ry + (row_h - 2 * lh - 4) / 2;
+            int bw = it.badge.empty() ? 0 : g_.width(it.badge) + 12;
+            int lx = g_.text(tx, top, it.label, sel ? th.text : blend(th.text, th.muted, 0.25f), kBold, inner - (tx - x) - bw - 24);
+            if (bw) {
+                g_.fill(lx + 10, top + 1, bw, lh, blend(th.success, th.bg, 0.78f));
+                g_.text(lx + 16, top, it.badge, th.success, kBold);
+            }
+            if (!it.detail.empty()) g_.text(tx, top + lh + 4, it.detail, th.muted, kRegular, inner - (tx - x) - 16);
+            int hy0 = std::max(ry, y), hy1 = std::min(ry + row_h - 2, y + view_h);
+            if (hy1 > hy0)
+                add_hit(x - 6, hy0, inner + 12, hy1 - hy0, [this, idx, mi] {
+                    if (mi >= modals_.size() || modals_[mi].kind != Kind::List) return;
+                    modals_[mi].list.sel = idx;
+                    press(Btn::A);
+                });
+            continue;
         }
         int tx = x + 12 + it.indent * g_.char_w() * 2;
         if (it.has_color) {
@@ -3353,7 +3381,6 @@ void App::open_settings() {
     for (const auto& st : servers) up += st.status == "connected";
     std::string mcp_detail = servers.empty() ? "none" : std::to_string(up) + " of " + std::to_string(servers.size()) + " connected";
     std::string console_detail = vfs::is_file(std::string(console::kProgramDir) + "/flags/boot2.flag") ? "on" : "off";
-    size_t apps = miniapp::list(eng_.data_dir()).size();
     l.items = {h1,
                item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
@@ -3373,7 +3400,7 @@ void App::open_settings() {
                item("mtp", "MTP over USB (SD card)", mtp::running() ? mtp::status() : "off"),
                item("mcp", "MCP servers", mcp_detail),
                item("console", "Console control (screen, controller, game memory)", console_detail),
-               item("miniapps", "Mini-apps", apps ? std::to_string(apps) : "none yet"),
+               item("homebrew", "Homebrew", "every .nro on the SD card"),
                h2,
                item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? updater::latest().version + " is out"
                                          : updater::state() == updater::State::Ready ? "ready to install" : ""),
@@ -3459,8 +3486,8 @@ void App::open_settings() {
         } else if (id == "console") {
             open_console_control();
             return;
-        } else if (id == "miniapps") {
-            open_miniapps();
+        } else if (id == "homebrew") {
+            open_homebrew();
             return;
         } else if (id == "update") {
             open_update();
@@ -4301,32 +4328,71 @@ void App::open_tasks() {
     push_list(std::move(l));
 }
 
-void App::open_miniapps() {
-    ListModal l;
-    l.title = "Mini-apps";
-    l.tag = "miniapps";
-    auto apps = miniapp::list(eng_.data_dir());
-    for (const auto& a : apps) {
-        ListItem it;
-        it.id = "app:" + a.dir;
-        it.label = a.name;
-        it.detail = a.version + " · " + (a.lang() == "js" ? "JavaScript" : "Lua") + (a.description.empty() ? "" : " · " + a.description);
-        l.items.push_back(it);
+int App::nro_icon(const std::string& nro, int size) {
+    std::string key = nro + "#" + std::to_string(size);
+    auto it = icons_.find(key);
+    if (it != icons_.end()) return it->second;
+    if (icons_.size() > 200) {   // a big SD card, scrolled through: start over
+        for (auto& [k, id] : icons_) g_.drop_image(id);
+        icons_.clear();
     }
+    int id = -1;
+    NroInfo info;
+    std::string jpg;
+    img::Image pic;
+    if (read_nro_info(nro, info, &jpg) && !jpg.empty() && img::jpeg_decode(jpg, pic)) {
+        img::Image small = img::shrink(pic, size, size);
+        id = g_.add_image(small.px.data(), small.w, small.h);
+    }
+    icons_[key] = id;
+    return id;
+}
+
+void App::open_homebrew() {
+    ListModal l;
+    l.title = "Homebrew";
+    l.tag = "homebrew";
+    l.icons = true;
+    // A changed .nro (built again, updated) gets its new icon.
+    for (auto& [k, id] : icons_) g_.drop_image(id);
+    icons_.clear();
+    struct Row { ListItem it; std::string key; };
+    std::vector<Row> rows;
+    for (const auto& p : find_nros()) {
+        NroInfo info;
+        if (!read_nro_info(p, info)) continue;
+        ListItem it;
+        it.id = "nro:" + p;
+        it.icon = p;
+        it.label = info.name;
+        std::string d = info.version.empty() ? "" : "v" + info.version;
+        if (!info.author.empty()) d += (d.empty() ? "" : " · ") + info.author;
+        it.detail = d + (d.empty() ? "" : " · ") + p;
+        if (!nro_source_dir(p).empty()) it.badge = "made here";
+        rows.push_back({it, to_lower(info.name)});
+    }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) { return a.key < b.key; });
+    for (auto& r : rows) l.items.push_back(std::move(r.it));
+    int n = (int)rows.size();
     ListItem note;
     note.note = true;
-    note.label = apps.empty() ? "None yet. Ask the agent for one: \"make me a mini-app that…\"" : "A to open one; + and - together come back here";
+    note.label = n ? "A opens one: OpenCodeNX closes and the app starts" : "No .nro files in /switch yet";
     l.items.push_back(note);
-    if (!apps.empty()) {
-        ListItem more;
-        more.note = true;
-        more.label = "The agent can export one as an .nro of its own, for the homebrew menu";
-        l.items.push_back(more);
-    }
+    ListItem more;
+    more.note = true;
+    more.label = "Ask the agent for a new one: \"make me a homebrew app that…\"";
+    l.items.push_back(more);
     l.on_pick = [this](const ListItem& it) {
-        if (!starts_with(it.id, "app:")) return;
-        std::string err;
-        if (!miniapp::open(it.id.substr(4), &err)) toast(err, th_->error);
+        if (!starts_with(it.id, "nro:")) return;
+        std::string path = it.id.substr(4), name = it.label;
+        bool back = miniapp::carries_app(path);
+        confirm("Open " + name + "?",
+                "OpenCodeNX closes and " + name + " starts. " +
+                    (back ? std::string("When it quits, you come back here.") : std::string("When it quits, the homebrew menu opens.")),
+                [this, path] {
+                    std::string err;
+                    if (!miniapp::launch(path, &err)) toast("Cannot open it: " + err, th_->error);
+                });
     };
     push_list(std::move(l));
 }

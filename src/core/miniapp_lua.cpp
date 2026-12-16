@@ -1,4 +1,4 @@
-// miniapp_lua.cpp: mini-apps in Lua 5.4. The script gets gfx, input, ui,
+// miniapp_lua.cpp: the agent's homebrew apps in Lua 5.4. The script gets gfx, input, ui,
 // storage, http, json, app, print, require and a safe part of os; no files,
 // no shell (the app's own storage and http are its way out).
 //

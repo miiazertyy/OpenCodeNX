@@ -1,4 +1,4 @@
-// miniapp_screen.cpp: a mini-app full screen (see miniapp_screen.hpp).
+// miniapp_screen.cpp: a homebrew app the agent wrote, full screen (see miniapp_screen.hpp).
 #include "miniapp_screen.hpp"
 
 #include <algorithm>
@@ -10,28 +10,9 @@
 
 namespace oc {
 
-namespace {
-std::mutex g_mu;
-std::string g_request;
-}  // namespace
-
-void miniapp_install_opener() {
-    miniapp::set_opener([](const std::string& dir, std::string*) {
-        std::lock_guard<std::mutex> l(g_mu);
-        g_request = dir;
-        return true;
-    });
-}
-
-bool miniapp_take_request(std::string& dir) {
-    std::lock_guard<std::mutex> l(g_mu);
-    if (g_request.empty()) return false;
-    dir.swap(g_request);
-    g_request.clear();
-    return true;
-}
-
-bool run_miniapp(MiniappHost& host, const std::string& dir) {
+bool run_miniapp(MiniappHost& host, const std::string& where) {
+    std::string dir = where;
+    if (!vfs::is_file(vfs::join(dir, "app.json")) && vfs::is_file(vfs::join(dir, "source/app.json"))) dir = vfs::join(dir, "source");
     miniapp::Info info;
     miniapp::Files files;
     std::string err;
@@ -42,7 +23,7 @@ bool run_miniapp(MiniappHost& host, const std::string& dir) {
         info.main = "main.lua";
         files["main.lua"] = "error(" + Json(err).dump() + ", 0)\n";
     }
-    return run_miniapp(host, info, std::move(files), vfs::join(dir, "storage.json"));
+    return run_miniapp(host, info, std::move(files), info.storage());
 }
 
 bool run_miniapp(MiniappHost& host, const miniapp::Info& info, miniapp::Files files, const std::string& storage_path) {

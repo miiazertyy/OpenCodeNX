@@ -1,6 +1,6 @@
-// image.hpp: pictures drawn by the program itself (the mini-apps' screen),
-// and the image files they need: PNG in and out, and JPEG out (the icon of
-// a homebrew .nro is a 256x256 JPEG).
+// image.hpp: pictures drawn by the program itself (the agent's homebrew apps' screen),
+// and the image files they need: PNG in and out, and JPEG in and out (the
+// icon of a homebrew .nro is a 256x256 JPEG).
 #pragma once
 
 #include <cstdint>
@@ -53,8 +53,13 @@ private:
 
 bool png_decode(std::string_view data, Image& out, std::string* err = nullptr);
 std::string png_encode(const Image& img);
+// Baseline JPEG (grey or YCbCr, any subsampling, restart markers); false
+// for progressive ones.
+bool jpeg_decode(std::string_view data, Image& out, std::string* err = nullptr);
 // Baseline JPEG, no chroma subsampling; alpha is dropped over black.
 std::string jpeg_encode(const Image& img, int quality = 90);
 Image scale(const Image& src, int w, int h);
+// Smaller, each pixel the average of the ones it covers (no aliasing).
+Image shrink(const Image& src, int w, int h);
 
 }  // namespace oc::img

@@ -1,4 +1,4 @@
-// miniapp_screen.hpp: a mini-app full screen, on the console or in the
+// miniapp_screen.hpp: a homebrew app the agent wrote, full screen, on the console or in the
 // desktop preview (src/core/miniapp.hpp runs it; this shows it).
 #pragma once
 
@@ -29,9 +29,5 @@ struct MiniappHost {
 // are held together. Returns false when the program should end.
 bool run_miniapp(MiniappHost& host, const std::string& dir);
 bool run_miniapp(MiniappHost& host, const miniapp::Info& info, miniapp::Files files, const std::string& storage_path);
-
-// The mini-app the agent or the menu asked to open (miniapp::open), if any.
-void miniapp_install_opener();
-bool miniapp_take_request(std::string& dir);
 
 }  // namespace oc

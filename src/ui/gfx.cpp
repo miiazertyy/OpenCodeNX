@@ -159,6 +159,8 @@ bool Gfx::set_size(int px) {
 void Gfx::shutdown() {
     free_fonts();
     clear_cache();
+    for (size_t i = 0; i < pics_.size(); i++) drop_image((int)i);
+    pics_.clear();
     unpacked_.clear();
 }
 
@@ -359,6 +361,62 @@ void Gfx::rect(int x, int y, int w, int h, uint32_t color) {
 
 void Gfx::hline(int x, int y, int w, uint32_t color) { fill(x, y, w, 1, color); }
 void Gfx::vline(int x, int y, int h, uint32_t color) { fill(x, y, 1, h, color); }
+
+static inline uint32_t mix(uint32_t d, uint32_t s, unsigned a);
+
+int Gfx::add_image(const uint32_t* rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0) return -1;
+    size_t id = 0;
+    while (id < pics_.size() && pics_[id].used) id++;
+    if (id == pics_.size()) pics_.emplace_back();
+    Pic& p = pics_[id];
+    p = Pic();
+    p.w = w;
+    p.h = h;
+    if (soft()) {
+        p.px.assign(rgba, rgba + (size_t)w * h);
+    } else {
+        p.tex = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STATIC, w, h);
+        if (!p.tex) return -1;
+        SDL_UpdateTexture(p.tex, nullptr, rgba, w * 4);
+    }
+    p.used = true;
+    return (int)id;
+}
+
+void Gfx::drop_image(int id) {
+    if (id < 0 || id >= (int)pics_.size() || !pics_[(size_t)id].used) return;
+    Pic& p = pics_[(size_t)id];
+    if (p.tex) SDL_DestroyTexture(p.tex);
+    p = Pic();
+}
+
+void Gfx::image(int id, int x, int y) {
+    if (id < 0 || id >= (int)pics_.size() || !pics_[(size_t)id].used) return;
+    const Pic& p = pics_[(size_t)id];
+    if (!soft()) {
+        flush();
+        SDL_Rect dst{x, y, p.w, p.h};
+        SDL_RenderCopy(r_, p.tex, nullptr, &dst);
+        calls_++;
+        return;
+    }
+    if (!cv_.px) return;
+    int x0 = std::max(x, clip_.x), y0 = std::max(y, clip_.y);
+    int x1 = std::min(x + p.w, clip_.x + clip_.w), y1 = std::min(y + p.h, clip_.y + clip_.h);
+    if (x0 >= x1 || y0 >= y1) return;
+    calls_++;
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t* row = cv_.px + (size_t)yy * cv_.pitch;
+        const uint32_t* src = p.px.data() + (size_t)(yy - y) * p.w - x;
+        for (int xx = x0; xx < x1; xx++) {
+            uint32_t s = src[xx];
+            unsigned a = s >> 24;
+            if (a == 255) row[xx] = s;
+            else if (a) row[xx] = mix(row[xx], s, a);
+        }
+    }
+}
 
 void Gfx::clip(int x, int y, int w, int h) {
     if (soft()) {

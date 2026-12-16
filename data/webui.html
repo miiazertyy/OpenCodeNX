@@ -1263,8 +1263,8 @@ function toolHTML(p) {
     case "console":
       ic = "gamepad"; label = "Console"; arg = String(st.title || inp.action || "").replace(/^console: /, "");
       break;
-    case "miniapp":
-      ic = "gamepad"; label = "Mini-app"; arg = String(st.title || inp.action || "").replace(/^miniapp: /, "");
+    case "homebrew":
+      ic = "gamepad"; label = "Homebrew"; arg = String(st.title || inp.action || "list");
       break;
     case "browser":
       ic = "globe"; label = "Browser";
@@ -1308,7 +1308,6 @@ function toolHTML(p) {
     case "skill": ic = "code"; label = "Skill"; arg = inp.name || arg; break;
     case "sysinfo": ic = "monitor"; label = "System info"; arg = ""; break;
     case "titles": ic = "bullet-list"; label = "Installed games"; arg = inp.search || ""; break;
-    case "homebrew": ic = "code"; label = "Homebrew"; arg = (inp.action || "list") + (inp.name ? " " + inp.name : ""); break;
     case "appstore": ic = "download"; label = "App Store"; arg = (inp.action || "") + " " + (inp.package || inp.query || ""); if (running && st.title) extra = esc(st.title); break;
     case "github_install": ic = "download"; label = "GitHub"; arg = inp.repo || arg; if (running && st.title) extra = esc(st.title); break;
     case "power": ic = "monitor"; label = "Power"; arg = inp.action || ""; break;
