@@ -26,6 +26,7 @@
 #include "miniapp_screen.hpp"
 #ifndef __SWITCH__
 #include "bench.hpp"
+#include "tour.hpp"
 #endif
 #include "core/engine.hpp"
 #include "core/miniapp.hpp"
@@ -474,14 +475,16 @@ static void usage() {
         "  --miniapp DIR       run the mini-app in DIR (keys: arrows, Enter/A, Backspace/B, X, Y, Q/W for L/R,\n"
         "                      1/2 for ZL/ZR, = and - for + and -, Esc to leave; the mouse is a finger)\n"
         "  --hold X,Y,MS       with --screenshot: hold a finger at X,Y for MS ms and take the shot before it lifts\n"
-        "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n\n"
+        "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n"
+        "  --tour DIR          record the tour (a scripted agent at work) as frames in DIR/frames, headless;\n"
+        "                      DIR must be new, and DIR/sd is its SD card. tools/tour_webp.py makes the WebP\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
         "      F3 sessions · F4 models · F5 menu · PgUp/PgDn scroll · a/x/b/y answer dialogs\n");
 }
 
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
-    std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places, mini_dir;
+    std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places, mini_dir, tour_dir;
     bool osk = false, kb_dual = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false, with_server = false, bench_mode = false;
@@ -516,10 +519,19 @@ int main(int argc, char** argv) {
         else if (a == "--taps") taps = next();
         else if (a == "--places") places = next();
         else if (a == "--miniapp") mini_dir = next();
+        else if (a == "--tour") tour_dir = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
     signal(SIGPIPE, SIG_IGN);
+    if (!tour_dir.empty()) {
+        if (file_exists(tour_dir + "/sd")) {
+            fprintf(stderr, "--tour wants a new folder (%s/sd is there already)\n", tour_dir.c_str());
+            return 1;
+        }
+        root = tour_dir + "/sd";
+        if (system(("mkdir -p '" + tour_dir + "/frames'").c_str()) != 0) {}
+    }
     if (system(("mkdir -p '" + root + "'").c_str()) != 0) {}
     char real_root[PATH_MAX], real_romfs[PATH_MAX];
     if (!realpath(root.c_str(), real_root)) { fprintf(stderr, "bad --root\n"); return 1; }
@@ -538,6 +550,14 @@ int main(int argc, char** argv) {
         std::string berr;
         if (!bench::prepare(kDataDir, &bench_id, &berr)) {
             fprintf(stderr, "bench: %s\n", berr.c_str());
+            return 1;
+        }
+        with_server = true;
+    }
+    if (!tour_dir.empty()) {
+        std::string terr;
+        if (!tour::prepare(kDataDir, &terr)) {
+            fprintf(stderr, "tour: %s\n", terr.c_str());
             return 1;
         }
         with_server = true;
@@ -573,7 +593,7 @@ int main(int argc, char** argv) {
     if (!err.empty()) fprintf(stderr, "config: %s\n", err.c_str());
     if (!theme.empty()) eng.config().theme = theme;
 
-    bool headless = !screenshot.empty() || bench_mode;
+    bool headless = !screenshot.empty() || bench_mode || !tour_dir.empty();
     if (!headless && eng.config().models_refresh) eng.start_catalog_refresh();
     SDL_Window* win = nullptr;
     SDL_Renderer* ren = nullptr;
@@ -651,6 +671,24 @@ int main(int argc, char** argv) {
             eng.wait_idle(app.session());
         }
         bench::stop();
+        srv.stop();
+        gfx.shutdown();
+        SDL_DestroyRenderer(ren);
+        SDL_FreeSurface(surface);
+        TTF_Quit();
+        SDL_Quit();
+        return rc;
+    }
+
+    if (!tour_dir.empty()) {
+        char real_frames[PATH_MAX];
+        int rc = realpath((tour_dir + "/frames").c_str(), real_frames) ? tour::run(eng, app, ren, surface, real_frames) : 1;
+        for (const auto& p : eng.pending_permissions()) eng.reply_permission(p.id, "reject");
+        if (!app.session().empty()) {
+            eng.abort(app.session());
+            eng.wait_idle(app.session());
+        }
+        tour::stop();
         srv.stop();
         gfx.shutdown();
         SDL_DestroyRenderer(ren);

@@ -18,7 +18,7 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 ![Platform](https://img.shields.io/badge/platform-Nintendo%20Switch-fab283)
 ![Built with](https://img.shields.io/badge/C%2B%2B-devkitA64%20%C2%B7%20libnx-fab283)
 
-<img src="assets/screenshots/console-chat.png" width="860" alt="OpenCodeNX on the console: a chat where the agent read a config file and shows the change it made as a diff">
+<img src="assets/tour.webp" width="860" alt="A tour of OpenCodeNX on the console: a prompt typed in, the agent reading Atmosphère's system settings, a red system-data prompt with its edit as a diff, allowed, the agent's answer, then the commands, the sessions, the Tokyo Night theme and Phone & PC">
 
 </div>
 
@@ -108,6 +108,10 @@ Nothing else needed, and nothing else on the network.
 <br>
 
 <table>
+<tr>
+<td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent read a config file and shows the change it made as a diff"></td>
+<td width="50%"><img src="assets/screenshots/console-miniapp.png" alt="A mini-app the agent wrote in Lua: Split the bill, with sliders for the bill and the people, a tip choice, a toggle, and what each person pays"></td>
+</tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
 <td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices, a paired PC that is connected, and a big QR code"></td>
@@ -876,6 +880,18 @@ cmake -S . -B build && cmake --build build -j8
 
 `--root` points the virtual SD card at a folder, so nothing outside it is
 touched.
+
+The clip at the top comes from the preview too: `--tour DIR` plays a script
+on it, with a scripted model on 127.0.0.1 in place of a real one, and keeps
+the frames; `tools/tour_webp.py` (it needs Pillow) makes the WebP:
+
+```bash
+./build/opencodenx-ui --tour /tmp/tour && python3 tools/tour_webp.py /tmp/tour/frames assets/tour.webp --width 0 --quality 85
+```
+
+`opencodenx tool NAME JSON` runs one tool; with `OCNX_TOOL_IMAGES=DIR` it
+keeps the pictures the tool returns (a mini-app's screen, a page's
+screenshot) in DIR.
 
 </details>
 

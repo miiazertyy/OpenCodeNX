@@ -696,6 +696,20 @@ int main(int argc, char** argv) {
             if (!Json::parse(o.args[i], in, &perr)) { fprintf(stderr, "bad JSON: %s\n", perr.c_str()); return 2; }
             tc.call_id = "call_" + std::to_string(i);
             ToolResult r = t->execute(in, tc);
+            // OCNX_TOOL_IMAGES=DIR keeps the pictures a tool returns (a
+            // mini-app's screen, a page's screenshot) as DIR/<call>-<n>.png.
+            const char* keep = getenv("OCNX_TOOL_IMAGES");
+            for (size_t k = 0; keep && *keep && k < r.images.size(); k++) {
+                std::string ext = r.images[k].mime == "image/jpeg" ? ".jpg" : r.images[k].mime == "image/webp" ? ".webp" : ".png";
+                std::string file = std::string(keep) + "/" + tc.call_id + "-" + std::to_string(k + 1) + ext;
+                std::string bytes = base64_decode(r.images[k].base64);
+                FILE* f = fopen(file.c_str(), "wb");
+                if (f) {
+                    fwrite(bytes.data(), 1, bytes.size(), f);
+                    fclose(f);
+                    fprintf(stderr, "[image: %s]\n", file.c_str());
+                }
+            }
             printf("%s%s\n", o.args.size() > 2 ? ("── " + t->title(in) + (r.error ? " (error)" : "") + "\n").c_str() : "", r.output.c_str());
             if (r.error) rc = 1;
         }
