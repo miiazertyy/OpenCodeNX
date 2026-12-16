@@ -26,11 +26,11 @@
 #include <cstring>
 #include <functional>
 #include <map>
-#include <regex>
 #include <set>
 #include <string>
 #include <vector>
 
+#include "ecma_regex.hpp"
 #include "http.hpp"
 #include "json.hpp"
 #include "nxsh_cmd.hpp"
@@ -108,26 +108,36 @@ struct Version {
 };
 
 bool parse_version(const std::string& text, Version& v) {
-    static const std::regex re(
-        R"(^\s*v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)(?:[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?([0-9]+)?)?)"
-        R"((?:-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]+)?)?(?:[-_.]?(dev)[-_.]?([0-9]+)?)?)"
-        R"((?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?\s*$)",
-        std::regex::icase);
-    std::smatch m;
-    v = Version();
-    if (text.size() > 200 || !std::regex_match(text, m, re)) return false;
-    if (m[1].matched) v.epoch = to_num(m[1].str());
-    for (auto& p : split(m[2].str(), '.')) v.rel.push_back(to_num(p));
-    if (m[3].matched) {
-        std::string l = to_lower(m[3].str());
-        v.pre_l = (l == "a" || l == "alpha") ? 0 : (l == "b" || l == "beta") ? 1 : 2;
-        v.pre_n = m[4].matched ? to_num(m[4].str()) : 0;
+    thread_local EcmaRegex re;
+    if (!re.ok()) {
+        std::string err;
+        re.compile(R"(^\s*v?(?:([0-9]+)!)?([0-9]+(?:\.[0-9]+)*)(?:[-_.]?(alpha|beta|preview|pre|rc|a|b|c)[-_.]?([0-9]+)?)?)"
+                   R"((?:-([0-9]+)|[-_.]?(post|rev|r)[-_.]?([0-9]+)?)?(?:[-_.]?(dev)[-_.]?([0-9]+)?)?)"
+                   R"((?:\+([a-z0-9]+(?:[-_.][a-z0-9]+)*))?\s*$)",
+                   EcmaRegex::kIcase, err);
     }
-    if (m[5].matched) v.post = to_num(m[5].str());
-    else if (m[6].matched) v.post = m[7].matched ? to_num(m[7].str()) : 0;
-    if (m[8].matched) v.dev = m[9].matched ? to_num(m[9].str()) : 0;
-    if (m[10].matched)
-        for (auto& p : split(to_lower(m[10].str()), '.')) {
+    std::vector<long> mv;
+    v = Version();
+    if (text.size() > 200 || !re.search(text, &mv)) return false;
+    struct Group {
+        const std::string* t;
+        long b, e;
+        bool matched;
+        std::string str() const { return matched ? t->substr((size_t)b, (size_t)(e - b)) : std::string(); }
+    };
+    auto m = [&](int i) { return Group{&text, mv[2 * i], mv[2 * i + 1], mv[2 * i] >= 0}; };
+    if (m(1).matched) v.epoch = to_num(m(1).str());
+    for (auto& p : split(m(2).str(), '.')) v.rel.push_back(to_num(p));
+    if (m(3).matched) {
+        std::string l = to_lower(m(3).str());
+        v.pre_l = (l == "a" || l == "alpha") ? 0 : (l == "b" || l == "beta") ? 1 : 2;
+        v.pre_n = m(4).matched ? to_num(m(4).str()) : 0;
+    }
+    if (m(5).matched) v.post = to_num(m(5).str());
+    else if (m(6).matched) v.post = m(7).matched ? to_num(m(7).str()) : 0;
+    if (m(8).matched) v.dev = m(9).matched ? to_num(m(9).str()) : 0;
+    if (m(10).matched)
+        for (auto& p : split(to_lower(m(10).str()), '.')) {
             for (auto& q : split(replace_all(p, "_", "-"), '-')) v.local.push_back(all_digits(q) ? std::to_string(to_num(q)) : q);
         }
     v.ok = true;

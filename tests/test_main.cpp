@@ -37,6 +37,7 @@
 #include "core/automation.hpp"
 #include "core/catalog.hpp"
 #include "core/codec.hpp"
+#include "core/ecma_regex.hpp"
 #include "core/diff.hpp"
 #include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
@@ -7743,6 +7744,41 @@ TEST(mcp_servers) {
     CHECK(e.mcp().status().empty());
     e.shutdown();
     vfs::remove_tree("/mcpt");
+}
+
+// JavaScript regular expressions on libregexp (grep -P, the grep tool, pip).
+TEST(ecma_regex) {
+    EcmaRegex re;
+    std::string err;
+    CHECK(re.compile("(\\w+)@(\\w+)\\.com", 0, err));
+    CHECK_EQ(re.groups(), 2);
+    std::vector<long> m;
+    std::string s = "mail ann@site.com now";
+    CHECK(re.search(s, &m));
+    CHECK_EQ(m.size(), (size_t)6);
+    CHECK_EQ(s.substr(m[0], m[1] - m[0]), "ann@site.com");
+    CHECK_EQ(s.substr(m[4], m[5] - m[4]), "site");
+    // Bytes stand for themselves: the pattern's UTF-8 matches the text's.
+    CHECK(re.compile("caf\xc3\xa9+", 0, err));
+    CHECK(re.search("un caf\xc3\xa9 noir"));
+    CHECK(re.compile("^.{5}$", 0, err) && re.search("caf\xc3\xa9"));   // five bytes
+    CHECK(!re.search("caf\xc3"));
+    // Lookbehind sees the bytes before `from`; ^ holds only at 0.
+    CHECK(re.compile("(?<=a)b", 0, err));
+    CHECK(re.search("ab", 2, 1, &m) && m[0] == 1);
+    CHECK(re.compile("^b", 0, err) && !re.search("ab", 2, 1));
+    CHECK(re.compile("FOO", EcmaRegex::kIcase, err) && re.search("a foo"));
+    CHECK(re.compile("a|ab", 0, err) && re.full_match("ab") && !re.full_match("abc"));
+    CHECK(!re.compile("(", 0, err));
+    CHECK_EQ(err, "expecting ')'");
+    CHECK_EQ(ecma_quote("a.b*(c)"), "a\\.b\\*\\(c\\)");
+    // A long line: libregexp backtracks on the heap, not the stack.
+    CHECK(re.compile("^(a|b)*c", 0, err));
+    std::string big(200000, 'a');
+    CHECK(!re.search(big));
+    CHECK(re.search(big + "c"));
+    EcmaRegex moved = std::move(re);
+    CHECK(moved.ok() && !re.ok() && moved.search("abc"));
 }
 
 // The WebUI's Extensions page: MCP servers listed, added, changed, turned off

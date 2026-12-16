@@ -14,12 +14,12 @@
 #include <functional>
 #include <map>
 #include <memory>
-#include <regex>
 #include <string>
 
 #include "../platform/platform.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_regex.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -825,13 +825,56 @@ struct FindItem {
     int depth = 0;
 };
 
+// An Emacs regular expression (find's default type) as ERE: \( \) \| group
+// and alternate, while ( ) | { } are plain characters.
+static std::string emacs_to_ere(const std::string& p) {
+    std::string out;
+    for (size_t i = 0; i < p.size(); i++) {
+        char c = p[i];
+        if (c == '[') {   // a bracket expression goes over as it is
+            size_t j = i + 1;
+            if (j < p.size() && p[j] == '^') j++;
+            if (j < p.size() && p[j] == ']') j++;
+            while (j < p.size() && p[j] != ']') {
+                if (p[j] == '[' && j + 1 < p.size() && strchr(":.=", p[j + 1])) {
+                    size_t e = p.find(std::string(1, p[j + 1]) + "]", j + 2);
+                    if (e != std::string::npos) {
+                        j = e + 2;
+                        continue;
+                    }
+                }
+                j++;
+            }
+            if (j >= p.size()) {   // unmatched: the compiler says so
+                out += p.substr(i);
+                break;
+            }
+            out += p.substr(i, j + 1 - i);
+            i = j;
+        } else if (c == '\\' && i + 1 < p.size()) {
+            char n = p[++i];
+            if (n == '(' || n == ')' || n == '|') out += n;
+            else {
+                out += '\\';
+                out += n;
+            }
+        } else if (strchr("()|{}", c)) {
+            out += '\\';
+            out += c;
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 struct FNode {
     enum Kind { And, Or, Not, Comma, Prim } kind;
     std::unique_ptr<FNode> l, r;
     std::string op;
     std::vector<std::string> args;   // the primary's arguments (or the command of -exec)
     bool plus = false;               // -exec ... {} +
-    std::regex re;
+    Regex re;
     int64_t num = 0;
     char cmp = '=';
     std::vector<std::string> batch;  // -exec ... + collects paths
@@ -842,6 +885,7 @@ struct Finder {
     Cmd& c;
     int maxdepth = -1, mindepth = 0;
     bool depth_first = false;
+    std::string regextype = "emacs";   // for the -regex primaries after -regextype
     bool quit = false;
     bool prune = false;    // set by -prune for the current item
     int status = 0;
@@ -960,7 +1004,20 @@ struct Finder {
         if (op == "-xdev" || op == "-mount" || op == "-follow" || op == "-noleaf" || op == "-ignore_readdir_race" || op == "-noignore_readdir_race" ||
             op == "-daystart" || op == "-nowarn" || op == "-warn")
             return prim("-true");
-        if (op == "-regextype") { if (!need(v)) return nullptr; return prim("-true"); }
+        if (op == "-regextype") {
+            if (!need(v)) return nullptr;
+            static const char* const kTypes[] = {"findutils-default", "ed", "emacs", "gnu-awk", "grep", "posix-awk", "awk",
+                                                 "posix-basic", "posix-egrep", "egrep", "posix-extended", "posix-minimal-basic", "sed"};
+            bool known = false;
+            std::string all;
+            for (const char* t : kTypes) {
+                known = known || v == t;
+                all += std::string(all.empty() ? "" : ", ") + "'" + t + "'";
+            }
+            if (!known) { err = "Unknown regular expression type '" + v + "'; valid types are " + all + "."; return nullptr; }
+            regextype = v;
+            return prim("-true");
+        }
         auto n = prim(op);
         if (op == "-name" || op == "-iname" || op == "-path" || op == "-ipath" || op == "-wholename" || op == "-iwholename" || op == "-lname" ||
             op == "-ilname" || op == "-type" || op == "-xtype" || op == "-newer" || op == "-anewer" || op == "-cnewer" || op == "-user" ||
@@ -989,12 +1046,15 @@ struct Finder {
         if (op == "-regex" || op == "-iregex") {
             if (!need(v)) return nullptr;
             n->args.push_back(v);
-            try {
-                auto fl = std::regex::ECMAScript;
-                if (op == "-iregex") fl |= std::regex::icase;
-                n->re = std::regex(v, fl);
-            } catch (const std::regex_error& e) {
-                err = "invalid regular expression '" + v + "': " + e.what();
+            // GNU find's types: emacs (the default) is read as ERE with \( \) \|
+            // for groups; the sed and ed family as BRE; the rest as ERE.
+            const std::string& t = regextype;
+            bool basic = t == "ed" || t == "sed" || t == "grep" || t == "posix-basic" || t == "posix-minimal-basic";
+            bool emacs = t == "emacs" || t == "findutils-default";
+            int fl = (basic ? 0 : Regex::kExtended) | (op == "-iregex" ? Regex::kIcase : 0) | (t == "grep" ? Regex::kGrep : 0);
+            std::string rerr;
+            if (!n->re.compile(emacs ? emacs_to_ere(v) : v, fl, rerr)) {
+                err = "failed to compile regular expression '" + v + "': " + rerr;
                 return nullptr;
             }
             return n;
@@ -1165,7 +1225,7 @@ struct Finder {
         if (op == "-iname") return fnmatch(to_lower(a).c_str(), to_lower(name.empty() ? it.label : name).c_str(), 0) == 0;
         if (op == "-path" || op == "-wholename") return fnmatch(a.c_str(), it.label.c_str(), 0) == 0;
         if (op == "-ipath" || op == "-iwholename") return fnmatch(to_lower(a).c_str(), to_lower(it.label).c_str(), 0) == 0;
-        if (op == "-regex" || op == "-iregex") return std::regex_match(it.label, n->re);
+        if (op == "-regex" || op == "-iregex") return n->re.match_at(it.label.data(), it.label.size(), 0) == (long)it.label.size();
         if (op == "-lname" || op == "-ilname") return false;
         if (op == "-type" || op == "-xtype") {
             for (auto& t : split(a, ',', false)) if ((t == "d" && it.e.is_dir) || (t == "f" && !it.e.is_dir)) return true;

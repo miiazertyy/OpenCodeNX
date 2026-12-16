@@ -18,13 +18,13 @@
 #include <ctime>
 #include <deque>
 #include <map>
-#include <regex>
 #include <set>
 #include <thread>
 
 #include "http.hpp"
 #include "nxsh.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_regex.hpp"
 #include "nxsh_tty.hpp"
 #include "updater.hpp"
 #include "util.hpp"
@@ -2164,13 +2164,13 @@ class Wget {
             if (!acceptable(file)) return false;
         }
         if (!w.accept_regex.empty() || !w.reject_regex.empty()) {
-            std::string full = child.key();
-            try {
-                auto fl = std::regex::extended | (w.ignore_case ? std::regex::icase : std::regex::extended);
-                if (!w.accept_regex.empty() && !std::regex_search(full, std::regex(w.accept_regex, fl))) return false;
-                if (!w.reject_regex.empty() && std::regex_search(full, std::regex(w.reject_regex, fl))) return false;
-            } catch (const std::regex_error&) {
-            }
+            // POSIX extended expressions (--regex-type=posix); a pattern
+            // that is not valid filters nothing.
+            std::string full = child.key(), rerr;
+            int fl = Regex::kExtended | (w.ignore_case ? Regex::kIcase : 0);
+            Regex ra, rr;
+            if (!w.accept_regex.empty() && ra.compile(w.accept_regex, fl, rerr) && !ra.search(full.data(), full.size(), 0)) return false;
+            if (!w.reject_regex.empty() && rr.compile(w.reject_regex, fl, rerr) && rr.search(full.data(), full.size(), 0)) return false;
         }
         if (w.robots) {
             if (!load_robots(child)) {

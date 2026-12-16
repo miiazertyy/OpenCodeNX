@@ -9,7 +9,6 @@
 #include <functional>
 #include <map>
 #include <set>
-#include <sstream>
 #include <string>
 #include <strings.h>
 #include <vector>
@@ -1073,9 +1072,15 @@ bool parse_color_spec(const std::string& spec, std::string& out) {
     bool reset = false, fg_set = false, bg_set = false;
     unsigned attr = 0;
     Col fg, bg;
-    std::istringstream in(spec);
-    std::string w;
-    while (in >> w) {
+    std::vector<std::string> words;
+    for (size_t i = 0; i < spec.size();) {
+        while (i < spec.size() && isspace((unsigned char)spec[i])) i++;
+        size_t j = i;
+        while (j < spec.size() && !isspace((unsigned char)spec[j])) j++;
+        if (j > i) words.push_back(spec.substr(i, j - i));
+        i = j;
+    }
+    for (const std::string& w : words) {
         if (ieq(w, "reset")) { reset = true; continue; }
         Col c;
         if (color_word(w, c)) {

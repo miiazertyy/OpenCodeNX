@@ -27,7 +27,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <cstring>
-#include <sstream>
+#include <string>  // OpenCodeNX: was <sstream>
 #include <utility>
 #include "qrcodegen.hpp"
 
@@ -269,14 +269,14 @@ QrCode QrCode::encodeSegments(const vector<QrSegment> &segs, Ecc ecl,
 		if (dataUsedBits != -1 && dataUsedBits <= dataCapacityBits)
 			break;  // This version number is found to be suitable
 		if (version >= maxVersion) {  // All versions in the range could not fit the given data
-			std::ostringstream sb;
+			// OpenCodeNX: a string instead of std::ostringstream (<sstream> pulls
+			// the C++ locales into the NRO).
+			std::string sb;
 			if (dataUsedBits == -1)
-				sb << "Segment too long";
-			else {
-				sb << "Data length = " << dataUsedBits << " bits, ";
-				sb << "Max capacity = " << dataCapacityBits << " bits";
-			}
-			throw data_too_long(sb.str());
+				sb = "Segment too long";
+			else
+				sb = "Data length = " + std::to_string(dataUsedBits) + " bits, Max capacity = " + std::to_string(dataCapacityBits) + " bits";
+			throw data_too_long(sb);
 		}
 	}
 	assert(dataUsedBits != -1);

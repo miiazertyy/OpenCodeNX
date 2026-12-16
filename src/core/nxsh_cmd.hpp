@@ -4,7 +4,6 @@
 #include <cstdint>
 #include <ctime>
 #include <map>
-#include <regex>
 #include <set>
 #include <string>
 #include <utility>
@@ -41,8 +40,6 @@ Opts getopts(const std::vector<std::string>& args, const char* with_value, const
 std::string fmt_time(int64_t sec);                 // 2026-12-06 14:02, local time
 std::string size_str(uint64_t n, bool human);
 uint64_t parse_size(const std::string& s);         // 10K 2M 1G (powers of 1024)
-std::string bre_to_ecma(const std::string& p);     // GNU basic regex → ECMAScript
-bool make_regex(const std::string& pat, bool extended, bool icase, bool word, bool fixed, std::regex& re, std::string& err);
 std::string unescape(const std::string& s);        // \n \t \\ \e \0 \a
 // What the command has printed so far goes to its destination now, so that
 // what comes next (its stderr, or the output of a command it runs) lands

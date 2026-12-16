@@ -18,12 +18,12 @@
 #include <cstring>
 #include <map>
 #include <memory>
-#include <regex>
 #include <string>
 #include <string_view>
 #include <unordered_set>
 #include <vector>
 
+#include "ecma_regex.hpp"
 #include "nxsh_cmd.hpp"
 #include "nxsh_regex.hpp"
 #include "util.hpp"
@@ -301,11 +301,27 @@ private:
 // ─── -P: Perl patterns read into ECMAScript ──────────────────────────────────
 
 struct PerlRe {
-    std::regex re;
+    EcmaRegex re;
     int kgroup = 0;                          // \K: the group that starts where the match is said to start
     bool word_before = false;                // -w: (?<!\w) before the match
-    std::unique_ptr<std::regex> not_before;  // a leading (?<!X): X must not match the character before
+    std::unique_ptr<EcmaRegex> not_before;   // a leading (?<!X): X must not match the character before
 };
+
+// libregexp's message as PCRE2 words it.
+static std::string perl_error(const std::string& e, const std::string& pat) {
+    if (e == "expecting ')'") return "missing closing parenthesis";
+    if (e == "extraneous characters at the end") return "unmatched closing parenthesis";
+    if (e == "nothing to repeat") return "quantifier does not follow a repeatable item";
+    if (e == "invalid class range") return "range out of order in character class";
+    if (starts_with(e, "back reference out of range")) return "reference to non-existent subpattern";
+    if (starts_with(e, "invalid escape")) return "unrecognized character follows \\";
+    if (e == "unexpected end") {
+        size_t bs = 0;
+        for (size_t i = pat.size(); i > 0 && pat[i - 1] == '\\'; i--) bs++;
+        return bs % 2 ? "\\ at end of pattern" : "missing terminating ] for character class";
+    }
+    return "invalid regular expression";
+}
 
 // The matching ')' of the group that opens at p[at] ('('), or npos.
 size_t perl_group_end(const std::string& p, size_t at) {
@@ -400,7 +416,15 @@ std::string perl_translate(std::string p, bool& icase, std::string& out, int& kg
                 if (e == std::string::npos) {
                     out += "\\[";
                 } else {
-                    out += p.substr(i, e + 2 - i);
+                    // A POSIX class, as PCRE reads it without UCP: ASCII only.
+                    static const std::map<std::string, const char*> kPosix = {
+                        {"alpha", "A-Za-z"}, {"digit", "0-9"}, {"alnum", "A-Za-z0-9"}, {"upper", "A-Z"}, {"lower", "a-z"},
+                        {"space", "\\t\\n\\v\\f\\r "}, {"blank", " \\t"}, {"punct", "!-\\/:-@\\[-`{-~"},
+                        {"print", " -~"}, {"graph", "!-~"}, {"cntrl", "\\x00-\\x1f\\x7f"}, {"xdigit", "0-9A-Fa-f"},
+                        {"word", "\\w"}, {"ascii", "\\x00-\\x7f"}};
+                    auto it = kPosix.find(p.substr(i + 2, e - i - 2));
+                    if (it == kPosix.end()) return "unknown POSIX class name";
+                    out += it->second;
                     i = e + 1;
                 }
             } else {
@@ -1290,27 +1314,17 @@ void Grep::compile_perl(const std::string& pat) {
         t = "(?:" + t + ")(?!\\w)";
         perl->word_before = true;
     }
-    auto flags = std::regex::ECMAScript | (icase ? std::regex::icase : std::regex::ECMAScript);
-    try {
-        perl->re = std::regex(t, flags);
-        if (!nb.empty()) {
-            std::string nbt, nbn;
-            int k2 = 0;
-            bool ic2 = icase;
-            std::string e2 = perl_translate(nb, ic2, nbt, k2, nbn);
-            if (!e2.empty()) die(e2);
-            perl->not_before = std::make_unique<std::regex>(nbt, flags);
-        }
-    } catch (const std::regex_error& ex) {
-        switch (ex.code()) {
-            case std::regex_constants::error_paren: die("missing closing parenthesis");
-            case std::regex_constants::error_brack: die("missing terminating ] for character class");
-            case std::regex_constants::error_badrepeat: die("quantifier does not follow a repeatable item");
-            case std::regex_constants::error_escape: die("unrecognized character follows \\");
-            case std::regex_constants::error_range: die("range out of order in character class");
-            case std::regex_constants::error_backref: die("reference to non-existent subpattern");
-            default: die("invalid regular expression");
-        }
+    int flags = icase ? EcmaRegex::kIcase : 0;
+    std::string rerr;
+    if (!perl->re.compile(t, flags, rerr)) die(perl_error(rerr, t));
+    if (!nb.empty()) {
+        std::string nbt, nbn;
+        int k2 = 0;
+        bool ic2 = icase;
+        std::string e2 = perl_translate(nb, ic2, nbt, k2, nbn);
+        if (!e2.empty()) die(e2);
+        perl->not_before = std::make_unique<EcmaRegex>();
+        if (!perl->not_before->compile(nbt, flags, rerr)) die(perl_error(rerr, nbt));
     }
 }
 
@@ -1487,27 +1501,25 @@ bool Grep::perl_search(const char* b, size_t n, size_t from, size_t& ms, size_t&
         perl_long_warned = true;
         return false;
     }
-    std::cmatch m;
+    std::vector<long> m;
     size_t pos = from;
     while (pos <= n) {
-        auto fl = std::regex_constants::match_default;
-        if (pos > 0) fl |= std::regex_constants::match_prev_avail;
-        if (!std::regex_search(b + pos, b + n, m, perl->re, fl)) return false;
-        size_t s = pos + (size_t)m.position(0);
+        if (!perl->re.search(b, n, pos, &m)) return false;
+        size_t s = (size_t)m[0];
         bool ok = true;
         if (perl->word_before && wordchar_before(b, n, s)) ok = false;
         if (ok && perl->not_before && s > 0) {
             size_t st = s - 1;
             if (utf8)
                 while (st > 0 && s - st < 4 && ((unsigned char)b[st] & 0xC0) == 0x80) st--;
-            if (std::regex_match(b + st, b + s, *perl->not_before)) ok = false;
+            if (perl->not_before->full_match(b + st, s - st)) ok = false;
         }
         if (!ok) {
             pos = s + 1;
             continue;
         }
-        size_t e = s + (size_t)m.length(0);
-        if (perl->kgroup && m[perl->kgroup].matched) s = pos + (size_t)m.position(perl->kgroup);
+        size_t e = (size_t)m[1];
+        if (perl->kgroup && m[2 * perl->kgroup] >= 0) s = (size_t)m[2 * perl->kgroup];
         ms = s;
         ml = e - s;
         return true;

@@ -4,7 +4,6 @@
 #include <fnmatch.h>
 #include <ctime>
 #include <functional>
-#include <regex>
 #include <set>
 
 #include "../platform/platform.hpp"
@@ -128,106 +127,11 @@ Opts getopts(const std::vector<std::string>& args, const char* with_value, const
 
 std::string size_str(uint64_t n, bool human) { return human ? human_bytes(n) : std::to_string(n); }
 
-// GNU basic regular expression → ECMAScript.
 // Lines as GNU's text tools read them: a carriage return stays in its line.
 std::vector<std::string> text_lines(const std::string& d) {
     std::vector<std::string> v;
     split_records(d, '\n', v);
     return v;
-}
-
-// A POSIX regular expression (basic, or extended) as ECMAScript: \( \) \{ \}
-// \| \+ \? of basic ones become groups and counts, ( ) { } | + ? in them
-// literals, bracket expressions keep a leading ']' and a backslash as
-// characters (GNU's \n \t \r in them stay escapes), and \< \> are word edges.
-std::string posix_to_ecma(const std::string& p, bool extended) {
-    std::string out;
-    auto at_start = [&]() {
-        return out.empty() || out.back() == '(' || out.back() == '|' || (out.size() == 1 && out[0] == '^');
-    };
-    for (size_t i = 0; i < p.size(); i++) {
-        char c = p[i];
-        if (c == '[') {
-            size_t j = i + 1;
-            std::string cls = "[";
-            if (j < p.size() && p[j] == '^') cls += '^', j++;
-            if (j < p.size() && p[j] == ']') cls += "\\]", j++;
-            bool closed = false;
-            while (j < p.size()) {
-                char d = p[j];
-                if (d == ']') {
-                    closed = true;
-                    break;
-                }
-                if (d == '[' && j + 1 < p.size() && (p[j + 1] == ':' || p[j + 1] == '=' || p[j + 1] == '.')) {
-                    char kind = p[j + 1];
-                    size_t e = p.find(std::string(1, kind) + "]", j + 2);
-                    if (e != std::string::npos) {
-                        cls += p.substr(j, e + 2 - j);
-                        j = e + 2;
-                        continue;
-                    }
-                }
-                if (d == '\\') {
-                    if (j + 1 < p.size() && strchr("ntrfva", p[j + 1])) {
-                        cls += '\\';
-                        cls += p[j + 1];
-                        j += 2;
-                        continue;
-                    }
-                    cls += "\\\\";
-                } else if (d == '[') {
-                    cls += "\\[";
-                } else {
-                    cls += d;
-                }
-                j++;
-            }
-            if (!closed) {   // no closing bracket: std::regex reports it
-                out += p.substr(i);
-                break;
-            }
-            out += cls + "]";
-            i = j;
-        } else if (c == '\\' && i + 1 < p.size()) {
-            char n = p[++i];
-            if (n == '<' || n == '>') out += "\\b";
-            else if (!extended && strchr("(){}|+?", n)) out += n;
-            else { out += '\\'; out += n; }
-        } else if (!extended && strchr("(){}|+?", c)) {
-            out += '\\';
-            out += c;
-        } else if (!extended && c == '*' && at_start()) {
-            out += "\\*";   // a leading star is a star
-        } else {
-            out += c;
-        }
-    }
-    return out;
-}
-
-std::string bre_to_ecma(const std::string& p) { return posix_to_ecma(p, false); }
-
-bool make_regex(const std::string& pat, bool extended, bool icase, bool word, bool fixed, std::regex& re, std::string& err) {
-    std::string p;
-    if (fixed) {
-        for (char c : pat) {
-            if (strchr("\\^$.|?*+()[]{}", c)) p += '\\';
-            p += c;
-        }
-    } else {
-        p = posix_to_ecma(pat, extended);
-    }
-    if (word) p = "\\b(?:" + p + ")\\b";
-    try {
-        auto flags = std::regex::ECMAScript | std::regex::optimize;
-        if (icase) flags |= std::regex::icase;
-        re = std::regex(p, flags);
-    } catch (const std::regex_error& e) {
-        err = std::string("invalid regular expression: ") + e.what();
-        return false;
-    }
-    return true;
 }
 
 std::string unescape(const std::string& s) {

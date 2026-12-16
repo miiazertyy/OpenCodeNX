@@ -10,11 +10,11 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <regex>
 #include <set>
 
 #include "codec.hpp"
 #include "nxsh_cmd.hpp"
+#include "nxsh_regex.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -441,8 +441,8 @@ private:
 // ── The command ──
 
 struct Transform {
-    std::regex re;
-    std::string repl;
+    Regex re;
+    std::string repl;   // as sed writes it: \1 to \9, &, \n
     bool global = false;
     int nth = 0;
 };
@@ -583,28 +583,50 @@ bool excluded(const Tar& t, const std::string& name) {
     return false;
 }
 
+// sed's replacement with the groups of match m in s.
+std::string sed_expand(const std::string& r, const std::string& s, const std::vector<long>& m) {
+    auto group = [&](size_t g) {
+        if (2 * g + 1 >= m.size() || m[2 * g] < 0) return std::string();
+        return s.substr((size_t)m[2 * g], (size_t)(m[2 * g + 1] - m[2 * g]));
+    };
+    std::string out;
+    for (size_t i = 0; i < r.size(); i++) {
+        char c = r[i];
+        if (c == '\\' && i + 1 < r.size()) {
+            char n = r[++i];
+            if (isdigit((unsigned char)n)) out += group((size_t)(n - '0'));
+            else if (n == 'n') out += '\n';
+            else out += n;   // \& \\ and the rest stand for themselves
+        } else if (c == '&') {
+            out += group(0);
+        } else {
+            out += c;
+        }
+    }
+    return out;
+}
+
 std::string apply_transforms(const Tar& t, const std::string& name) {
     std::string s = name;
     for (auto& tr : t.transforms) {
         std::string out;
-        auto begin = std::sregex_iterator(s.begin(), s.end(), tr.re);
+        std::vector<long> m;
+        size_t pos = 0, last = 0;
         int count = 0;
-        size_t last = 0;
-        bool done = false;
-        for (auto it = begin; it != std::sregex_iterator() && !done; ++it) {
+        bool changed = false;
+        while (pos <= s.size() && tr.re.search(s.data(), s.size(), pos, &m)) {
+            size_t ms = (size_t)m[0], me = (size_t)m[1];
             count++;
-            if (tr.nth && count < tr.nth) continue;
-            const std::smatch& m = *it;
-            out += s.substr(last, (size_t)m.position(0) - last);
-            out += m.format(tr.repl);
-            last = (size_t)(m.position(0) + m.length(0));
-            if (!tr.global) done = true;
+            if (!tr.nth || count >= tr.nth) {
+                out += s.substr(last, ms - last);
+                out += sed_expand(tr.repl, s, m);
+                last = me;
+                changed = true;
+                if (!tr.global) break;
+            }
+            pos = me > ms ? me : ms + 1;   // an empty match: on to the next character
         }
-        if (count && last) s = out + s.substr(last);
-        else if (count && !last && (begin != std::sregex_iterator())) {
-            // A match of length 0 at the start.
-            s = out + s.substr(last);
-        }
+        if (changed) s = out + s.substr(last);
     }
     return s;
 }
@@ -1268,22 +1290,8 @@ bool parse_transform(Tar& t, const std::string& expr, std::string& e) {
             else if (isdigit((unsigned char)f)) tr.nth = tr.nth * 10 + (f - '0');
         }
         std::string err;
-        if (!make_regex(parts[0], ext, icase, false, false, tr.re, err)) { e = err; return false; }
-        // sed's \1 and & to ECMAScript's $1 and $&.
-        std::string r;
-        for (size_t q = 0; q < parts[1].size(); q++) {
-            char ch = parts[1][q];
-            if (ch == '\\' && q + 1 < parts[1].size()) {
-                char nx = parts[1][++q];
-                if (isdigit((unsigned char)nx)) { r += "$"; r += nx; }
-                else if (nx == '&') r += "&";
-                else if (nx == 'n') r += "\n";
-                else r += nx;
-            } else if (ch == '&') r += "$&";
-            else if (ch == '$') r += "$$";
-            else r += ch;
-        }
-        tr.repl = r;
+        if (!tr.re.compile(parts[0], (ext ? Regex::kExtended : 0) | (icase ? Regex::kIcase : 0), err)) { e = err; return false; }
+        tr.repl = parts[1];
         t.transforms.push_back(std::move(tr));
     }
     return true;

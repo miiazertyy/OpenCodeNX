@@ -1,9 +1,9 @@
 // fs_tools.cpp — read, write, edit, patch, list, glob, grep.
 #include <algorithm>
-#include <regex>
 #include <set>
 
 #include "../diff.hpp"
+#include "../ecma_regex.hpp"
 #include "../engine.hpp"
 #include "../util.hpp"
 #include "../vfs.hpp"
@@ -998,16 +998,10 @@ public:
         if (starts_with(pattern, "(?i)")) { icase = true; pattern = pattern.substr(4); }
         bool literal = in["literal"].boolean(false);
         std::string include = in["include"].str();
-        std::regex re;
-        try {
-            std::string p = pattern;
-            if (literal) p = std::regex_replace(pattern, std::regex(R"([.^$|()\[\]{}*+?\\])"), R"(\$&)");
-            auto flags = std::regex::ECMAScript | std::regex::optimize;
-            if (icase) flags |= std::regex::icase;
-            re = std::regex(p, flags);
-        } catch (const std::regex_error& e) {
-            return ToolResult::fail(std::string("Invalid regular expression: ") + e.what() + ". Escape special characters or set literal=true.");
-        }
+        EcmaRegex re;
+        std::string rerr;
+        if (!re.compile(literal ? ecma_quote(pattern) : pattern, icase ? EcmaRegex::kIcase : 0, rerr))
+            return ToolResult::fail("Invalid regular expression: " + rerr + ". Escape special characters or set literal=true.");
         struct Match { int line; std::string text; };
         struct FileHits { std::string path; int64_t mtime; std::vector<Match> matches; };
         std::vector<FileHits> results;
@@ -1027,7 +1021,7 @@ public:
                 ln++;
                 std::string line = data.substr(pos, nl - pos);
                 if (!line.empty() && line.back() == '\r') line.pop_back();
-                if (std::regex_search(line, re)) {
+                if (re.search(line)) {
                     if (line.size() > kMaxLineChars) line = utf8_truncate(line, kMaxLineChars) + "...";
                     fh.matches.push_back({ln, line});
                     total++;

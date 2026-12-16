@@ -11,7 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <fstream>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -230,11 +230,14 @@ SessionInfo make_session(const std::string& title, int turns, int64_t when) {
 void print_ms(const char* what, double us) { printf("  %-44s %9.2f ms\n", what, us / 1000.0); }
 
 long rss_kb() {
-    std::ifstream f("/proc/self/status");
-    std::string line;
-    while (std::getline(f, line))
-        if (line.rfind("VmRSS:", 0) == 0) return atol(line.c_str() + 6);
-    return 0;
+    FILE* f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    char line[256];
+    long kb = 0;
+    while (fgets(line, sizeof line, f))
+        if (strncmp(line, "VmRSS:", 6) == 0) kb = atol(line + 6);
+    fclose(f);
+    return kb;
 }
 
 struct FrameStats {
