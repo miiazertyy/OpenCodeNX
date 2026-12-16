@@ -1429,7 +1429,7 @@ int ocnx_runmem_alloc(unsigned size, void** mem, long* write_diff, void** handle
         return -1;
     }
     memset(m->src, 0, m->size);
-    Result rc;
+    ::Result rc;
     if (envIsSyscallHinted(0x4B) && envIsSyscallHinted(0x4C)) {
         // Code memory: executable at mem, writable right after it (the data lives there).
         m->type = 1;
@@ -1498,7 +1498,7 @@ int ocnx_runmem_ready(void* handle) {
     }
     armDCacheFlush(m->src, m->size);
     Handle self = envGetOwnProcessHandle();
-    Result rc = svcMapProcessCodeMemory(self, (u64)m->mem, (u64)m->src, m->size);
+    ::Result rc = svcMapProcessCodeMemory(self, (u64)m->mem, (u64)m->src, m->size);
     if (R_FAILED(rc)) {
         g_mem_error = "could not map the program (error " + std::to_string(R_DESCRIPTION(rc)) + ")";
         return -1;
