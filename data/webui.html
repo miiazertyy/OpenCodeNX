@@ -260,10 +260,10 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .conpad { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 10px 0 6px; }
 .conpad .row { display: flex; gap: 4px; width: 100%; justify-content: space-between; }
 .conpad .grp { display: grid; grid-template-columns: repeat(3, 34px); grid-auto-rows: 34px; gap: 2px; }
-.cb { min-width: 34px; height: 30px; padding: 0 6px; border-radius: 6px; background: var(--btn); box-shadow: var(--e-btn); color: var(--text); font-size: 12px; font-weight: var(--w-medium); }
-.conpad .grp .cb { height: 34px; }
-.cb:hover { background: linear-gradient(var(--hover), var(--hover)), var(--btn); }
-.cb:active { background: var(--pressed); }
+.cpb { min-width: 34px; height: 30px; padding: 0 6px; border-radius: 6px; background: var(--btn); box-shadow: var(--e-btn); color: var(--text); font-size: 12px; font-weight: var(--w-medium); }
+.conpad .grp .cpb { height: 34px; }
+.cpb:hover { background: linear-gradient(var(--hover), var(--hover)), var(--btn); }
+.cpb:active { background: var(--pressed); }
 .conmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; color: var(--muted); }
 .conmeta .sp { flex: 1; }
 .conon { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 24px 24px; font-size: 13px; color: var(--muted); }
@@ -2336,7 +2336,7 @@ async function conRefresh() {
   }
 }
 function conPad() {
-  const b = (n, l) => `<button class="cb" data-cpress="${n}" title="${n}" aria-label="Press ${n}">${l || n}</button>`;
+  const b = (n, l) => `<button class="cpb" data-cpress="${n}" title="${n}" aria-label="Press ${n}">${l || n}</button>`;
   const grid = cells => `<div class="grp">${cells.map(c => c ? b(c[0], c[1]) : "<span></span>").join("")}</div>`;
   return `<div class="conpad"><div class="row">${b("ZL")}${b("L")}${b("MINUS", "−")}${b("CAPTURE", "◉")}${b("HOME", "⌂")}${b("PLUS", "+")}${b("R")}${b("ZR")}</div>` +
     grid([null, ["UP", "▲"], null, ["LEFT", "◀"], null, ["RIGHT", "▶"], null, ["DOWN", "▼"], null]) +

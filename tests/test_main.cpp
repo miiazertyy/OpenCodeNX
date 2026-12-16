@@ -1761,6 +1761,9 @@ TEST(webui_budget) {
     CHECK(page.size() < 320 * 1024);
     CHECK(page.find("/assets/inter.woff2") != std::string::npos);
     CHECK(page.find("Ask anything") != std::string::npos);
+    // The chat's Markdown classes (code blocks .cb/.cbh) are styled only
+    // under .md: a bare rule elsewhere squeezes every code block.
+    for (const char* bare : {"\n.cb ", "\n.cb{", "\n.cb:", "\n.cbh "}) CHECK(page.find(bare) == std::string::npos);
 }
 
 TEST(updater_versions_and_releases) {
