@@ -63,6 +63,8 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `POST /v1/memory/freeze` `{"address", "type", "value"?}`, `/unfreeze`; `GET /v1/memory/frozen` | frozen addresses |
 | `GET /v1/cheats`; `POST /v1/cheats/add` `{"text", "enabled"}`, `/toggle` `{"id"}`, `/remove` `{"id"}`, `/save` | cheats |
 | `GET /v1/apps`; `POST /v1/apps/close`; `POST /v1/apps/remove` `{"id", "confirm"}` | apps |
+| `GET /v1/users` | the console's users, in the user picker's order, and who played last |
+| `POST /v1/apps/pick_user` `{"user"?, "within_ms"?}` or `{"cancel": true}` | for the next `within_ms` (90 s), when the system's user picker opens, picks `user` (a name or its number; whoever played last by default) with the virtual controller: left to the first user, right to this one, A |
 | `GET /v1/agent`; `POST /v1/agent` `{"url", "token", "name"}` or `{"url", "gone": true}` | the OpenCodeNX servers that control this console say where they are (every minute), for the in-game overlay |
 
 Types are `u8 s8 u16 s16 u32 s32 u64 s64 f32 f64`. Search comparisons are

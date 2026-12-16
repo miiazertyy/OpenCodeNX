@@ -786,7 +786,9 @@ working when the app is closed, and updates it with the app.
 * **Cheats:** Atmosphère's cheats for the running game: list, add, turn on
   or off, remove, and save to the game's cheat file.
 * **Apps:** what runs, the installed games, starting one (from the app),
-  closing it and removing it (asked each time).
+  closing it and removing it (asked each time). When a game the agent
+  starts asks who is playing, the sysmodule picks the user (whoever played
+  last, or the one the agent names), since the app has closed by then.
 * **In a game:** with nx-ovlloader and the Tesla menu or Ultrahand, the
   overlay menu has OpenCodeNX: a panel over the game with the agent's
   sessions (ask it something from its keyboard, answer its permission

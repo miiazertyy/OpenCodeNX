@@ -8823,6 +8823,89 @@ TEST(server_task_routes) {
 }
 
 // ocnxd, the console control sysmodule, on a pretend console.
+// A game the agent starts asks who is playing after OpenCodeNX has closed:
+// the sysmodule picks the user on the system's picker.
+TEST(ocnxd_pick_user) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocp/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocp");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    auto call = [&](const std::string& m, const std::string& path, const std::string& body, int* code) {
+        int st = 0;
+        std::string type, out;
+        srv.handle(m, path, "", body, st, type, out);
+        *code = st;
+        return Json::parse_or(out, Json());
+    };
+    auto presses = [&](const std::string& b) {
+        int n = 0;
+        for (const auto& ev : be.events())
+            if (starts_with(ev.what, "pad " + b + " ")) n++;
+        return n;
+    };
+    auto run = [&](int steps) {
+        for (int i = 0; i < steps; i++) {
+            srv.pick_step();
+            be.sleep_ms(200);
+        }
+    };
+    int st = 0;
+    Json u = call("GET", "/v1/users", "", &st);
+    CHECK(st == 200 && u["users"].size() == 3);
+    CHECK(u["users"][1]["name"].str() == "Bo" && u["users"][1]["last"].boolean() && !u["users"][0]["last"].boolean());
+    Json bad = call("POST", "/v1/apps/pick_user", R"({"user":"Zed"})", &st);
+    CHECK(st == 400 && contains(bad["error"].str(), "(the users: Ann, Bo, Cy)"));
+    call("POST", "/v1/apps/pick_user", R"({"user":7})", &st);
+    CHECK_EQ(st, 400);
+    // By default, whoever played last.
+    Json arm = call("POST", "/v1/apps/pick_user", "{}", &st);
+    CHECK(st == 200 && arm["armed"].boolean() && arm["user"].str() == "Bo" && arm["index"].integer() == 1);
+    be.clear_events();
+    run(5);   // the game is still starting: nothing to press
+    CHECK(be.events().empty());
+    be.open_picker(true);
+    run(40);
+    CHECK(!be.program_running(kPlayerSelect));
+    CHECK_EQ(presses("LEFT"), 3);   // all the way left, then to Bo
+    CHECK_EQ(presses("RIGHT"), 1);
+    CHECK_EQ(presses("A"), 1);
+    // Done: the next picker is the player's.
+    run(2);
+    be.clear_events();
+    be.open_picker(true);
+    run(20);
+    CHECK(be.program_running(kPlayerSelect) && be.events().empty());
+    be.open_picker(false);
+    // By name (any case), within a time limit.
+    arm = call("POST", "/v1/apps/pick_user", R"({"user":"cy","within_ms":5000})", &st);
+    CHECK(st == 200 && arm["index"].integer() == 2 && arm["within_ms"].integer() == 5000);
+    run(30);   // 6 s: the game didn't ask
+    be.open_picker(true);
+    run(20);
+    CHECK(be.program_running(kPlayerSelect) && be.events().empty());
+    be.open_picker(false);
+    // By number, and called off.
+    arm = call("POST", "/v1/apps/pick_user", R"({"user":0})", &st);
+    CHECK(st == 200 && arm["user"].str() == "Ann");
+    call("POST", "/v1/apps/pick_user", R"({"cancel":true})", &st);
+    CHECK_EQ(st, 200);
+    be.open_picker(true);
+    run(20);
+    CHECK(be.program_running(kPlayerSelect) && be.events().empty());
+    be.open_picker(false);
+    // A picker that ignores the first try gets two more, then is left alone.
+    call("POST", "/v1/apps/pick_user", R"({"user":"Ann"})", &st);
+    be.open_picker(true);
+    srv.pick_step();
+    be.sleep_ms(200);
+    be.open_picker(true);   // reopened: as if the first A was lost
+    run(60);
+    CHECK(!be.program_running(kPlayerSelect));
+    CHECK_EQ(presses("RIGHT"), 0);
+    vfs::remove_tree("/ocp");
+}
+
 TEST(ocnxd_server) {
     using namespace ocnxd;
     vfs::mkdirs("/ocx/switch/OpenCodeNX");
@@ -9401,6 +9484,10 @@ TEST(automation_drives_remote_console) {
         ctx.cwd = "/apc";
         ToolResult r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"launch","id":"0100000000010000"})"), ctx);
         CHECK(r.error && contains(r.output, "HOME"));
+        // The sysmodule still answers the user picker the game opens.
+        CHECK(contains(r.output, "If it asks who is playing, the sysmodule picks Bo."));
+        r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"users"})"), ctx);
+        CHECK(!r.error && contains(r.output, "1  Bo  (played last)"));
         CHECK(au.remove(a.id));
         e.shutdown();
     }

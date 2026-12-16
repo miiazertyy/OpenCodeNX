@@ -78,6 +78,14 @@ struct AppInfo {
     std::string name, publisher, version;
 };
 
+struct UserInfo {
+    std::string uid;    // 32 hex digits
+    std::string name;   // the nickname
+};
+
+// The system's user picker ("Who will use this software?").
+constexpr uint64_t kPlayerSelect = 0x0100000000001007ull;
+
 // What the console does. Every call returns false and sets err on failure.
 class Backend {
 public:
@@ -115,6 +123,11 @@ public:
     virtual bool running(uint64_t& program_id, uint64_t& pid, std::string& err) = 0;  // 0: none
     virtual bool app_close(std::string& err) = 0;
     virtual bool app_remove(uint64_t id, std::string& err) = 0;
+    // The console's users, in the order the user picker shows them; last:
+    // the one who played last (-1 when unknown).
+    virtual bool users(std::vector<UserInfo>& out, int& last, std::string& err) = 0;
+    // Whether a program (a system applet, a game) is running now.
+    virtual bool program_running(uint64_t program_id) = 0;
 };
 
 // ---- input sequences (ctl_input.cpp) ----
@@ -238,6 +251,19 @@ private:
              const std::string& auth, int& status, std::string& type, std::string& out);
     bool device_allowed(const std::string& token);
     void web_step();   // binds, keeps or lets go of the Web UI's port
+    // After the app starts a game for the agent, the app itself is gone, so
+    // the user picker the game opens would wait for someone. Armed by POST
+    // /v1/apps/pick_user, this picks the user with the virtual controller.
+public:
+    void pick_step();   // serve() calls it; public for tests
+private:
+    struct Pick {
+        uint64_t until = 0, seen = 0, next = 0;
+        int target = 0, count = 1, tries = 0;
+        std::string name;
+    };
+    std::mutex pick_mu_;
+    Pick pick_;
     std::atomic<int> web_fd_{-1};
     int web_bound_port_ = 0;
     std::atomic<bool> web_release_{false};

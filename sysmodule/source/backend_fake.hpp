@@ -39,6 +39,8 @@ public:
     bool running(uint64_t& program_id, uint64_t& pid, std::string& err) override;
     bool app_close(std::string& err) override;
     bool app_remove(uint64_t id, std::string& err) override;
+    bool users(std::vector<UserInfo>& out, int& last, std::string& err) override;
+    bool program_running(uint64_t program_id) override;
 
     // For tests.
     struct Event { uint64_t t; std::string what; };
@@ -47,6 +49,9 @@ public:
     void game_tick();                 // the game's health goes down by 7, its timer up by 1
     void set_player(std::vector<std::pair<uint64_t, PadState>> script);  // the player's pad over time
     void set_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); screen_ = std::move(jpg); }
+    // The user picker: open until A is pressed; it answers once it has been
+    // up for a moment, as the console's does.
+    void open_picker(bool open) { std::lock_guard<std::mutex> g(mu_); picker_ = open; picker_since_ = clock_; }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 
@@ -64,6 +69,8 @@ private:
     uint64_t player_t0_ = 0;
     std::vector<AppInfo> apps_;
     std::string screen_;
+    bool picker_ = false;
+    uint64_t picker_since_ = 0;
 };
 
 }  // namespace ocnxd

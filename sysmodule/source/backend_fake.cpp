@@ -77,6 +77,10 @@ bool FakeBackend::pad_set(const PadState& s, std::string&) {
     char b[96];
     snprintf(b, sizeof b, " %d %d %d %d", s.lx, s.ly, s.rx, s.ry);
     log("pad " + (s.buttons ? button_names(s.buttons) : std::string("-")) + b);
+    if (picker_ && (s.buttons & BTN_A) && clock_ - picker_since_ >= 1000) {
+        picker_ = false;
+        log("picker closed");
+    }
     return true;
 }
 
@@ -228,6 +232,19 @@ bool FakeBackend::running(uint64_t& prog, uint64_t& pid, std::string&) {
     prog = running_ ? 0x0100000000010000ull : 0;
     pid = running_ ? 0x55 : 0;
     return true;
+}
+
+bool FakeBackend::users(std::vector<UserInfo>& out, int& last, std::string&) {
+    out = {{"0123456789abcdef0123456789abcdef", "Ann"}, {"fedcba9876543210fedcba9876543210", "Bo"},
+           {"00112233445566778899aabbccddeeff", "Cy"}};
+    last = 1;
+    return true;
+}
+
+bool FakeBackend::program_running(uint64_t program_id) {
+    std::lock_guard<std::mutex> g(mu_);
+    if (program_id == kPlayerSelect) return picker_;
+    return running_ && program_id == 0x0100000000010000ull;
 }
 
 bool FakeBackend::app_close(std::string&) { std::lock_guard<std::mutex> g(mu_); running_ = false; log("close"); return true; }

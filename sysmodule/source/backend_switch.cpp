@@ -390,6 +390,51 @@ public:
         return true;
     }
 
+    bool users(std::vector<UserInfo>& out, int& last, std::string& err) override {
+        std::lock_guard<std::mutex> g(acc_mu_);
+        if (!acc_) {
+            Result rc = accountInitialize(AccountServiceType_System);
+            if (R_FAILED(rc)) { err = rc_text("account", rc); return false; }
+            acc_ = true;
+        }
+        out.clear();
+        last = -1;
+        AccountUid uids[ACC_USER_LIST_SIZE] = {};
+        s32 total = 0;
+        Result rc = accountListAllUsers(uids, ACC_USER_LIST_SIZE, &total);
+        if (R_FAILED(rc)) { err = rc_text("listing the users", rc); return false; }
+        AccountUid lastu = {};
+        bool has_last = R_SUCCEEDED(accountGetLastOpenedUser(&lastu)) && accountUidIsValid(&lastu);
+        for (s32 i = 0; i < total && i < ACC_USER_LIST_SIZE; i++) {
+            UserInfo u;
+            char hex[40];
+            snprintf(hex, sizeof hex, "%016lx%016lx", (unsigned long)uids[i].uid[1], (unsigned long)uids[i].uid[0]);
+            u.uid = hex;
+            AccountProfile prof;
+            if (R_SUCCEEDED(accountGetProfile(&prof, uids[i]))) {
+                AccountProfileBase base = {};
+                if (R_SUCCEEDED(accountProfileGet(&prof, nullptr, &base)))
+                    u.name.assign(base.nickname, strnlen(base.nickname, sizeof base.nickname));
+                accountProfileClose(&prof);
+            }
+            if (has_last && uids[i].uid[0] == lastu.uid[0] && uids[i].uid[1] == lastu.uid[1]) last = (int)out.size();
+            out.push_back(u);
+        }
+        return true;
+    }
+
+    bool program_running(uint64_t program_id) override {
+        std::lock_guard<std::mutex> g(pm_mu_);
+        if (!pm_) {
+            Result rc = pmdmntInitialize();
+            if (R_SUCCEEDED(rc)) rc = pminfoInitialize();
+            if (R_FAILED(rc)) return false;
+            pm_ = true;
+        }
+        u64 pid = 0;
+        return R_SUCCEEDED(pmdmntGetProcessId(&pid, program_id)) && pid;
+    }
+
 private:
     bool cht_open() {
         if (!cht_) cht_ = R_SUCCEEDED(dmntchtInitialize());
@@ -414,9 +459,9 @@ private:
         return true;
     }
 
-    std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_;
+    std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_, acc_mu_;
     bool caps_ = false, hiddbg_ = false, hdls_ = false, attached_ = false, hid_ = false;
-    bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false;
+    bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false, acc_ = false;
     HiddbgHdlsSessionId session_ = {};
     HiddbgHdlsHandle handle_ = {};
     void* work_ = nullptr;

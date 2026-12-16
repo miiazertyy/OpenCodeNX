@@ -272,6 +272,49 @@ void Server::web_step() {
     web_fd_ = fd;
 }
 
+// The picker lists the users left to right and keeps the cursor where it
+// was: all the way left, then right to the one wanted, then A. Tried three
+// times at most, each after the picker has been up for a moment; done once
+// it closes.
+void Server::pick_step() {
+    Pick p;
+    {
+        std::lock_guard<std::mutex> g(pick_mu_);
+        if (!pick_.until) return;
+        p = pick_;
+    }
+    auto save = [&](bool done) {
+        std::lock_guard<std::mutex> g(pick_mu_);
+        if (pick_.until != p.until) return;   // armed again meanwhile
+        pick_ = done ? Pick() : p;
+    };
+    uint64_t now = be_.now_ms();
+    if (!be_.program_running(kPlayerSelect)) {
+        if (p.seen || now > p.until) save(true);   // picked, or the game didn't ask
+        return;
+    }
+    if (!p.seen) {
+        p.seen = now;
+        save(false);
+        return;
+    }
+    if (now - p.seen < 1500 || now < p.next) return;
+    if (p.tries >= 3) {
+        save(true);
+        return;
+    }
+    Json steps = Json::array();
+    for (int i = 0; i < p.count; i++) steps.push_back(Json::object().set("press", "LEFT"));
+    for (int i = 0; i < p.target; i++) steps.push_back(Json::object().set("press", "RIGHT"));
+    steps.push_back(Json::object().set("press", "A"));
+    Json report;
+    std::string err;
+    input_.run(steps, report, err);
+    p.tries++;
+    p.next = be_.now_ms() + 2500;
+    save(false);
+}
+
 void Server::serve() {
     start_workers();
     uint64_t checked = real_ms();
@@ -280,6 +323,7 @@ void Server::serve() {
         pollfd p[2] = {{listen_fd_, POLLIN, 0}, {web_fd_, POLLIN, 0}};
         int np = web_fd_ >= 0 ? 2 : 1;
         int r = poll(p, np, 200);
+        pick_step();
         input_.idle(kPadIdleMs);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
             checked = real_ms();
@@ -816,6 +860,59 @@ void Server::handle(const std::string& method, const std::string& path, const st
             a.seen = real_ms();
             agents_.insert(agents_.begin(), a);
             if (agents_.size() > 4) agents_.resize(4);
+        }
+    } else if (path == "/v1/users" && get) {
+        std::vector<UserInfo> us;
+        int last = -1;
+        ok = be_.users(us, last, err);
+        Json arr = Json::array();
+        for (size_t i = 0; i < us.size(); i++)
+            arr.push_back(Json::object().set("uid", us[i].uid).set("name", us[i].name).set("last", (int)i == last));
+        res["users"] = arr;
+    } else if (path == "/v1/apps/pick_user" && post) {
+        // The game about to start may ask who is playing: answer for it.
+        if (req["cancel"].boolean(false)) {
+            std::lock_guard<std::mutex> g(pick_mu_);
+            pick_ = Pick();
+            res["armed"] = false;
+        } else {
+            std::vector<UserInfo> us;
+            int last = -1;
+            if (!be_.users(us, last, err)) return fail(400, err);
+            if (us.empty()) return fail(409, "the console has no users");
+            int target = last >= 0 ? last : 0;
+            const Json& u = req["user"];
+            std::string names;
+            for (const auto& x : us) names += (names.empty() ? "" : ", ") + x.name;
+            if (u.is_number()) {
+                int i = (int)u.number();
+                if (i < 0 || i >= (int)us.size()) return fail(400, "user is a name (" + names + ") or a number from 0 to " + std::to_string(us.size() - 1));
+                target = i;
+            } else if (u.is_string() && !u.str().empty()) {
+                auto low = [](std::string x) {
+                    for (auto& c : x) c = (char)tolower((unsigned char)c);
+                    return x;
+                };
+                int found = -1;
+                for (size_t i = 0; i < us.size() && found < 0; i++)
+                    if (low(us[i].name) == low(u.str()) || us[i].uid == low(u.str())) found = (int)i;
+                if (found < 0) return fail(400, "no user named \"" + u.str() + "\" (the users: " + names + ")");
+                target = found;
+            }
+            int within = req["within_ms"].is_number() ? std::max(5000, std::min(600000, (int)req["within_ms"].number())) : 90000;
+            Pick p;
+            p.until = be_.now_ms() + (uint64_t)within;
+            p.target = target;
+            p.count = (int)us.size();
+            p.name = us[target].name;
+            {
+                std::lock_guard<std::mutex> g(pick_mu_);
+                pick_ = p;
+            }
+            res["armed"] = true;
+            res["user"] = us[target].name;
+            res["index"] = target;
+            res["within_ms"] = within;
         }
     } else if (path == "/v1/apps" && get) {
         std::vector<AppInfo> apps;

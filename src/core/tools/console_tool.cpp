@@ -68,7 +68,9 @@ public:
                "size or type), write (address with type and value, or hex), search (type, value, cmp, where; new: true starts "
                "over), results, freeze (address, type, value), unfreeze, frozen, pause, resume; cheats, cheat_add (text in "
                "Atmosphere's format: [Name] then 8-digit hex words), cheat_toggle (id), cheat_remove (id), cheats_save (to "
-               "Atmosphere's cheat file for the game); apps, launch (id), close, remove (id and confirm, the same id). look: true "
+               "Atmosphere's cheat file for the game); apps, launch (id; user: who plays, a name from users or a number, by "
+               "default whoever played last), users, close, remove (id and confirm, the same id). When a game asks who is "
+               "playing, the sysmodule picks the user for a game launch starts. look: true "
                "adds a screenshot after any action. Addresses are numbers or expressions: main+0x1234, heap+0x10, "
                "[main+0x5000]+0x30 (brackets read a pointer). Types: u8 s8 u16 s16 u32 s32 u64 s64 f32 f64. Search: eq ne gt lt "
                "ge le with a value, changed unchanged increased decreased against the last search, unknown to start from every "
@@ -90,7 +92,7 @@ public:
                                     {"status", "screen", "press", "stick", "touch", "swipe", "type", "key", "input", "release", "record",
                                      "play", "sequences", "regions", "read", "write", "search", "results", "freeze", "unfreeze", "frozen",
                                      "pause", "resume", "cheats", "cheat_add", "cheat_toggle", "cheat_remove", "cheats_save", "apps",
-                                     "launch", "close", "remove"})},
+                                     "launch", "users", "close", "remove"})},
              {"buttons", schema_array("Buttons to press together (press)", schema_string("A button name"))},
              {"ms", schema_number("How long to hold, in ms (press 100, stick: until the next step)")},
              {"stick", schema_enum("Which stick", {"left", "right"})},
@@ -114,6 +116,7 @@ public:
              {"limit", schema_number("results: how many (default 50)")},
              {"id", schema_string("cheat id, or a game's 16-digit id (launch, remove)")},
              {"confirm", schema_string("remove: the same id again")},
+             {"user", schema_string("launch: who plays, a name from users or its number (default: whoever played last)")},
              {"enabled", schema_bool("cheat_add: on at once (default true)")},
              {"look", schema_bool("Add a screenshot after the action")},
              {"settle", schema_number("look: ms to wait before the screenshot (default 300)")}},
@@ -438,6 +441,16 @@ private:
             if (r.output.empty()) r.output = "No games or apps installed.";
             return r;
         }
+        if (a == "users") {
+            rep = console::call(t, "GET", "/v1/users");
+            if (!rep.ok()) return ToolResult::fail(rep.message());
+            ToolResult r;
+            int i = 0;
+            for (const auto& u : rep.json["users"].elements())
+                r.output += std::to_string(i++) + "  " + u["name"].str() + (u["last"].boolean() ? "  (played last)" : "") + "\n";
+            if (r.output.empty()) r.output = "The console has no users.";
+            return r;
+        }
         if (a == "close") {
             ToolResult r = post(t, "/v1/apps/close", body, rep);
             if (!r.error) r.output = "Closed " + rep.json["program_id"].str() + ".";
@@ -447,11 +460,26 @@ private:
             std::string id = in["id"].str();
             uint64_t v = strtoull(id.c_str(), nullptr, 16);
             if (id.size() != 16 || !v) return ToolResult::fail("id is the game's 16-digit id (action apps lists them)");
-            if (!t.local) return ToolResult::fail("games start from the console's own OpenCodeNX; from here, press HOME and pick it with input steps");
+            // The game may ask who is playing, and OpenCodeNX may be gone by
+            // then: the sysmodule answers the user picker.
+            Json pick = Json::object();
+            if (in["user"].is_number() || !in["user"].str().empty()) pick["user"] = in["user"];
+            std::string who;
+            {
+                console::Reply pr = console::call(t, "POST", "/v1/apps/pick_user", pick.dump());
+                if (pr.ok()) who = pr.json["user"].str();
+                else if (pr.status == 400) return ToolResult::fail(pr.message());
+            }
+            std::string picks = who.empty() ? "" : " If it asks who is playing, the sysmodule picks " + who + ".";
+            if (!t.local)
+                return ToolResult::fail("games start from the console's own OpenCodeNX; from here, press HOME and pick it with input steps." + picks);
             std::string err;
-            if (!platform::launch_application(v, &err)) return ToolResult::fail("couldn't start " + id + ": " + err);
+            if (!platform::launch_application(v, &err)) {
+                console::call(t, "POST", "/v1/apps/pick_user", "{\"cancel\":true}");
+                return ToolResult::fail("couldn't start " + id + ": " + err);
+            }
             ToolResult r;
-            r.output = "Starting " + id + ". If OpenCodeNX runs as an app, it closes first; the OpenCodeNX sysmodule keeps working in the game.";
+            r.output = "Starting " + id + "." + picks + " If OpenCodeNX runs as an app, it closes first; the OpenCodeNX sysmodule keeps working in the game.";
             return r;
         }
         if (a == "remove") {
