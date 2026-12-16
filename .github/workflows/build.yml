@@ -111,6 +111,14 @@ jobs:
           name: OpenCodeNX-${{ steps.version.outputs.version }}
           path: OpenCodeNX.nro
           if-no-files-found: error
+      # The symbols, to read an Atmosphère crash report
+      # (sdmc:/atmosphere/crash_reports) against.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCodeNX-elf-${{ steps.version.outputs.version }}
+          path: OpenCodeNX.elf
+          retention-days: 30
+          if-no-files-found: warn
 
   host:
     name: Host CLI, UI preview and tests

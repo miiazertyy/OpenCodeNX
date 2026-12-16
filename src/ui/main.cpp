@@ -117,6 +117,16 @@ struct Repeat {
 #ifdef __SWITCH__
 // ─── Nintendo Switch ─────────────────────────────────────────────────────────
 
+// How far the last exit got, one line a step, so a crash on the way out says
+// where it happened (sdmc:/switch/OpenCodeNX/exit.log).
+static void exit_log(const std::string& step, bool first = false) {
+    std::string path = std::string("sdmc:") + kDataDir + "/exit.log";
+    FILE* f = fopen(path.c_str(), first ? "w" : "a");
+    if (!f) return;
+    fprintf(f, "%lld %s\n", (long long)(now_us() / 1000), step.c_str());
+    fclose(f);
+}
+
 static bool swkbd_input(const std::string& title, const std::string& initial, bool multiline, bool secret, std::string& out) {
     SwkbdConfig kbd;
     if (R_FAILED(swkbdCreate(&kbd, 0))) return false;
@@ -474,16 +484,43 @@ int main(int argc, char** argv) {
             else svcSleepThread(16'000'000);
         }
 
+        // Say so while everything stops (a few seconds at worst).
+        exit_log("closing", true);
+        if (!platform::in_background()) {
+            app.toast("Closing OpenCodeNX…", 0x9d9d9d);
+            app.update();
+            if (cpu) begin_frame();
+            app.render();
+            if (cpu) framebufferEnd(&fb);
+            else SDL_RenderPresent(ren);
+        }
+
         // Stop every thread while all the services are still up: the Web UI
         // server, the agent's turns, the update check, the saver.
         miniapp::set_opener(nullptr);
         srv.stop();
+        exit_log("server stopped");
         updater::shutdown();
         eng.shutdown();
+        exit_log("engine stopped");
+        // Then wait for every other thread (a shell command, a compaction, a
+        // download) before anything is destroyed: the homebrew loader takes the
+        // app's code away once main returns, and a thread still running then
+        // crashes the console's applet.
+        if (!platform::wait_threads(10000)) {
+            // One that won't end: leave the whole loader, which the system
+            // takes as a normal exit, rather than crash on the way back to the
+            // homebrew menu.
+            exit_log("still running: " + platform::live_thread_report() + "; leaving to HOME");
+            svcExitProcess();
+        }
+        exit_log("threads ended");
         platform::set_busy(false);
+        platform::set_background_work(false);
         gfx.shutdown();
         if (cpu) framebufferClose(&fb);
     }   // the app, the server and the engine are destroyed here
+    exit_log("ui closed");
 
     if (ren) SDL_DestroyRenderer(ren);
     if (win) SDL_DestroyWindow(win);
@@ -496,6 +533,7 @@ int main(int argc, char** argv) {
     // A downloaded update replaces this copy now that nothing holds it open;
     // "Restart now" starts it straight away.
     if (updater::finish_install() && updater::restart_requested()) platform::launch_nro(updater::self_path(), "", nullptr);
+    exit_log("back to the homebrew menu");
     return 0;
 }
 

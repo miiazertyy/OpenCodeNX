@@ -242,40 +242,59 @@ void haptic_click() {}
 void haptic_update(int64_t) {}
 void haptic_notify() {}
 
-// The size asked for, when it is more than the 8 MB threads get anyway.
-void spawn_thread(std::function<void()> fn, size_t stack_size) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, std::max<size_t>(stack_size, 8u << 20));
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_t t;
-    auto* heap = new std::function<void()>(std::move(fn));
-    auto entry = [](void* p) -> void* {
+// Threads spawn_thread started that are still running.
+namespace {
+std::atomic<int> g_live{0};
+
+void* run_job(void* p) {
+    {
         std::unique_ptr<std::function<void()>> f((std::function<void()>*)p);
         (*f)();
-        return nullptr;
-    };
-    if (pthread_create(&t, &attr, entry, heap) != 0) entry(heap);
-    pthread_attr_destroy(&attr);
+    }
+    g_live--;
+    return nullptr;
 }
 
-bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
+bool start_thread(std::function<void()>& fn, size_t stack_size, bool inline_if_full) {
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, std::max<size_t>(stack_size, 1u << 20));
+    pthread_attr_setstacksize(&attr, stack_size);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t t;
     auto* heap = new std::function<void()>(std::move(fn));
-    auto entry = [](void* p) -> void* {
-        std::unique_ptr<std::function<void()>> f((std::function<void()>*)p);
-        (*f)();
-        return nullptr;
-    };
-    bool ok = pthread_create(&t, &attr, entry, heap) == 0;
-    if (!ok) delete heap;
+    g_live++;
+    bool ok = pthread_create(&t, &attr, run_job, heap) == 0;
     pthread_attr_destroy(&attr);
-    return ok;
+    if (ok) return true;
+    if (inline_if_full) {
+        run_job(heap);
+        return true;
+    }
+    fn = std::move(*heap);
+    delete heap;
+    g_live--;
+    return false;
 }
+}  // namespace
+
+// The size asked for, when it is more than the 8 MB threads get anyway.
+void spawn_thread(std::function<void()> fn, size_t stack_size) { start_thread(fn, std::max<size_t>(stack_size, 8u << 20), true); }
+
+bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
+    return start_thread(fn, std::max<size_t>(stack_size, 1u << 20), false);
+}
+
+int live_threads() { return g_live.load(); }
+
+bool wait_threads(int timeout_ms) {
+    for (int waited = 0; g_live.load() > 0; waited += 10) {
+        if (waited >= timeout_ms) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
+}
+
+std::string live_thread_report() { return std::to_string(g_live.load()) + " threads"; }
 
 bool exit_requested() { return g_exit.load(); }
 void request_exit() { g_exit = true; }

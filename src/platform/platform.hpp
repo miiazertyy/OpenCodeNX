@@ -97,6 +97,17 @@ void haptic_notify();
 void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);
 // The same, but false (and fn not run) when no thread could be made.
 bool try_spawn_thread(std::function<void()> fn, size_t stack_size);
+// The threads those two started that are still running. On the console every
+// one of them must have returned before the app goes back to the homebrew
+// menu: the loader then unmaps the app's code, and a thread that wakes up in it
+// crashes the console's applet ("the software was closed because an error
+// occurred").
+int live_threads();
+// Waits up to timeout_ms for live_threads() to reach 0; true when it did.
+bool wait_threads(int timeout_ms);
+// Where the running ones were started: "3 threads: +0x1a2b40 x2, +0x88c10"
+// (offsets of the callers from spawn_thread itself, for the .elf's symbols).
+std::string live_thread_report();
 
 // The console's own web browser (the web applet), for pages the user must see
 // on the screen: sign-ins, captchas. It runs on the UI thread (the caller

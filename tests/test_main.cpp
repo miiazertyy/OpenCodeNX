@@ -5350,6 +5350,30 @@ TEST(nxsh_lua) {
 
 // The NRO carries CPython after its assets (tools/nro_python.py): python3
 // asks before unpacking it, and --runtime install takes it from there.
+TEST(platform_live_threads) {
+    // Threads from spawn_thread are counted until they return, so the console
+    // can wait for all of them before going back to the homebrew menu. (Other
+    // tests may leave threads of their own winding down: count from here.)
+    int base = platform::live_threads();
+    std::atomic<bool> go{false};
+    for (int i = 0; i < 3; i++)
+        platform::spawn_thread([&go] {
+            while (!go.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }, 64 * 1024);
+    CHECK(platform::live_threads() >= 3);
+    CHECK(platform::live_threads() <= base + 3);
+    CHECK(!platform::wait_threads(50));
+    go = true;
+    int64_t until = now_ms() + 5000;
+    while (platform::live_threads() > base && now_ms() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(platform::live_threads() <= base);
+    std::atomic<bool> ran{false};
+    CHECK(platform::try_spawn_thread([&ran] { ran = true; }, 64 * 1024));
+    until = now_ms() + 5000;
+    while (!ran.load() && now_ms() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(ran.load());
+}
+
 TEST(python_bundled) {
     sh("rm -rf /pyb /switch/OpenCodeNX/python; mkdir -p /pyb/python/lib && cd /pyb && printf '\\0asm\\1\\0\\0\\0' > python/python.wasm"
        " && echo 3.15.9 > python/VERSION && : > python/lib/python315.zip && zip -qr pw.zip python");

@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <map>
 #include <memory>
 #include <mutex>
 
@@ -460,8 +461,34 @@ void set_busy(bool busy) {
 }
 
 namespace {
+// Every thread spawn_thread starts, counted until it returns, by where it was
+// started (see live_threads).
+std::atomic<int> g_live{0};
+std::mutex g_sites_mu;
+std::map<uintptr_t, int> g_sites;
+
+struct Job {
+    std::function<void()> fn;
+    uintptr_t site;
+};
+
+void started(uintptr_t site) {
+    g_live++;
+    std::lock_guard<std::mutex> lk(g_sites_mu);
+    g_sites[site]++;
+}
+
+void ended(uintptr_t site) {
+    {
+        std::lock_guard<std::mutex> lk(g_sites_mu);
+        auto it = g_sites.find(site);
+        if (it != g_sites.end() && --it->second <= 0) g_sites.erase(it);
+    }
+    g_live--;
+}
+
 void* thread_entry(void* arg) {
-    std::unique_ptr<std::function<void()>> fn((std::function<void()>*)arg);
+    std::unique_ptr<Job> job((Job*)arg);
     if (g_worker_cores) {
         // Take turns on the free cores; each thread may still move between them.
         int cores[64], n = 0;
@@ -470,36 +497,71 @@ void* thread_entry(void* arg) {
         int ideal = cores[g_next_core++ % (unsigned)n];
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, (u32)g_worker_cores);
     }
-    (*fn)();
+    uintptr_t site = job->site;
+    try {
+        job->fn();
+    } catch (...) {
+        // An exception leaving a thread would end the app with an error.
+    }
+    job.reset();   // what the function held goes before the count drops
+    ended(site);
     return nullptr;
+}
+
+bool start_thread(std::function<void()>& fn, size_t stack_size, uintptr_t site, bool inline_if_full) {
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, stack_size < 64 * 1024 ? 64 * 1024 : stack_size);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    pthread_t t;
+    auto* job = new Job{std::move(fn), site};
+    started(site);
+    bool ok = pthread_create(&t, &attr, thread_entry, job) == 0;
+    pthread_attr_destroy(&attr);
+    if (ok) return true;
+    if (inline_if_full) {
+        // Out of threads: run inline rather than drop the work.
+        thread_entry(job);
+        return true;
+    }
+    fn = std::move(job->fn);
+    delete job;
+    ended(site);
+    return false;
 }
 }  // namespace
 
-void spawn_thread(std::function<void()> fn, size_t stack_size) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, stack_size < 64 * 1024 ? 64 * 1024 : stack_size);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_t t;
-    auto* heap = new std::function<void()>(std::move(fn));
-    if (pthread_create(&t, &attr, thread_entry, heap) != 0) {
-        // Out of threads: run inline rather than drop the work.
-        thread_entry(heap);
-    }
-    pthread_attr_destroy(&attr);
+__attribute__((noinline)) void spawn_thread(std::function<void()> fn, size_t stack_size) {
+    start_thread(fn, stack_size, (uintptr_t)__builtin_return_address(0), true);
 }
 
-bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, stack_size < 64 * 1024 ? 64 * 1024 : stack_size);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_t t;
-    auto* heap = new std::function<void()>(std::move(fn));
-    bool ok = pthread_create(&t, &attr, thread_entry, heap) == 0;
-    if (!ok) delete heap;
-    pthread_attr_destroy(&attr);
-    return ok;
+__attribute__((noinline)) bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
+    return start_thread(fn, stack_size, (uintptr_t)__builtin_return_address(0), false);
+}
+
+int live_threads() { return g_live.load(); }
+
+bool wait_threads(int timeout_ms) {
+    for (int waited = 0; g_live.load() > 0; waited += 10) {
+        if (waited >= timeout_ms) return false;
+        svcSleepThread(10'000'000);
+    }
+    return true;
+}
+
+std::string live_thread_report() {
+    std::lock_guard<std::mutex> lk(g_sites_mu);
+    std::string out = std::to_string(g_live.load()) + " threads:";
+    bool first = true;
+    for (const auto& kv : g_sites) {
+        char b[48];
+        long off = (long)(kv.first - (uintptr_t)(void (*)(std::function<void()>, size_t))&spawn_thread);
+        snprintf(b, sizeof b, "%s %s0x%lx", first ? "" : ",", off < 0 ? "-" : "+", off < 0 ? -off : off);
+        out += b;
+        if (kv.second > 1) out += " x" + std::to_string(kv.second);
+        first = false;
+    }
+    return out;
 }
 
 // --- The web applet -----------------------------------------------------------
