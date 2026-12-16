@@ -8870,6 +8870,175 @@ TEST(ocnxd_config) {
     vfs::remove_tree("/ocy");
 }
 
+// While the app is closed, the sysmodule answers on the Web UI's port, for
+// the browsers the app allowed; the app takes the port back when it opens.
+TEST(ocnxd_web) {
+    using namespace ocnxd;
+    CHECK_EQ(ocnxd::sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    std::string tok = platform::random_hex(24);
+    CHECK_EQ(ocnxd::sha256_hex(tok), oc::sha256_hex(tok));
+    vfs::mkdirs("/ocw/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocw");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48011), webp = free_port(48061);
+    CHECK(api && webp);
+    const std::string key = "abcdefabcdefabcdef12";
+    vfs::write_file("/ocw/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": true, \"port\": " + std::to_string(webp) + "}}");
+    ocnxd::Config c;
+    CHECK(config_load(conf, c) && c.web_port == webp && !c.web_open);
+    vfs::write_file("/ocw/switch/OpenCodeNX/devices.json", "[{\"id\":\"dev_1\",\"name\":\"Phone\",\"token_sha256\":\"" + oc::sha256_hex(tok) + "\"}]");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    int st = 0;
+    std::string page;
+    for (int i = 0; i < 100 && st != 200; i++) {
+        page = http_call(webp, "GET", "/", "", "", &st);
+        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    CHECK(st == 200 && page.find("OpenCodeNX is closed on the console") != std::string::npos);
+    // The app's routes say it is closed: the Web UI reloads into this page.
+    Json r = Json::parse_or(http_call(webp, "GET", "/app", "", tok, &st));
+    CHECK(st == 503 && r["closed"].boolean(false));
+    CHECK(Json::parse_or(http_call(webp, "GET", "/pair", "", "", &st))["required"].boolean(false));
+    http_call(webp, "POST", "/pair/ask", "{}", "", &st);
+    CHECK_EQ(st, 503);
+    // The console's routes, for allowed browsers only.
+    http_call(webp, "GET", "/console/v1/status", "", "", &st);
+    CHECK_EQ(st, 401);
+    http_call(webp, "GET", "/console/v1/status", "", key, &st);
+    CHECK_EQ(st, 401);   // the sysmodule's own key isn't a browser's
+    r = Json::parse_or(http_call(webp, "GET", "/console/v1/status", "", tok, &st));
+    CHECK(st == 200 && r["app"]["name"].str() == "Demo Quest");
+    http_call(webp, "POST", "/console/v1/input", R"({"steps":[{"press":"A"}]})", tok, &st);
+    CHECK_EQ(st, 200);
+    http_call(webp, "POST", "/console/v1/web/release", "", tok, &st);
+    CHECK_EQ(st, 404);
+    // The app opens: it asks for the port, and gets it.
+    r = Json::parse_or(http_call(api, "POST", "/v1/web/release", "", key, &st));
+    CHECK(st == 200 && r["released"].boolean(false));
+    CHECK(!srv.web_listening());
+    int app_fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1;
+    setsockopt(app_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)webp);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    CHECK(bind(app_fd, (sockaddr*)&a, sizeof a) == 0 && listen(app_fd, 4) == 0);
+    // The app closes: the sysmodule answers there again.
+    http_call(api, "POST", "/v1/web/take", "", key, &st);
+    std::this_thread::sleep_for(std::chrono::milliseconds(400));
+    CHECK(!srv.web_listening());   // still the app's
+    close(app_fd);
+    http_call(api, "POST", "/v1/web/take", "", key, &st);
+    CHECK_EQ(st, 200);
+    for (int i = 0; i < 60 && !srv.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(srv.web_listening());
+    http_call(webp, "GET", "/console/v1/status", "", tok, &st);
+    CHECK_EQ(st, 200);
+    // Off in the settings: the port is let go.
+    vfs::write_file("/ocw/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": false, \"port\": " + std::to_string(webp) + "}}");
+    for (int i = 0; i < 60 && srv.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!srv.web_listening());
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocw");
+}
+
+// Console control is on by default, and the app and the sysmodule take turns
+// on the Web UI's port.
+TEST(console_shares_web_port) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocs/data");
+    Engine e;
+    e.init("/ocs/data", "/ocs");
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48111), webp = free_port(48161);
+    e.config().server_port = webp;
+    auto conf_text = [] {
+        std::string t;
+        vfs::read_file("/ocs/data/console-control.json", t);
+        return t;
+    };
+    // The first start turns it on, with the Web UI's settings.
+    console::startup(e);
+    Json c = Json::parse_or(conf_text());
+    CHECK(c["enabled"].boolean(false) && c["token"].str().size() == 32 && !c["lan"].boolean(true));
+    CHECK(c["web"]["on"].boolean(false) && c["web"]["port"].integer() == webp && !c["web"]["open"].boolean(true));
+    // The Web UI open to everyone: the sysmodule's page is too.
+    e.config().server_pairing = false;
+    console::sync_web(e);
+    CHECK(Json::parse_or(conf_text())["web"]["open"].boolean(false));
+    e.config().server_pairing = true;
+    console::sync_web(e);
+    c = Json::parse_or(conf_text());
+    c["port"] = api;
+    vfs::write_file("/ocs/data/console-control.json", c.dump(2));
+    // Turned off, it stays off.
+    std::string err;
+    CHECK(console::disable(e, err));
+    console::startup(e);
+    CHECK(!console::state(e)["enabled"].boolean(true));
+    c["enabled"] = true;
+    vfs::write_file("/ocs/data/console-control.json", c.dump(2));
+
+    // The sysmodule holds the port while the app is closed...
+    FakeBackend be;
+    ocnxd::Server sys(be, vfs::real("/ocs/data"), vfs::real("/ocs"));
+    std::thread th([&] { sys.run(vfs::real("/ocs/data/console-control.json")); });
+    for (int i = 0; i < 100 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(sys.web_listening());
+    int st = 0;
+    http_call(webp, "GET", "/app", "", "", &st);
+    CHECK_EQ(st, 503);
+    {
+        // ...the app opens and gets it...
+        oc::Server app(e);
+        CHECK(app.start(webp, "", &err));
+        CHECK(!sys.web_listening());
+        http_call(webp, "GET", "/app", "", "", &st);
+        CHECK_EQ(st, 401);   // the app's own Web UI: sign in
+        app.stop();
+    }
+    // ...and gives it back when it closes.
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.web_listening());
+    http_call(webp, "GET", "/app", "", "", &st);
+    CHECK_EQ(st, 503);
+    sys.stop();
+    th.join();
+    vfs::remove_tree("/ocs");
+    vfs::remove_tree("/atmosphere");
+}
+
 // The console tool and console control, against ocnxd on a pretend console.
 TEST(console_tool) {
     using namespace ocnxd;

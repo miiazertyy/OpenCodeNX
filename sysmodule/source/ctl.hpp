@@ -200,6 +200,10 @@ struct Config {
     std::string token;
     int port = kDefaultPort;
     bool lan = false;
+    // The app's Web UI port: while the app is closed the sysmodule answers
+    // there (ctl_web.cpp), so a browser keeps one address. 0: off.
+    int web_port = 0;
+    bool web_open = false;   // the app signs no one in (no password, no pairing)
 };
 bool config_load(const std::string& path, Config& out);
 
@@ -224,8 +228,24 @@ public:
     bool authorized(const std::string& auth_header, const std::string& query);
     void set_token(const std::string& t) { std::lock_guard<std::mutex> g(cfg_mu_); cfg_.token = t; }
 
+    // The Web UI's port, when the sysmodule holds it (tests).
+    bool web_listening() const { return web_fd_ >= 0; }
+
 private:
-    void connection(int fd);
+    void connection(int fd, bool web);
+    // A request on the Web UI's port, while the app is closed.
+    void web(const std::string& method, const std::string& path, const std::string& query, const std::string& body,
+             const std::string& auth, int& status, std::string& type, std::string& out);
+    bool device_allowed(const std::string& token);
+    void web_step();   // binds, keeps or lets go of the Web UI's port
+    std::atomic<int> web_fd_{-1};
+    int web_bound_port_ = 0;
+    std::atomic<bool> web_release_{false};
+    std::atomic<uint64_t> web_held_until_{0};
+    std::atomic<uint64_t> web_tried_{0};
+    std::mutex dev_mu_;
+    int64_t dev_mtime_ = -3;
+    std::vector<std::string> dev_hashes_;
     // A fixed set of threads serves the connections. A thread per connection
     // leaked on the console (libnx frees a thread only when it is joined), and
     // each leaked thread counted against the system's thread limit, which
@@ -235,7 +255,7 @@ private:
     void worker();
     std::mutex q_mu_;
     std::condition_variable q_cv_;
-    std::deque<int> queue_;
+    std::deque<std::pair<int, bool>> queue_;   // fd, on the Web UI's port
     std::vector<pthread_t> workers_;
     bool quit_ = false;
     bool proc(ProcInfo& p, std::string& err);
@@ -258,6 +278,10 @@ private:
     std::atomic<int> conns_{0};
     uint64_t started_ = 0;
 };
+
+// ctl_web.cpp
+std::string sha256_hex(const std::string& s);
+const char* web_page();
 
 // The fake console for host tests (backend_fake.cpp).
 Backend* fake_backend();

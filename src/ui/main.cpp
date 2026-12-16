@@ -28,6 +28,7 @@
 #include "bench.hpp"
 #include "tour.hpp"
 #endif
+#include "core/console_ctl.hpp"
 #include "core/engine.hpp"
 #include "core/miniapp.hpp"
 #include "core/updater.hpp"
@@ -318,6 +319,8 @@ int main(int argc, char** argv) {
         Engine eng;
         std::string err;
         eng.init(kDataDir, "/", &err);
+        // Console control is on by default, and its sysmodule follows the app's updates.
+        platform::spawn_thread([&eng] { console::startup(eng); }, 128 * 1024);
         if (eng.config().autoupdate && platform::online()) updater::start_check();
         if (eng.config().models_refresh && platform::online()) eng.start_catalog_refresh();
 

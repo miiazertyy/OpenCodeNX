@@ -18,11 +18,24 @@ OpenCodeNX's agent use the console itself while a game runs:
 * **Apps:** the installed games and apps, the running one, closing it, and
   removing one (with a typed confirmation).
 
-It is **off by default**. OpenCodeNX installs it (Settings, Console control),
-writes `/switch/OpenCodeNX/console-control.json` with a random token, and
-starts it. It listens on `127.0.0.1:4097` only, unless the user turns on
+OpenCodeNX installs it on its first start (with Atmosphère; Settings,
+Console control turns it off), writes `/switch/OpenCodeNX/console-control.json`
+with a random token, starts it, and updates it when the app carries a newer
+one. Its API listens on `127.0.0.1:4097` only, unless the user turns on
 local-network access; even then it answers private addresses only, and every
 request needs the token (`Authorization: Bearer <token>`, or `?token=`).
+
+While the app is closed, it also answers on the WebUI's port (4096, the
+`"web"` part of `console-control.json`), so a browser keeps one address: `/`
+is a page to see and drive the console, `/console/v1/...` is the API for the
+browsers the app signed in (their tokens' SHA-256 are in `devices.json`), and
+the app's routes answer `503 {"closed": true}` until it is back. The app asks
+for the port when it opens (`POST /v1/web/release`) and gives it back when it
+closes (`POST /v1/web/take`).
+
+Four threads, started once, serve the connections: a thread per connection
+leaked on the console (libnx frees a thread only when it is joined), and the
+system's thread limit, shared by every system module, ran out.
 
 Using any of this in online games can get a console banned from Nintendo's
 online services. Use it offline.

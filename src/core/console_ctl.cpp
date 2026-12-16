@@ -35,6 +35,16 @@ bool write_if_changed(const std::string& path, const std::string& data, bool& ch
     return true;
 }
 
+// The Web UI's settings, for the sysmodule's turn on its port.
+void put_web(Engine& e, Json& c) {
+    const Config& cfg = e.config();
+    Json w = Json::object();
+    w["on"] = cfg.server_enabled;
+    w["port"] = (double)cfg.server_port;
+    w["open"] = cfg.server_password.empty() && !cfg.server_pairing;
+    c["web"] = w;
+}
+
 }  // namespace
 
 std::string Reply::message() const {
@@ -157,6 +167,7 @@ bool enable(Engine& e, bool lan, std::string& err) {
     c["enabled"] = true;
     c["lan"] = lan;
     if (!c["port"].is_number()) c["port"] = kPort;
+    put_web(e, c);
     if (!vfs::write_file(conf_path(e), c.dump(2) + "\n")) { err = "can't write " + conf_path(e); return false; }
     if (!platform::is_switch()) return true;
     if (updated && platform::program_running(kProgramId)) {
@@ -186,6 +197,36 @@ bool disable(Engine& e, std::string& err) {
     vfs::remove_file(std::string(kOverlayDir) + "/opencodenx.ovl");
     if (platform::is_switch()) platform::stop_program(kProgramId);
     return true;
+}
+
+void startup(Engine& e) {
+    bool fresh = !vfs::is_file(conf_path(e));
+    Json c = read_conf(e);
+    if (!fresh && !(c["enabled"].boolean(true) && c["token"].str().size() >= 16)) return;   // turned off
+    std::string err;
+    enable(e, c["lan"].boolean(false), err);
+}
+
+void sync_web(Engine& e) {
+    if (!vfs::is_file(conf_path(e))) return;
+    Json c = read_conf(e);
+    std::string before = c.dump();
+    put_web(e, c);
+    if (c.dump() != before) vfs::write_file(conf_path(e), c.dump(2) + "\n");
+}
+
+bool release_web(Engine& e) {
+    Target t;
+    std::string err;
+    if (!target(e, t, err) || !t.local) return false;
+    Reply r = call(t, "POST", "/v1/web/release", "", 4);
+    return r.ok() && r.json["released"].boolean(false);
+}
+
+void return_web(Engine& e) {
+    Target t;
+    std::string err;
+    if (target(e, t, err) && t.local) call(t, "POST", "/v1/web/take", "", 1);
 }
 
 }  // namespace console

@@ -44,6 +44,16 @@ Json state(Engine& e);
 bool enable(Engine& e, bool lan, std::string& err);
 // Stops it and keeps it from starting at boot (the token stays).
 bool disable(Engine& e, std::string& err);
+// At the app's start on the console: turns console control on the first
+// time (it is on by default), and brings the installed sysmodule up to date
+// with the one this build carries. Leaves it off if it was turned off.
+void startup(Engine& e);
+// The Web UI's port, shared with the sysmodule: it answers there while the
+// app is closed (with the Web UI's settings, written by sync_web). The app
+// asks for the port when it opens, and gives it back when it closes.
+void sync_web(Engine& e);
+bool release_web(Engine& e);
+void return_web(Engine& e);
 
 }  // namespace console
 }  // namespace oc

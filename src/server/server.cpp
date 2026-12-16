@@ -653,7 +653,15 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons((uint16_t)port);
-    if (bind(listen_fd_, (struct sockaddr*)&addr, sizeof addr) < 0 || listen(listen_fd_, 16) < 0) {
+    bool bound = bind(listen_fd_, (struct sockaddr*)&addr, sizeof addr) == 0;
+    // The sysmodule answers on this port while the app is closed: it lets go
+    // when asked.
+    if (!bound && console::release_web(engine_))
+        for (int i = 0; i < 30 && !bound; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            bound = bind(listen_fd_, (struct sockaddr*)&addr, sizeof addr) == 0;
+        }
+    if (!bound || listen(listen_fd_, 16) < 0) {
         if (err) *err = "port " + std::to_string(port) + " is not available";
         close(listen_fd_);
         listen_fd_ = -1;
@@ -725,6 +733,7 @@ void Server::stop() {
         close(udp_fd_);
         udp_fd_ = -1;
     }
+    console::return_web(engine_);   // the sysmodule answers on the port from now
     runner::hub().drop();
     for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     for (int i = 0; i < 300 && announcing_.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));

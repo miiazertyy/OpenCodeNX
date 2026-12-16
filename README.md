@@ -55,7 +55,8 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 **WebUI**
 
 The console runs a small server. Scan the QR code on the home screen with
-your phone, or type the address and the code under it in a PC browser.
+your phone, or type the address in a PC browser and choose **Allow** when
+the console asks about it (the code under the QR code works too).
 
 It looks and works like OpenCode's web app: session tabs, a home page
 with your projects and sessions, search with **Ctrl K**, and the settings
@@ -762,10 +763,16 @@ there.
 
 ### Console control
 
-Turn on **Settings › Console control** (it needs Atmosphère) and the agent
-gets a `console` tool for the console itself, while a game runs. It
-installs the OpenCodeNX sysmodule, a small background service of its own
-that starts with the console and keeps working when the app is closed.
+With Atmosphère, the agent gets a `console` tool for the console itself,
+while a game runs. It's on from the first start (**Settings › Console
+control** turns it off): the app installs the OpenCodeNX sysmodule, a small
+background service of its own that starts with the console and keeps
+working when the app is closed, and updates it with the app.
+
+* **One address:** while the app is closed, the sysmodule answers at the
+  WebUI's address with a page to see and drive the console (the screen,
+  the buttons, typing, closing the running game), for the browsers you
+  allowed. Open the app and the same tab turns back into the WebUI.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
   **Console** tab has a live view: a click on the picture touches the
@@ -872,7 +879,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their OpenCode counterparts |
 | `sessions/` | The saved conversations |
 | `backups/` | Copies of system files from before the agent changed them |
-| `devices.json` | The phones and browsers signed in with the QR code (only a hash of each token) |
+| `devices.json` | The phones and browsers signed in, with the QR code or allowed on the console (only a hash of each token) |
 | `runners.json` | The paired PCs, each with the key it connects with |
 | `web-sessions/` | The http tool's named sessions: each one's cookies and saved headers, so its logins last across restarts |
 | `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |

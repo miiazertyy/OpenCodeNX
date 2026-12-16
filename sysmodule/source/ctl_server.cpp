@@ -134,6 +134,10 @@ bool config_load(const std::string& path, Config& out) {
     out.port = (int)j["port"].integer(kDefaultPort);
     if (out.port <= 0 || out.port > 65535) out.port = kDefaultPort;
     out.lan = j["lan"].boolean(false);
+    const Json& w = j["web"];
+    out.web_port = w["on"].boolean(false) ? (int)w["port"].integer(0) : 0;
+    if (out.web_port < 0 || out.web_port > 65535 || out.web_port == out.port) out.web_port = 0;
+    out.web_open = w["open"].boolean(false);
     return out.token.size() >= 16;
 }
 
@@ -147,6 +151,7 @@ Server::Server(Backend& be, std::string data_dir, std::string sd_root)
 Server::~Server() {
     stop();
     if (listen_fd_ >= 0) close(listen_fd_);
+    if (web_fd_ >= 0) close(web_fd_);
     {
         std::lock_guard<std::mutex> g(q_mu_);
         quit_ = true;
@@ -174,15 +179,15 @@ void Server::start_workers() {
 
 void Server::worker() {
     for (;;) {
-        int fd;
+        std::pair<int, bool> c;
         {
             std::unique_lock<std::mutex> g(q_mu_);
             q_cv_.wait(g, [&] { return quit_ || !queue_.empty(); });
             if (queue_.empty()) return;   // quitting, and nothing left
-            fd = queue_.front();
+            c = queue_.front();
             queue_.pop_front();
         }
-        connection(fd);
+        connection(c.first, c.second);
     }
 }
 
@@ -227,16 +232,54 @@ bool Server::reload_config() {
     if (!on) { cfg_.token.clear(); return true; }
     bool moved = c.port != cfg_.port || c.lan != cfg_.lan;
     cfg_.token = c.token;
+    cfg_.web_port = c.web_port;
+    cfg_.web_open = c.web_open;
     if (moved) { cfg_.port = c.port; cfg_.lan = c.lan; }
     return moved;
+}
+
+// The Web UI's port: the app takes it when it opens (it asks, /v1/web/release,
+// and the sysmodule keeps off it for a while), and it is free again when the
+// app closes, which the sysmodule notices by trying every few seconds.
+void Server::web_step() {
+    int want;
+    {
+        std::lock_guard<std::mutex> g(cfg_mu_);
+        want = cfg_.token.empty() ? 0 : cfg_.web_port;
+    }
+    uint64_t t = real_ms();
+    if (web_fd_ >= 0 && (web_release_ || want != web_bound_port_)) {
+        close(web_fd_);
+        web_fd_ = -1;
+        web_bound_port_ = 0;
+    }
+    web_release_ = false;
+    if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t - web_tried_ < 3000) return;
+    web_tried_ = t;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)want);
+    a.sin_addr.s_addr = htonl(INADDR_ANY);
+    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 8) != 0) {
+        close(fd);   // the app has it
+        return;
+    }
+    web_bound_port_ = want;
+    web_fd_ = fd;
 }
 
 void Server::serve() {
     start_workers();
     uint64_t checked = real_ms();
     while (!stop_ && !relisten_) {
-        pollfd p{listen_fd_, POLLIN, 0};
-        int r = poll(&p, 1, 500);
+        web_step();
+        pollfd p[2] = {{listen_fd_, POLLIN, 0}, {web_fd_, POLLIN, 0}};
+        int np = web_fd_ >= 0 ? 2 : 1;
+        int r = poll(p, np, 200);
         input_.idle(kPadIdleMs);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
             checked = real_ms();
@@ -244,35 +287,44 @@ void Server::serve() {
             std::lock_guard<std::mutex> g(cfg_mu_);
             if (cfg_.token.empty()) { relisten_ = true; break; }
         }
-        if (r <= 0 || !(p.revents & POLLIN)) continue;
-        sockaddr_in peer{};
-        socklen_t len = sizeof peer;
-        int fd = accept(listen_fd_, (sockaddr*)&peer, &len);
-        if (fd < 0) continue;
-        bool lan;
-        {
-            std::lock_guard<std::mutex> g(cfg_mu_);
-            lan = cfg_.lan;
+        if (r <= 0) continue;
+        for (int k = 0; k < np; k++) {
+            if (!(p[k].revents & POLLIN)) continue;
+            bool web = k == 1;
+            sockaddr_in peer{};
+            socklen_t len = sizeof peer;
+            int fd = accept(p[k].fd, (sockaddr*)&peer, &len);
+            if (fd < 0) continue;
+            bool lan;
+            {
+                std::lock_guard<std::mutex> g(cfg_mu_);
+                lan = cfg_.lan || web;   // the Web UI's port is for the local network
+            }
+            uint32_t ip = ntohl(peer.sin_addr.s_addr);
+            if (!private_addr(ip) || (!lan && (ip >> 24) != 127) || conns_ >= kMaxConns) {
+                const char* busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                const char* no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                const char* m = conns_ >= kMaxConns ? busy : no;
+                send_all(fd, m, strlen(m));
+                close(fd);
+                continue;
+            }
+            conns_++;
+            if (workers_.empty()) {
+                connection(fd, web);   // no thread could start: serve it here
+                continue;
+            }
+            {
+                std::lock_guard<std::mutex> g(q_mu_);
+                queue_.push_back({fd, web});
+            }
+            q_cv_.notify_one();
         }
-        uint32_t ip = ntohl(peer.sin_addr.s_addr);
-        if (!private_addr(ip) || (!lan && (ip >> 24) != 127) || conns_ >= kMaxConns) {
-            const char* busy = "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            const char* no = "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-            const char* m = conns_ >= kMaxConns ? busy : no;
-            send_all(fd, m, strlen(m));
-            close(fd);
-            continue;
-        }
-        conns_++;
-        if (workers_.empty()) {
-            connection(fd);   // no thread could start: serve it here
-            continue;
-        }
-        {
-            std::lock_guard<std::mutex> g(q_mu_);
-            queue_.push_back(fd);
-        }
-        q_cv_.notify_one();
+    }
+    if (web_fd_ >= 0) {
+        close(web_fd_);
+        web_fd_ = -1;
+        web_bound_port_ = 0;
     }
 }
 
@@ -316,7 +368,7 @@ bool Server::authorized(const std::string& auth, const std::string& query) {
     return d == 0;
 }
 
-void Server::connection(int fd) {
+void Server::connection(int fd, bool web_port) {
     std::string req;
     char buf[4096];
     size_t head_end = std::string::npos;
@@ -363,7 +415,9 @@ void Server::connection(int fd) {
             while (req.size() - head_end - 4 < clen)
                 if (!readsome()) break;
             std::string body = req.substr(head_end + 4, clen);
-            if (path == "/v1/ping") {
+            if (web_port) {
+                web(method, path, query, body, auth, status, type, out);
+            } else if (path == "/v1/ping") {
                 Json j = Json::object();
                 j["ok"] = true;
                 j["name"] = "OpenCodeNX";
@@ -388,6 +442,88 @@ void Server::connection(int fd) {
 }
 
 bool Server::proc(ProcInfo& p, std::string& err) { return be_.process(p, err); }
+
+// The browsers the app allowed: devices.json keeps a SHA-256 of each token.
+bool Server::device_allowed(const std::string& token) {
+    if (token.size() != 48) return false;
+    std::string path = data_dir_ + "/devices.json";
+    struct stat st;
+    int64_t mt = stat(path.c_str(), &st) == 0 ? (int64_t)st.st_mtime * 1000 + (int64_t)st.st_size : -2;
+    std::lock_guard<std::mutex> g(dev_mu_);
+    if (mt != dev_mtime_) {
+        dev_mtime_ = mt;
+        dev_hashes_.clear();
+        std::string text;
+        if (FILE* f = fopen(path.c_str(), "rb")) {
+            char buf[2048];
+            size_t n;
+            while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (1u << 20)) text.append(buf, n);
+            fclose(f);
+        }
+        Json j;
+        if (Json::parse(text, j) && j.is_array())
+            for (size_t i = 0; i < j.size(); i++) {
+                std::string h = j[i]["token_sha256"].str();
+                if (h.size() == 64) dev_hashes_.push_back(h);
+            }
+    }
+    std::string h = sha256_hex(token);
+    for (const auto& x : dev_hashes_)
+        if (x == h) return true;
+    return false;
+}
+
+void Server::web(const std::string& method, const std::string& path, const std::string& query, const std::string& body,
+                 const std::string& auth, int& status, std::string& type, std::string& out) {
+    bool open;
+    {
+        std::lock_guard<std::mutex> g(cfg_mu_);
+        open = cfg_.web_open;
+    }
+    type = "application/json";
+    auto closed = [&](int st, const char* msg) {
+        status = st;
+        Json j = Json::object();
+        j["ok"] = false;
+        j["closed"] = true;
+        j["error"] = msg;
+        out = j.dump();
+    };
+    if (method == "GET" && (path == "/" || path == "/index.html")) {
+        status = 200;
+        type = "text/html; charset=utf-8";
+        out = web_page();
+        return;
+    }
+    if (method == "GET" && path == "/pair") {
+        Json j = Json::object();
+        j["required"] = !open;
+        j["password"] = false;
+        j["closed"] = true;
+        status = 200;
+        out = j.dump();
+        return;
+    }
+    if (path.compare(0, 6, "/pair/") == 0)
+        return closed(503, "OpenCodeNX is closed on the console: open it there to allow this browser");
+    const std::string pre = "/console/v1/";
+    // Everything else is the app's (/app, /event, /session...): it answers
+    // again once it is open.
+    if (path.compare(0, pre.size(), pre) != 0) return closed(503, "OpenCodeNX is closed on the console");
+    std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
+    if (!open && !device_allowed(token)) {
+        status = 401;
+        out = "{\"ok\":false,\"error\":\"this browser isn't allowed yet: open OpenCodeNX on the console to allow it\"}";
+        return;
+    }
+    std::string api = "/v1/" + path.substr(pre.size());
+    if (api == "/v1/agent" || api.compare(0, 8, "/v1/web/") == 0) {
+        status = 404;
+        out = "{\"ok\":false,\"error\":\"no such route\"}";
+        return;
+    }
+    handle(method, api, query, body, status, type, out);
+}
 
 namespace {
 
@@ -694,6 +830,16 @@ void Server::handle(const std::string& method, const std::string& path, const st
             arr.push_back(j);
         }
         res["apps"] = arr;
+    } else if (path == "/v1/web/release" && post) {
+        // The app is opening and takes the Web UI's port.
+        web_held_until_ = real_ms() + 20000;
+        web_release_ = true;
+        for (int i = 0; i < 40 && web_fd_ >= 0; i++) nap(50);
+        res["released"] = web_fd_ < 0;
+    } else if (path == "/v1/web/take" && post) {
+        // The app is closing: the port is free in a moment.
+        web_held_until_ = 0;
+        web_tried_ = 0;
     } else if (path == "/v1/apps/close" && post) {
         uint64_t prog = 0, pid = 0;
         if (!be_.running(prog, pid, err)) return fail(400, err);

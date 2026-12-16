@@ -172,6 +172,7 @@ void App::toast(const std::string& msg, uint32_t color) {
 void App::save_state() {
     std::string err;
     if (!eng_.config().save_state(&err)) toast("Could not save settings: " + err, th_->error);
+    console::sync_web(eng_);   // the sysmodule signs in browsers as the Web UI does
 }
 
 // ─── Update ──────────────────────────────────────────────────────────────────
