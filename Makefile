@@ -128,11 +128,12 @@ nxsh_wasm.o nxsh_wasi.o: CXXFLAGS += -I$(TOPDIR)/$(WASM3)
 W3_OBJS = $(addprefix w3_,$(notdir $(patsubst %.c,%.o,$(wildcard $(WASM3)/*.c))))
 # TinyCC (src/third_party/tinycc), nxsh's tcc: one compile unit (libtcc.c
 # includes the rest of the compiler, the AArch64 back end and the command
-# line, ocnx_driver.c), built for size.
+# line, ocnx_driver.c), built for size. A pattern rule, as an explicit one
+# here would become make's default goal.
 TINYCC    := src/third_party/tinycc
-tcc_libtcc.o: $(TOPDIR)/$(TINYCC)/libtcc.c
+tcc_%.o: $(TOPDIR)/$(TINYCC)/%.c
 	$(SILENTMSG) $(notdir $<)
-	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/tcc_libtcc.d $(CFLAGS) -w -Os -c $< -o $@ $(ERROR_FILTER)
+	$(SILENTCMD)$(CC) -MMD -MP -MF $(DEPSDIR)/tcc_$*.d $(CFLAGS) -w -Os -c $< -o $@ $(ERROR_FILTER)
 # Built for size: what isn't on the UI's or the agent's hot path. That is the
 # shell and its commands (git included), the tools, the WebUI server, the
 # paired PC, sessions, config, the providers' stream parsers (they wait on
