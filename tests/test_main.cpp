@@ -8655,14 +8655,15 @@ TEST(ocnxd_server) {
     CHECK_EQ(st, 200);
     std::vector<std::string> ev;
     for (auto& e : be.events()) ev.push_back(e.what);
+    // The controller is plugged in with nothing pressed first.
     std::vector<std::string> want = {
-        "pad A 0 0 0 0", "pad - 0 0 0 0", "pad - 32767 -16384 0 0", "pad - 0 0 0 0",
+        "pad - 0 0 0 0", "pad A 0 0 0 0", "pad - 0 0 0 0", "pad - 32767 -16384 0 0", "pad - 0 0 0 0",
         "keys 2 11,225", "keys 0", "keys 0 12", "keys 0", "keys 2 30,225", "keys 0",
         "touch 100,200", "touch -", "keys 0 40", "keys 0",
         "pad R+ZL 0 0 0 0", "pad - 0 0 0 0", "pad R+ZL 0 0 0 0", "pad - 0 0 0 0"};
     CHECK(ev == want);
     if (ev != want) for (auto& e : ev) printf("  event: %s\n", e.c_str());
-    CHECK(r["ms"].number() >= 100 + 60 + 200 + 160 * 1 + 100 + 60 + 80 + 220);
+    CHECK(r["ms"].number() >= 500 + 100 + 60 + 200 + 160 * 1 + 100 + 60 + 80 + 220);
     be.clear_events();
     r = call("POST", "/v1/input", R"({"steps":[{"press":"A"},{"press":"Q"}]})");
     CHECK(st == 400 && r["error"].str().find("step 2: unknown button \"Q\"") == 0);
@@ -8767,6 +8768,32 @@ TEST(ocnxd_server) {
     CHECK(st == 409 && r["error"].str() == "no game is running");
     call("GET", "/v1/nothing", "");
     CHECK_EQ(st, 404);
+    // A fixed set of threads serves every request: many requests leave no
+    // threads behind (on the console each one counted against the system's
+    // thread limit).
+    auto threads = [] {
+        std::string t;
+        if (FILE* f = fopen("/proc/self/status", "rb")) {
+            char b[4096];
+            size_t n;
+            while ((n = fread(b, 1, sizeof b, f)) > 0) t.append(b, n);
+            fclose(f);
+        }
+        size_t at = t.find("Threads:");
+        return at == std::string::npos ? -1 : atoi(t.c_str() + at + 8);
+    };
+    int before = threads();
+    for (int i = 0; i < 40; i++) http_call(port, "GET", "/v1/ping", "", "", &st);
+    CHECK(st == 200 && before > 0 && threads() == before);
+    // The virtual controller is unplugged after two minutes unused.
+    call("POST", "/v1/input", R"({"steps":[{"press":"B"}]})");
+    CHECK(be.pad_attached());
+    be.sleep_ms(119000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    CHECK(be.pad_attached());
+    be.sleep_ms(2000);
+    for (int i = 0; i < 30 && be.pad_attached(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!be.pad_attached());
     srv.stop();
     th.join();
     vfs::remove_tree("/ocx");
@@ -8866,8 +8893,8 @@ TEST(console_tool) {
     r = run(R"({"action":"screen"})");
     CHECK(!r.error && r.images.size() == 1 && r.images[0].mime == "image/jpeg");
     r = run(R"({"action":"press","buttons":["A"],"look":true,"settle":0})");
-    CHECK(!r.error && r.images.size() == 1 && r.output.find("Done in 160 ms.") == 0);
-    CHECK(be.events()[0].what == "pad A 0 0 0 0");
+    CHECK(!r.error && r.images.size() == 1 && r.output.find("Done in 660 ms.") == 0);
+    CHECK(be.events().size() > 1 && be.events()[0].what == "pad - 0 0 0 0" && be.events()[1].what == "pad A 0 0 0 0");
     CHECK_EQ(tool->title(Json::parse_or(R"({"action":"press","buttons":["A","ZR"]})")), std::string("console: press A+ZR"));
     r = run(R"({"action":"press"})");
     CHECK(r.error && r.output == "press needs buttons, like [\"A\"]");
@@ -8990,7 +9017,7 @@ TEST(automation_drives_remote_console) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
         CHECK(!e.busy(sid));
-        CHECK(!be.events().empty() && be.events()[0].what == "pad A 0 0 0 0");
+        CHECK(be.events().size() > 1 && be.events()[1].what == "pad A 0 0 0 0");
         CHECK(contains(all, "Collected the daily reward.") && contains(all, "Done in "));
         // Starting a game from a PC goes through the HOME menu.
         ToolContext ctx;
@@ -9134,7 +9161,7 @@ TEST(overlay_app) {
     d = step(ovl::K_A);
     CHECK(d == "hidden");
     step();
-    CHECK(!be.events().empty() && be.events()[0].what == "pad A 0 0 0 0");
+    CHECK(be.events().size() > 1 && be.events()[1].what == "pad A 0 0 0 0");
     app.show(true);
     step(ovl::K_R);   // back to the agent's tab
 

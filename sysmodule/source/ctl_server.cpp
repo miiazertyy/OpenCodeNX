@@ -21,6 +21,8 @@ namespace {
 
 constexpr size_t kMaxBody = 1 << 20;
 constexpr int kMaxConns = 4;
+// The virtual controller is unplugged after this long unused.
+constexpr uint64_t kPadIdleMs = 120000;
 constexpr size_t kMaxRead = 64 * 1024;
 
 std::string hex(uint64_t v) {
@@ -106,7 +108,6 @@ bool send_all(int fd, const char* p, size_t n) {
     return true;
 }
 
-struct ConnArg { Server* s; int fd; };
 
 // Wall-clock time: the backend's clock may be a test's virtual one.
 uint64_t real_ms() {
@@ -146,7 +147,43 @@ Server::Server(Backend& be, std::string data_dir, std::string sd_root)
 Server::~Server() {
     stop();
     if (listen_fd_ >= 0) close(listen_fd_);
+    {
+        std::lock_guard<std::mutex> g(q_mu_);
+        quit_ = true;
+    }
+    q_cv_.notify_all();
+    for (pthread_t t : workers_) pthread_join(t, nullptr);
     while (conns_ > 0) nap(10);
+}
+
+void Server::start_workers() {
+    if (!workers_.empty()) return;
+    for (int i = 0; i < kMaxConns; i++) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 128 * 1024);
+        pthread_t th;
+        if (pthread_create(&th, &attr, [](void* p) -> void* {
+                ((Server*)p)->worker();
+                return nullptr;
+            }, this) == 0)
+            workers_.push_back(th);
+        pthread_attr_destroy(&attr);
+    }
+}
+
+void Server::worker() {
+    for (;;) {
+        int fd;
+        {
+            std::unique_lock<std::mutex> g(q_mu_);
+            q_cv_.wait(g, [&] { return quit_ || !queue_.empty(); });
+            if (queue_.empty()) return;   // quitting, and nothing left
+            fd = queue_.front();
+            queue_.pop_front();
+        }
+        connection(fd);
+    }
 }
 
 bool Server::listen(const Config& cfg, std::string& err) {
@@ -195,10 +232,12 @@ bool Server::reload_config() {
 }
 
 void Server::serve() {
+    start_workers();
     uint64_t checked = real_ms();
     while (!stop_ && !relisten_) {
         pollfd p{listen_fd_, POLLIN, 0};
         int r = poll(&p, 1, 500);
+        input_.idle(kPadIdleMs);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
             checked = real_ms();
             if (reload_config()) { relisten_ = true; break; }
@@ -225,23 +264,15 @@ void Server::serve() {
             continue;
         }
         conns_++;
-        auto* arg = new ConnArg{this, fd};
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 128 * 1024);
-        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-        pthread_t th;
-        if (pthread_create(&th, &attr, [](void* p) -> void* {
-                auto* a = (ConnArg*)p;
-                a->s->connection(a->fd);
-                delete a;
-                return nullptr;
-            }, arg) != 0) {
-            conns_--;
-            close(fd);
-            delete arg;
+        if (workers_.empty()) {
+            connection(fd);   // no thread could start: serve it here
+            continue;
         }
-        pthread_attr_destroy(&attr);
+        {
+            std::lock_guard<std::mutex> g(q_mu_);
+            queue_.push_back(fd);
+        }
+        q_cv_.notify_one();
     }
 }
 

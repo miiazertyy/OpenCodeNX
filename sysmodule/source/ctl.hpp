@@ -13,9 +13,12 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
+#include <pthread.h>
 #include <string>
 #include <utility>
 #include <vector>
@@ -130,6 +133,9 @@ public:
     bool run(const Json& steps, Json& report, std::string& err);
     bool check(const Json& steps, std::string& err, int depth = 0);
     void release();  // everything up, and the controller detached
+    // Unplugs the virtual controller once nothing has used it for idle_ms
+    // and nothing is held, so the console's own controllers are player 1 again.
+    void idle(uint64_t idle_ms);
     void cancel() { cancel_ = true; }
     // Records the player's controller for ms milliseconds, as "set"/"wait" steps.
     bool record(int ms, Json& steps, std::string& err);
@@ -144,6 +150,7 @@ private:
     PadState pad_;
     int64_t elapsed_ = 0;
     int pressed_ = 0;
+    std::atomic<uint64_t> last_{0};
 };
 
 // ---- memory (ctl_memory.cpp) ----
@@ -219,6 +226,18 @@ public:
 
 private:
     void connection(int fd);
+    // A fixed set of threads serves the connections. A thread per connection
+    // leaked on the console (libnx frees a thread only when it is joined), and
+    // each leaked thread counted against the system's thread limit, which
+    // every system module shares: past it, the system's own fatal handler
+    // couldn't start and the console stopped with an Atmosphere error.
+    void start_workers();
+    void worker();
+    std::mutex q_mu_;
+    std::condition_variable q_cv_;
+    std::deque<int> queue_;
+    std::vector<pthread_t> workers_;
+    bool quit_ = false;
     bool proc(ProcInfo& p, std::string& err);
     Backend& be_;
     std::string data_dir_, sd_root_;

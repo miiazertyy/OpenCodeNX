@@ -26,6 +26,7 @@ constexpr uint64_t kShiftMod = 1ull << 1;   // HidKeyboardModifier_Shift
 constexpr uint8_t kLeftShift = 0xE1;
 constexpr int kMaxMs = 120000;              // one request presses for two minutes at most
 constexpr int kMaxSteps = 20000;
+constexpr int kAttachMs = 500;             // for a new controller to be seen
 
 int clamp_axis(double v) {
     // -1..1 as a fraction of the stick's range; bigger numbers are raw units.
@@ -207,7 +208,24 @@ bool Input::wait(int ms) {
     return !cancel_;
 }
 
-bool Input::apply(std::string& err) { return be_.pad_set(pad_, err); }
+bool Input::apply(std::string& err) {
+    if (!be_.pad_attached()) {
+        // A controller that was just plugged in: the console takes a moment
+        // to see it, and a press sent at once only wakes it up.
+        if (!be_.pad_set(PadState(), err)) return false;
+        be_.sleep_ms(kAttachMs);
+    }
+    return be_.pad_set(pad_, err);
+}
+
+void Input::idle(uint64_t idle_ms) {
+    if (!be_.pad_attached()) return;
+    std::unique_lock<std::mutex> g(run_mu_, std::try_to_lock);
+    if (!g.owns_lock()) return;   // steps are running
+    if (pad_.buttons || pad_.lx || pad_.ly || pad_.rx || pad_.ry) return;
+    if (be_.now_ms() - last_ < idle_ms) return;
+    be_.pad_detach();
+}
 
 bool Input::step(const Json& s, std::string& err, int depth) {
     if (cancel_) { err = "stopped"; return false; }
@@ -357,6 +375,7 @@ bool Input::run(const Json& steps, Json& report, std::string& err) {
         be_.touch_set({}, e2);
         be_.keys_set(0, {}, e2);
     }
+    last_ = be_.now_ms();
     report = Json::object();
     report["ms"] = (double)(be_.now_ms() - t0);
     report["held"] = button_names(pad_.buttons);
