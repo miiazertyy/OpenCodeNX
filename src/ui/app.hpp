@@ -217,6 +217,8 @@ private:
     std::atomic<int> variants_gen_{0};
     std::atomic<int> runners_gen_{0};
     int runners_seen_ = 0;
+    std::atomic<int> mcp_gen_{0};   // an MCP server's state changed
+    int mcp_seen_ = 0;
     std::string variants_key_;
     Engine::VariantState variants_;
     void open_settings();
@@ -227,6 +229,7 @@ private:
     void open_commands();
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
+    void open_mcp();                                    // MCP servers: their state, on and off
     void open_update();                                 // check, download and install a release
     void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
     int qr_modules(const std::string& text);            // QR side in modules (0 = too long)

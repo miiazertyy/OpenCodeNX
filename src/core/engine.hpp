@@ -101,6 +101,9 @@ public:
     // project config and AGENTS.md are looked up ("/" on the console).
     bool init(const std::string& data_dir, const std::string& project_dir, std::string* err = nullptr);
     void reload();   // config, agents, commands, skills
+    // Reads the config files' "mcp" again and starts, restarts or stops
+    // servers to match.
+    void reload_mcp();
 
     Config& config() { return config_; }
     const AgentRegistry& agents() const { return agents_; }

@@ -7498,7 +7498,8 @@ struct McpHttpServer {
     std::thread th;
     std::mutex mu;
     std::condition_variable cv;
-    std::deque<std::string> old_out;   // events for the GET stream of /old
+    std::map<std::string, std::deque<std::string>> old_out;   // events for each GET stream of /old
+    int next_sid = 7;
     std::vector<std::string> seen;     // "METHOD path method-or-answer session"
     int threads = 0;
     static std::string rpc_answer(const Json& m) {
@@ -7571,24 +7572,33 @@ struct McpHttpServer {
         } else if (path == "/old" && method == "POST") {
             reply("405 Method Not Allowed", "text/plain", "", "no");
         } else if (path == "/old" && method == "GET") {
-            std::string head2 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\ndata: /old/msg?sid=7\n\n";
-            if (send(c, head2.data(), head2.size(), 0) < 0) {}
-            while (!stop) {
+            std::string sid;
+            {
+                std::lock_guard<std::mutex> lk(mu);
+                sid = std::to_string(next_sid++);
+            }
+            std::string head2 = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: endpoint\ndata: /old/msg?sid=" + sid + "\n\n";
+            bool gone = send(c, head2.data(), head2.size(), MSG_NOSIGNAL) < 0;
+            while (!stop && !gone) {
                 std::unique_lock<std::mutex> lk(mu);
-                cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return !old_out.empty() || stop; });
-                while (!old_out.empty()) {
-                    std::string ev = "event: message\ndata: " + old_out.front() + "\n\n";
-                    old_out.pop_front();
+                auto& q = old_out[sid];
+                cv.wait_for(lk, std::chrono::milliseconds(100), [&] { return !q.empty() || stop; });
+                while (!q.empty()) {
+                    std::string ev = "event: message\ndata: " + q.front() + "\n\n";
+                    q.pop_front();
                     lk.unlock();
-                    if (send(c, ev.data(), ev.size(), 0) < 0) {}
+                    if (send(c, ev.data(), ev.size(), MSG_NOSIGNAL) < 0) gone = true;
                     lk.lock();
                 }
+                // The client left: a read sees the end of the connection.
+                char b;
+                if (recv(c, &b, 1, MSG_DONTWAIT) == 0) gone = true;
             }
         } else if (starts_with(path, "/old/msg") && method == "POST") {
             reply("202 Accepted", "", "", "");
             if (m.has("id") && m.has("method")) {
                 std::lock_guard<std::mutex> lk(mu);
-                old_out.push_back(rpc_answer(m));
+                old_out[path.substr(path.find("sid=") + 4)].push_back(rpc_answer(m));
                 cv.notify_all();
             }
         } else
@@ -7726,10 +7736,95 @@ TEST(mcp_servers) {
     CHECK(e.mcp().status("web", st["web"]) && st["web"].status == "disconnected");
     CHECK(!e.mcp().find("web_echo", *std::make_unique<mcp::ToolDef>()));
     CHECK(e.mcp().connect("web"));
+    e.mcp().wait_ready(30000);
     CHECK(e.mcp().status("web", st["web"]) && st["web"].status == "connected");
     vfs::write_file("/mcpt/data/opencodenx.json", "{}");
     e.reload();
     CHECK(e.mcp().status().empty());
     e.shutdown();
     vfs::remove_tree("/mcpt");
+}
+
+// The WebUI's Extensions page: MCP servers listed, added, changed, turned off
+// and removed in opencodenx.json, with secrets hidden.
+TEST(server_mcp_routes) {
+    http::global_init();
+    McpHttpServer web;
+    CHECK(web.start());
+    std::string base = "http://127.0.0.1:" + std::to_string(web.port);
+    vfs::mkdirs("/mcps/data");
+    vfs::mkdirs("/mcps/proj");
+    vfs::write_file("/mcps/data/opencodenx.json",
+                    "{\"theme\": \"x\", \"mcp\": {\"web\": {\"type\": \"remote\", \"url\": \"" + base + "/mcp\", \"headers\": {\"X-Key\": \"k\", \"Ref\": \"{env:HOME}\"}}}}");
+    vfs::write_file("/mcps/proj/opencodenx.json", "{\"mcp\": {\"proj\": {\"type\": \"remote\", \"url\": \"" + base + "/old\"}}}");
+    Engine e;
+    e.init("/mcps/data", "/mcps/proj");
+    e.config().server_pairing = false;
+    e.mcp().wait_ready(30000);
+    Server srv(e);
+    int port = 0;
+    for (int p = 47870; p < 47890 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    Json l = Json::parse_or(http_call(port, "GET", "/mcp", "", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK_EQ(l["web"]["status"].str(), "connected");
+    CHECK_EQ(l["web"]["toolList"].size(), (size_t)2);
+    CHECK(l["web"]["editable"].boolean());
+    CHECK_EQ(l["web"]["config"]["headers"]["X-Key"].str(), "••••••••");
+    CHECK_EQ(l["web"]["config"]["headers"]["Ref"].str(), "{env:HOME}");   // a reference, not a secret
+    CHECK_EQ(l["proj"]["status"].str(), "connected");
+    CHECK(!l["proj"]["editable"].boolean());
+    CHECK_EQ(l["proj"]["source"].str(), "/mcps/proj/opencodenx.json");
+    CHECK(!contains(http_call(port, "GET", "/config", "", "", &st), "X-Key"));
+    // Saved again with the hidden value: the key stays.
+    Json body = Json::object();
+    body["name"] = "web";
+    body["config"] = l["web"]["config"];
+    body["config"]["headers"]["X-New"] = "n";
+    Json r = Json::parse_or(http_call(port, "POST", "/mcp", body.dump(), "", &st));
+    CHECK_EQ(st, 200);
+    CHECK_EQ(r["config"]["headers"]["X-New"].str(), "••••••••");
+    Json file;
+    CHECK(Config::read_config_file("/mcps/data/opencodenx.json", file));
+    CHECK_EQ(file["mcp"]["web"]["headers"]["X-Key"].str(), "k");
+    CHECK_EQ(file["mcp"]["web"]["headers"]["X-New"].str(), "n");
+    CHECK_EQ(file["theme"].str(), "x");   // the rest of the file is kept
+    // A new one, then a wrong one.
+    http_call(port, "POST", "/mcp", "{\"name\": \"two\", \"config\": {\"type\": \"remote\", \"url\": \"" + base + "/mcp\"}}", "", &st);
+    CHECK_EQ(st, 200);
+    e.mcp().wait_ready(30000);
+    Json one;
+    CHECK(contains(http_call(port, "POST", "/mcp", "{\"name\": \"a b\", \"config\": {}}", "", &st), "letters, digits"));
+    CHECK_EQ(st, 400);
+    CHECK(contains(http_call(port, "POST", "/mcp", "{\"name\": \"bad\", \"config\": {\"url\": \"ftp://x\"}}", "", &st), "needs an http(s) url"));
+    CHECK_EQ(st, 400);
+    // Off and on, kept in the file.
+    r = Json::parse_or(http_call(port, "PATCH", "/mcp/two", "{\"enabled\": false}", "", &st));
+    CHECK_EQ(r["status"].str(), "disabled");
+    CHECK(Config::read_config_file("/mcps/data/opencodenx.json", file) && file["mcp"]["two"]["enabled"].boolean(true) == false);
+    http_call(port, "PATCH", "/mcp/proj", "{\"enabled\": false}", "", &st);
+    CHECK_EQ(st, 409);   // set in the project's file
+    http_call(port, "PATCH", "/mcp/nope", "{\"enabled\": false}", "", &st);
+    CHECK_EQ(st, 404);
+    // Disconnected and connected again, for now only.
+    r = Json::parse_or(http_call(port, "POST", "/mcp/proj/disconnect", "", "", &st));
+    CHECK_EQ(r["status"].str(), "disconnected");
+    http_call(port, "POST", "/mcp/proj/connect", "", "", &st);
+    CHECK_EQ(st, 200);
+    e.mcp().wait_ready(30000);
+    mcp::Status ps;
+    CHECK(e.mcp().status("proj", ps) && ps.status == "connected");
+    // Removed.
+    http_call(port, "DELETE", "/mcp/two", "", "", &st);
+    CHECK_EQ(st, 200);
+    l = Json::parse_or(http_call(port, "GET", "/mcp", "", "", &st));
+    CHECK(!l.has("two") && l.has("web"));
+    http_call(port, "DELETE", "/mcp/proj", "", "", &st);
+    CHECK_EQ(st, 409);
+    srv.stop();
+    e.shutdown();
+    vfs::remove_tree("/mcps");
 }

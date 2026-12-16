@@ -314,7 +314,14 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
     runner::hub().listen(this, [this] { emit("runner.updated", Json::object()); });
     mcp_->on_change([this](const std::string& name) {
         mcp::Status st;
-        if (mcp_->status(name, st)) emit("mcp.updated", st.to_json());
+        if (mcp_->status(name, st)) {
+            emit("mcp.updated", st.to_json());
+        } else {   // no longer in the config
+            Json j = Json::object();
+            j["name"] = name;
+            j["status"] = "removed";
+            emit("mcp.updated", j);
+        }
     });
     automations_->load(data_dir_ + "/automations.json", now_ms());
     if (!saver_started_) {
@@ -392,6 +399,15 @@ void Engine::reload() {
     load_commands();
     load_skills();
     mcp_->configure(config_.raw["mcp"], project_dir_);
+}
+
+void Engine::reload_mcp() {
+    Json m = Config::load_mcp(data_dir_, project_dir_);
+    {
+        Lock lk(mu_);
+        config_.raw["mcp"] = m;
+    }
+    mcp_->configure(m, project_dir_);
 }
 
 // ─────────────────────────────── events ───────────────────────────────

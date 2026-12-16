@@ -410,12 +410,7 @@ static bool load_json_file(const std::string& path, Json& out, std::vector<std::
     return true;
 }
 
-bool Config::load(const std::string& dir, const std::string& project_dir) {
-    data_dir = dir;
-    errors.clear();
-    raw = Json::object();
-    permissions.clear();
-
+std::vector<std::pair<std::string, std::string>> Config::config_files(const std::string& dir, const std::string& project_dir) {
     std::vector<std::pair<std::string, std::string>> files;   // path, its folder
     for (const char* name : {"opencode.json", "opencodenx.jsonc", "opencodenx.json"})
         files.emplace_back(dir + "/" + name, dir);
@@ -436,6 +431,35 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         std::string p = vfs::normalize("/", env);
         files.emplace_back(p, vfs::dirname(p));
     }
+    return files;
+}
+
+bool Config::read_config_file(const std::string& path, Json& out) {
+    std::vector<std::string> ignored;
+    return load_json_file(path, out, ignored) && out.is_object();
+}
+
+Json Config::load_mcp(const std::string& dir, const std::string& project_dir, std::map<std::string, std::string>* origins) {
+    Json mcp = Json::object();
+    for (const auto& f : config_files(dir, project_dir)) {
+        Json j;
+        if (!read_config_file(f.first, j) || !j["mcp"].is_object()) continue;
+        Json m = j["mcp"];
+        substitute_variables(m, f.second);
+        for (const auto& kv : m.items())
+            if (origins) (*origins)[kv.first] = f.first;
+        mcp.merge(m);
+    }
+    return mcp;
+}
+
+bool Config::load(const std::string& dir, const std::string& project_dir) {
+    data_dir = dir;
+    errors.clear();
+    raw = Json::object();
+    permissions.clear();
+
+    auto files = config_files(dir, project_dir);
 
     for (const auto& f : files) {
         Json j;
@@ -677,6 +701,20 @@ bool Config::save_config_value(const std::string& key, const Json& value, std::s
     (*cur)[parts.back()] = value;
     if (!vfs::write_file_atomic(config_path(), j.dump(2) + "\n", err)) return false;
     return true;
+}
+
+bool Config::remove_config_value(const std::string& key, std::string* err) {
+    Json j;
+    if (!read_config_file(config_path(), j)) return false;
+    Json* cur = &j;
+    auto parts = split(key, '.', false);
+    for (size_t i = 0; i + 1 < parts.size(); i++) {
+        cur = cur->find(parts[i]);
+        if (!cur || !cur->is_object()) return false;
+    }
+    if (!cur->find(parts.back())) return false;
+    cur->erase(parts.back());
+    return vfs::write_file_atomic(config_path(), j.dump(2) + "\n", err);
 }
 
 }  // namespace oc

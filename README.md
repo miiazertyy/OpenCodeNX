@@ -619,6 +619,39 @@ in a Chrome window on the paired PC, whose cookies then come back so the
 sign-in holds for the agent too. Downloads saved with **http** show their progress, and one
 that stops part way resumes where it stopped.
 
+### MCP servers
+
+Tools from MCP servers join the agent's own, named `server_tool` as in
+OpenCode, and ask before they run like any other tool. Add servers in the
+WebUI (**Settings › Extensions**), or in the `mcp` section of
+`opencodenx.json`, which takes OpenCode's form:
+
+```json
+{
+  "mcp": {
+    "github": {
+      "type": "remote",
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer {env:GITHUB_TOKEN}" }
+    },
+    "notes": { "type": "local", "command": ["node", "/switch/mcp/notes.js"], "environment": { "NOTES_DIR": "/notes" } }
+  }
+}
+```
+
+* **Remote servers** speak MCP's streamable HTTP, or the older HTTP + SSE
+  form for servers that still use it.
+* **Local servers** run in nxsh on the console, so a server written for
+  `node` or `python3` runs there as it is. On a PC, `"nxsh": true` does the
+  same; without it the command runs as a program of the PC.
+* A server that stops is started again; one that fails says why in the
+  list. On the console, **+ › MCP servers** shows each one's
+  state and turns it on or off; in the WebUI, Extensions also edits and
+  removes them. Header and environment values stay on the console: the
+  WebUI shows dots in their place.
+* `opencodenx mcp` lists the servers and their tools on a PC, and
+  `"enabled": false` keeps one in the file but off.
+
 ### A paired PC
 
 For what the console has no tools for (a compiler, `npm install` with

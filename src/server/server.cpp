@@ -284,6 +284,99 @@ PromptInput prompt_from(const std::string& sid, const Json& body) {
 
 }  // namespace
 
+// ─── MCP servers (the Extensions page) ───────────────────────────────────────
+
+// Shown in place of header, environment and OAuth secrets; sent back
+// unchanged, it keeps the value already saved.
+static const char kSecret[] = "\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022";
+
+static bool is_reference(const std::string& v) {   // "{env:X}" or "{file:X}" alone
+    return (starts_with(v, "{env:") || starts_with(v, "{file:")) && v.find('}') == v.size() - 1;
+}
+
+static Json redact_mcp(Json j) {
+    if (!j.is_object()) return j;
+    for (const char* k : {"headers", "environment", "env"}) {
+        Json* o = j.find(k);
+        if (!o || !o->is_object()) continue;
+        for (auto& kv : o->items())
+            if (kv.second.is_string() && !is_reference(kv.second.str())) kv.second = Json(kSecret);
+    }
+    Json* oa = j.find("oauth");
+    Json* cs = oa && oa->is_object() ? oa->find("clientSecret") : nullptr;
+    if (cs && cs->is_string() && !is_reference(cs->str())) *cs = Json(kSecret);
+    return j;
+}
+
+static void restore_secrets(Json& j, const Json& old) {
+    for (const char* k : {"headers", "environment", "env"}) {
+        Json* o = j.find(k);
+        if (!o || !o->is_object()) continue;
+        std::vector<std::string> keys;
+        for (const auto& kv : o->items())
+            if (kv.second.is_string() && kv.second.str() == kSecret) keys.push_back(kv.first);
+        for (const auto& key : keys) {
+            const Json* was = old.find(k) ? old.find(k)->find(key) : nullptr;
+            if (was && was->is_string()) (*o)[key] = *was;
+            else o->erase(key);
+        }
+    }
+    Json* oa = j.find("oauth");
+    Json* cs = oa && oa->is_object() ? oa->find("clientSecret") : nullptr;
+    if (cs && cs->is_string() && cs->str() == kSecret) {
+        const Json* was = old.find("oauth") ? old.find("oauth")->find("clientSecret") : nullptr;
+        if (was && was->is_string()) *cs = *was;
+        else oa->erase("clientSecret");
+    }
+}
+
+static bool mcp_name_ok(const std::string& n) {
+    if (n.empty() || n.size() > 64) return false;
+    for (char ch : n)
+        if (!isalnum((unsigned char)ch) && ch != '_' && ch != '-') return false;
+    return true;
+}
+
+// Every server: its status, tools, the file its entry comes from and that
+// entry as written (secrets hidden). editable: it is in opencodenx.json.
+static Json mcp_list(Engine& e) {
+    std::map<std::string, std::string> origins;
+    Config::load_mcp(e.data_dir(), e.project_dir(), &origins);
+    const std::string global = e.config().config_path();
+    auto tools = e.mcp().tools();
+    std::map<std::string, Json> files;
+    Json out = Json::object();
+    for (const auto& st : e.mcp().status()) {
+        Json j = st.to_json();
+        Json tl = Json::array();
+        for (const auto& t : tools) {
+            if (t.server != st.name) continue;
+            Json x = Json::object();
+            x["id"] = t.id;
+            x["name"] = t.name;
+            x["description"] = t.description;
+            tl.push_back(x);
+        }
+        j["toolList"] = tl;
+        auto it = origins.find(st.name);
+        std::string src = it == origins.end() ? "" : it->second;
+        j["source"] = src;
+        j["editable"] = !src.empty() && src == global;
+        if (!src.empty()) {
+            if (!files.count(src)) {
+                Json f;
+                Config::read_config_file(src, f);
+                files[src] = f;
+            }
+            const Json* m = files[src].find("mcp");
+            const Json* c = m ? m->find(st.name) : nullptr;
+            if (c) j["config"] = redact_mcp(*c);
+        }
+        out[st.name] = j;
+    }
+    return out;
+}
+
 Server::~Server() { stop(); }
 
 // ─── Pairing ─────────────────────────────────────────────────────────────────
@@ -627,6 +720,64 @@ void Server::handle(int fd) {
         return;
     }
 
+    // ── MCP servers (Settings, Extensions) ──
+    if (m == "GET" && req.path == "/mcp") { json(fd, mcp_list(e)); return; }
+    if ((m == "POST" && req.path == "/mcp") || (m == "PATCH" && parts.size() == 2 && parts[0] == "mcp")) {
+        std::string name = m == "POST" ? trim(body["name"].str()) : parts[1];
+        if (!mcp_name_ok(name)) { error(fd, 400, "a server's name is letters, digits, _ and - (up to 64)"); return; }
+        Config& c = e.config();
+        Json file;
+        Config::read_config_file(c.config_path(), file);
+        const Json* mm = file.find("mcp");
+        const Json* old = mm ? mm->find(name) : nullptr;
+        Json entry;
+        if (m == "POST") {
+            entry = body["config"];
+            if (old) restore_secrets(entry, *old);
+        } else {
+            if (!old) {
+                std::map<std::string, std::string> origins;
+                Config::load_mcp(e.data_dir(), e.project_dir(), &origins);
+                auto it = origins.find(name);
+                if (it == origins.end()) error(fd, 404, "no MCP server named " + name);
+                else error(fd, 409, name + " is set in " + it->second + "; change it there");
+                return;
+            }
+            entry = *old;
+            if (body["enabled"].is_bool()) entry["enabled"] = body["enabled"];
+        }
+        mcp::ServerConfig sc;
+        std::string err;
+        if (!mcp::ServerConfig::from_json(name, entry, sc, &err)) { error(fd, 400, err); return; }
+        if (!c.save_config_value("mcp." + name, entry, &err)) { error(fd, 500, err); return; }
+        e.reload_mcp();
+        Json all = mcp_list(e);
+        json(fd, all[name]);
+        return;
+    }
+    if (m == "DELETE" && parts.size() == 2 && parts[0] == "mcp") {
+        std::string err;
+        if (!mcp_name_ok(parts[1]) || !e.config().remove_config_value("mcp." + parts[1], &err)) {
+            if (!err.empty()) { error(fd, 500, err); return; }
+            std::map<std::string, std::string> origins;
+            Config::load_mcp(e.data_dir(), e.project_dir(), &origins);
+            auto it = origins.find(parts[1]);
+            if (it == origins.end()) error(fd, 404, "no MCP server named " + parts[1]);
+            else error(fd, 409, parts[1] + " is set in " + it->second + "; remove it there");
+            return;
+        }
+        e.reload_mcp();
+        json(fd, Json(true));
+        return;
+    }
+    if (m == "POST" && parts.size() == 3 && parts[0] == "mcp" && (parts[2] == "connect" || parts[2] == "disconnect")) {
+        bool ok = parts[2] == "connect" ? e.mcp().connect(parts[1]) : e.mcp().disconnect(parts[1]);
+        if (!ok) { error(fd, 404, "no MCP server named " + parts[1]); return; }
+        Json all = mcp_list(e);
+        json(fd, all[parts[1]]);
+        return;
+    }
+
     // ── Paired devices ──
     if (m == "GET" && req.path == "/pair/devices") {
         Json arr = Json::array();
@@ -895,7 +1046,10 @@ void Server::handle(int fd) {
     }
     if (m == "GET" && req.path == "/config") {
         Json j = e.config().raw;
-        if (j.is_object()) j.erase("provider");   // may hold keys
+        if (j.is_object()) {   // these may hold keys; /mcp shows MCP servers without them
+            j.erase("provider");
+            j.erase("mcp");
+        }
         j["model"] = e.config().effective_model();
         j["small_model"] = e.config().effective_small_model();
         j["default_agent"] = e.config().default_agent;

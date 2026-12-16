@@ -171,6 +171,18 @@ public:
     void remember_model(const std::string& ref);
     // Writes a key into opencodenx.json (comments in that file are lost).
     bool save_config_value(const std::string& key, const Json& value, std::string* err = nullptr);
+    // Removes a key from opencodenx.json; true when it was there and the file was written.
+    bool remove_config_value(const std::string& key, std::string* err = nullptr);
+    // The config files read, lowest priority first: (path, the folder their
+    // {file:} paths start from).
+    static std::vector<std::pair<std::string, std::string>> config_files(const std::string& dir, const std::string& project_dir);
+    // A config file as written ({env:} and {file:} left as they are); false
+    // when it is missing or not JSON.
+    static bool read_config_file(const std::string& path, Json& out);
+    // The "mcp" object merged from every config file, {env:} and {file:}
+    // filled in. origins: the file each server's entry last came from.
+    static Json load_mcp(const std::string& dir, const std::string& project_dir,
+                         std::map<std::string, std::string>* origins = nullptr);
 
     std::string config_path() const { return data_dir + "/opencodenx.json"; }
     std::string auth_path() const { return data_dir + "/auth.json"; }

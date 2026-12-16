@@ -551,6 +551,12 @@ svg.i.only-m { display: none; }
 .srow .sl { flex: 1; min-width: 0; }
 .srow .sd { color: var(--faint); font-size: 13px; margin-top: 2px; word-break: break-word; }
 .srow .sc { flex: none; display: flex; align-items: center; gap: 8px; }
+.mst { font-size: 12px; font-weight: var(--w-medium); color: var(--faint); margin-left: 6px; }
+.mst.ok { color: var(--ok); }
+.mst.warn { color: var(--warn); }
+.mst.bad { color: var(--bad); }
+.mcpform { margin-top: 16px; padding: 0; }
+.mcpform input[type=text] { width: 100%; }
 .spage .li { font-size: 13px; }
 .keys .srow { padding: 8px 0; }
 .keys kbd { font-size: 12px; padding: 2px 6px; }
@@ -1692,6 +1698,9 @@ function onEvent(e) {
       loadAll().catch(fail);
       break;
     case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
+    case "mcp.updated":
+      if (S.setPage === "extensions" && $("#mcpl")) { clearTimeout(S.mcpT); S.mcpT = setTimeout(mcpLoad, 150); }
+      break;
     case "runner.updated": if (window.termPc) termPc(); if (S.setPage === "devices" && $("#pcs")) settingsPage("devices"); break;
     case "variant.updated": {
       S.config.model_variants = S.config.model_variants || {};
@@ -3285,7 +3294,7 @@ function openConnect(pid) {
 
 // ─── Settings window (OpenCode's pages, kept to what means something on the console) ─
 const PAGES = [["general", "General", "settings-gear"], ["folders", "Folders", "folder"], ["appearance", "Appearance", "appearance"], ["notifications", "Notifications", "notifications"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
-  ["devices", "Phone & PC", "monitor"], ["shortcuts", "Shortcuts", "keyboard"], ["about", "About", "info"]];
+  ["extensions", "Extensions", "server"], ["devices", "Phone & PC", "monitor"], ["shortcuts", "Shortcuts", "keyboard"], ["about", "About", "info"]];
 function openSettings(page) {
   page = page || S.setPage || "general";
   openModal(null, `<div class="set"><nav class="snav"><div class="snh">Settings</div>` +
@@ -3399,6 +3408,14 @@ async function settingsPage(page) {
       bindConnectList($("#plist"), $("#psearch"));
       $("#psearch").focus();
       break;
+    case "extensions": {
+      el.innerHTML = `<h2>${title}</h2><h3>MCP servers</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">Their tools join the agent's, named <code style="font-family:var(--mono)">server_tool</code>. They are saved in opencodenx.json, in the \u201cmcp\u201d section as in OpenCode.</p>` +
+        `<div class="devs" id="mcpl"><p style="color:var(--faint);font-size:13px">Loading\u2026</p></div><div id="mcpf"></div>` +
+        `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">Add a server</button></div>`;
+      $("#mcpadd").onclick = () => mcpForm();
+      await mcpLoad();
+      break;
+    }
     case "devices": {
       el.innerHTML = `<h2>${title}</h2><p style="color:var(--faint);font-size:13px">Loading…</p>`;
       let devs = [], pcs = [];
@@ -3435,6 +3452,113 @@ async function settingsPage(page) {
       showUpdate();
       break;
   }
+}
+// MCP servers (Settings, Extensions). Secrets come back as \u2022\u2022\u2022 and are kept when sent back unchanged.
+const MCP_SECRET = "\u2022".repeat(8);
+const MCP_STATUS = { connected: ["Connected", "ok"], connecting: ["Connecting", "warn"], failed: ["Failed", "bad"], disabled: ["Off", ""], disconnected: ["Disconnected", ""] };
+async function mcpLoad() {
+  let list;
+  try { list = await api("GET", "/mcp"); } catch (e) { return fail(e); }
+  S.mcp = list;
+  mcpRender();
+}
+function mcpRender() {
+  const el = $("#mcpl");
+  if (!el || S.setPage !== "extensions") return;
+  const names = Object.keys(S.mcp || {}).sort();
+  if (!names.length) { el.innerHTML = `<p style="color:var(--faint);font-size:13px">None yet.</p>`; return; }
+  el.innerHTML = names.map(n => {
+    const m = S.mcp[n], [label, cls] = MCP_STATUS[m.status] || [m.status, ""];
+    const tools = (m.toolList || []).map(t => t.name);
+    const desc = `<code style="font-family:var(--mono);font-size:12px">${esc(m.target || "")}</code>` +
+      (m.error ? `<div style="color:var(--bad)">${esc(m.error)}</div>` : "") +
+      (tools.length ? `<div>${tools.length === 1 ? "1 tool" : tools.length + " tools"}: ${esc(tools.join(", "))}</div>` : "") +
+      (!m.editable && m.source ? `<div>Set in ${esc(m.source)}</div>` : "");
+    const ctl = (m.editable ? tog("mcpon-" + n, m.status !== "disabled") : "") +
+      (m.status === "failed" || m.status === "disconnected" ? `<button class="btn ghost" data-mcon="${esc(n)}">Connect</button>` : "") +
+      (!m.editable && m.status === "connected" ? `<button class="btn ghost" data-mcoff="${esc(n)}">Disconnect</button>` : "") +
+      (m.editable ? `<button class="btn ghost" data-medit="${esc(n)}">Edit</button><button class="btn ghost warn" data-mrm="${esc(n)}">Remove</button>` : "");
+    return srow(`${esc(n)} <span class="mst ${cls}">${esc(label)}</span>`, desc, ctl);
+  }).join("");
+  names.forEach(n => {
+    const t = document.getElementById("mcpon-" + n);
+    if (t) t.onchange = () => api("PATCH", "/mcp/" + n, { enabled: t.checked }).then(mcpLoad, e => { fail(e); mcpLoad(); });
+  });
+  el.querySelectorAll("[data-mcon]").forEach(b => b.onclick = () => api("POST", "/mcp/" + b.dataset.mcon + "/connect").then(mcpLoad, fail));
+  el.querySelectorAll("[data-mcoff]").forEach(b => b.onclick = () => api("POST", "/mcp/" + b.dataset.mcoff + "/disconnect").then(mcpLoad, fail));
+  el.querySelectorAll("[data-medit]").forEach(b => b.onclick = () => mcpForm(b.dataset.medit));
+  el.querySelectorAll("[data-mrm]").forEach(b => b.onclick = async () => {
+    // The settings are already a dialog: the button asks once more itself.
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = "Remove it?"; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Remove"; } }, 4000); return; }
+    await api("DELETE", "/mcp/" + b.dataset.mrm).catch(fail);
+    mcpLoad();
+  });
+}
+// A command line split like a shell would: quotes and backslashes.
+function shellWords(s) {
+  const out = []; let cur = null, q = "";
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i];
+    if (q) { if (ch === q) q = ""; else if (ch === "\\" && q === '"' && i + 1 < s.length) cur += s[++i]; else cur += ch; continue; }
+    if (ch === "'" || ch === '"') { q = ch; cur = cur || ""; continue; }
+    if (ch === "\\" && i + 1 < s.length) { cur = (cur || "") + s[++i]; continue; }
+    if (/\s/.test(ch)) { if (cur !== null) out.push(cur), cur = null; continue; }
+    cur = (cur || "") + ch;
+  }
+  if (cur !== null) out.push(cur);
+  return out;
+}
+const shellQuote = a => /^[\w@%+=:,./-]+$/.test(a) ? a : "'" + a.replace(/'/g, "'\\''") + "'";
+function mcpForm(name) {
+  const f = $("#mcpf");
+  if (!f) return;
+  const m = name ? S.mcp[name] : null, c = (m && m.config) || {};
+  const remote = (c.type || (c.url ? "remote" : "local")) === "remote";
+  const cmd = Array.isArray(c.command) ? c.command.concat(c.args || []) : c.command ? [c.command].concat(c.args || []) : [];
+  const pairs = (o, sep) => Object.entries(o || {}).map(([k, v]) => k + sep + v).join("\n");
+  f.innerHTML = `<div class="form aform mcpform"><h3>${name ? "Edit " + esc(name) : "New MCP server"}</h3>` +
+    `<label>Name<input type="text" id="mfname" value="${esc(name || "")}" placeholder="github" maxlength="64"${name ? " disabled" : ""}></label>` +
+    `<label>Kind<select class="sel" id="mfkind"><option value="local"${remote ? "" : " selected"}>Local: a command the console runs</option><option value="remote"${remote ? " selected" : ""}>Remote: a URL</option></select></label>` +
+    `<div data-mk="local"><label>Command<input type="text" id="mfcmd" value="${esc(cmd.map(shellQuote).join(" "))}" placeholder="node /switch/mcp/server.js"></label>` +
+    `<label>Environment<textarea id="mfenv" rows="3" placeholder="API_KEY=\u2026">${esc(pairs(c.environment || c.env, "="))}</textarea></label>` +
+    `<label class="acheck"><input type="checkbox" id="mfnxsh"${c.nxsh ? " checked" : ""}> Run it in nxsh, the console's shell (on the console it always is)</label></div>` +
+    `<div data-mk="remote"><label>URL<input type="text" id="mfurl" value="${esc(c.url || "")}" placeholder="https://example.com/mcp"></label>` +
+    `<label>Headers<textarea id="mfhead" rows="3" placeholder="Authorization: Bearer \u2026">${esc(pairs(c.headers, ": "))}</textarea></label></div>` +
+    `<label class="acheck"><input type="checkbox" id="mfon"${c.enabled === false ? "" : " checked"}> On</label>` +
+    `<div class="btns" style="justify-content:flex-end"><button class="btn ghost" id="mfcancel">Cancel</button><button class="btn pri" id="mfsave">${name ? "Save" : "Add"}</button></div></div>`;
+  const sync = () => f.querySelectorAll("[data-mk]").forEach(d => { d.hidden = d.dataset.mk !== $("#mfkind").value; });
+  $("#mfkind").onchange = sync; sync();
+  $("#mfcancel").onclick = () => { f.innerHTML = ""; };
+  (name ? $("#mfkind") : $("#mfname")).focus();
+  f.scrollIntoView({ block: "nearest" });
+  const parse = (text, sep) => {
+    const o = {};
+    for (const line of text.split("\n")) {
+      const i = line.indexOf(sep);
+      if (line.trim() && i > 0) o[line.slice(0, i).trim()] = line.slice(i + sep.length).replace(/^ +/, "");
+    }
+    return o;
+  };
+  $("#mfsave").onclick = async () => {
+    const kind = $("#mfkind").value, cfg = Object.assign({}, c, { type: kind, enabled: $("#mfon").checked });
+    for (const k of ["command", "args", "environment", "env", "nxsh", "url", "headers"]) delete cfg[k];
+    if (kind === "local") {
+      cfg.command = shellWords($("#mfcmd").value);
+      const env = parse($("#mfenv").value, "=");
+      if (Object.keys(env).length) cfg.environment = env;
+      if ($("#mfnxsh").checked) cfg.nxsh = true;
+    } else {
+      cfg.url = $("#mfurl").value.trim();
+      const h = parse($("#mfhead").value, ":");
+      if (Object.keys(h).length) cfg.headers = h;
+    }
+    try {
+      await api("POST", "/mcp", { name: name || $("#mfname").value.trim(), config: cfg });
+      f.innerHTML = "";
+      toast(name ? "Server saved" : "Server added", "success");
+      mcpLoad();
+    } catch (e) { toast(e.message, "error"); }
+  };
 }
 // The console checks GitHub for a release, downloads it and installs it when the app closes.
 async function showUpdate(action) {

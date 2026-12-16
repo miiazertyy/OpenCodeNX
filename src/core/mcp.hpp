@@ -71,7 +71,8 @@ public:
     bool call(const std::string& id, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out);
     std::vector<Status> status();
     bool status(const std::string& name, Status& out);
-    // Connects (again) or disconnects one server now; false: no such server.
+    // Connects (again, on a thread of its own) or disconnects one server now;
+    // false: no such server.
     bool connect(const std::string& name);
     bool disconnect(const std::string& name);
     void shutdown();

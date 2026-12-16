@@ -1105,7 +1105,7 @@ bool Manager::connect(const std::string& name) {
         c = it->second;
     }
     c->cfg.enabled = true;
-    c->connect();
+    start(c);
     return true;
 }
 

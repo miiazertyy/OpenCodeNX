@@ -126,6 +126,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             variants_gen_++;   // picked here or in the WebUI
         } else if (e.type == "runner.updated") {
             runners_gen_++;   // a PC connected or left: Phone & PC shows it
+        } else if (e.type == "mcp.updated") {
+            mcp_gen_++;
         }
     });
 }
@@ -160,6 +162,10 @@ void App::update() {
     if (int g = runners_gen_.load(); g != runners_seen_) {
         runners_seen_ = g;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "phone") open_phone();
+    }
+    if (int g = mcp_gen_.load(); g != mcp_seen_) {
+        mcp_seen_ = g;
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "mcp") open_mcp();
     }
     {
         // Flings and overscrolls.
@@ -3112,6 +3118,10 @@ void App::open_settings() {
     ListItem h2;
     h2.label = "OpenCodeNX " + std::string(kVersion);
     h2.header = true;
+    auto servers = eng_.mcp().status();
+    int up = 0;
+    for (const auto& st : servers) up += st.status == "connected";
+    std::string mcp_detail = servers.empty() ? "none" : std::to_string(up) + " of " + std::to_string(servers.size()) + " connected";
     l.items = {h1,
                item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
@@ -3126,6 +3136,7 @@ void App::open_settings() {
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
+               item("mcp", "MCP servers", mcp_detail),
                h2,
                item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? updater::latest().version + " is out"
                                          : updater::state() == updater::State::Ready ? "ready to install" : ""),
@@ -3192,6 +3203,9 @@ void App::open_settings() {
             return;
         } else if (id == "server") {
             open_phone();
+            return;
+        } else if (id == "mcp") {
+            open_mcp();
             return;
         } else if (id == "update") {
             open_update();
@@ -3739,6 +3753,79 @@ void App::open_phone() {
         else if (starts_with(it.id, "pc:")) runner::hub().remove(it.id.substr(3));
         else return;
         open_phone();
+    };
+    push_list(std::move(l));
+}
+
+// ─── MCP servers ─────────────────────────────────────────────────────────────
+
+void App::open_mcp() {
+    ListModal l;
+    l.title = "MCP servers";
+    l.tag = "mcp";
+    l.close_on_pick = false;
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto servers = eng_.mcp().status();
+    if (servers.empty()) l.items.push_back(note("None yet"));
+    for (const auto& st : servers) {
+        ListItem it;
+        it.id = "mcp:" + st.name;
+        it.label = st.name;
+        it.has_color = true;
+        if (st.status == "connected") {
+            it.detail = st.tools == 1 ? "1 tool" : std::to_string(st.tools) + " tools";
+            it.color = th_->success;
+        } else if (st.status == "failed") {
+            it.detail = "failed: " + shorten(st.error, 60);
+            it.color = th_->error;
+        } else if (st.status == "connecting") {
+            it.detail = "connecting";
+            it.color = th_->warning;
+        } else {
+            it.detail = st.status == "disabled" ? "off" : st.status;
+            it.color = th_->border;
+        }
+        l.items.push_back(it);
+    }
+    l.items.push_back(note("A to turn one on or off, X to reconnect it"));
+    l.items.push_back(note("Add servers in the Web UI (Settings, Extensions) or in opencodenx.json's \"mcp\" section, as in OpenCode"));
+    l.on_pick = [this](const ListItem& it) {
+        if (!starts_with(it.id, "mcp:")) return;
+        std::string name = it.id.substr(4);
+        mcp::Status st;
+        if (!eng_.mcp().status(name, st)) return;
+        bool off = st.status == "disabled" || st.status == "disconnected" || st.status == "failed";
+        // A server of opencodenx.json is turned on or off there; one from
+        // another file only until the app restarts.
+        auto& c = eng_.config();
+        Json file;
+        Config::read_config_file(c.config_path(), file);
+        const Json* mm = file.find("mcp");
+        const Json* entry = mm ? mm->find(name) : nullptr;
+        if (entry && entry->is_object() && (st.status == "disabled" || !off)) {
+            Json e = *entry;
+            e["enabled"] = st.status == "disabled";
+            std::string err;
+            if (!c.save_config_value("mcp." + name, e, &err)) toast("opencodenx.json: " + err, th_->error);
+            else eng_.reload_mcp();
+        } else if (off) {
+            eng_.mcp().connect(name);
+        } else {
+            eng_.mcp().disconnect(name);
+        }
+        open_mcp();
+    };
+    l.x_label = "Reconnect";
+    l.on_x = [this](const ListItem& it) {
+        if (!starts_with(it.id, "mcp:")) return;
+        eng_.mcp().connect(it.id.substr(4));
+        open_mcp();
     };
     push_list(std::move(l));
 }
