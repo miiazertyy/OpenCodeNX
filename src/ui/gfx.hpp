@@ -1,6 +1,8 @@
 // gfx.hpp — drawing for the console UI: a glyph-atlas text renderer on top of
 // SDL2_ttf (monospace font + fallbacks for CJK and symbols), rectangles and
-// themes. Shared by the Switch app and the desktop preview.
+// themes. Shared by the Switch app and the desktop preview. It draws through
+// an SDL renderer (the GPU), or straight into pixels in memory (a Canvas:
+// the console's framebuffer, drawn by the CPU).
 #pragma once
 #include <SDL.h>
 #include <SDL_ttf.h>
@@ -34,10 +36,24 @@ struct FontSource {
     size_t size = 0;
 };
 
+// Pixels Gfx draws into without a GPU: bytes R, G, B, A in memory
+// (SDL_PIXELFORMAT_RGBA32, the console framebuffer's PIXEL_FORMAT_RGBA_8888);
+// pitch counts pixels.
+struct Canvas {
+    uint32_t* px = nullptr;
+    int w = 0, h = 0, pitch = 0;
+};
+
 class Gfx {
 public:
     bool init(SDL_Renderer* r, int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
               const std::vector<FontSource>& fallbacks, std::string* err);
+    // Draws into pixels instead (the CPU); set_canvas gives the buffer to
+    // draw the next frame in (a framebuffer has two, in turn).
+    bool init(const Canvas& c, int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
+              const std::vector<FontSource>& fallbacks, std::string* err);
+    void set_canvas(const Canvas& c);
+    bool soft() const { return r_ == nullptr; }
     void shutdown();
     // Rebuild with a different size (font scale setting).
     bool set_size(int px);
@@ -74,6 +90,7 @@ private:
         SDL_Rect src{0, 0, 0, 0};
         int advance = 0;
         int y_off = 0;
+        std::vector<uint8_t> mask;   // drawing into a Canvas: the glyph's coverage, src.w x src.h
     };
     struct FontSet {
         FontSource src;
@@ -83,10 +100,17 @@ private:
     int new_page();
     void quad(int page, const SDL_Rect& src, float x, float y, float w, float h, uint32_t color, uint8_t alpha);
     TTF_Font* open(const FontSource& s, int px);
+    bool init_fonts(int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
+                    const std::vector<FontSource>& fallbacks, std::string* err);
+    void soft_fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha);
+    void soft_glyph(int x, int y, const Glyph& g, uint32_t color);
     void free_fonts();
     void clear_cache();
 
     SDL_Renderer* r_ = nullptr;
+    Canvas cv_;
+    SDL_Rect clip_{0, 0, 0, 0};   // drawing into a Canvas: where pixels may change
+    bool clipped_ = false;
     int px_ = 18;
     int line_h_ = 24;
     int ascent_ = 18;

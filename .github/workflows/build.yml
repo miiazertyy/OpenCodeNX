@@ -142,6 +142,17 @@ jobs:
         run: |
           npm install --no-save --silent jsqr pngjs
           node tests/qr_check.js phone.png "#pair="
+      # The console's CPU drawing (+ › Drawing), next to SDL2's.
+      - name: CPU drawing matches SDL2's
+        env:
+          SDL_VIDEODRIVER: dummy
+        run: |
+          for open in "" settings help; do
+            args="--root sdcard --romfs romfs --no-server${open:+ --open $open}"
+            ./build/opencodenx-ui $args --screenshot gpu.png
+            ./build/opencodenx-ui $args --soft --screenshot cpu.png
+            node tests/png_same.js gpu.png cpu.png
+          done
 
   # The CPython python3 runs (tools/python_wasi.sh): CPython built for WASI,
   # which nxsh runs on its WebAssembly interpreter. Kept between runs while

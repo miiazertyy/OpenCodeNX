@@ -509,6 +509,7 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         kb_suggest = st["kb_suggest"].boolean(kb_suggest);
         kb_dual = st["kb_dual"].boolean(kb_dual);
         kb_rumble = st["kb_rumble"].boolean(kb_rumble);
+        renderer = st["renderer"].str(renderer) == "cpu" ? "cpu" : "gpu";
         kb_float_x = (int)st["kb_float_x"].number(kb_float_x);
         kb_float_y = (int)st["kb_float_y"].number(kb_float_y);
         workspace = st["workspace"].str(workspace);
@@ -662,6 +663,7 @@ bool Config::save_state(std::string* err) const {
     st["kb_suggest"] = kb_suggest;
     st["kb_dual"] = kb_dual;
     st["kb_rumble"] = kb_rumble;
+    st["renderer"] = renderer;
     st["kb_float_x"] = kb_float_x;
     st["kb_float_y"] = kb_float_y;
     st["workspace"] = workspace;

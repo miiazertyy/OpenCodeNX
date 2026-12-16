@@ -3190,6 +3190,7 @@ void App::open_settings() {
                item("followup", "Follow-up messages", cfg.followup == "steer" ? "steer" : "queue"),
                item("language", "Language the agent answers in", cfg.language.empty() ? "auto" : cfg.language),
                item("perf", "Performance overlay", onoff(cfg.perf_overlay)),
+               item("renderer", "Drawing", cfg.renderer == "cpu" ? "CPU (framebuffer)" : "GPU (SDL2)"),
                item("theme", "Theme", theme_label(th_->name)),
                item("font", "Text size", pct),
                item("keyboard", "Keyboard", cfg.keyboard == "nintendo" ? "Nintendo" : "built-in"),
@@ -3243,6 +3244,12 @@ void App::open_settings() {
         } else if (id == "perf") {
             c.perf_overlay = !c.perf_overlay;
             save_state();
+        } else if (id == "renderer") {
+            // Read at start: SDL2's window and the framebuffer can't share the screen.
+            c.renderer = c.renderer == "cpu" ? "gpu" : "cpu";
+            save_state();
+            toast(std::string(c.renderer == "cpu" ? "CPU drawing" : "GPU drawing") + " starts the next time OpenCodeNX opens",
+                  th_->info);
         } else if (id == "theme") {
             open_themes();
             return;

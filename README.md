@@ -150,7 +150,7 @@ Nothing else needed, and nothing else on the network.
 | **X** | Command palette |
 | **Y** | Sessions |
 | **L / R** | Switch agent (Build, Plan…) |
-| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings, the performance overlay |
+| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings, the performance overlay, and Drawing: GPU (SDL2) or CPU (the framebuffer, without SDL2's window), from the next start |
 | **−** | Help |
 | D-pad, left stick | Move in menus; in the chat, scroll |
 | Right stick, **ZL / ZR** | Scroll |
@@ -895,7 +895,8 @@ cmake -S . -B build && cmake --build build -j8
 ```
 
 `--root` points the virtual SD card at a folder, so nothing outside it is
-touched.
+touched. `--soft` draws the way the console's CPU drawing does (+ › Drawing):
+into pixels in memory, with the same fonts and colours as SDL2.
 
 The clip at the top comes from the preview too: `--tour DIR` plays a script
 on it, with a scripted model on 127.0.0.1 in place of a real one, and keeps

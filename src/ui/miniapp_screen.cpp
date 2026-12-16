@@ -51,7 +51,7 @@ bool run_miniapp(MiniappHost& host, const miniapp::Info& info, miniapp::Files fi
     rt.keyboard = host.keyboard;
     rt.show_hint = true;
     rt.start(info, std::move(files), storage_path, nullptr);   // an error is drawn on the screen
-    SDL_Texture* tex = SDL_CreateTexture(host.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, miniapp::kWidth, miniapp::kHeight);
+    SDL_Texture* tex = host.present ? nullptr : SDL_CreateTexture(host.ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, miniapp::kWidth, miniapp::kHeight);
     bool keep_running = true;
     // Buttons still down from opening the app (A in a menu) count once let go.
     uint32_t ignore = ~0u;
@@ -75,11 +75,15 @@ bool run_miniapp(MiniappHost& host, const miniapp::Info& info, miniapp::Files fi
         }
         rt.frame(pad, dt);
         if (rt.quit_requested()) break;
-        if (tex) SDL_UpdateTexture(tex, nullptr, rt.screen().pixels(), miniapp::kWidth * 4);
-        SDL_SetRenderDrawColor(host.ren, 0, 0, 0, 255);
-        SDL_RenderClear(host.ren);
-        if (tex) SDL_RenderCopy(host.ren, tex, nullptr, nullptr);
-        SDL_RenderPresent(host.ren);
+        if (host.present) {
+            host.present((const uint8_t*)rt.screen().pixels(), miniapp::kWidth, miniapp::kHeight);
+        } else {
+            if (tex) SDL_UpdateTexture(tex, nullptr, rt.screen().pixels(), miniapp::kWidth * 4);
+            SDL_SetRenderDrawColor(host.ren, 0, 0, 0, 255);
+            SDL_RenderClear(host.ren);
+            if (tex) SDL_RenderCopy(host.ren, tex, nullptr, nullptr);
+            SDL_RenderPresent(host.ren);
+        }
         // Presenting waits for the screen where vsync is on; elsewhere, rest.
         int64_t spent = now_us() - now;
         if (spent < 15000) std::this_thread::sleep_for(std::chrono::microseconds(16000 - spent));

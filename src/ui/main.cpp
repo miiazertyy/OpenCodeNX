@@ -176,6 +176,74 @@ static MiniappHost switch_host(SDL_Renderer* ren, PadState& pad) {
     return h;
 }
 
+// A USB keyboard read through hid, for CPU drawing (SDL isn't running then
+// to turn it into events): US layout, with SDL's keys and a repeat.
+struct HidKeys {
+    HidKeyboardState prev = {};
+    int repeat_key = -1;
+    int64_t repeat_at = 0;
+};
+
+static void hid_keyboard(App& app, HidKeys& k, int64_t now) {
+    HidKeyboardState st = {};
+    if (!hidGetKeyboardStates(&st, 1)) return;
+    bool shift = (st.modifiers & HidKeyboardModifier_Shift) != 0, ctrl = (st.modifiers & HidKeyboardModifier_Control) != 0;
+    bool caps = (st.modifiers & HidKeyboardModifier_CapsLock) != 0;
+    auto press = [&](int key) {
+        if (key == HidKeyboardKey_Backspace) app.key_backspace();
+        else if (key == HidKeyboardKey_Return || key == HidKeyboardKey_NumPadEnter) app.key_enter(shift);
+        else if (key == HidKeyboardKey_LeftArrow) app.key_edit(0, shift, ctrl);
+        else if (key == HidKeyboardKey_RightArrow) app.key_edit(1, shift, ctrl);
+        else if (key == HidKeyboardKey_Home) app.key_edit(2, shift, false);
+        else if (key == HidKeyboardKey_End) app.key_edit(3, shift, false);
+        else if (key == HidKeyboardKey_Delete) app.key_edit(4, false, false);
+        else if (ctrl && key == HidKeyboardKey_Z) app.key_edit(5, false, false);
+        else if (ctrl && key == HidKeyboardKey_Y) app.key_edit(6, false, false);
+        else if (ctrl && key == HidKeyboardKey_A) app.key_edit(7, false, false);
+        else if (ctrl && key == HidKeyboardKey_S) app.key_edit(8, false, false);
+        else if (key == HidKeyboardKey_Tab) app.key_edit(9, shift, false);
+        else if (key == HidKeyboardKey_UpArrow) app.key_edit(10, shift, false);
+        else if (key == HidKeyboardKey_DownArrow) app.key_edit(11, shift, false);
+        else if (!ctrl) {
+            char c = 0;
+            if (key >= HidKeyboardKey_A && key <= HidKeyboardKey_Z) c = (char)((shift != caps ? 'A' : 'a') + (key - HidKeyboardKey_A));
+            else if (key >= HidKeyboardKey_D1 && key <= HidKeyboardKey_D0) {
+                static const char plain[] = "1234567890", up[] = "!@#$%^&*()";
+                c = (shift ? up : plain)[key - HidKeyboardKey_D1];
+            } else {
+                static const struct { int key; char plain, up; } punct[] = {
+                    {HidKeyboardKey_Space, ' ', ' '},        {HidKeyboardKey_Minus, '-', '_'},
+                    {HidKeyboardKey_Plus, '=', '+'},         {HidKeyboardKey_OpenBracket, '[', '{'},
+                    {HidKeyboardKey_CloseBracket, ']', '}'}, {HidKeyboardKey_Pipe, '\\', '|'},
+                    {HidKeyboardKey_Semicolon, ';', ':'},    {HidKeyboardKey_Quote, '\'', '"'},
+                    {HidKeyboardKey_Backquote, '`', '~'},    {HidKeyboardKey_Comma, ',', '<'},
+                    {HidKeyboardKey_Period, '.', '>'},       {HidKeyboardKey_Slash, '/', '?'}};
+                for (const auto& p : punct)
+                    if (p.key == key) c = shift ? p.up : p.plain;
+            }
+            if (c) app.text_input(std::string(1, c));
+        }
+    };
+    int newest = -1;
+    for (int key = HidKeyboardKey_A; key <= HidKeyboardKey_NumPadEnter; key++)
+        if (hidKeyboardStateGetKey(&st, (HidKeyboardKey)key) && !hidKeyboardStateGetKey(&k.prev, (HidKeyboardKey)key)) {
+            press(key);
+            newest = key;
+        }
+    if (newest >= 0) {
+        k.repeat_key = newest;
+        k.repeat_at = now + 400;
+    } else if (k.repeat_key >= 0 && hidKeyboardStateGetKey(&st, (HidKeyboardKey)k.repeat_key)) {
+        if (now >= k.repeat_at) {
+            press(k.repeat_key);
+            k.repeat_at = now + 40;
+        }
+    } else {
+        k.repeat_key = -1;
+    }
+    k.prev = st;
+}
+
 int main(int argc, char** argv) {
     romfsInit();
     platform::init();
@@ -184,6 +252,7 @@ int main(int argc, char** argv) {
     PadState pad;
     padInitializeDefault(&pad);
     hidInitializeTouchScreen();
+    hidInitializeKeyboard();
 
     vfs::set_root("sdmc:");
     vfs::set_romfs("romfs:");
@@ -193,10 +262,17 @@ int main(int argc, char** argv) {
     updater::set_self_path(argc > 0 ? argv[0] : "");
     updater::clean_leftovers();
 
-    SDL_Init(SDL_INIT_VIDEO);
+    // SDL2 draws on the GPU; with "renderer": "cpu" the UI is drawn into the
+    // framebuffer instead, and SDL's window (with its graphics stack) never opens.
+    SDL_Window* win = nullptr;
+    SDL_Renderer* ren = nullptr;
+    auto open_sdl = [&] {
+        if (ren) return;
+        SDL_Init(SDL_INIT_VIDEO);
+        win = SDL_CreateWindow("OpenCodeNX", 0, 0, 1280, 720, 0);
+        ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+    };
     TTF_Init();
-    SDL_Window* win = SDL_CreateWindow("OpenCodeNX", 0, 0, 1280, 720, 0);
-    SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 
     // The console's fonts for mini-apps.
     const PlSharedFontType font_types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
@@ -211,6 +287,7 @@ int main(int argc, char** argv) {
     miniapp::Files solo_files;
     bool standalone = miniapp::bundled(updater::self_path(), solo, solo_files);
     if (standalone) {
+        open_sdl();
         MiniappHost host = switch_host(ren, pad);
         run_miniapp(host, solo, std::move(solo_files), "/config/" + solo.id + "/storage.json");
     }
@@ -243,11 +320,35 @@ int main(int argc, char** argv) {
                 fallbacks.push_back(s);
             }
         }
-        int base_px = 20;
+        bool cpu = eng.config().renderer == "cpu";
+        Framebuffer fb = {};
+        if (cpu) {
+            if (R_SUCCEEDED(framebufferCreate(&fb, nwindowGetDefault(), 1280, 720, PIXEL_FORMAT_RGBA_8888, 2)))
+                framebufferMakeLinear(&fb);
+            else
+                cpu = false;   // SDL2 then
+        }
+        if (!cpu) open_sdl();
+        HidKeys keys;
+        // A frame drawn by the CPU: into the framebuffer's next buffer, shown
+        // at framebufferEnd. Returns the microseconds spent waiting for it.
         Gfx gfx;
-        if (!gfx.init(ren, (int)(base_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
+        auto begin_frame = [&]() -> int64_t {
+            int64_t t0 = now_us();
+            u32 stride = 0;
+            void* px = framebufferBegin(&fb, &stride);
+            gfx.set_canvas(Canvas{(uint32_t*)px, 1280, 720, (int)(stride / 4)});
+            return now_us() - t0;
+        };
+
+        int base_px = 20;
+        auto init_gfx = [&](int px, const FontSource& r, const FontSource& b, const FontSource& i) {
+            return cpu ? gfx.init(Canvas{nullptr, 1280, 720, 1280}, px, r, b, i, fallbacks, &err)
+                       : gfx.init(ren, px, r, b, i, fallbacks, &err);
+        };
+        if (!init_gfx((int)(base_px * eng.config().font_scale), regular, bold, italic)) {
             // Without romfs fonts, use the system font for everything.
-            if (!fallbacks.empty()) gfx.init(ren, base_px, fallbacks[0], fallbacks[0], fallbacks[0], fallbacks, &err);
+            if (!fallbacks.empty()) init_gfx(base_px, fallbacks[0], fallbacks[0], fallbacks[0]);
         }
 
         Server srv(eng);
@@ -269,6 +370,13 @@ int main(int argc, char** argv) {
             std::string mini;
             if (miniapp_take_request(mini)) {   // a mini-app, full screen, until + and -
                 MiniappHost host = switch_host(ren, pad);
+                if (cpu)
+                    host.present = [&fb](const uint8_t* rgba, int w, int h) {
+                        u32 stride = 0;
+                        uint8_t* dst = (uint8_t*)framebufferBegin(&fb, &stride);
+                        for (int y = 0; y < h && y < 720; y++) memcpy(dst + (size_t)y * stride, rgba + (size_t)y * w * 4, (size_t)std::min(w, 1280) * 4);
+                        framebufferEnd(&fb);
+                    };
                 if (!run_miniapp(host, mini)) break;
                 app.invalidate();
                 continue;
@@ -324,8 +432,9 @@ int main(int argc, char** argv) {
             }
 
             // A USB keyboard types into the prompt.
+            if (cpu) hid_keyboard(app, keys, now);
             SDL_Event ev;
-            while (SDL_PollEvent(&ev)) {
+            while (!cpu && SDL_PollEvent(&ev)) {
                 if (ev.type == SDL_QUIT) platform::request_exit();
                 else if (ev.type == SDL_TEXTINPUT) app.text_input(ev.text.text);
                 else if (ev.type == SDL_KEYDOWN) {
@@ -356,9 +465,12 @@ int main(int argc, char** argv) {
                 continue;
             }
             bool drew = app.frame_due();
+            int64_t waited = 0;
+            if (drew && cpu) waited = begin_frame();
             if (drew) app.render();
-            app.perf_sample(now_us() - pass_start, drew);
-            if (drew) SDL_RenderPresent(ren);
+            app.perf_sample(now_us() - pass_start - waited, drew);
+            if (drew && cpu) framebufferEnd(&fb);
+            else if (drew) SDL_RenderPresent(ren);
             else svcSleepThread(16'000'000);
         }
 
@@ -370,10 +482,11 @@ int main(int argc, char** argv) {
         eng.shutdown();
         platform::set_busy(false);
         gfx.shutdown();
+        if (cpu) framebufferClose(&fb);
     }   // the app, the server and the engine are destroyed here
 
-    SDL_DestroyRenderer(ren);
-    SDL_DestroyWindow(win);
+    if (ren) SDL_DestroyRenderer(ren);
+    if (win) SDL_DestroyWindow(win);
     TTF_Quit();
     SDL_Quit();
     http::global_cleanup();
@@ -458,6 +571,7 @@ static void usage() {
         "                      phone-connect:<provider>|openrouter\n"
         "  --theme NAME        use a theme\n"
         "  --no-server         do not start the Web UI server\n"
+        "  --soft              draw with the CPU into pixels in memory, as the console's framebuffer mode does\n"
         "  --with-server       with --screenshot: start the Web UI server anyway\n"
         "  --screenshot FILE   render headless to a PNG and exit\n"
         "  --wait              with --screenshot: wait for the agent (or a dialog) first\n"
@@ -485,7 +599,7 @@ static void usage() {
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
     std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places, mini_dir, tour_dir;
-    bool osk = false, kb_dual = false;
+    bool osk = false, kb_dual = false, soft = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false, with_server = false, bench_mode = false;
     for (int i = 1; i < argc; i++) {
@@ -502,6 +616,7 @@ int main(int argc, char** argv) {
         else if (a == "--open") open_what = next();
         else if (a == "--theme") theme = next();
         else if (a == "--no-server") no_server = true;
+        else if (a == "--soft") soft = true;
         else if (a == "--with-server") with_server = true;
         else if (a == "--screenshot") screenshot = next();
         else if (a == "--wait") wait = true;
@@ -635,8 +750,40 @@ int main(int argc, char** argv) {
                           "fonts-japanese-gothic.ttf", "freefont/FreeSerif.ttf"})
         if (file_exists(sys + f)) fallbacks.push_back(FontSource{sys + f});
 
+    // --soft: the UI is drawn into soft_px, then shown through a texture
+    // (a window) or copied to the screenshot's surface.
+    std::vector<uint32_t> soft_px;
+    SDL_Texture* soft_tex = nullptr;
+    if (soft) {
+        if (!tour_dir.empty()) {
+            fprintf(stderr, "--soft doesn't record the tour\n");
+            return 1;
+        }
+        soft_px.assign((size_t)w * h, 0xff000000u);
+        if (!headless) soft_tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_STREAMING, w, h);
+    }
+    auto present = [&] {
+        if (soft && soft_tex) {
+            SDL_UpdateTexture(soft_tex, nullptr, soft_px.data(), w * 4);
+            SDL_RenderCopy(ren, soft_tex, nullptr, nullptr);
+        } else if (soft && surface) {   // bytes R, G, B, A to the surface's ARGB words
+            for (int y = 0; y < h; y++) {
+                uint32_t* d = (uint32_t*)((uint8_t*)surface->pixels + (size_t)y * surface->pitch);
+                const uint32_t* sp = soft_px.data() + (size_t)y * w;
+                for (int x = 0; x < w; x++) {
+                    uint32_t p = sp[x];
+                    d[x] = (p & 0xff00ff00u) | ((p & 0xffu) << 16) | ((p >> 16) & 0xffu);
+                }
+            }
+        }
+        SDL_RenderPresent(ren);
+    };
+
     Gfx gfx;
-    if (!gfx.init(ren, (int)(font_px * eng.config().font_scale), regular, bold, italic, fallbacks, &err)) {
+    int gfx_px = (int)(font_px * eng.config().font_scale);
+    bool gfx_ok = soft ? gfx.init(Canvas{soft_px.data(), w, h, w}, gfx_px, regular, bold, italic, fallbacks, &err)
+                       : gfx.init(ren, gfx_px, regular, bold, italic, fallbacks, &err);
+    if (!gfx_ok) {
         fprintf(stderr, "%s\n", err.c_str());
         return 1;
     }
@@ -771,7 +918,7 @@ int main(int argc, char** argv) {
         }
         app.update();
         app.render();
-        SDL_RenderPresent(ren);
+        present();
         bool ok = write_png(screenshot, (const uint32_t*)surface->pixels, w, h, surface->pitch / 4);
         if (!ok) fprintf(stderr, "cannot write %s\n", screenshot.c_str());
         else printf("%s\n", screenshot.c_str());
@@ -908,12 +1055,13 @@ int main(int argc, char** argv) {
         bool drew = app.frame_due();
         if (drew) app.render();
         app.perf_sample(now_us() - pass_start, drew);
-        if (drew) SDL_RenderPresent(ren);
+        if (drew) present();
     }
     miniapp::set_opener(nullptr);
     srv.stop();
     if (!app.session().empty()) eng.abort(app.session());
     gfx.shutdown();
+    if (soft_tex) SDL_DestroyTexture(soft_tex);
     SDL_DestroyRenderer(ren);
     SDL_DestroyWindow(win);
     TTF_Quit();

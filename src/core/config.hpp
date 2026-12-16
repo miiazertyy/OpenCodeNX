@@ -125,6 +125,9 @@ public:
     // OpenCode remembers it. Missing: the model's default.
     std::map<std::string, std::string> model_variants;
     double font_scale = 1.0;
+    // How the console draws the UI: "gpu" (SDL2 on the GPU) or "cpu" (the
+    // framebuffer, drawn by the processor). Read when the app starts.
+    std::string renderer = "gpu";
     // The keyboard: OpenCodeNX's own ("builtin") or the system one ("nintendo").
     std::string keyboard = "builtin";
     std::vector<std::string> kb_layouts;   // enabled layouts, in order (empty: from the console's language)

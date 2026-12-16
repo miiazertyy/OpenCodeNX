@@ -13,6 +13,9 @@ namespace oc {
 
 struct MiniappHost {
     SDL_Renderer* ren = nullptr;
+    // Without a renderer: shows a frame (bytes R, G, B, A, w x h) itself,
+    // as the console's framebuffer does.
+    std::function<void(const uint8_t* rgba, int w, int h)> present;
     // Reads the controller and the touch screen; false when the program
     // should end (the HOME menu's close, the window's close).
     std::function<bool(miniapp::Pad& pad)> poll;

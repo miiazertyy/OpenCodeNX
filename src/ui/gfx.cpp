@@ -84,6 +84,18 @@ TTF_Font* Gfx::open(const FontSource& s, int px) {
 bool Gfx::init(SDL_Renderer* r, int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
                const std::vector<FontSource>& fallbacks, std::string* err) {
     r_ = r;
+    return init_fonts(px, regular, bold, italic, fallbacks, err);
+}
+
+bool Gfx::init(const Canvas& c, int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
+               const std::vector<FontSource>& fallbacks, std::string* err) {
+    r_ = nullptr;
+    set_canvas(c);
+    return init_fonts(px, regular, bold, italic, fallbacks, err);
+}
+
+bool Gfx::init_fonts(int px, const FontSource& regular, const FontSource& bold, const FontSource& italic,
+                     const std::vector<FontSource>& fallbacks, std::string* err) {
     regular_ = regular;
     bold_ = bold;
     italic_ = italic;
@@ -93,6 +105,16 @@ bool Gfx::init(SDL_Renderer* r, int px, const FontSource& regular, const FontSou
         return false;
     }
     return true;
+}
+
+void Gfx::set_canvas(const Canvas& c) {
+    cv_ = c;
+    if (!clipped_) clip_ = SDL_Rect{0, 0, c.w, c.h};
+    else {
+        int x1 = std::min(clip_.x + clip_.w, c.w), y1 = std::min(clip_.y + clip_.h, c.h);
+        clip_.w = std::max(0, x1 - clip_.x);
+        clip_.h = std::max(0, y1 - clip_.y);
+    }
 }
 
 void Gfx::free_fonts() {
@@ -180,6 +202,17 @@ const Gfx::Glyph& Gfx::glyph(uint32_t cp, uint8_t style) {
     SDL_FreeSurface(surf);
     if (!conv) return cache_[key] = g;
     int w = conv->w, h = conv->h;
+    if (soft()) {   // the coverage alone, drawn by soft_glyph
+        g.mask.resize((size_t)w * h);
+        for (int y = 0; y < h; y++) {
+            const uint32_t* row = (const uint32_t*)((const uint8_t*)conv->pixels + (size_t)y * conv->pitch);
+            for (int x = 0; x < w; x++) g.mask[(size_t)y * w + x] = (uint8_t)(row[x] >> 24);
+        }
+        SDL_FreeSurface(conv);
+        g.page = 0;
+        g.src = SDL_Rect{0, 0, w, h};
+        return cache_[key] = std::move(g);
+    }
     if (pen_x_ + w + 1 > page_w_) { pen_x_ = 0; pen_y_ += row_h_ + 1; row_h_ = 0; }
     if (pages_.empty() || pen_y_ + h + 1 > page_h_) {
         if (new_page() < 0) { SDL_FreeSurface(conv); return cache_[key] = g; }
@@ -230,6 +263,7 @@ void Gfx::quad(int page, const SDL_Rect& src, float x, float y, float w, float h
 }
 
 void Gfx::flush() {
+    if (soft()) return;
     if (!verts_.empty() && batch_page_ >= 0 && batch_page_ < (int)pages_.size()) {
         SDL_RenderGeometry(r_, pages_[(size_t)batch_page_], verts_.data(), (int)verts_.size(), idx_.data(), (int)idx_.size());
         calls_++;
@@ -256,7 +290,10 @@ int Gfx::text(int x, int y, const std::string& s, uint32_t color, uint8_t style,
         if (cp == '\n') continue;
         const Glyph& g = glyph(cp, style);
         if (max_w >= 0 && x + g.advance - start > max_w) break;
-        if (g.page >= 0) quad(g.page, g.src, (float)x, (float)(y + g.y_off), (float)g.src.w, (float)g.src.h, color, 255);
+        if (g.page >= 0) {
+            if (soft()) soft_glyph(x, y + g.y_off, g, color);
+            else quad(g.page, g.src, (float)x, (float)(y + g.y_off), (float)g.src.w, (float)g.src.h, color, 255);
+        }
         x += g.advance;
     }
     if (style & kUnderline) fill(start, y + ascent_ + 2, x - start, 1, color);
@@ -265,6 +302,10 @@ int Gfx::text(int x, int y, const std::string& s, uint32_t color, uint8_t style,
 
 void Gfx::fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha) {
     if (w <= 0 || h <= 0) return;
+    if (soft()) {
+        soft_fill(x, y, w, h, color, alpha);
+        return;
+    }
     if (pages_.empty() && new_page() < 0) {
         SDL_SetRenderDrawBlendMode(r_, alpha == 255 ? SDL_BLENDMODE_NONE : SDL_BLENDMODE_BLEND);
         set_color(r_, color, alpha);
@@ -292,14 +333,75 @@ void Gfx::hline(int x, int y, int w, uint32_t color) { fill(x, y, w, 1, color); 
 void Gfx::vline(int x, int y, int h, uint32_t color) { fill(x, y, 1, h, color); }
 
 void Gfx::clip(int x, int y, int w, int h) {
+    if (soft()) {
+        int x0 = std::max(x, 0), y0 = std::max(y, 0);
+        int x1 = std::min(x + w, cv_.w), y1 = std::min(y + h, cv_.h);
+        clip_ = SDL_Rect{x0, y0, std::max(0, x1 - x0), std::max(0, y1 - y0)};
+        clipped_ = true;
+        return;
+    }
     flush();
     SDL_Rect rc{x, y, w, h};
     SDL_RenderSetClipRect(r_, &rc);
 }
 
 void Gfx::unclip() {
+    if (soft()) {
+        clip_ = SDL_Rect{0, 0, cv_.w, cv_.h};
+        clipped_ = false;
+        return;
+    }
     flush();
     SDL_RenderSetClipRect(r_, nullptr);
+}
+
+// ─── Drawing into a Canvas ───────────────────────────────────────────────────
+
+// 0xRRGGBB as the canvas's bytes R, G, B, A.
+static inline uint32_t canvas_color(uint32_t c) {
+    return ((c >> 16) & 0xffu) | (c & 0xff00u) | ((c & 0xffu) << 16) | 0xff000000u;
+}
+
+// d moved towards s by a/255, two channels at a time.
+static inline uint32_t mix(uint32_t d, uint32_t s, unsigned a) {
+    a += a >> 7;   // 0..256
+    unsigned na = 256 - a;
+    uint32_t rb = (((s & 0x00ff00ffu) * a + (d & 0x00ff00ffu) * na) >> 8) & 0x00ff00ffu;
+    uint32_t g = (((s & 0x0000ff00u) * a + (d & 0x0000ff00u) * na) >> 8) & 0x0000ff00u;
+    return rb | g | 0xff000000u;
+}
+
+void Gfx::soft_fill(int x, int y, int w, int h, uint32_t color, uint8_t alpha) {
+    if (!cv_.px || alpha == 0) return;
+    int x0 = std::max(x, clip_.x), y0 = std::max(y, clip_.y);
+    int x1 = std::min(x + w, clip_.x + clip_.w), y1 = std::min(y + h, clip_.y + clip_.h);
+    if (x0 >= x1 || y0 >= y1) return;
+    calls_++;
+    uint32_t c = canvas_color(color);
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t* row = cv_.px + (size_t)yy * cv_.pitch;
+        if (alpha == 255) std::fill(row + x0, row + x1, c);
+        else
+            for (int xx = x0; xx < x1; xx++) row[xx] = mix(row[xx], c, alpha);
+    }
+}
+
+void Gfx::soft_glyph(int x, int y, const Glyph& g, uint32_t color) {
+    if (!cv_.px || g.mask.empty()) return;
+    int w = g.src.w, h = g.src.h;
+    int x0 = std::max(x, clip_.x), y0 = std::max(y, clip_.y);
+    int x1 = std::min(x + w, clip_.x + clip_.w), y1 = std::min(y + h, clip_.y + clip_.h);
+    if (x0 >= x1 || y0 >= y1) return;
+    uint32_t c = canvas_color(color);
+    for (int yy = y0; yy < y1; yy++) {
+        uint32_t* row = cv_.px + (size_t)yy * cv_.pitch;
+        const uint8_t* m = g.mask.data() + (size_t)(yy - y) * w - x;
+        for (int xx = x0; xx < x1; xx++) {
+            unsigned a = m[xx];
+            if (a == 255) row[xx] = c;
+            else if (a) row[xx] = mix(row[xx], c, a);
+        }
+    }
 }
 
 }  // namespace oc::ui
