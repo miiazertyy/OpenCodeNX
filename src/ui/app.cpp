@@ -842,6 +842,12 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         arg = st.title;
         if (starts_with(arg, "console: ")) arg = arg.substr(9);
         if (arg.empty()) arg = in["action"].str();
+    } else if (tool == "miniapp") {
+        icon = "#";
+        label = "Mini-app";
+        arg = st.title;
+        if (starts_with(arg, "miniapp: ")) arg = arg.substr(9);
+        if (arg.empty()) arg = in["action"].str();
     } else if (tool == "browser") {
         icon = "%";
         label = "Browser";

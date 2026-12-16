@@ -59,6 +59,8 @@
 #include "core/updater.hpp"
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
+#include "core/miniapp.hpp"
+#include "core/image.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #ifndef __SWITCH__
@@ -1893,7 +1895,7 @@ TEST(claude_oauth_tool_names) {
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
                           "todoread", "task", "task_status", "task_wait", "task_cancel", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
-                          "homebrew", "appstore", "github_install", "titles", "console"})
+                          "homebrew", "appstore", "github_install", "titles", "console", "miniapp"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
 
@@ -8528,6 +8530,312 @@ TEST(overlay_app) {
     e.shutdown();
     vfs::remove_file("/atmosphere/config/oc_ovl_test.ini");
     vfs::remove_tree("/ovt");
+}
+
+TEST(miniapp_runtime) {
+    auto read_file_or_empty = [](const std::string& p) {
+        std::string s;
+        vfs::read_file(p, s);
+        return s;
+    };
+    vfs::mkdirs("/mat/data");
+    vfs::remove_tree("/mat/data/apps");
+    const char* png_dir = getenv("OCNX_MINIAPP_PNG");
+    auto shot = [&](const miniapp::Runtime& rt, const char* name) {
+        if (png_dir) {
+            FILE* f = fopen((std::string(png_dir) + "/" + name + ".png").c_str(), "wb");
+            std::string png = img::png_encode(rt.screen().image());
+            if (f) { fwrite(png.data(), 1, png.size(), f); fclose(f); }
+        }
+    };
+    auto px = [](const miniapp::Runtime& rt, int x, int y) { return img::to_argb(rt.screen().pixels()[(size_t)y * miniapp::kWidth + x]) & 0xFFFFFF; };
+    auto fonts = miniapp::make_fonts();
+    CHECK(fonts->ui.ok() && fonts->mono.ok());
+
+    // A new app from the template, in Lua: the counter.
+    miniapp::Info info;
+    std::string err;
+    CHECK(miniapp::create("/mat/data", "Tap Counter", "lua", info, &err));
+    CHECK_EQ(info.id, std::string("tap-counter"));
+    CHECK(vfs::is_file("/mat/data/apps/tap-counter/main.lua") && info.lang() == "lua");
+    miniapp::Info again;
+    CHECK(miniapp::create("/mat/data", "Tap Counter", "js", again, &err) && again.id == "tap-counter-2" && again.lang() == "js");
+    CHECK(miniapp::list("/mat/data").size() == 2);
+    miniapp::Info found;
+    CHECK(miniapp::find("/mat/data", "/", "Tap Counter", found, &err) && found.dir == info.dir);
+    CHECK(!miniapp::find("/mat/data", "/", "nope", found, &err) && err.find("no mini-app called \"nope\"") == 0);
+    for (const char* id : {"tap-counter", "tap-counter-2"}) {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", id, i, &err));
+        miniapp::Files files;
+        CHECK(miniapp::load_files(i.dir, files, &err) && files.size() == 2);
+        miniapp::Runtime rt(*fonts);
+        CHECK(rt.start(i, files, vfs::join(i.dir, "storage.json"), &err));
+        miniapp::Pad pad;
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(rt.ui_text(), std::string("# Tap Counter\nCount: 0\n> [Add one]\n  [Reset]"));
+        pad.held = miniapp::B_A;
+        rt.frame(pad, 1.0 / 60);   // A on "Add one"
+        rt.frame(pad, 1.0 / 60);   // still held: once
+        pad.held = 0;
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(rt.ui_text(), std::string("# Tap Counter\nCount: 1\n> [Add one]\n  [Reset]"));
+        pad.held = miniapp::B_DOWN;
+        rt.frame(pad, 1.0 / 60);
+        pad.held = 0;
+        rt.frame(pad, 1.0 / 60);
+        CHECK(rt.ui_text().find("> [Reset]") != std::string::npos);
+        shot(rt, id);
+        CHECK(rt.error().empty());
+        rt.stop();
+        CHECK(Json::parse_or(read_file_or_empty(vfs::join(i.dir, "storage.json")))["count"].integer() == 1);
+    }
+
+    // Drawing, input, storage, json, require, images: the same in both languages.
+    img::Image dot;
+    dot.w = dot.h = 2;
+    dot.px = {img::to_pixel(0xFFFF0000), img::to_pixel(0xFF00FF00), img::to_pixel(0xFF0000FF), img::to_pixel(0x00000000)};
+    vfs::mkdirs("/mat/data/apps/paint");
+    vfs::write_file("/mat/data/apps/paint/dot.png", img::png_encode(dot));
+    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\", \"version\": \"0.2\"}");
+    vfs::write_file("/mat/data/apps/paint/lib/colors.lua", "return {bg = 0x102030, fg = \"#ff8800\"}\n");
+    vfs::write_file("/mat/data/apps/paint/main.lua",
+                    "local colors = require('lib.colors')\n"
+                    "local x = 100\n"
+                    "function init() print('hello', 1 + 1, json.encode({a = {1, 2}})) end\n"
+                    "function update(dt) if input.held('right') then x = x + 10 end\n"
+                    "  local tx, ty = input.tap() if tx then storage.set('tap', {tx, ty}) end end\n"
+                    "function draw()\n"
+                    "  gfx.clear(colors.bg)\n"
+                    "  gfx.rect(x, 50, 20, 20, colors.fg)\n"
+                    "  gfx.circle(200, 400, 30, 0x00ff00)\n"
+                    "  gfx.image('dot.png', 700, 100, 20, 20)\n"
+                    "  local w, h = gfx.measure('Hi', 24)\n"
+                    "  gfx.text(10, 600, 'Hi ' .. w .. 'x' .. h, 24, 0xffffff)\n"
+                    "  ui.panel(400, 300, 600)\n"
+                    "  local name = ui.input('Name', storage.get('name', ''))\n"
+                    "  if name ~= storage.get('name', '') then storage.set('name', name) end\n"
+                    "  local mode = ui.choice('Mode', {'easy', 'hard'}, storage.get('mode', 1))\n"
+                    "  storage.set('mode', mode)\n"
+                    "  ui.slider('Volume', 5, 0, 10, 1)\n"
+                    "  ui.toggle('Sound', true)\n"
+                    "end\n");
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        miniapp::Files files;
+        CHECK(miniapp::load_files(i.dir, files, &err) && files.count("lib/colors.lua") && files.count("dot.png"));
+        miniapp::Runtime rt(*fonts);
+        rt.keyboard = [](const std::string& title, const std::string& initial, std::string& out) {
+            out = title + ":" + initial + "Ann";
+            return true;
+        };
+        CHECK(rt.start(i, files, "/mat/data/apps/paint/storage.json", &err));
+        miniapp::Pad pad;
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(px(rt, 5, 5), 0x102030u);
+        CHECK_EQ(px(rt, 105, 55), 0xFF8800u);
+        CHECK_EQ(px(rt, 200, 400), 0x00FF00u);
+        CHECK_EQ(px(rt, 702, 102), 0xFF0000u);   // the image's top left, scaled
+        CHECK_EQ(px(rt, 718, 118), 0x102030u);   // its transparent corner
+        pad.held = miniapp::B_RIGHT;
+        rt.frame(pad, 1.0 / 60);
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(px(rt, 125, 55), 0xFF8800u);
+        pad.held = miniapp::B_A;   // the focused widget: the name
+        rt.frame(pad, 1.0 / 60);
+        pad.held = 0;
+        pad.touching = true;
+        pad.tx = 300;
+        pad.ty = 300;
+        rt.frame(pad, 1.0 / 60);
+        pad.touching = false;
+        rt.frame(pad, 1.0 / 60);
+        std::string ui = rt.ui_text();
+        CHECK(ui.find("> Name: \"Name:Ann\"") != std::string::npos);
+        CHECK(ui.find("  Mode: easy (1 of 2)") != std::string::npos);
+        CHECK(ui.find("  Volume: 5 (0 to 10)") != std::string::npos);
+        CHECK(ui.find("  [x] Sound") != std::string::npos);
+        pad.held = miniapp::B_DOWN;
+        rt.frame(pad, 1.0 / 60);
+        pad.held = miniapp::B_DOWN | miniapp::B_RIGHT;
+        rt.frame(pad, 1.0 / 60);
+        pad.held = 0;
+        rt.frame(pad, 1.0 / 60);
+        CHECK(rt.ui_text().find("> Mode: hard (2 of 2)") != std::string::npos);
+        CHECK_EQ(rt.take_log(), std::string("hello\t2\t{\"a\":[1,2]}\n"));
+        shot(rt, "paint");
+        CHECK(rt.error().empty());
+        rt.stop();
+        Json st = Json::parse_or(read_file_or_empty("/mat/data/apps/paint/storage.json"));
+        CHECK_EQ(st["name"].str(), std::string("Name:Ann"));
+        CHECK(st["mode"].integer() == 2);
+        CHECK(st["tap"].dump() == "[300,300]");
+    }
+    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.js\"}");
+    vfs::write_file("/mat/data/apps/paint/lib/colors.js", "module.exports = {bg: 0x102030, fg: '#ff8800'};\n");
+    vfs::write_file("/mat/data/apps/paint/main.js",
+                    "const colors = require('./lib/colors');\n"
+                    "let x = 100;\n"
+                    "function init() { console.log('hello', 1 + 1, {a: [1, 2]}); }\n"
+                    "function update(dt) { if (input.held('right')) x += 10; }\n"
+                    "function draw() {\n"
+                    "  gfx.clear(colors.bg);\n"
+                    "  gfx.rect(x, 50, 20, 20, colors.fg);\n"
+                    "  gfx.image('dot.png', 700, 100, 20, 20);\n"
+                    "  const m = gfx.measure('Hi', 24);\n"
+                    "  ui.panel(400, 300, 600);\n"
+                    "  ui.text('w=' + m.w);\n"
+                    "  const mode = ui.choice('Mode', ['easy', 'hard'], storage.get('mode', 0));\n"
+                    "  storage.set('mode', mode);\n"
+                    "}\n");
+    vfs::remove_file("/mat/data/apps/paint/storage.json");
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "/mat/data/apps/paint/main.js", i, &err) && i.lang() == "js");
+        miniapp::Files files;
+        CHECK(miniapp::load_files(i.dir, files, &err));
+        miniapp::Runtime rt(*fonts);
+        CHECK(rt.start(i, files, "/mat/data/apps/paint/storage.json", &err));
+        miniapp::Pad pad;
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(px(rt, 105, 55), 0xFF8800u);
+        CHECK_EQ(px(rt, 702, 102), 0xFF0000u);
+        pad.held = miniapp::B_RIGHT;
+        rt.frame(pad, 1.0 / 60);
+        pad.held = 0;
+        rt.frame(pad, 1.0 / 60);
+        CHECK_EQ(px(rt, 115, 55), 0xFF8800u);
+        CHECK(rt.ui_text().find("> Mode: hard (2 of 2)") != std::string::npos);
+        CHECK_EQ(rt.take_log(), std::string("hello 2 {\"a\":[1,2]}\n"));
+        CHECK(rt.error().empty());
+    }
+
+    // Errors: where they happened, and the screen says so; an endless loop stops.
+    vfs::write_file("/mat/data/apps/paint/main.js", "function draw() {\n  gfx.rect(0, 0, 10, 10, 'blue');\n}\n");
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        miniapp::Files files;
+        miniapp::load_files(i.dir, files, &err);
+        miniapp::Runtime rt(*fonts);
+        CHECK(rt.start(i, files, "", &err));
+        rt.frame(miniapp::Pad(), 1.0 / 60);
+        CHECK(rt.error().find("TypeError: argument 5: a colour") == 0 && rt.error().find("main.js:2") != std::string::npos);
+        shot(rt, "error");
+    }
+    vfs::write_file("/mat/data/apps/paint/app.json", "{\"name\": \"Paint\", \"main\": \"main.lua\"}");
+    vfs::write_file("/mat/data/apps/paint/main.lua", "function update() while true do end end\n");
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        miniapp::Files files;
+        miniapp::load_files(i.dir, files, &err);
+        miniapp::Runtime rt(*fonts);
+        rt.frame_budget_s = 0.2;
+        CHECK(rt.start(i, files, "", &err));
+        rt.frame(miniapp::Pad(), 1.0 / 60);
+        CHECK(rt.error().find("main.lua:1: the script ran for too long") == 0);
+    }
+    vfs::write_file("/mat/data/apps/paint/main.lua", "local t = nil\nprint(t.x)\n");
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "paint", i, &err));
+        miniapp::Files files;
+        miniapp::load_files(i.dir, files, &err);
+        miniapp::Runtime rt(*fonts);
+        CHECK(!rt.start(i, files, "", &err));
+        CHECK(err.find("main.lua:2: attempt to index a nil value (local 't')") == 0);
+    }
+
+    // Export: a copy of an .nro with the app's name, icon and files.
+    std::string nro(0x100, '\0');
+    memcpy(&nro[0x10], "NRO0", 4);
+    nro[0x18] = 0x00;
+    nro[0x19] = 0x01;   // 0x100 bytes of "code"
+    std::string icon = "\xFF\xD8old icon", nacp(0x4000, '\0'), romfs = "ROMFS-BYTES";
+    memcpy(&nacp[0], "OpenCodeNX", 10);
+    memcpy(&nacp[0x3060], "0.9.0", 5);
+    nacp[0x3100] = 7;   // something else of the NACP, kept
+    std::string aset = "ASET" + std::string(4, '\0');
+    auto le64 = [](std::string& s, uint64_t v) {
+        for (int k = 0; k < 8; k++) s += (char)((v >> (k * 8)) & 255);
+    };
+    le64(aset, 56);
+    le64(aset, icon.size());
+    le64(aset, 56 + icon.size());
+    le64(aset, nacp.size());
+    le64(aset, 56 + icon.size() + nacp.size());
+    le64(aset, romfs.size());
+    nro += aset + icon + nacp + romfs;
+    vfs::write_file("/mat/OpenCodeNX.nro", nro);
+    {
+        miniapp::Info i;
+        CHECK(miniapp::find("/mat/data", "/", "tap-counter", i, &err));
+        miniapp::Files files;
+        CHECK(miniapp::load_files(i.dir, files, &err));
+        CHECK(miniapp::export_nro("/mat/OpenCodeNX.nro", i, files, "/mat/out/tap.nro", &err));
+        std::string out = read_file_or_empty("/mat/out/tap.nro");
+        CHECK(out.compare(0, 0x100, nro, 0, 0x100) == 0 && out.compare(0x100, 4, "ASET") == 0);
+        auto rd64 = [&](size_t at) {
+            uint64_t v = 0;
+            for (int k = 7; k >= 0; k--) v = (v << 8) | (unsigned char)out[at + k];
+            return v;
+        };
+        uint64_t ioff = rd64(0x108), isz = rd64(0x110), noff = rd64(0x118), roff = rd64(0x128), rsz = rd64(0x130);
+        CHECK(out.compare(0x100 + ioff, 2, "\xFF\xD8") == 0 && isz > 1000);
+        CHECK(out.compare(0x100 + noff, 12, std::string("Tap Counter\0", 12)) == 0);
+        CHECK(out.compare(0x100 + noff + 0x300 * 5, 11, "Tap Counter") == 0);
+        CHECK(out.compare(0x100 + noff + 0x200, 11, std::string("OpenCodeNX\0", 11)) == 0);
+        CHECK(out.compare(0x100 + noff + 0x3060, 6, std::string("1.0.0\0", 6)) == 0);
+        CHECK(out[0x100 + noff + 0x3100] == 7);
+        CHECK(out.substr(0x100 + roff, rsz) == romfs);
+        miniapp::Info bi;
+        miniapp::Files bf;
+        CHECK(miniapp::bundled("/mat/out/tap.nro", bi, bf));
+        CHECK(bi.name == "Tap Counter" && bi.main == "main.lua" && bf == files);
+        CHECK(!miniapp::bundled("/mat/OpenCodeNX.nro", bi, bf));
+        if (png_dir) {
+            std::string ic = out.substr(0x100 + ioff, isz);
+            FILE* f = fopen((std::string(png_dir) + "/icon.jpg").c_str(), "wb");
+            if (f) { fwrite(ic.data(), 1, ic.size(), f); fclose(f); }
+        }
+    }
+
+    // The tool.
+    Engine e;
+    e.init("/mat/data", "/mat");
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session();
+    ctx.cwd = "/mat";
+    Tool* tool = e.tools().get("miniapp");
+    CHECK(tool != nullptr);
+    auto run = [&](const std::string& js) { return tool->execute(Json::parse_or(js), ctx); };
+    ToolResult r = run(R"({"action":"list"})");
+    CHECK(r.output.find("tap-counter  Tap Counter 1.0.0 (lua, /mat/data/apps/tap-counter)\n") != std::string::npos);
+    r = run(R"({"action":"new","name":"Snake","lang":"js"})");
+    CHECK(!r.error && vfs::is_file("/mat/data/apps/snake/main.js"));
+    r = run(R"({"action":"run","app":"snake","frames":10,"input":[{"frame":2,"press":["a"]},{"frame":5,"press":"a"}]})");
+    CHECK(!r.error && r.images.size() == 1 && r.images[0].mime == "image/png");
+    CHECK(r.output.find("Snake (js) ran 10 frames.") == 0 && r.output.find("Count: 2\n> [Add one]") != std::string::npos);
+    CHECK(!vfs::exists("/mat/data/apps/snake/storage.json"));   // a trial run
+    r = run(R"({"action":"run","app":"snake","frames":3,"save":true,"input":[{"frame":1,"tap":[100,170]}]})");
+    CHECK(Json::parse_or(read_file_or_empty("/mat/data/apps/snake/storage.json"))["count"].integer() == 1);
+    r = run(R"({"action":"open","app":"snake"})");
+    CHECK(r.error && r.output.find("no screen") != std::string::npos);
+    std::string opened;
+    miniapp::set_opener([&](const std::string& dir, std::string*) { opened = dir; return true; });
+    r = run(R"({"action":"open","app":"Snake"})");
+    CHECK(!r.error && opened == "/mat/data/apps/snake");
+    miniapp::set_opener(nullptr);
+    r = run(R"({"action":"export","app":"snake","base":"/mat/OpenCodeNX.nro","path":"/mat/out"})");
+    CHECK(!r.error && vfs::is_file("/mat/out/snake.nro") && r.output.find("Exported Snake 1.0.0 to /mat/out/snake.nro") == 0);
+    auto needs = tool->permissions(Json::parse_or(R"({"action":"export","app":"snake","base":"/mat/OpenCodeNX.nro"})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].action == "edit" && needs[0].resources[0] == "/switch/snake.nro");
+    r = run(R"({"action":"remove","app":"snake"})");
+    CHECK(!r.error && !vfs::exists("/mat/data/apps/snake"));
+    CHECK(tool->description().find("ui.button(label)") != std::string::npos);
 }
 
 TEST(server_mcp_routes) {

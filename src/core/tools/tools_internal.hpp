@@ -18,6 +18,7 @@ void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 void register_runner_tool(ToolRegistry& reg);
 void register_console_tool(ToolRegistry& reg);
+void register_miniapp_tool(ToolRegistry& reg);
 
 // edit: replace old_s by new_s using OpenCode's chain of fallback matchers.
 bool apply_edit(const std::string& content, const std::string& old_s, const std::string& new_s, bool replace_all, std::string& out,

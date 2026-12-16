@@ -1263,6 +1263,9 @@ function toolHTML(p) {
     case "console":
       ic = "gamepad"; label = "Console"; arg = String(st.title || inp.action || "").replace(/^console: /, "");
       break;
+    case "miniapp":
+      ic = "gamepad"; label = "Mini-app"; arg = String(st.title || inp.action || "").replace(/^miniapp: /, "");
+      break;
     case "browser":
       ic = "globe"; label = "Browser";
       arg = (inp.action || "snapshot") + ((inp.url || inp.target || inp.key) ? " " + (inp.url || inp.target || inp.key) : "");
