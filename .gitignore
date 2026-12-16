@@ -4,6 +4,9 @@
 /sdcard/
 # devkitPro build
 /build_switch/
+/build_switch_*/
+/sysmodule/build_switch_*/
+/overlay/build_switch_*/
 /build_switch_data/
 *.nro
 *.nacp
