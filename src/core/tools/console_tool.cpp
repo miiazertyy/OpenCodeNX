@@ -59,7 +59,7 @@ class ConsoleTool : public Tool {
 public:
     std::string name() const override { return "console"; }
     std::string description() const override {
-        return "Uses the console itself through ocnxd, OpenCodeNX's console control sysmodule: sees the screen, presses buttons, "
+        return "Uses the console itself through the OpenCodeNX sysmodule (console control): sees the screen, presses buttons, "
                "moves the sticks, touches and types like a player, reads and changes the running game's memory, manages cheats, "
                "and lists, starts and closes games. Actions: status; screen (a screenshot you see); press (buttons, ms), stick "
                "(stick, x and y from -1 to 1, up is +y, ms), touch (x, y on the 1280x720 screen), swipe (points), type (text, into "
@@ -209,7 +209,7 @@ private:
             if (!rep.ok()) return ToolResult::fail(rep.message());
             const Json& j = rep.json;
             ToolResult r;
-            r.output = "Firmware " + j["firmware"].str() + (j["atmosphere"].boolean() ? " (Atmosphere)" : "") + ", ocnxd " + j["version"].str() +
+            r.output = "Firmware " + j["firmware"].str() + (j["atmosphere"].boolean() ? " (Atmosphere)" : "") + ", OpenCodeNX sysmodule " + j["version"].str() +
                        (j["simulated"].boolean() ? " (a simulated console)" : "") + "\n";
             if (j["app"].is_object())
                 r.output += "Running: " + j["app"]["name"].str("(unnamed)") + " " + j["app"]["program_id"].str() +
@@ -451,7 +451,7 @@ private:
             std::string err;
             if (!platform::launch_application(v, &err)) return ToolResult::fail("couldn't start " + id + ": " + err);
             ToolResult r;
-            r.output = "Starting " + id + ". If OpenCodeNX runs as an app, it closes first; ocnxd keeps working in the game.";
+            r.output = "Starting " + id + ". If OpenCodeNX runs as an app, it closes first; the OpenCodeNX sysmodule keeps working in the game.";
             return r;
         }
         if (a == "remove") {

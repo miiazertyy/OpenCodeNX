@@ -1,6 +1,6 @@
-// ctl.hpp: ocnxd, OpenCodeNX's console control service.
+// ctl.hpp: the OpenCodeNX sysmodule (ocnxd in the code), console control.
 //
-// ocnxd is an Atmosphere sysmodule that gives the agent the console itself:
+// It is an Atmosphere sysmodule that gives the agent the console itself:
 // screenshots, a virtual controller (buttons, sticks, touch, a keyboard),
 // the running game's memory and cheats (through Atmosphere's dmnt:cht), and
 // the installed apps. It serves a small JSON API over HTTP on 127.0.0.1 (and
@@ -198,7 +198,7 @@ bool config_load(const std::string& path, Config& out);
 
 class Server {
 public:
-    // data_dir: /switch/OpenCodeNX (console-control.json, ocnxd/ for search files).
+    // data_dir: /switch/OpenCodeNX (console-control.json, sysmodule/ for search files).
     Server(Backend& be, std::string data_dir, std::string sd_root = "");
     ~Server();
     // Listens on cfg.port (127.0.0.1, or every address with lan) and serves

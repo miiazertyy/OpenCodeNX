@@ -2346,9 +2346,9 @@ function consoleHTML() {
   if (!c) return `<div class="pnote">Loading…</div>`;
   const warn = "Using console control in online games can get the console banned from Nintendo's online services.";
   if (!c.here && !c.remote && !c.running) return pempty("gamepad", "No console here", 'This OpenCodeNX runs on a computer. To use a console from here, turn on Console control on the console with "Also from the local network", then put its address and token in opencodenx.json: "console": {"url": "http://CONSOLE-IP:4097", "token": "…"}.');
-  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "Turning it on installs and starts ocnxd, a sysmodule that lets the agent see the screen, press buttons and read or change the running game's memory while a game runs. It needs Atmosphère. " + warn) +
+  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "Turning it on installs and starts the OpenCodeNX sysmodule, which lets the agent see the screen, press buttons and read or change the running game's memory while a game runs. It needs Atmosphère. " + warn) +
     `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> Also from the local network</label><button class="btn pri" data-con="enable">Turn on console control</button></div>`;
-  if (!c.running) return `<div class="pnote">ocnxd isn't answering${c.url ? " at " + esc(c.url) : ""}. It needs Atmosphère, and starts with the console once it's on.</div>` +
+  if (!c.running) return `<div class="pnote">The OpenCodeNX sysmodule isn't answering${c.url ? " at " + esc(c.url) : ""}. It needs Atmosphère, and starts with the console once it's on.</div>` +
     (c.remote ? "" : `<div class="conon"><button class="btn" data-con="enable">Start it</button><button class="btn" data-con="disable">Turn off</button></div>`);
   const st = R.conStatus || {};
   const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : "HOME menu";
@@ -2393,7 +2393,7 @@ async function conAction(what) {
     const lan = what === "lan" ? !R.con.lan : !!($("#conlan") && $("#conlan").checked) || R.con.lan;
     const st = await api("POST", what === "disable" ? "/console/disable" : "/console/enable", { lan });
     if (st.error) toast(st.error, "error");
-    else if (what === "enable") toast(st.running ? "Console control is on" : "ocnxd is installed and starts with the console", "success");
+    else if (what === "enable") toast(st.running ? "Console control is on" : "The OpenCodeNX sysmodule is installed and starts with the console", "success");
     await conRefresh();
   } catch (e) { fail(e); }
   renderPanel();

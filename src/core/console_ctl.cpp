@@ -41,7 +41,7 @@ std::string Reply::message() const {
     if (!error.empty()) return error;
     std::string m = json["error"].str();
     if (!m.empty()) return m;
-    return "ocnxd answered " + std::to_string(status);
+    return "the OpenCodeNX sysmodule answered " + std::to_string(status);
 }
 
 bool target(Engine& e, Target& t, std::string& err) {
@@ -60,7 +60,7 @@ bool target(Engine& e, Target& t, std::string& err) {
     Json c = read_conf(e);
     if (!c["enabled"].boolean(true) || c["token"].str().size() < 16) {
         err = platform::is_switch()
-                  ? "Console control is off. Turn it on in Settings, Console control (it installs and starts the ocnxd sysmodule)."
+                  ? "Console control is off. Turn it on in Settings, Console control (it installs and starts the OpenCodeNX sysmodule)."
                   : "No console is set up. Turn on Console control on the console (Settings, Console control, Local network), then put "
                     "its address and token in opencodenx.json: \"console\": {\"url\": \"http://CONSOLE-IP:4097\", \"token\": \"...\"}.";
         return false;
@@ -85,7 +85,7 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     http::Response rs = http::perform(rq);
     Reply r;
     if (!rs.error.empty()) {
-        r.error = "ocnxd isn't answering at " + t.base +
+        r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base +
                   (t.local ? " (Settings, Console control: is it on? It needs Atmosphere.)" : " (" + rs.error + ")");
         return r;
     }
@@ -93,7 +93,7 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     r.body = std::move(rs.body);
     r.type = rs.header("Content-Type");
     if (r.type.find("json") != std::string::npos) Json::parse(r.body, r.json);
-    if (r.status == 401) r.json["error"] = "ocnxd turned the token down (check the token in Settings, Console control)";
+    if (r.status == 401) r.json["error"] = "the OpenCodeNX sysmodule turned the token down (check the token in Settings, Console control)";
     return r;
 }
 
@@ -130,18 +130,18 @@ bool enable(Engine& e, bool lan, std::string& err) {
     std::string dir = kProgramDir;
     bool updated = false;
     std::string nsp;
-    if (zip::read_bundled("romfs:/ocnxd/exefs.nsp", nsp, 16u << 20) && !nsp.empty()) {
+    if (zip::read_bundled("romfs:/sysmodule/exefs.nsp", nsp, 16u << 20) && !nsp.empty()) {
         if (!write_if_changed(dir + "/exefs.nsp", nsp, updated, err)) return false;
         std::string tb;
         bool ch;
-        if (zip::read_bundled("romfs:/ocnxd/toolbox.json", tb)) write_if_changed(dir + "/toolbox.json", tb, ch, err);
+        if (zip::read_bundled("romfs:/sysmodule/toolbox.json", tb)) write_if_changed(dir + "/toolbox.json", tb, ch, err);
     } else if (platform::is_switch() && !vfs::is_file(dir + "/exefs.nsp")) {
-        err = "this build of OpenCodeNX doesn't carry ocnxd";
+        err = "this build of OpenCodeNX doesn't carry its sysmodule";
         return false;
     }
     // The in-game overlay, for nx-ovlloader (the Tesla menu or Ultrahand).
     std::string ovl;
-    if (zip::read_bundled("romfs:/ocnxd/opencodenx.ovl", ovl, 8u << 20) && !ovl.empty()) {
+    if (zip::read_bundled("romfs:/sysmodule/opencodenx.ovl", ovl, 8u << 20) && !ovl.empty()) {
         bool ch;
         vfs::mkdirs(kOverlayDir);
         std::string e2;
@@ -164,7 +164,7 @@ bool enable(Engine& e, bool lan, std::string& err) {
         for (int i = 0; i < 20 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if (!platform::start_program(kProgramId, &err)) {
-        err = "ocnxd is installed and starts with the console; starting it now: " + err;
+        err = "the OpenCodeNX sysmodule is installed and starts with the console; starting it now: " + err;
         return false;
     }
     // It looks at its settings every two seconds.

@@ -759,7 +759,7 @@ void App::draw(Canvas& c) {
     if (st["app"].is_object())
         game = st["app"]["name"].str(st["app"]["program_id"].str()) +
                (st["app"]["version"].str().empty() ? "" : " v" + st["app"]["version"].str());
-    else if (!st.is_object()) game = "ocnxd isn't answering";
+    else if (!st.is_object()) game = "the sysmodule isn't answering";
     font_.draw(c, kPad, 40, font_.fit(game, 14, kWidth - 2 * kPad), 14, C_DIM);
     if (screen_ == S_HOME) draw_home(c);
     else if (screen_ == S_SESSION) draw_session(c);

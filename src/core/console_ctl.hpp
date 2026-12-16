@@ -1,4 +1,4 @@
-// console_ctl.hpp: OpenCodeNX's side of ocnxd, the console control sysmodule
+// console_ctl.hpp: the app's side of the OpenCodeNX sysmodule (ocnxd in the code), console control
 // (sysmodule/). Installs and switches it, and talks to it.
 #pragma once
 

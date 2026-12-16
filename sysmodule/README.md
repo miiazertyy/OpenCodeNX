@@ -1,6 +1,7 @@
-# ocnxd: OpenCodeNX's console control service
+# The OpenCodeNX sysmodule: console control
 
-`ocnxd` is an Atmosphère sysmodule (program id `420000000000C0DE`) that lets
+The OpenCodeNX sysmodule (`ocnxd` in the code) is an Atmosphère sysmodule
+(program id `420000000000C0DE`) that lets
 OpenCodeNX's agent use the console itself while a game runs:
 
 * **Screen:** JPEG screenshots of what's on the TV (`caps:sc`, firmware 9.0.0+).
@@ -33,7 +34,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 
 | Route | What it does |
 | --- | --- |
-| `GET /v1/ping` | `{"name":"ocnxd","version":...}`, no token needed |
+| `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
 | `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
 | `POST /v1/input` `{"steps":[...]}` | runs input steps (below) |
@@ -54,7 +55,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 Types are `u8 s8 u16 s16 u32 s32 u64 s64 f32 f64`. Search comparisons are
 `eq ne gt lt ge le` (with a value), `changed unchanged increased decreased`,
 and `unknown` for a first search that keeps every value (256 MB at most; the
-results live in `/switch/OpenCodeNX/ocnxd/`).
+results live in `/switch/OpenCodeNX/sysmodule/`).
 
 Input steps: `{"press": "A"}` (or `["ZL","R"]`, `"A+B"`, with `ms` and `gap`),
 `{"hold": [...]}`, `{"release": [...] | "all"}`,
@@ -67,7 +68,7 @@ Buttons: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAP
 ## Building
 
 `make` in this folder with devkitPro (`devkitpro/devkita64`) builds
-`ocnxd.nsp`; the app's own `make` builds it first and carries it in its romfs.
+`OpenCodeNX.nsp`; the app's own `make` builds it first and carries it in its romfs.
 The server, the input sequences, the memory search and the cheat parser are
 portable C++ (`ctl_*.cpp`); the host build runs them over a pretend console
 (`backend_fake.cpp`) in `oc_tests` (`ocnxd_server`, `ocnxd_config`).

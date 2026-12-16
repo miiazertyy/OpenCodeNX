@@ -138,8 +138,8 @@ bool config_load(const std::string& path, Config& out) {
 
 Server::Server(Backend& be, std::string data_dir, std::string sd_root)
     : be_(be), data_dir_(std::move(data_dir)), sd_root_(std::move(sd_root)), input_(be),
-      search_(be, data_dir_ + "/ocnxd") {
-    mkdirs(data_dir_ + "/ocnxd");
+      search_(be, data_dir_ + "/sysmodule") {
+    mkdirs(data_dir_ + "/sysmodule");
     started_ = be_.now_ms();
 }
 
@@ -335,7 +335,7 @@ void Server::connection(int fd) {
             if (path == "/v1/ping") {
                 Json j = Json::object();
                 j["ok"] = true;
-                j["name"] = "ocnxd";
+                j["name"] = "OpenCodeNX";
                 j["version"] = kVersion;
                 status = 200;
                 out = j.dump();

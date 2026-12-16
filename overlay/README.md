@@ -9,16 +9,16 @@ It is a panel on the left of the screen, over the running game:
 
 * **Agent:** the sessions of the OpenCodeNX that controls the console (the
   app itself, or OpenCodeNX on a PC with the console's address in its
-  settings). Every OpenCodeNX server with console control tells ocnxd
+  settings). Every OpenCodeNX server with console control tells the sysmodule
   where it is and gives it a token for the overlay (`POST /v1/agent`, every
-  minute); the overlay asks ocnxd (`GET /v1/agent`). It shows a session's
+  minute); the overlay asks the sysmodule (`GET /v1/agent`). It shows a session's
   last messages (`/session/ID/brief`), answers its permission prompts and
   questions, stops it, and asks it something from its own keyboard. While
   the panel is hidden, a banner at the top says when the agent asks
   something.
 * **Tasks:** the agent's background tasks, and stopping one.
 * **Cheats** and **Values:** the game's cheats (on or off) and frozen
-  values (let go), through ocnxd.
+  values (let go), through the sysmodule.
 * **Macros:** controller sequences in
   `/switch/OpenCodeNX/console/sequences` (the console tool's `record`, or
   "Record a macro" here), played on the game.

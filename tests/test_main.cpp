@@ -8637,7 +8637,7 @@ TEST(ocnxd_server) {
     };
 
     Json ping = Json::parse_or(http_call(port, "GET", "/v1/ping", "", "", &st));
-    CHECK(st == 200 && ping["name"].str() == "ocnxd");
+    CHECK(st == 200 && ping["name"].str() == "OpenCodeNX");
     http_call(port, "GET", "/v1/status", "", "", &st);
     CHECK_EQ(st, 401);
     http_call(port, "GET", "/v1/status", "", "0123456789abcdef0124", &st);
@@ -8922,7 +8922,7 @@ TEST(console_tool) {
     conf["port"] = 1;
     vfs::write_file("/occ/data/console-control.json", conf.dump());
     r = run(R"({"action":"status"})");
-    CHECK(r.error && r.output.find("ocnxd isn't answering at http://127.0.0.1:1") == 0);
+    CHECK(r.error && r.output.find("the OpenCodeNX sysmodule isn't answering at http://127.0.0.1:1") == 0);
 
     CHECK(console::disable(e, err));
     st = console::state(e);

@@ -764,8 +764,8 @@ there.
 
 Turn on **Settings › Console control** (it needs Atmosphère) and the agent
 gets a `console` tool for the console itself, while a game runs. It
-installs ocnxd, a small sysmodule of OpenCodeNX's own that starts with the
-console and keeps working when the app is closed.
+installs the OpenCodeNX sysmodule, a small background service of its own
+that starts with the console and keeps working when the app is closed.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
   **Console** tab has a live view: a click on the picture touches the
@@ -791,7 +791,7 @@ console and keeps working when the app is closed.
   the settings in `opencodenx.json` as
   `"console": {"url": "http://CONSOLE-IP:4097", "token": "..."}`.
   `opencodenx console-sim` runs a pretend console for trying it on a PC.
-* **With the app closed:** ocnxd keeps working without OpenCodeNX, so a
+* **With the app closed:** the sysmodule keeps working without the app, so a
   PC set up as above can run automations on the console while you play
   ("every morning at 7:05, collect the daily reward"). Run
   `opencodenx serve` on the PC and make the automation in its WebUI. To

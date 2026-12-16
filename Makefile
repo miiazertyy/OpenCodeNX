@@ -206,7 +206,7 @@ $(DATA)/webui.bin: data/webui.html
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
 # of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), tcc's headers
 # (romfs/tcc/include), the console's fonts,
-# ocnxd (the console control sysmodule, built from sysmodule/ first; the app
+# the OpenCodeNX sysmodule (console control, built from sysmodule/ first; the app
 # installs it in /atmosphere/contents), the in-game overlay (built from
 # overlay/; the app puts it in /switch/.overlays) and the built-in model list packed with
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
@@ -225,12 +225,12 @@ romfs:
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
 	@$(MAKE) --no-print-directory -C sysmodule
-	@mkdir -p $(DATA)/romfs/ocnxd
+	@mkdir -p $(DATA)/romfs/sysmodule
 	@$(MAKE) --no-print-directory -C overlay APP_VERSION=$(APP_VERSION)
-	@rm -f $(DATA)/romfs/ocnxd/exefs.nsp.br $(DATA)/romfs/ocnxd/exefs.nsp.gz $(DATA)/romfs/ocnxd/opencodenx.ovl.br $(DATA)/romfs/ocnxd/opencodenx.ovl.gz
-	@cp sysmodule/ocnxd.nsp $(DATA)/romfs/ocnxd/exefs.nsp
-	@cp overlay/opencodenx.ovl $(DATA)/romfs/ocnxd/opencodenx.ovl
-	@cp sysmodule/toolbox.json $(DATA)/romfs/ocnxd/toolbox.json
+	@rm -f $(DATA)/romfs/sysmodule/exefs.nsp.br $(DATA)/romfs/sysmodule/exefs.nsp.gz $(DATA)/romfs/sysmodule/opencodenx.ovl.br $(DATA)/romfs/sysmodule/opencodenx.ovl.gz
+	@cp sysmodule/OpenCodeNX.nsp $(DATA)/romfs/sysmodule/exefs.nsp
+	@cp overlay/opencodenx.ovl $(DATA)/romfs/sysmodule/opencodenx.ovl
+	@cp sysmodule/toolbox.json $(DATA)/romfs/sysmodule/toolbox.json
 ifneq ($(PYTHON3),)
 	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
 else
@@ -239,12 +239,12 @@ endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
-	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/ocnxd/exefs.nsp $(DATA)/romfs/ocnxd/opencodenx.ovl \
+	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
 	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/ocnxd/exefs.nsp \
-	              $(DATA)/romfs/ocnxd/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/sysmodule/exefs.nsp \
+	              $(DATA)/romfs/sysmodule/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
 

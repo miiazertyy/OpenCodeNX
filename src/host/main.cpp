@@ -98,7 +98,7 @@ void usage() {
            "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
            "                         Phone & PC) and run the commands its agent sends, syncing\n"
            "                         folders under ~/OpenCodeNX (--workspace DIR, --name NAME, --forget)\n"
-           "  console-sim            a pretend console: ocnxd's API (the console tool's sysmodule)\n"
+           "  console-sim            a pretend console: the OpenCodeNX sysmodule's API\n"
            "                         over a simulated game, on --port (default 4097), set up\n"
            "                         as this --root's console control\n"
            "  auth set <provider> <key> | auth rm <provider>\n\n"
@@ -615,7 +615,7 @@ int main(int argc, char** argv) {
         vfs::write_file(data + "/console-control.json", c.dump(2) + "\n");
         std::string err;
         if (!srv.listen(cfg, err)) { fprintf(stderr, "console-sim: %s\n", err.c_str()); return 1; }
-        printf("A pretend console (ocnxd %s) at http://127.0.0.1:%d\ntoken %s\n", ocnxd::kVersion, srv.port(), cfg.token.c_str());
+        printf("A pretend console (OpenCodeNX sysmodule %s) at http://127.0.0.1:%d\ntoken %s\n", ocnxd::kVersion, srv.port(), cfg.token.c_str());
         fflush(stdout);
         std::thread game([&] {
             while (!g_interrupt) {

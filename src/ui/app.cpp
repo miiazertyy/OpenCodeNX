@@ -4218,7 +4218,7 @@ void App::open_console_control() {
             l.items.push_back(item("addr", "Address", platform::local_ip() + ":" + std::to_string((int)st["port"].integer(console::kPort))));
     }
     l.items.push_back(note("Lets the agent see the screen, press buttons, type and read or change the running game's memory"));
-    l.items.push_back(note("through ocnxd, a sysmodule that keeps working while a game runs. It needs Atmosphere."));
+    l.items.push_back(note("through the OpenCodeNX sysmodule, which keeps working while a game runs. It needs Atmosphere."));
     if (on)
         l.items.push_back(note(st["overlay_loader"].boolean()
                                    ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, cheats and macros."

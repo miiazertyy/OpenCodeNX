@@ -1,4 +1,4 @@
-// main.cpp: ocnxd, the sysmodule.
+// main.cpp: the OpenCodeNX sysmodule (ocnxd in the code).
 #include <switch.h>
 
 #include "ctl.hpp"
