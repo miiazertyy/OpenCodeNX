@@ -135,7 +135,11 @@ public:
             "message. Use it for broad searches across the SD card (explore) or self-contained multi-step jobs (general), so your own "
             "context stays small. Give it a complete, detailed prompt: it starts with only that prompt. Say whether it should only "
             "research or also change files. Its answer is not shown to the user: summarise it. Pass task_id to continue an earlier "
-            "subagent session.\n\nAvailable agents:\n";
+            "subagent session.\n\nWith background: true it starts and returns at once with a task id, and you keep working while it "
+            "runs; several background subagents run at the same time. When one ends you get a <task-notification> with its answer. "
+            "Meanwhile task_status shows how they are doing, task_wait waits for one and task_cancel stops one. Use the background for "
+            "independent pieces of work that take a while; run it in the foreground when you need the answer before going on.\n\n"
+            "Available agents:\n";
         for (const AgentInfo* a : e.agents().subagents())
             if (!a->hidden) d += "- " + a->name + ": " + a->description + "\n";
         return d;
@@ -144,7 +148,8 @@ public:
         return schema_object({{"description", schema_string("Short (3-5 words) description of the task")},
                               {"prompt", schema_string("The full task for the agent")},
                               {"subagent_type", schema_string("Which agent to use (e.g. general, explore)")},
-                              {"task_id", schema_string("Continue this earlier subagent session")}},
+                              {"task_id", schema_string("Continue this earlier subagent session")},
+                              {"background", schema_bool("Run it in the background and return a task id at once")}},
                              {"description", "prompt", "subagent_type"});
     }
     std::string title(const Json& in) const override { return in["description"].str("task"); }
@@ -167,6 +172,23 @@ public:
         }
         std::string child = in["task_id"].str();
         std::string output, err;
+        if (in["background"].boolean()) {
+            if (ctx.engine->root_session(ctx.session_id) != ctx.session_id)
+                return ToolResult::fail("Background tasks start from the main session; run this one in the foreground (background: false).");
+            Engine::BgTask t;
+            if (!ctx.engine->start_task(ctx, agent, in["description"].str(), in["prompt"].str(), child, t, &err))
+                return ToolResult::fail("The subagent didn't start: " + err);
+            ToolResult r;
+            r.title = in["description"].str();
+            r.metadata["session_id"] = t.child_session;
+            r.metadata["agent"] = agent;
+            r.metadata["task"] = t.id;
+            r.metadata["background"] = true;
+            r.output = "Started in the background as task " + t.id + " (its session: " + t.child_session +
+                       "). You'll get a <task-notification> with its answer when it ends; keep working meanwhile. "
+                       "task_status, task_wait and task_cancel take this id.";
+            return r;
+        }
         if (ctx.update) {
             Json meta = Json::object();
             meta["agent"] = agent;
@@ -183,6 +205,115 @@ public:
             return r;
         }
         r.output = "<task_result>\n" + output + "\n</task_result>\n\ntask_id: " + child + " (pass it as task_id to continue this subagent)";
+        return r;
+    }
+};
+
+// The background tasks the task and shell tools started (Engine::BgTask).
+std::string task_line(const Engine::BgTask& t) {
+    std::string s = t.id + "  " + t.status + "  " + (t.kind == "agent" ? "@" + t.agent : "shell") + "  " + t.description;
+    if (t.status == "running") s += "  (" + std::to_string((now_ms() - t.started) / 1000) + " s)";
+    return s;
+}
+
+class TaskStatusTool : public Tool {
+public:
+    std::string name() const override { return "task_status"; }
+    std::string description() const override {
+        return "Shows the background tasks of this session (subagents and shell commands started with background: true): "
+               "with an id, that task's state and result or output so far; without one, a line per task.";
+    }
+    Json schema() const override { return schema_object({{"id", schema_string("A task id (tsk_...); leave it out for the list")}}, {}); }
+    std::string title(const Json& in) const override { return in["id"].str("Background tasks"); }
+    std::vector<PermissionNeed> permissions(const Json&, const ToolContext&) const override { return {}; }
+    ToolResult execute(const Json& in, ToolContext& ctx) override {
+        if (!ctx.engine) return ToolResult::fail("Background tasks need the engine");
+        std::string id = in["id"].str();
+        ToolResult r;
+        if (id.empty()) {
+            auto list = ctx.engine->tasks(ctx.session_id);
+            r.title = std::to_string(list.size()) + " background task" + (list.size() == 1 ? "" : "s");
+            if (list.empty()) { r.output = "No background tasks in this session."; return r; }
+            for (const auto& t : list) r.output += task_line(t) + "\n";
+            r.output += "\nPass an id for its result or output.";
+            return r;
+        }
+        Engine::BgTask t;
+        if (!ctx.engine->task(id, t)) return ToolResult::fail("Unknown task " + id + ". task_status without an id lists them.");
+        r.title = t.description;
+        r.output = t.summary();
+        if (t.kind == "shell" && t.status == "running" && t.output_bytes > 0) {
+            std::string out;
+            vfs::read_file(t.log, out, 1 << 20);
+            if (out.size() > 4096) out = "…" + out.substr(out.size() - 4096);
+            r.output += "\n<output_so_far>\n" + out + "\n</output_so_far>";
+        }
+        if (t.status != "running" && t.session_id == ctx.session_id) ctx.engine->mark_task_delivered(id);
+        r.metadata["task"] = t.to_json();
+        return r;
+    }
+};
+
+class TaskWaitTool : public Tool {
+public:
+    std::string name() const override { return "task_wait"; }
+    std::string description() const override {
+        return "Waits for a background task to end and returns its result (a subagent's answer, or a shell command's exit code "
+               "and output). Waits up to timeout milliseconds (default 10 minutes, at most 1 hour); if it is still running then, "
+               "it says so and the task keeps going.";
+    }
+    Json schema() const override {
+        return schema_object({{"id", schema_string("The task id (tsk_...)")},
+                              {"timeout", schema_number("How long to wait, in milliseconds (default 600000)")}},
+                             {"id"});
+    }
+    std::string title(const Json& in) const override { return "Waiting for " + in["id"].str(); }
+    std::vector<PermissionNeed> permissions(const Json&, const ToolContext&) const override { return {}; }
+    ToolResult execute(const Json& in, ToolContext& ctx) override {
+        if (!ctx.engine) return ToolResult::fail("Background tasks need the engine");
+        std::string id = in["id"].str();
+        Engine::BgTask t;
+        if (!ctx.engine->task(id, t)) return ToolResult::fail("Unknown task " + id + ". task_status lists them.");
+        if (ctx.update) ctx.update("Waiting for " + t.description, Json::object());
+        int64_t timeout = std::clamp<int64_t>(in["timeout"].integer(600000), 0, 3600000);
+        bool ended = ctx.engine->wait_task(id, timeout, ctx.cancel, t.session_id == ctx.session_id);
+        ctx.engine->task(id, t);
+        if (ended && t.session_id == ctx.session_id) ctx.engine->mark_task_delivered(id);
+        ToolResult r;
+        r.title = t.description;
+        r.output = t.summary();
+        if (!ended && ctx.cancelled()) r.output = "Stopped waiting (interrupted). " + r.output;
+        r.metadata["task"] = t.to_json();
+        return r;
+    }
+};
+
+class TaskCancelTool : public Tool {
+public:
+    std::string name() const override { return "task_cancel"; }
+    std::string description() const override {
+        return "Stops a running background task: a subagent stops its turn, a shell command is interrupted. Its partial "
+               "output stays (a shell command's in its log file).";
+    }
+    Json schema() const override { return schema_object({{"id", schema_string("The task id (tsk_...)")}}, {"id"}); }
+    std::string title(const Json& in) const override { return "Stop " + in["id"].str(); }
+    std::vector<PermissionNeed> permissions(const Json&, const ToolContext&) const override { return {}; }
+    ToolResult execute(const Json& in, ToolContext& ctx) override {
+        if (!ctx.engine) return ToolResult::fail("Background tasks need the engine");
+        std::string id = in["id"].str();
+        Engine::BgTask t;
+        if (!ctx.engine->task(id, t)) return ToolResult::fail("Unknown task " + id + ". task_status lists them.");
+        if (t.status != "running") {
+            ctx.engine->mark_task_delivered(id);
+            return ToolResult::fail("Task " + id + " already ended (" + t.status + ").\n" + t.summary());
+        }
+        ctx.engine->cancel_task(id);
+        ctx.engine->wait_task(id, 5000, ctx.cancel);
+        ctx.engine->task(id, t);
+        ToolResult r;
+        r.title = t.description;
+        r.output = t.status == "running" ? "Stopping task " + id + "; it ends at its next checkpoint." : "Stopped.\n" + t.summary();
+        r.metadata["task"] = t.to_json();
         return r;
     }
 };
@@ -247,6 +378,9 @@ void register_session_tools(ToolRegistry& reg) {
     reg.add(std::make_unique<TodoReadTool>());
     reg.add(std::make_unique<QuestionTool>());
     reg.add(std::make_unique<TaskTool>());
+    reg.add(std::make_unique<TaskStatusTool>());
+    reg.add(std::make_unique<TaskWaitTool>());
+    reg.add(std::make_unique<TaskCancelTool>());
     reg.add(std::make_unique<SkillTool>());
 }
 

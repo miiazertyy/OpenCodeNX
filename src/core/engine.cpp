@@ -1,5 +1,6 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
+#include "engine_rt.hpp"
 #include "pty.hpp"
 #include "automation.hpp"
 #include "catalog.hpp"
@@ -24,25 +25,6 @@ namespace oc {
 
 using Lock = std::unique_lock<std::recursive_mutex>;
 
-struct Engine::SessionRt {
-    SessionInfo info;
-    uint64_t version = 1;
-    std::atomic<bool> abort{false};
-    std::deque<PromptInput> queue;
-    bool worker_running = false;
-    bool busy = false;
-    std::string turn_variant;                    // PromptInput::variant of the running turn
-    std::map<std::string, int64_t> read_times;   // vpath -> mtime when last read
-    std::set<std::string> snapshotted;           // "message|path"
-    int64_t last_save = 0;
-    bool save_pending = false;                   // changed since the saver last wrote it
-    // What the files on the SD card hold (the saver's own bookkeeping): the
-    // messages in order with a hash of each as last written (0 = not known),
-    // and the size of the log on top of the full file.
-    std::vector<std::pair<std::string, uint64_t>> saved;
-    bool saved_full = false;
-    size_t log_bytes = 0, full_bytes = 0;
-};
 
 // ─────────────────────────────── JSON shapes ───────────────────────────────
 
@@ -161,6 +143,7 @@ void Engine::shutdown(int timeout_ms) {
             kv.second->queue.clear();
             if (kv.second->busy || kv.second->worker_running) kv.second->abort = true;
         }
+        for (auto& kv : tasks_) kv.second->cancel = true;
         cv_.notify_all();
     }
     for (const auto& p : pending_permissions()) reply_permission(p.id, "reject");
@@ -168,7 +151,7 @@ void Engine::shutdown(int timeout_ms) {
     catalog_cancel_ = true;
     int64_t until = now_ms() + timeout_ms;
     for (;;) {
-        bool idle = helpers_.load() == 0 && !catalog_busy_.load();
+        bool idle = helpers_.load() == 0 && !catalog_busy_.load() && task_threads_.load() == 0;
         {
             Lock lk(mu_);
             for (auto& kv : sessions_)
@@ -447,6 +430,16 @@ void Engine::emit_message(const SessionInfo& s, const MessageInfo& m) {
 }
 
 void Engine::emit_part(const SessionInfo& s, const MessageInfo& m, const Part& part) {
+    if (m.role == "assistant") {
+        std::string a;
+        if (part.type == "tool")
+            a = part.state.status == "running" || part.state.status == "pending"
+                    ? part.tool + (part.state.title.empty() ? "" : ": " + utf8_truncate(part.state.title, 60))
+                    : "thinking";
+        else if (part.type == "reasoning") a = "thinking";
+        else if (part.type == "text") a = "writing";
+        if (!a.empty()) set_activity(s.id, a);
+    }
     Json p = Json::object();
     Json pj = part.to_json();
     pj["sessionID"] = s.id;
@@ -874,6 +867,25 @@ bool Engine::prompt_sync(const PromptInput& in, std::string* out_text, std::stri
     return ok;
 }
 
+std::string Engine::activity(const std::string& id) {
+    Lock lk(mu_);
+    auto it = sessions_.find(id);
+    return it == sessions_.end() ? std::string() : it->second->activity;
+}
+
+void Engine::set_activity(const std::string& id, const std::string& a) {
+    {
+        Lock lk(mu_);
+        auto it = sessions_.find(id);
+        if (it == sessions_.end() || it->second->activity == a) return;
+        it->second->activity = a;
+    }
+    Json p = Json::object();
+    p["sessionID"] = id;
+    p["activity"] = a;
+    emit("session.activity", p);
+}
+
 bool Engine::busy(const std::string& id) {
     Lock lk(mu_);
     SessionRt* r = rt(id);
@@ -889,7 +901,7 @@ void Engine::abort(const std::string& id) {
         r->queue.clear();
         if (r->busy) r->abort = true;
         for (auto& kv : sessions_)
-            if (kv.second->info.parent_id == id && kv.second->busy) kids.push_back(kv.first);
+            if (kv.second->info.parent_id == id && kv.second->busy && !bg_sessions_.count(kv.first)) kids.push_back(kv.first);
         cv_.notify_all();
     }
     for (const auto& k : kids) abort(k);
@@ -933,6 +945,7 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
         const MessageInfo* last = r->info.last_assistant();
         *out_text = last ? last->plain_text() : "";
     }
+    set_activity(id, "");
     Json st = Json::object();
     st["sessionID"] = id;
     st["status"] = "idle";
@@ -1057,6 +1070,7 @@ bool Engine::push_user_message(const std::string& id, const PromptInput& in, boo
         emit_message(s, s.messages.back());
         for (const auto& p : s.messages.back().parts) emit_part(s, s.messages.back(), p);
         if (!steer) {
+            set_activity(id, "thinking");
             Json st = Json::object();
             st["sessionID"] = id;
             st["status"] = "busy";
@@ -1714,6 +1728,8 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
         Lock lk(mu_);
         permissions_.push_back(req);
     }
+    std::string was = activity(ctx.session_id);
+    set_activity(ctx.session_id, "waiting for permission");
     emit("permission.asked", req.to_json());
     std::string reply, message;
     {
@@ -1735,6 +1751,7 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
         permissions_.erase(std::remove_if(permissions_.begin(), permissions_.end(), [&](const PermissionRequest& p) { return p.id == req.id; }),
                            permissions_.end());
     }
+    if (!was.empty()) set_activity(ctx.session_id, was);
     if (reply == "once" || reply == "always") return true;
     if (reply == "abort") {
         if (why) *why = "aborted";
@@ -1823,6 +1840,8 @@ bool Engine::ask_question(ToolContext& ctx, const Json& questions, Json& answers
         Lock lk(mu_);
         questions_.push_back(q);
     }
+    std::string was = activity(ctx.session_id);
+    set_activity(ctx.session_id, "waiting for your answer");
     emit("question.asked", q.to_json());
     bool answered = false;
     {
@@ -1841,6 +1860,7 @@ bool Engine::ask_question(ToolContext& ctx, const Json& questions, Json& answers
         }
         questions_.erase(std::remove_if(questions_.begin(), questions_.end(), [&](const QuestionRequest& x) { return x.id == q.id; }), questions_.end());
     }
+    if (!was.empty()) set_activity(ctx.session_id, was);
     if (!answered && err) *err = "The user dismissed the question.";
     return answered;
 }

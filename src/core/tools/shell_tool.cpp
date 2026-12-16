@@ -33,13 +33,18 @@ public:
                "Run `help` for the list and `help <cmd>` for options. Paths are on the SD card (/ = SD root). "
                "Prefer the dedicated tools for reading (read), searching (grep/glob) and editing (edit/write); use shell for "
                "moving/copying/deleting files, archives, downloads and quick checks. Output over the limit is truncated and the full "
-               "output saved to a file. Default timeout 2 minutes, max 10.";
+               "output saved to a file. Default timeout 2 minutes, max 10.\n\nWith background: true the command starts on its own and "
+               "the tool returns at once with a task id: use it for builds, servers, downloads and other long jobs while you keep "
+               "working. Its output goes to a log file in /switch/OpenCodeNX/jobs/ (read it with the read tool); you get a "
+               "<task-notification> when it ends, and task_status, task_wait and task_cancel take its id. A background command's "
+               "timeout defaults to 1 hour, at most 24.";
     }
     Json schema() const override {
         return schema_object({{"command", schema_string("The script to run")},
                               {"description", schema_string("What this does, in 5-10 words (shown to the user)")},
                               {"workdir", schema_string("Folder to run in (default: the session's working folder)")},
-                              {"timeout", schema_number("Timeout in milliseconds (max 600000)")}},
+                              {"timeout", schema_number("Timeout in milliseconds (max 600000; in the background 86400000)")},
+                              {"background", schema_bool("Run it in the background and return a task id at once")}},
                              {"command"});
     }
     std::string title(const Json& in) const override {
@@ -90,6 +95,25 @@ public:
         nxsh::Options opt;
         opt.cwd = in["workdir"].str().empty() ? ctx.cwd : resolve_path(ctx, in["workdir"].str());
         if (!vfs::is_dir(opt.cwd)) return ToolResult::fail("workdir does not exist: " + opt.cwd);
+        if (in["background"].boolean()) {
+            if (!ctx.engine) return ToolResult::fail("Background commands need the engine");
+            if (ctx.engine->root_session(ctx.session_id) != ctx.session_id)
+                return ToolResult::fail("Background commands start from the main session; run this one in the foreground.");
+            Engine::BgTask t;
+            std::string err;
+            if (!ctx.engine->start_job(ctx, cmd, in["description"].str(), opt.cwd, in["timeout"].integer(0), t, &err))
+                return ToolResult::fail("The command didn't start: " + err);
+            ToolResult r;
+            r.title = title(in);
+            r.output = "Started in the background as task " + t.id + ". Its output goes to " + t.log +
+                       ". You'll get a <task-notification> when it ends; keep working meanwhile. task_status, task_wait and "
+                       "task_cancel take this id.";
+            r.metadata["task"] = t.id;
+            r.metadata["background"] = true;
+            r.metadata["log"] = t.log;
+            r.metadata["description"] = in["description"].str();
+            return r;
+        }
         int64_t timeout = in["timeout"].integer(120000);
         opt.timeout_ms = std::clamp<int64_t>(timeout, 1000, 600000);
         opt.cancel = ctx.cancel;

@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -240,6 +241,53 @@ public:
     bool run_subagent(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
                       std::string& child_id, std::string& output, std::string* err);
     std::vector<SkillInfo> skills() const;
+
+    // ── Background tasks ──
+    // Subagents started with the task tool's `background` and shell commands
+    // started with the shell tool's. Each runs on a thread of its own while
+    // the session goes on; when one ends, the session that started it gets a
+    // <task-notification> prompt (unless task_wait or task_status already
+    // gave it the result). Events: task.updated {task}.
+    struct BgTask {
+        std::string id;              // tsk_...
+        std::string kind;            // "agent" or "shell"
+        std::string session_id;      // the session that started it
+        std::string child_session;   // agent: the subagent's session
+        std::string agent;           // agent: which subagent
+        std::string description;
+        std::string command;         // shell: the script
+        std::string cwd;             // shell: where it runs
+        std::string log;             // shell: virtual path of its output
+        std::string status = "running";   // running, completed, failed, cancelled
+        std::string result;          // agent: its answer; shell: the end of its output
+        std::string error;
+        int exit_code = 0;
+        int64_t started = 0, ended = 0;
+        int64_t output_bytes = 0;    // shell: written to the log so far
+        bool delivered = false;      // the starting session has seen the result
+        Json to_json() const;
+        std::string summary() const;   // what the model is told
+    };
+    bool start_task(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
+                    std::string child_id, BgTask& out, std::string* err);
+    // timeout_ms: 0 for the default (1 hour); at most 24 hours.
+    bool start_job(ToolContext& ctx, const std::string& command, const std::string& description, const std::string& cwd,
+                   int64_t timeout_ms, BgTask& out, std::string* err);
+    // Newest first; session_id "" for every session's.
+    std::vector<BgTask> tasks(const std::string& session_id = "");
+    bool task(const std::string& id, BgTask& out);
+    // Waits up to timeout_ms for the task to end (or `cancel`). True when it
+    // has ended. `claim`: the starting session waits for it (task_wait), so
+    // it gets the result there instead of a notification.
+    bool wait_task(const std::string& id, int64_t timeout_ms, const std::atomic<bool>* cancel = nullptr, bool claim = false);
+    bool cancel_task(const std::string& id);
+    // Marks the result as seen by the session, so no notification follows.
+    void mark_task_delivered(const std::string& id);
+    int running_tasks();
+    // What a busy session is doing ("thinking", "writing", "shell: npm test",
+    // "waiting for permission"); "" when idle. Events: session.activity.
+    std::string activity(const std::string& session_id);
+
     bool model_supports_images(const std::string& session_id);
     // Rules for an agent: defaults, config, agent, then session approvals.
     Ruleset rules_for(const std::string& session_id, const std::string& agent);
@@ -320,6 +368,16 @@ private:
     bool saver_done_ = false;
     std::atomic<bool> shut_down_{false};
     std::atomic<int> helpers_{0};   // title threads still running
+    // Background tasks (engine_tasks.cpp).
+    struct TaskRt;
+    std::map<std::string, std::shared_ptr<TaskRt>> tasks_;   // under mu_
+    std::set<std::string> bg_sessions_;                      // subagent sessions running in the background
+    std::atomic<int> task_threads_{0};
+    void finish_task(const std::shared_ptr<TaskRt>& t, const std::string& status, const std::string& result,
+                     const std::string& error, int exit_code);
+    void emit_task(const BgTask& t);
+    void prune_tasks();
+    void set_activity(const std::string& session_id, const std::string& activity);
     std::unique_ptr<Automations> automations_;
     std::unique_ptr<mcp::Manager> mcp_ = std::make_unique<mcp::Manager>();
     std::mutex pty_mu_;

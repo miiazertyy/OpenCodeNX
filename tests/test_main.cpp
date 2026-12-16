@@ -1889,7 +1889,7 @@ TEST(claude_oauth_tool_names) {
     CHECK_EQ(claude::from_cc_tool_name(""), std::string(""));
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
-                          "todoread", "task", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
+                          "todoread", "task", "task_status", "task_wait", "task_cancel", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
                           "homebrew", "appstore", "github_install", "titles"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
@@ -2845,6 +2845,209 @@ TEST(engine_pending_permission_per_session) {
     srv.stop();
     vfs::remove_file("/atmosphere/config/oc_perm_test.ini");
     vfs::remove_tree("/pp");
+}
+
+// A model server that answers every request on a thread of its own, so a
+// session and its background subagents can be answered at the same time.
+// pick(body) gives the reply and how long to wait before it.
+struct ConcurrentLlm {
+    int fd = -1, port = 0;
+    std::mutex mu;
+    std::vector<std::string> bodies;
+    std::function<std::pair<std::string, int>(const std::string&)> pick;
+    std::thread th;
+    std::vector<std::thread> conns;
+    std::atomic<bool> stop{false};
+    bool start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        for (int p = 47891; p < 47911 && !port; p++) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+        }
+        if (!port || listen(fd, 8) != 0) return false;
+        th = std::thread([this] {
+            while (!stop) {
+                int c = accept(fd, nullptr, nullptr);
+                if (c < 0) return;
+                std::lock_guard<std::mutex> lk(mu);
+                conns.emplace_back([this, c] {
+                    std::string req;
+                    char buf[8192];
+                    size_t want = std::string::npos;
+                    while (req.size() < want) {
+                        ssize_t n = recv(c, buf, sizeof buf, 0);
+                        if (n <= 0) break;
+                        req.append(buf, (size_t)n);
+                        size_t h = req.find("\r\n\r\n");
+                        if (h != std::string::npos && want == std::string::npos) {
+                            size_t cl = to_lower(req).find("content-length:");
+                            want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(req.c_str() + cl + 15));
+                        }
+                    }
+                    size_t h = req.find("\r\n\r\n");
+                    std::string body = h == std::string::npos ? "" : req.substr(h + 4);
+                    std::pair<std::string, int> r;
+                    if (contains(body, "Write a title for a conversation"))
+                        r.first = "data: {\"choices\":[{\"delta\":{\"content\":\"A title\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+                    else {
+                        {
+                            std::lock_guard<std::mutex> lk2(mu);
+                            bodies.push_back(body);
+                        }
+                        r = pick(body);
+                    }
+                    if (r.second > 0) std::this_thread::sleep_for(std::chrono::milliseconds(r.second));
+                    std::string out = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: " +
+                                      std::to_string(r.first.size()) + "\r\n\r\n" + r.first;
+                    if (send(c, out.data(), out.size(), MSG_NOSIGNAL) < 0) {}
+                    close(c);
+                });
+            }
+        });
+        return true;
+    }
+    size_t count() {
+        std::lock_guard<std::mutex> lk(mu);
+        return bodies.size();
+    }
+    ~ConcurrentLlm() {
+        stop = true;
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        for (auto& t : conns) t.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
+// Background tasks: a shell job writes its log and is waited for; another is
+// stopped; a background subagent runs beside its parent, outlives the
+// parent's abort, and its answer comes back as a <task-notification> turn.
+TEST(engine_background_tasks) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    const std::string task_call =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"t1\",\"type\":\"function\",\"function\":{\"name\":\"task\","
+        "\"arguments\":\"{\\\"description\\\":\\\"count things\\\",\\\"prompt\\\":\\\"CHILD-PROMPT\\\",\\\"subagent_type\\\":\\\"general\\\","
+        "\\\"background\\\":true}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    ConcurrentLlm llm;
+    llm.pick = [&](const std::string& body) -> std::pair<std::string, int> {
+        if (!contains(body, "PARENT-PROMPT")) return {text_reply("the child says 42"), 1500};   // the subagent, slowly
+        if (contains(body, "the child says 42")) return {text_reply("got 42"), 0};
+        if (contains(body, "Started in the background as task")) return {text_reply("started it"), 0};
+        return {task_call, 0};
+    };
+    CHECK(llm.start());
+    vfs::mkdirs("/bgt/data");
+    vfs::write_file("/bgt/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/bgt/data", "/bgt");
+    e.config().auto_approve = true;
+    e.config().auto_compact = false;
+    std::string sid = e.create_session();
+    CHECK(e.set_session_model(sid, "fake/m"));
+    e.set_session_cwd(sid, "/bgt");
+    std::vector<std::string> events;
+    std::mutex mu;
+    int sub = e.subscribe([&](const Event& ev) {
+        std::lock_guard<std::mutex> lk(mu);
+        if (ev.type == "task.updated") events.push_back(ev.properties["task"]["status"].str());
+        if (ev.type == "session.activity" && ev.properties["sessionID"].str() == sid) events.push_back("activity:" + ev.properties["activity"].str());
+    });
+
+    // A shell job, waited for: its log has everything, and no notification follows.
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = sid;
+    ctx.cwd = "/bgt";
+    ctx.agent = "build";
+    Tool* shell = e.tools().get("shell");
+    Json in = Json::object();
+    in["command"] = "echo one; sleep 1; echo two > out.txt; cat out.txt";
+    in["description"] = "two lines";
+    in["background"] = true;
+    ToolResult r = shell->execute(in, ctx);
+    CHECK(!r.error && contains(r.output, "Started in the background as task tsk_"));
+    std::string id = r.metadata["task"].str();
+    CHECK(e.busy(sid) == false && e.running_tasks() == 1);
+    Engine::BgTask t;
+    CHECK(e.task(id, t) && t.status == "running" && t.kind == "shell" && t.log == "/bgt/data/jobs/" + id + ".log");
+    Json w = Json::object();
+    w["id"] = id;
+    r = e.tools().get("task_wait")->execute(w, ctx);
+    CHECK(contains(r.output, "completed") && contains(r.output, "Exit code: 0") && contains(r.output, "one\ntwo"));
+    std::string log;
+    CHECK(vfs::read_file(t.log, log) && log == "one\ntwo\n");
+    CHECK(e.task(id, t) && t.delivered && t.output_bytes == 8);
+    // A job that runs on is stopped; a failing one says so.
+    in["command"] = "sleep 30";
+    r = shell->execute(in, ctx);
+    std::string long_id = r.metadata["task"].str();
+    in["command"] = "sleep 2; echo oops; exit 3";
+    r = shell->execute(in, ctx);
+    std::string bad_id = r.metadata["task"].str();
+    w["id"] = long_id;
+    r = e.tools().get("task_cancel")->execute(w, ctx);
+    CHECK(contains(r.output, "Stopped.") && contains(r.output, "cancelled"));
+    w["id"] = bad_id;
+    r = e.tools().get("task_wait")->execute(w, ctx);
+    CHECK(contains(r.output, "failed") && contains(r.output, "Exit code: 3") && contains(r.output, "oops"));
+    r = e.tools().get("task_status")->execute(Json::object(), ctx);
+    CHECK(contains(r.output, long_id + "  cancelled") && contains(r.output, bad_id + "  failed") && contains(r.output, id + "  completed"));
+    CHECK_EQ(e.tasks(sid).size(), (size_t)3);
+    CHECK(e.running_tasks() == 0 && !e.busy(sid));
+
+    // A background subagent beside its parent.
+    PromptInput p;
+    p.session_id = sid;
+    p.text = "PARENT-PROMPT";
+    CHECK(e.prompt(p));
+    std::string child;
+    for (int i = 0; i < 300; i++) {
+        auto list = e.tasks(sid);
+        if (!list.empty() && list[0].kind == "agent") { child = list[0].child_session; id = list[0].id; break; }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    CHECK(!child.empty());
+    // The parent's turn ends while the child still works; stopping the
+    // parent leaves the child running.
+    for (int i = 0; i < 300 && e.activity(sid) != "" ; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(e.task(id, t) && t.status == "running" && e.busy(child));
+    e.abort(sid);
+    CHECK(e.wait_task(id, 10000));
+    CHECK(e.task(id, t) && t.status == "completed" && t.result == "the child says 42" && t.session_id == sid);
+    // Its answer comes back as a turn of the parent's own.
+    for (int i = 0; i < 500 && llm.count() < 4; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    e.wait_idle(sid);
+    SessionInfo si;
+    e.session_copy(sid, si);
+    CHECK(si.last_assistant() && si.last_assistant()->plain_text() == "got 42");
+    bool note = false;
+    for (const auto& m : si.messages)
+        for (const auto& pt : m.parts)
+            if (m.role == "user" && m.synthetic && contains(pt.text, "<task-notification>") && contains(pt.text, "the child says 42")) note = true;
+    CHECK(note);
+    CHECK_EQ(llm.count(), (size_t)4);
+    {
+        std::lock_guard<std::mutex> lk(mu);
+        std::string all = join(events, ",");
+        CHECK(contains(all, "running") && contains(all, "completed") && contains(all, "cancelled") && contains(all, "failed"));
+        CHECK(contains(all, "activity:thinking") && contains(all, "activity:task: count things") && contains(all, "activity:writing"));
+        CHECK(events.back() == "activity:");
+    }
+    e.unsubscribe(sub);
+    e.shutdown();
+    vfs::remove_tree("/bgt");
 }
 
 TEST(responses_api_failure) {
