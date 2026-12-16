@@ -179,6 +179,7 @@ Ruleset default_rules() {
     r.push_back({"uninstall", "*", Effect::Ask});
     r.push_back({"power", "*", Effect::Ask});
     r.push_back({"launch", "*", Effect::Ask});
+    r.push_back({"console", "*", Effect::Ask});   // pressing buttons, game memory, cheats and games (console tool)
     return r;
 }
 

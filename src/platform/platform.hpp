@@ -34,6 +34,14 @@ bool list_titles(std::vector<Title>& out, std::string* err);
 
 // Homebrew: chainload an NRO when the app exits (envSetNextLoad).
 bool launch_nro(const std::string& vpath, const std::string& args, std::string* err);
+// Starts an installed game or app (appletRequestLaunchApplication). The
+// running one, OpenCodeNX included when it runs as an app, closes first.
+bool launch_application(uint64_t app_id, std::string* err);
+// System programs (sysmodules under /atmosphere/contents): start one now
+// (pm:shell), stop it, and whether it runs.
+bool start_program(uint64_t program_id, std::string* err);
+bool stop_program(uint64_t program_id);
+bool program_running(uint64_t program_id);
 // Power: reboot / shutdown. Takes effect immediately on the Switch.
 bool power_action(const std::string& action, std::string* err);
 

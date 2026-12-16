@@ -18,6 +18,7 @@
 
 #include "../core/automation.hpp"
 #include "../core/catalog.hpp"
+#include "../core/console_ctl.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
 #include "../core/nxsh_git.hpp"
@@ -817,6 +818,33 @@ void Server::handle(int fd) {
             return;
         }
         error(fd, 405, "use GET /task/ID, GET /task/ID/log or POST /task/ID/cancel");
+        return;
+    }
+
+    // ── Console control (ocnxd): its settings, and the page's way to it ──
+    if (m == "GET" && req.path == "/console/state") {
+        json(fd, console::state(e));
+        return;
+    }
+    if (m == "POST" && (req.path == "/console/enable" || req.path == "/console/disable")) {
+        std::string err;
+        Json in = Json::parse_or(req.body, Json::object());
+        bool ok = req.path == "/console/enable" ? console::enable(e, in["lan"].boolean(false), err) : console::disable(e, err);
+        Json st = console::state(e);
+        if (!ok) st["error"] = err;
+        json(fd, st);
+        return;
+    }
+    if (parts.size() >= 3 && parts[0] == "console" && parts[1] == "v1") {
+        // The live view and the page's controller go through here, so the
+        // page never holds ocnxd's token.
+        console::Target t;
+        std::string err;
+        if (!console::target(e, t, err)) { error(fd, 409, err); return; }
+        std::string path = req.path.substr(8) + (req.query.empty() ? "" : "?" + req.query);
+        console::Reply r = console::call(t, m, path, req.body, 180);
+        if (!r.error.empty()) { error(fd, 502, r.error); return; }
+        respond(fd, (int)r.status, r.body, r.type.empty() ? "application/json" : r.type, "Cache-Control: no-store\r\n");
         return;
     }
 

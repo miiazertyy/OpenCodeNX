@@ -11,6 +11,7 @@
 #include "core/nxsh.hpp"
 #include "core/util.hpp"
 #include "core/claude_oauth.hpp"
+#include "core/console_ctl.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "core/updater.hpp"
@@ -835,6 +836,12 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
             uint64_t done = (uint64_t)md["progress"]["done"].number(), total = (uint64_t)md["progress"]["total"].number();
             extra = total ? std::to_string(done * 100 / total) + "% · " + human_bytes(done) + " of " + human_bytes(total) : human_bytes(done);
         }
+    } else if (tool == "console") {
+        icon = "#";
+        label = "Console";
+        arg = st.title;
+        if (starts_with(arg, "console: ")) arg = arg.substr(9);
+        if (arg.empty()) arg = in["action"].str();
     } else if (tool == "browser") {
         icon = "%";
         label = "Browser";
@@ -3166,6 +3173,7 @@ void App::open_settings() {
     int up = 0;
     for (const auto& st : servers) up += st.status == "connected";
     std::string mcp_detail = servers.empty() ? "none" : std::to_string(up) + " of " + std::to_string(servers.size()) + " connected";
+    std::string console_detail = vfs::is_file(std::string(console::kProgramDir) + "/flags/boot2.flag") ? "on" : "off";
     l.items = {h1,
                item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
@@ -3181,6 +3189,7 @@ void App::open_settings() {
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
                item("mcp", "MCP servers", mcp_detail),
+               item("console", "Console control (screen, controller, game memory)", console_detail),
                h2,
                item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? updater::latest().version + " is out"
                                          : updater::state() == updater::State::Ready ? "ready to install" : ""),
@@ -3250,6 +3259,9 @@ void App::open_settings() {
             return;
         } else if (id == "mcp") {
             open_mcp();
+            return;
+        } else if (id == "console") {
+            open_console_control();
             return;
         } else if (id == "update") {
             open_update();
@@ -3802,6 +3814,77 @@ void App::open_phone() {
 }
 
 // ─── MCP servers ─────────────────────────────────────────────────────────────
+
+// Console control: ocnxd, the sysmodule the console tool talks to.
+void App::open_console_control() {
+    Json st = console::state(eng_);
+    ListModal l;
+    l.title = "Console control";
+    l.tag = "console";
+    l.close_on_pick = false;
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto note = [](const std::string& label) {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        return it;
+    };
+    bool on = st["enabled"].boolean() && st["boot"].boolean();
+    std::string state = console_busy_ ? "working…" : !on ? "off" : st["running"].boolean() ? "on, running" : "on, starting";
+    l.items.push_back(item("on", "Console control", state));
+    l.items.push_back(item("lan", "Also from the local network", st["lan"].boolean() ? "on" : "off"));
+    if (on) {
+        l.items.push_back(item("token", "Token (a PC needs it)", st["token"].str()));
+        if (st["lan"].boolean())
+            l.items.push_back(item("addr", "Address", platform::local_ip() + ":" + std::to_string((int)st["port"].integer(console::kPort))));
+    }
+    l.items.push_back(note("Lets the agent see the screen, press buttons, type and read or change the running game's memory"));
+    l.items.push_back(note("through ocnxd, a sysmodule that keeps working while a game runs. It needs Atmosphere."));
+    l.items.push_back(note("Using it in online games can get the console banned from Nintendo's online services."));
+    int gen = console_gen_;
+    l.tick = [this, gen] {
+        if (console_gen_ != gen && !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "console")
+            open_console_control();
+    };
+    l.on_pick = [this, on, st](const ListItem& it) {
+        if (it.id == "token") {
+            toast("Token: " + st["token"].str(), th_->info);
+            return;
+        }
+        if ((it.id != "on" && it.id != "lan") || console_busy_) return;
+        bool enable = it.id == "on" ? !on : on;
+        bool lan = it.id == "lan" ? !st["lan"].boolean() : st["lan"].boolean();
+        if (it.id == "lan" && !on) {
+            // Only the setting; it applies when console control is turned on.
+            Json c = Json::object();
+            std::string text;
+            if (vfs::read_file(eng_.data_dir() + "/console-control.json", text)) Json::parse(text, c);
+            c["lan"] = lan;
+            if (!c.has("enabled")) c["enabled"] = false;
+            vfs::write_file(eng_.data_dir() + "/console-control.json", c.dump(2) + "\n");
+            console_gen_++;
+            return;
+        }
+        console_busy_ = true;
+        console_gen_++;
+        platform::spawn_thread([this, enable, lan] {
+            std::string err;
+            bool ok = enable ? console::enable(eng_, lan, err) : console::disable(eng_, err);
+            if (!ok) toast(err, th_->error);
+            else toast(enable ? "Console control is on" : "Console control is off", th_->success);
+            console_busy_ = false;
+            console_gen_++;
+            dirty_ = true;
+        });
+    };
+    push_list(std::move(l));
+}
 
 void App::open_tasks() {
     ListModal l;

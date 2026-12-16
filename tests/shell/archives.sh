@@ -60,7 +60,7 @@ tar tf t/y; echo "nt=$?"
 head -c 1024 /dev/zero > z.tar; tar tf z.tar; echo "zt=$?"
 tar cf e.tar; echo "ce=$?"
 tar cf e.tar nosuch; echo "cn=$?"
-tar $O -czf t.tgz t; tar tzf t.tgz | head -3; tar tf t.tgz | wc -l
+tar $O -czf t.tgz t; tar tzf t.tgz 2>/dev/null | head -3; tar tf t.tgz | wc -l
 tar $O -cjf t.tbz t; tar tf t.tbz | wc -l
 tar $O -cJf t.txz t; tar tf t.txz | wc -l
 tar $O -caf t.tar.gz t; gzip -t t.tar.gz && echo gz-ok
@@ -77,8 +77,8 @@ tar xf t.tar -C ex --skip-old-files; echo "skip=$?"
 tar $O -cf y.tar -C t y sub -v; tar tf y.tar
 echo new > n.txt; tar $O -rf t.tar n.txt; tar tf t.tar | tail -2
 tar --delete -f t.tar n.txt; tar tf t.tar | tail -1
-tar $O --transform 's/^t/T/' -cf tr.tar t; tar tf tr.tar | head -2
-tar tvf tr.tar --show-transformed-names | head -1
+tar $O --transform 's/^t/T/' -cf tr.tar t; tar tf tr.tar 2>/dev/null | head -2
+tar tvf tr.tar --show-transformed-names 2>/dev/null | head -1
 long=$(printf 'd%.0s' $(seq 1 60))/$(printf 'f%.0s' $(seq 1 70)); mkdir -p "$(dirname $long)"; echo L > $long
 tar $O -cf l.tar d*; tar tf l.tar | awk '{print length($0)}'
 tar $O --format=ustar -cf lu.tar d*; tar tf lu.tar | awk '{print length($0)}'

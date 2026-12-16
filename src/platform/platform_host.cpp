@@ -89,6 +89,18 @@ bool launch_nro(const std::string& vpath, const std::string&, std::string* err) 
     return true;
 }
 
+bool launch_application(uint64_t, std::string* err) {
+    if (err) *err = "games are started on the console";
+    return false;
+}
+
+bool start_program(uint64_t, std::string* err) {
+    if (err) *err = "sysmodules run on the console";
+    return false;
+}
+bool stop_program(uint64_t) { return false; }
+bool program_running(uint64_t) { return false; }
+
 WebPageResult show_web_page(const WebPage&) {
     WebPageResult r;
     r.ended = "error";

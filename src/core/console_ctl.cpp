@@ -1,0 +1,180 @@
+// console_ctl.cpp: see console_ctl.hpp.
+#include "console_ctl.hpp"
+
+#include <chrono>
+#include <cstdlib>
+#include <thread>
+
+#include "engine.hpp"
+#include "http.hpp"
+#include "util.hpp"
+#include "vfs.hpp"
+#include "zip.hpp"
+#include "../platform/platform.hpp"
+
+namespace oc {
+namespace console {
+
+namespace {
+
+std::string conf_path(Engine& e) { return e.data_dir() + "/console-control.json"; }
+
+Json read_conf(Engine& e) {
+    std::string text;
+    Json j;
+    if (vfs::read_file(conf_path(e), text) && Json::parse(text, j) && j.is_object()) return j;
+    return Json::object();
+}
+
+bool write_if_changed(const std::string& path, const std::string& data, bool& changed, std::string& err) {
+    std::string old;
+    changed = !vfs::read_file(path, old) || old != data;
+    if (!changed) return true;
+    vfs::mkdirs(vfs::dirname(path));
+    if (!vfs::write_file(path, data)) { err = "can't write " + path; return false; }
+    return true;
+}
+
+}  // namespace
+
+std::string Reply::message() const {
+    if (!error.empty()) return error;
+    std::string m = json["error"].str();
+    if (!m.empty()) return m;
+    return "ocnxd answered " + std::to_string(status);
+}
+
+bool target(Engine& e, Target& t, std::string& err) {
+    t = Target();
+    const char* env = getenv("OCNXD_URL");
+    std::string url = env && *env ? env : e.config().raw["console"]["url"].str();
+    if (!url.empty()) {
+        while (!url.empty() && url.back() == '/') url.pop_back();
+        if (url.find("://") == std::string::npos) url = "http://" + url;
+        if (url.find(':', url.find("://") + 3) == std::string::npos) url += ":" + std::to_string(kPort);
+        const char* tok = getenv("OCNXD_TOKEN");
+        t.base = url;
+        t.token = tok && *tok ? tok : e.config().raw["console"]["token"].str();
+        return true;
+    }
+    Json c = read_conf(e);
+    if (!c["enabled"].boolean(true) || c["token"].str().size() < 16) {
+        err = platform::is_switch()
+                  ? "Console control is off. Turn it on in Settings, Console control (it installs and starts the ocnxd sysmodule)."
+                  : "No console is set up. Turn on Console control on the console (Settings, Console control, Local network), then put "
+                    "its address and token in opencodenx.json: \"console\": {\"url\": \"http://CONSOLE-IP:4097\", \"token\": \"...\"}.";
+        return false;
+    }
+    t.base = "http://127.0.0.1:" + std::to_string((int)c["port"].integer(kPort));
+    t.token = c["token"].str();
+    t.local = true;
+    return true;
+}
+
+Reply call(const Target& t, const std::string& method, const std::string& path, const std::string& body, long timeout) {
+    http::Request rq;
+    rq.method = method;
+    rq.url = t.base + path;
+    rq.body = body;
+    rq.timeout_sec = timeout;
+    rq.connect_timeout_sec = 5;
+    rq.follow_redirects = false;
+    rq.max_body = 8u << 20;
+    if (!t.token.empty()) rq.headers.push_back({"Authorization", "Bearer " + t.token});
+    if (!body.empty()) rq.headers.push_back({"Content-Type", "application/json"});
+    http::Response rs = http::perform(rq);
+    Reply r;
+    if (!rs.error.empty()) {
+        r.error = "ocnxd isn't answering at " + t.base +
+                  (t.local ? " (Settings, Console control: is it on? It needs Atmosphere.)" : " (" + rs.error + ")");
+        return r;
+    }
+    r.status = rs.status;
+    r.body = std::move(rs.body);
+    r.type = rs.header("Content-Type");
+    if (r.type.find("json") != std::string::npos) Json::parse(r.body, r.json);
+    if (r.status == 401) r.json["error"] = "ocnxd turned the token down (check the token in Settings, Console control)";
+    return r;
+}
+
+Json state(Engine& e) {
+    Json s = Json::object();
+    Json c = read_conf(e);
+    s["here"] = platform::is_switch();
+    s["installed"] = vfs::is_file(std::string(kProgramDir) + "/exefs.nsp");
+    s["boot"] = vfs::is_file(std::string(kProgramDir) + "/flags/boot2.flag");
+    s["enabled"] = c["enabled"].boolean(true) && c["token"].str().size() >= 16;
+    s["lan"] = c["lan"].boolean(false);
+    s["port"] = (double)c["port"].integer(kPort);
+    s["token"] = c["token"].str();
+    Target t;
+    std::string err;
+    s["running"] = false;
+    if (target(e, t, err)) {
+        s["url"] = t.base;
+        s["remote"] = !t.local;
+        Reply r = call(t, "GET", "/v1/ping", "", 3);
+        if (r.ok()) {
+            s["running"] = true;
+            s["version"] = r.json["version"].str();
+        }
+    }
+    if (platform::is_switch()) s["address"] = platform::local_ip();
+    return s;
+}
+
+bool enable(Engine& e, bool lan, std::string& err) {
+    std::string dir = kProgramDir;
+    bool updated = false;
+    std::string nsp;
+    if (zip::read_bundled("romfs:/ocnxd/exefs.nsp", nsp, 16u << 20) && !nsp.empty()) {
+        if (!write_if_changed(dir + "/exefs.nsp", nsp, updated, err)) return false;
+        std::string tb;
+        bool ch;
+        if (zip::read_bundled("romfs:/ocnxd/toolbox.json", tb)) write_if_changed(dir + "/toolbox.json", tb, ch, err);
+    } else if (platform::is_switch() && !vfs::is_file(dir + "/exefs.nsp")) {
+        err = "this build of OpenCodeNX doesn't carry ocnxd";
+        return false;
+    }
+    vfs::mkdirs(dir + "/flags");
+    if (!vfs::is_file(dir + "/flags/boot2.flag") && !vfs::write_file(dir + "/flags/boot2.flag", "")) {
+        err = "can't write " + dir + "/flags/boot2.flag";
+        return false;
+    }
+    Json c = read_conf(e);
+    if (c["token"].str().size() < 16) c["token"] = platform::random_hex(16);
+    c["enabled"] = true;
+    c["lan"] = lan;
+    if (!c["port"].is_number()) c["port"] = kPort;
+    if (!vfs::write_file(conf_path(e), c.dump(2) + "\n")) { err = "can't write " + conf_path(e); return false; }
+    if (!platform::is_switch()) return true;
+    if (updated && platform::program_running(kProgramId)) {
+        platform::stop_program(kProgramId);
+        for (int i = 0; i < 20 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (!platform::start_program(kProgramId, &err)) {
+        err = "ocnxd is installed and starts with the console; starting it now: " + err;
+        return false;
+    }
+    // It looks at its settings every two seconds.
+    Target t;
+    std::string e2;
+    if (target(e, t, e2))
+        for (int i = 0; i < 40; i++) {
+            if (call(t, "GET", "/v1/ping", "", 2).ok()) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+    return true;
+}
+
+bool disable(Engine& e, std::string& err) {
+    Json c = read_conf(e);
+    c["enabled"] = false;
+    if (!vfs::write_file(conf_path(e), c.dump(2) + "\n")) { err = "can't write " + conf_path(e); return false; }
+    vfs::remove_file(std::string(kProgramDir) + "/flags/boot2.flag");
+    if (platform::is_switch()) platform::stop_program(kProgramId);
+    return true;
+}
+
+}  // namespace console
+}  // namespace oc

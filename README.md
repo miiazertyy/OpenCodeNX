@@ -707,6 +707,35 @@ there.
   (ChaCha20-Poly1305). Commands run on the PC as you, in its workspace.
   Remove the PC on the console and it is cut off.
 
+### Console control
+
+Turn on **Settings › Console control** (it needs Atmosphère) and the agent
+gets a `console` tool for the console itself, while a game runs. It
+installs ocnxd, a small sysmodule of OpenCodeNX's own that starts with the
+console and keeps working when the app is closed.
+
+* **Screen:** the agent sees what the console shows, and the WebUI's
+  **Console** tab has a live view: a click on the picture touches the
+  screen there, and the buttons below it press the controller's.
+* **Controller:** buttons, sticks, touch, swipes and typing on a virtual
+  controller, in sequences with holds and waits. A sequence played on the
+  real controller can be recorded and played back later.
+* **Game memory:** the running game's memory regions, reading and writing
+  (`main+0x1234`, `[heap+0x40]+0x8` for a pointer), searches that narrow
+  down a value as it changes, freezing a value, and pausing the game.
+* **Cheats:** Atmosphère's cheats for the running game: list, add, turn on
+  or off, remove, and save to the game's cheat file.
+* **Apps:** what runs, the installed games, starting one (from the app),
+  closing it and removing it (asked each time).
+* **From a PC:** with "Also from the local network" on, a PC running
+  OpenCodeNX can control the console: put the address and the token from
+  the settings in `opencodenx.json` as
+  `"console": {"url": "http://CONSOLE-IP:4097", "token": "..."}`.
+  `opencodenx console-sim` runs a pretend console for trying it on a PC.
+* Each action asks first, like the shell. **Using console control in
+  online games can get the console banned from Nintendo's online
+  services.** The API is in [sysmodule/README.md](sysmodule/README.md).
+
 ---
 
 ## Install

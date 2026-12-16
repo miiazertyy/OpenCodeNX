@@ -222,6 +222,49 @@ bool launch_nro(const std::string& vpath, const std::string& args, std::string* 
     return true;
 }
 
+bool launch_application(uint64_t app_id, std::string* err) {
+    AppletType t = appletGetAppletType();
+    if (t != AppletType_Application && t != AppletType_SystemApplication && t != AppletType_LibraryApplet) {
+        if (err) *err = "this loader can't start games (start OpenCodeNX from the Homebrew Menu)";
+        return false;
+    }
+    Result rc = appletRequestLaunchApplication(app_id, nullptr);
+    if (R_FAILED(rc)) {
+        if (err) *err = "the console said no (" + std::to_string(R_DESCRIPTION(rc)) + ")";
+        return false;
+    }
+    return true;
+}
+
+bool start_program(uint64_t program_id, std::string* err) {
+    if (program_running(program_id)) return true;
+    if (R_FAILED(pmshellInitialize())) { if (err) *err = "pm:shell is unavailable"; return false; }
+    NcmProgramLocation loc = {program_id, NcmStorageId_None, {}};
+    u64 pid = 0;
+    Result rc = pmshellLaunchProgram(0, &loc, &pid);
+    pmshellExit();
+    if (R_FAILED(rc)) {
+        if (err) *err = "the console couldn't start it (" + std::to_string(2000 + R_MODULE(rc)) + "-" + std::to_string(R_DESCRIPTION(rc)) + ")";
+        return false;
+    }
+    return true;
+}
+
+bool stop_program(uint64_t program_id) {
+    if (R_FAILED(pmshellInitialize())) return false;
+    bool ok = R_SUCCEEDED(pmshellTerminateProgram(program_id));
+    pmshellExit();
+    return ok;
+}
+
+bool program_running(uint64_t program_id) {
+    if (R_FAILED(pmdmntInitialize())) return false;
+    u64 pid = 0;
+    bool ok = R_SUCCEEDED(pmdmntGetProcessId(&pid, program_id));
+    pmdmntExit();
+    return ok;
+}
+
 bool power_action(const std::string& action, std::string* err) {
     if (R_FAILED(bpcInitialize())) { if (err) *err = "bpc service unavailable"; return false; }
     Result rc = action == "shutdown" ? bpcShutdownSystem() : bpcRebootSystem();

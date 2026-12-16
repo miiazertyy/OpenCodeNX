@@ -1,0 +1,47 @@
+// console_ctl.hpp: OpenCodeNX's side of ocnxd, the console control sysmodule
+// (sysmodule/). Installs and switches it, and talks to it.
+#pragma once
+
+#include <string>
+
+#include "json.hpp"
+
+namespace oc {
+
+class Engine;
+
+namespace console {
+
+constexpr uint64_t kProgramId = 0x420000000000C0DEull;
+constexpr const char* kProgramDir = "/atmosphere/contents/420000000000C0DE";
+constexpr int kPort = 4097;
+
+// Where ocnxd answers: OCNXD_URL / OCNXD_TOKEN, or opencodenx.json's
+// "console": {"url", "token"} (a console on the network, from a PC), or
+// this console's own (console-control.json).
+struct Target {
+    std::string base, token;
+    bool local = false;
+};
+bool target(Engine& e, Target& t, std::string& err);
+
+struct Reply {
+    long status = 0;
+    std::string body, type, error;  // error: no answer at all
+    Json json;
+    bool ok() const { return error.empty() && status == 200; }
+    std::string message() const;    // the error to show for a failed call
+};
+Reply call(const Target& t, const std::string& method, const std::string& path,
+           const std::string& body = "", long timeout_sec = 30);
+
+// {installed, boot, enabled, lan, port, running, version, token, remote, url}
+Json state(Engine& e);
+// Installs the bundled sysmodule (when this build carries it), writes
+// console-control.json with a token, sets it to start at boot and starts it.
+bool enable(Engine& e, bool lan, std::string& err);
+// Stops it and keeps it from starting at boot (the token stays).
+bool disable(Engine& e, std::string& err);
+
+}  // namespace console
+}  // namespace oc

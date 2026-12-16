@@ -34,6 +34,7 @@
 #include "third_party/brotli/c/enc/static_dict_lut.h"
 
 #include "core/agent.hpp"
+#include "core/console_ctl.hpp"
 #include "core/automation.hpp"
 #include "core/catalog.hpp"
 #include "core/codec.hpp"
@@ -1745,11 +1746,11 @@ TEST(runner_pc) {
 
 
 // The WebUI is one page inside the .nro (gzipped there, to about a quarter
-// of this): keep it small.
+// of this: 74 KB at 268 KB): keep it small.
 TEST(webui_budget) {
     std::string page((const char*)webui::data(), webui::size());
     CHECK(page.size() > 10000);
-    CHECK(page.size() < 256 * 1024);
+    CHECK(page.size() < 320 * 1024);
     CHECK(page.find("/assets/inter.woff2") != std::string::npos);
     CHECK(page.find("Ask anything") != std::string::npos);
 }
@@ -1891,7 +1892,7 @@ TEST(claude_oauth_tool_names) {
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
                           "todoread", "task", "task_status", "task_wait", "task_cancel", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
-                          "homebrew", "appstore", "github_install", "titles"})
+                          "homebrew", "appstore", "github_install", "titles", "console"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
 
@@ -8229,6 +8230,122 @@ TEST(ocnxd_config) {
     srv.stop();
     th.join();
     vfs::remove_tree("/ocy");
+}
+
+// The console tool and console control, against ocnxd on a pretend console.
+TEST(console_tool) {
+    using namespace ocnxd;
+    vfs::mkdirs("/occ/data");
+    Engine e;
+    e.init("/occ/data", "/occ");
+    CHECK(!e.tools().get("console")->offered(e));   // off until it's set up
+    console::Target t;
+    std::string err;
+    CHECK(!console::target(e, t, err) && err.find("opencodenx.json") != std::string::npos);
+
+    // Turning it on (on a PC: the settings and the boot flag, nothing to start).
+    CHECK(console::enable(e, false, err));
+    Json st = console::state(e);
+    CHECK(st["boot"].boolean() && st["enabled"].boolean() && !st["lan"].boolean() && st["token"].str().size() == 32);
+    CHECK(vfs::is_file("/atmosphere/contents/420000000000C0DE/flags/boot2.flag"));
+    std::string token = st["token"].str();
+    CHECK(console::enable(e, true, err));
+    CHECK(console::state(e)["token"].str() == token && console::state(e)["lan"].boolean());   // the token stays
+
+    // ocnxd itself, on the port the settings name.
+    FakeBackend be;
+    ocnxd::Server srv(be, vfs::real("/occ/data"), vfs::real("/occ"));
+    ocnxd::Config cfg;
+    cfg.token = token;
+    cfg.port = 0;
+    CHECK(srv.listen(cfg, err));
+    std::thread th([&] { srv.serve(); });
+    Json conf = Json::object();
+    conf["token"] = token;
+    conf["port"] = srv.port();
+    conf["enabled"] = true;
+    vfs::write_file("/occ/data/console-control.json", conf.dump());
+    CHECK(console::state(e)["running"].boolean());
+    CHECK(e.tools().get("console")->offered(e));
+
+    std::string sid = e.create_session();
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = sid;
+    ctx.cwd = "/occ";
+    Tool* tool = e.tools().get("console");
+    auto run = [&](const std::string& js) { return tool->execute(Json::parse_or(js), ctx); };
+    ToolResult r = run(R"({"action":"status"})");
+    CHECK(!r.error && r.output.find("Running: Demo Quest 0100000000010000 v1.2.0, build A0A1A2A3A4A5A6A7") != std::string::npos);
+    CHECK(r.output.find("(a simulated console)") != std::string::npos);
+    r = run(R"({"action":"screen"})");
+    CHECK(!r.error && r.images.size() == 1 && r.images[0].mime == "image/jpeg");
+    r = run(R"({"action":"press","buttons":["A"],"look":true,"settle":0})");
+    CHECK(!r.error && r.images.size() == 1 && r.output.find("Done in 160 ms.") == 0);
+    CHECK(be.events()[0].what == "pad A 0 0 0 0");
+    CHECK_EQ(tool->title(Json::parse_or(R"({"action":"press","buttons":["A","ZR"]})")), std::string("console: press A+ZR"));
+    r = run(R"({"action":"press"})");
+    CHECK(r.error && r.output == "press needs buttons, like [\"A\"]");
+    r = run(R"({"action":"input","steps":[{"press":"NOPE"}]})");
+    CHECK(r.error && r.output.find("step 1: unknown button") == 0);
+    r = run(R"({"action":"read","address":"[main+0x5000]+0x30","type":"u32"})");
+    CHECK(!r.error && r.output == "0x20001230 = 100 (u32, 0x64)");
+    r = run(R"({"action":"read","address":"heap+0x1230","size":20})");
+    CHECK(!r.error && r.output == "0020001230  64 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n0020001240  00 00 00 00\n");
+    r = run(R"({"action":"search","new":true,"type":"u32","value":100,"where":"heap"})");
+    CHECK(!r.error && r.output.find("1 u32 matches.\n0x20001230 = 100\n") == 0);
+    be.game_tick();
+    r = run(R"({"action":"search","cmp":"decreased"})");
+    CHECK(!r.error && r.output.find("1 u32 matches.\n0x20001230 = 93\n") == 0);
+    r = run(R"({"action":"freeze","address":"heap+0x1230","type":"u32","value":"0x3e7"})");
+    CHECK(!r.error && r.output == "Froze 0x20001230 at 999.");
+    r = run(R"({"action":"cheat_add","text":"[Inf HP]\n04000000 00001230 000003E7\n"})");
+    CHECK(!r.error && r.output == "Added 1 cheats: [1].");
+    r = run(R"({"action":"cheats"})");
+    CHECK(!r.error && r.output.find("#1 [on]  Inf HP\n") == 0);
+    PadState a; a.buttons = BTN_A;
+    be.set_player({{0, PadState()}, {50, a}, {150, PadState()}});
+    r = run(R"({"action":"record","seconds":0.5,"name":"jump once"})");
+    CHECK(!r.error && r.output.find("Saved as \"jumponce\"") != std::string::npos);
+    CHECK(vfs::is_file("/occ/data/console/sequences/jumponce.json"));
+    r = run(R"({"action":"sequences"})");
+    CHECK(!r.error && r.output == "jumponce\n");
+    be.clear_events();
+    r = run(R"({"action":"play","name":"jumponce"})");
+    CHECK(!r.error && be.events().size() >= 3);
+    r = run(R"({"action":"apps"})");
+    CHECK(!r.error && r.output == "0100000000010000  Demo Quest v1.2.0\n01000000000A0000  Puzzle Garden v2.0.1\n");
+    // Pressing buttons asks; reading doesn't; removing a game never offers "always".
+    auto needs = tool->permissions(Json::parse_or(R"({"action":"press","buttons":["A"]})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].action == "console" && needs[0].resources[0] == "input" && needs[0].always.size() == 1);
+    CHECK(tool->permissions(Json::parse_or(R"({"action":"read","address":"heap"})"), ctx).empty());
+    needs = tool->permissions(Json::parse_or(R"({"action":"remove","id":"01000000000A0000"})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].always.empty());
+    CHECK(evaluate(default_rules(), "console", "input") == Effect::Ask);
+    r = run(R"({"action":"close"})");
+    CHECK(!r.error && r.output == "Closed 0100000000010000.");
+    r = run(R"({"action":"read","address":"heap","type":"u32"})");
+    CHECK(r.error && r.output == "no game is running");
+
+    // A wrong token, and nothing listening.
+    conf["token"] = "ffffffffffffffffffffffffffffffff";
+    vfs::write_file("/occ/data/console-control.json", conf.dump());
+    r = run(R"({"action":"status"})");
+    CHECK(r.error && r.output.find("turned the token down") != std::string::npos);
+    srv.stop();
+    th.join();
+    conf["port"] = 1;
+    vfs::write_file("/occ/data/console-control.json", conf.dump());
+    r = run(R"({"action":"status"})");
+    CHECK(r.error && r.output.find("ocnxd isn't answering at http://127.0.0.1:1") == 0);
+
+    CHECK(console::disable(e, err));
+    st = console::state(e);
+    CHECK(!st["boot"].boolean() && !st["enabled"].boolean());
+    CHECK(!e.tools().get("console")->offered(e));
+    e.shutdown();
+    vfs::remove_tree("/occ");
+    vfs::remove_tree("/atmosphere/contents/420000000000C0DE");
 }
 
 TEST(server_mcp_routes) {

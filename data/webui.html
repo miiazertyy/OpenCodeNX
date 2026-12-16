@@ -254,6 +254,19 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .pempty svg { width: 24px; height: 24px; color: var(--icon-faint); margin-bottom: 4px; }
 .pempty .pt { color: var(--text); font-weight: var(--w-medium); font-size: 14px; }
 .pempty .pd { max-width: 280px; }
+.conview { position: relative; background: #000; aspect-ratio: 16 / 9; border-radius: 6px; overflow: hidden; }
+.conview img { width: 100%; height: 100%; display: block; object-fit: contain; cursor: crosshair; user-select: none; }
+.conerr { position: absolute; left: 0; right: 0; bottom: 0; padding: 6px 8px; font-size: 12px; color: #fff; background: #000000a0; }
+.conpad { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; padding: 10px 0 6px; }
+.conpad .row { display: flex; gap: 4px; width: 100%; justify-content: space-between; }
+.conpad .grp { display: grid; grid-template-columns: repeat(3, 34px); grid-auto-rows: 34px; gap: 2px; }
+.cb { min-width: 34px; height: 30px; padding: 0 6px; border-radius: 6px; background: var(--btn); box-shadow: var(--e-btn); color: var(--text); font-size: 12px; font-weight: var(--w-medium); }
+.conpad .grp .cb { height: 34px; }
+.cb:hover { background: linear-gradient(var(--hover), var(--hover)), var(--btn); }
+.cb:active { background: var(--pressed); }
+.conmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; color: var(--muted); }
+.conmeta .sp { flex: 1; }
+.conon { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 24px 24px; font-size: 13px; color: var(--muted); }
 .tk { border-bottom: 1px solid var(--bm); }
 .tk summary { display: flex; align-items: center; gap: 8px; padding: 6px 4px; cursor: pointer; list-style: none; }
 .tk summary::-webkit-details-marker { display: none; }
@@ -775,6 +788,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <button class="rtab" data-rt="files" role="tab">Files</button>
           <button class="rtab" data-rt="todos" role="tab">To-dos<span class="c" id="rc-todos"></span></button>
           <button class="rtab" data-rt="tasks" role="tab">Tasks<span class="c" id="rc-tasks"></span></button>
+          <button class="rtab" data-rt="console" role="tab">Console</button>
         </div>
         <span class="sp"></span>
         <button class="ib" id="rclose" title="Close" aria-label="Close the side panel"></button>
@@ -790,6 +804,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
 "use strict";
 // ─── Icons (OpenCode's icon set) ────────────────────────────────────────────
 const ICONS = {
+  "gamepad": ["0 0 16 16", "<path d=\"M1.5 4.5H14.5V11.5H1.5V4.5Z\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M4.5 6.5V9.5M3 8H6\" stroke-linecap=\"round\" stroke=\"currentColor\"/><path d=\"M10.5 7H10.51M12 9H12.01\" stroke-linecap=\"round\" stroke-width=\"1.6\" stroke=\"currentColor\"/>"],
   "sessions-stack": ["0 0 16 16", "<path d=\"M3.5 3.5H12.5M1.5 5.5V12.5H14.5V5.5H12.5H3.5H1.5Z\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "settings-gear": ["0 0 16 16", "<path d=\"M1.5 11V5L8 1L14.5 5V11L8 15L1.5 11Z\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M10.5 8C10.5 9.38071 9.38071 10.5 8 10.5C6.61929 10.5 5.5 9.38071 5.5 8C5.5 6.61929 6.61929 5.5 8 5.5C9.38071 5.5 10.5 6.61929 10.5 8Z\" stroke=\"currentColor\"/>"],
   "plus": ["0 0 16 16", "<path d=\"M8 2.5V8M8 8V13.5M8 8H2.5M8 8H13.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
@@ -1244,6 +1259,9 @@ function toolHTML(p) {
         const p = md_.progress, mb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
         extra = p.total ? Math.floor(p.done * 100 / p.total) + "% · " + mb(p.done) + " of " + mb(p.total) : mb(p.done);
       }
+      break;
+    case "console":
+      ic = "gamepad"; label = "Console"; arg = String(st.title || inp.action || "").replace(/^console: /, "");
       break;
     case "browser":
       ic = "globe"; label = "Browser";
@@ -2131,7 +2149,7 @@ function renderPanel() {
   if (!show) return;
   const box = $("#rbody");
   const keep = box.scrollTop;
-  box.innerHTML = R.tab === "changes" ? changesHTML() : R.tab === "files" ? filesHTML() : R.tab === "tasks" ? tasksHTML() : todosHTML();
+  box.innerHTML = R.tab === "changes" ? changesHTML() : R.tab === "files" ? filesHTML() : R.tab === "tasks" ? tasksHTML() : R.tab === "console" ? consoleHTML() : todosHTML();
   box.scrollTop = keep;
 }
 // Loads what the open tab shows, then draws it.
@@ -2153,6 +2171,9 @@ async function refreshPanel() {
       const t = await api("GET", "/task");
       if (seq !== panelSeq) return;
       R.tasks = t;
+    } else if (R.tab === "console") {
+      await conRefresh();
+      if (seq !== panelSeq) return;
     } else {
       const root = (cur() && cur().cwd) || S.workspace || "/";
       if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); R.git = null; }
@@ -2303,6 +2324,77 @@ function taskEvent(t) {
   if (panelShown() && R.tab === "tasks") renderPanel();
 }
 setInterval(() => { if (panelShown() && R.tab === "tasks" && (R.tasks || []).some(t => t.status === "running")) renderPanel(); }, 1000);
+// ─── Console: ocnxd's live view and a controller (through /console/v1) ───
+const conOpen = () => panelShown() && R.tab === "console" && R.con && R.con.running;
+async function conRefresh() {
+  R.con = await api("GET", "/console/state");
+  if (R.con.running) {
+    try { R.conStatus = await api("GET", "/console/v1/status"); R.conErr = ""; } catch (e) { R.conStatus = null; R.conErr = e.message; }
+  }
+}
+function conPad() {
+  const b = (n, l) => `<button class="cb" data-cpress="${n}" title="${n}" aria-label="Press ${n}">${l || n}</button>`;
+  const grid = cells => `<div class="grp">${cells.map(c => c ? b(c[0], c[1]) : "<span></span>").join("")}</div>`;
+  return `<div class="conpad"><div class="row">${b("ZL")}${b("L")}${b("MINUS", "−")}${b("CAPTURE", "◉")}${b("HOME", "⌂")}${b("PLUS", "+")}${b("R")}${b("ZR")}</div>` +
+    grid([null, ["UP", "▲"], null, ["LEFT", "◀"], null, ["RIGHT", "▶"], null, ["DOWN", "▼"], null]) +
+    grid([null, ["X"], null, ["Y"], null, ["A"], null, ["B"], null]) + "</div>";
+}
+function consoleHTML() {
+  const c = R.con;
+  if (!c) return `<div class="pnote">Loading…</div>`;
+  const warn = "Using console control in online games can get the console banned from Nintendo's online services.";
+  if (!c.here && !c.remote && !c.running) return pempty("gamepad", "No console here", 'This OpenCodeNX runs on a computer. To use a console from here, turn on Console control on the console with "Also from the local network", then put its address and token in opencodenx.json: "console": {"url": "http://CONSOLE-IP:4097", "token": "…"}.');
+  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "Turning it on installs and starts ocnxd, a sysmodule that lets the agent see the screen, press buttons and read or change the running game's memory while a game runs. It needs Atmosphère. " + warn) +
+    `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> Also from the local network</label><button class="btn pri" data-con="enable">Turn on console control</button></div>`;
+  if (!c.running) return `<div class="pnote">ocnxd isn't answering${c.url ? " at " + esc(c.url) : ""}. It needs Atmosphère, and starts with the console once it's on.</div>` +
+    (c.remote ? "" : `<div class="conon"><button class="btn" data-con="enable">Start it</button><button class="btn" data-con="disable">Turn off</button></div>`);
+  const st = R.conStatus || {};
+  const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : "HOME menu";
+  let h = `<div class="rsum"><span>${app}</span><span class="sp"></span><span>${st.firmware ? "Firmware " + esc(st.firmware) + (st.simulated ? " · simulated" : "") : ""}</span></div>`;
+  h += `<div class="conview"><img id="conimg" alt="The console's screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
+  h += conPad();
+  if (c.here) h += `<div class="conmeta"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Also from the local network${c.lan && c.address ? " (" + esc(c.address) + ":" + c.port + ")" : ""}</label><span class="sp"></span>` +
+    `<button class="btn" data-con="token" title="Copy the token a PC needs">Copy token</button><button class="btn" data-con="disable">Turn off</button></div>`;
+  return h + `<div class="pnote">A click on the picture touches the screen there. ${warn}</div>`;
+}
+let conBusy = false, conTick = 0;
+async function conFrame() {
+  if (conBusy || !conOpen() || document.hidden) return;
+  conBusy = true;
+  try {
+    if (++conTick % 8 === 0) { R.conStatus = await api("GET", "/console/v1/status"); }
+    const r = await fetch("/console/v1/screen.jpg", { headers: PW ? { Authorization: "Bearer " + PW } : {} });
+    if (r.ok) {
+      const u = URL.createObjectURL(await r.blob());
+      if (R.conUrl) URL.revokeObjectURL(R.conUrl);
+      R.conUrl = u;
+      const had = R.conErr;
+      R.conErr = "";
+      const img = $("#conimg");
+      if (img) img.src = u;
+      if (had) renderPanel();
+    } else {
+      const d = await r.json().catch(() => ({}));
+      if (R.conErr !== (d.error || r.statusText)) { R.conErr = d.error || r.statusText; renderPanel(); }
+    }
+  } catch (e) { R.conErr = e.message; }
+  conBusy = false;
+}
+setInterval(conFrame, 600);
+async function conInput(steps) {
+  try { await api("POST", "/console/v1/input", { steps }); conFrame(); } catch (e) { fail(e); }
+}
+async function conAction(what) {
+  try {
+    if (what === "token") return copyText(R.con.token || "");
+    const lan = what === "lan" ? !R.con.lan : !!($("#conlan") && $("#conlan").checked) || R.con.lan;
+    const st = await api("POST", what === "disable" ? "/console/disable" : "/console/enable", { lan });
+    if (st.error) toast(st.error, "error");
+    else if (what === "enable") toast(st.running ? "Console control is on" : "ocnxd is installed and starts with the console", "success");
+    await conRefresh();
+  } catch (e) { fail(e); }
+  renderPanel();
+}
 function todosHTML() {
   const list = R.todosFor === S.sid && R.todos ? R.todos : null;
   if (!S.sid || (list && !list.length)) return pempty("checklist", "No to-dos", "When the agent plans a longer job, its to-do list shows up here and updates as it works.");
@@ -2963,6 +3055,15 @@ $("#rbody").addEventListener("toggle", e => {
   if (d.matches && d.matches("details.tk")) { d.open ? R.openTasks.add(d.dataset.task) : R.openTasks.delete(d.dataset.task); }
 }, true);
 $("#rbody").onclick = async e => {
+  const cp = e.target.closest("[data-cpress]");
+  if (cp) { e.preventDefault(); return conInput([{ press: cp.dataset.cpress }]); }
+  const cn = e.target.closest("[data-con]");
+  if (cn && !(cn.tagName === "INPUT" && cn.id === "conlan")) { if (cn.tagName !== "INPUT") e.preventDefault(); return conAction(cn.dataset.con); }
+  if (e.target.id === "conimg") {
+    const img = e.target, r = img.getBoundingClientRect();
+    const x = Math.round((e.clientX - r.left) / r.width * 1280), y = Math.round((e.clientY - r.top) / r.height * 720);
+    return conInput([{ touch: [Math.min(1279, Math.max(0, x)), Math.min(719, Math.max(0, y))] }]);
+  }
   const ts = e.target.closest("[data-tstop]");
   if (ts) { e.preventDefault(); try { taskEvent(await api("POST", `/task/${ts.dataset.tstop}/cancel`)); } catch (err) { fail(err); } return; }
   const to = e.target.closest("[data-tsess]");

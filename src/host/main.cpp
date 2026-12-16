@@ -41,6 +41,7 @@
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "../sysmodule/source/backend_fake.hpp"
 
 using namespace oc;
 
@@ -97,6 +98,9 @@ void usage() {
            "  runner [URL | CODE]    pair this PC with a console (the URL or code in its Settings ›\n"
            "                         Phone & PC) and run the commands its agent sends, syncing\n"
            "                         folders under ~/OpenCodeNX (--workspace DIR, --name NAME, --forget)\n"
+           "  console-sim            a pretend console: ocnxd's API (the console tool's sysmodule)\n"
+           "                         over a simulated game, on --port (default 4097), set up\n"
+           "                         as this --root's console control\n"
            "  auth set <provider> <key> | auth rm <provider>\n\n"
            "Options:\n"
            "  --root DIR             folder used as the SD card (default ./sdcard)\n"
@@ -591,6 +595,39 @@ int main(int argc, char** argv) {
     http::global_init();
     http::set_user_agent(std::string("OpenCodeNX/") + APP_VERSION);
     if (const char* ca = getenv("SSL_CERT_FILE")) http::set_ca_file(ca);
+
+    if (cmd == "console-sim") {
+        // ocnxd's own server over a pretend console, with its settings written
+        // where this root's OpenCodeNX looks for them.
+        ocnxd::FakeBackend be;
+        std::string data = "/switch/OpenCodeNX";
+        vfs::mkdirs(data);
+        ocnxd::Server srv(be, vfs::real(data), vfs::real("/"));
+        ocnxd::Config cfg;
+        std::string text;
+        Json c = Json::object();
+        if (vfs::read_file(data + "/console-control.json", text)) Json::parse(text, c);
+        if (c["token"].str().size() < 16) c["token"] = platform::random_hex(16);
+        cfg.token = c["token"].str();
+        cfg.port = o.port > 0 ? o.port : ocnxd::kDefaultPort;
+        c["port"] = cfg.port;
+        c["enabled"] = true;
+        vfs::write_file(data + "/console-control.json", c.dump(2) + "\n");
+        std::string err;
+        if (!srv.listen(cfg, err)) { fprintf(stderr, "console-sim: %s\n", err.c_str()); return 1; }
+        printf("A pretend console (ocnxd %s) at http://127.0.0.1:%d\ntoken %s\n", ocnxd::kVersion, srv.port(), cfg.token.c_str());
+        fflush(stdout);
+        std::thread game([&] {
+            while (!g_interrupt) {
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                be.game_tick();
+            }
+            srv.stop();
+        });
+        srv.serve();
+        game.join();
+        return 0;
+    }
 
     if (cmd == "sh") {
         nxsh::Options so;

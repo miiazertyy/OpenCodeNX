@@ -92,6 +92,8 @@ public:
     const std::string& session() const { return sid_; }
     void open_session(const std::string& id);
     void toast(const std::string& msg, uint32_t color = 0);
+    std::atomic<int> console_gen_{0};    // bumped when console control changes (refreshes its list)
+    std::atomic<bool> console_busy_{false};
     // Opens a palette by name (used by the desktop preview's shortcuts and
     // the screenshot mode): palette, sessions, models, agents, settings, help.
     void open(const std::string& what);
@@ -225,6 +227,7 @@ private:
     int64_t work_checked_ = 0;
     int running_tasks_ = 0;
     void open_tasks();                   // background tasks: their state, open one, stop one
+    void open_console_control();         // ocnxd, the console control sysmodule: on/off, local network, token
     std::atomic<int> mcp_gen_{0};   // an MCP server's state changed
     int mcp_seen_ = 0;
     std::string variants_key_;
