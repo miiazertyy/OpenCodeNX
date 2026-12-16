@@ -7986,6 +7986,49 @@ TEST(ecma_regex) {
 
 // The WebUI's Extensions page: MCP servers listed, added, changed, turned off
 // and removed in opencodenx.json, with secrets hidden.
+// The Tasks panel's routes: the list, one task, a shell job's log from an
+// offset, and stopping one.
+TEST(server_task_routes) {
+    vfs::mkdirs("/tsr/data");
+    Engine e;
+    e.init("/tsr/data", "/tsr");
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47911; p < 47931 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    std::string sid = e.create_session();
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = sid;
+    ctx.cwd = "/tsr";
+    Json in = Json::object();
+    in["command"] = "printf 'abcdef'; sleep 30";
+    in["description"] = "slow one";
+    in["background"] = true;
+    ToolResult r = e.tools().get("shell")->execute(in, ctx);
+    std::string id = r.metadata["task"].str();
+    CHECK(!id.empty());
+    for (int i = 0; i < 300 && vfs::stat("/tsr/data/jobs/" + id + ".log").size < 6; i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    int st = 0;
+    Json l = Json::parse_or(http_call(port, "GET", "/task", "", "", &st));
+    CHECK(st == 200 && l.size() == 1 && l[0]["id"].str() == id && l[0]["status"].str() == "running" && l[0]["kind"].str() == "shell");
+    CHECK(Json::parse_or(http_call(port, "GET", "/task?sessionID=other", "")).size() == 0);
+    Json one = Json::parse_or(http_call(port, "GET", "/task/" + id, "", "", &st));
+    CHECK(st == 200 && one["description"].str() == "slow one" && one["sessionID"].str() == sid);
+    CHECK_EQ(http_call(port, "GET", "/task/" + id + "/log", ""), std::string("abcdef"));
+    CHECK_EQ(http_call(port, "GET", "/task/" + id + "/log?offset=4", ""), std::string("ef"));
+    http_call(port, "GET", "/task/nope", "", "", &st);
+    CHECK_EQ(st, 404);
+    Json c = Json::parse_or(http_call(port, "POST", "/task/" + id + "/cancel", "", "", &st));
+    CHECK(st == 200 && c["status"].str() == "cancelled");
+    srv.stop();
+    e.shutdown();
+    vfs::remove_tree("/tsr");
+}
+
 TEST(server_mcp_routes) {
     http::global_init();
     McpHttpServer web;

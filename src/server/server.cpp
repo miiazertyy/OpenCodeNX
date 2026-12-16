@@ -226,7 +226,10 @@ Json session_json(Engine& e, const std::string& id, bool messages) {
         j = s.to_json(messages);
         j["busy"] = false;
     });
-    if (!j.is_null()) j["busy"] = e.busy(id);
+    if (!j.is_null()) {
+        j["busy"] = e.busy(id);
+        j["activity"] = e.activity(id);
+    }
     return j;
 }
 
@@ -775,6 +778,45 @@ void Server::handle(int fd) {
         if (!ok) { error(fd, 404, "no MCP server named " + parts[1]); return; }
         Json all = mcp_list(e);
         json(fd, all[parts[1]]);
+        return;
+    }
+
+    // ── Background tasks (the Tasks panel) ──
+    if (m == "GET" && req.path == "/task") {
+        Json arr = Json::array();
+        for (const auto& t : e.tasks(req.param("sessionID"))) arr.push_back(t.to_json());
+        json(fd, arr);
+        return;
+    }
+    if (parts.size() >= 2 && parts.size() <= 3 && parts[0] == "task") {
+        Engine::BgTask t;
+        if (!e.task(parts[1], t)) { error(fd, 404, "no task " + parts[1]); return; }
+        if (m == "GET" && parts.size() == 2) { json(fd, t.to_json()); return; }
+        if (m == "POST" && parts.size() == 3 && parts[2] == "cancel") {
+            e.cancel_task(parts[1]);   // an ended task stays as it was
+            e.wait_task(parts[1], 2000);
+            e.task(parts[1], t);
+            json(fd, t.to_json());
+            return;
+        }
+        if (m == "GET" && parts.size() == 3 && parts[2] == "log") {
+            // A shell job's output from ?offset= on (at most 256 KB), with
+            // its whole size in X-Log-Size so the page can ask for the rest.
+            if (t.log.empty()) { error(fd, 404, "a subagent's work is in its session, " + t.child_session); return; }
+            uint64_t size = vfs::stat(t.log).size;
+            uint64_t from = std::min<uint64_t>((uint64_t)std::max<int64_t>(0, atoll(req.param("offset").c_str())), size);
+            std::string part;
+            if (FILE* f = fopen(vfs::real(t.log).c_str(), "rb")) {
+                part.resize((size_t)std::min<uint64_t>(size - from, 256 * 1024));
+                if (fseek(f, (long)from, SEEK_SET) != 0) part.clear();
+                else part.resize(fread(&part[0], 1, part.size(), f));
+                fclose(f);
+            }
+            respond(fd, 200, part, "text/plain; charset=utf-8",
+                    "X-Log-Size: " + std::to_string(size) + "\r\nAccess-Control-Expose-Headers: X-Log-Size\r\n");
+            return;
+        }
+        error(fd, 405, "use GET /task/ID, GET /task/ID/log or POST /task/ID/cancel");
         return;
     }
 
@@ -1549,6 +1591,7 @@ void Server::handle(int fd) {
                 j["messages"] = (double)s.message_count;
                 j["cost"] = s.cost;
                 j["busy"] = e.busy(s.id);
+                j["activity"] = e.activity(s.id);
                 arr.push_back(j);
             }
             json(fd, arr);

@@ -5,6 +5,9 @@
 // busy session is doing, for the session lists.
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <thread>
 
@@ -244,28 +247,62 @@ bool Engine::start_job(ToolContext& ctx, const std::string& command, const std::
             }
             record_snapshot(t->info.session_id, t->message_id, vpath);
         };
-        std::string pending, tail;
-        int64_t last_flush = now_ms(), last_event = 0, bytes = 0;
-        auto flush = [&] {
-            if (!pending.empty()) vfs::write_file(t->info.log, pending, true);
-            pending.clear();
-            last_flush = now_ms();
-            Lock lk(mu_);
-            t->info.output_bytes = bytes;
-            if (now_ms() - last_event > 2000) {
-                last_event = now_ms();
-                emit_task(t->info);
-            }
+        // The output goes to the log as it comes, at least every half second
+        // (a flusher thread writes what a quiet command left waiting).
+        struct Out {
+            std::mutex mu, write_mu;
+            std::condition_variable cv;
+            std::string pending, tail;
+            int64_t bytes = 0, last_event = 0;
+            bool done = false;
         };
-        opt.on_output = [&](const std::string& chunk) {
-            pending += chunk;
-            tail += chunk;
-            bytes += (int64_t)chunk.size();
-            if (tail.size() > 2 * kTail) tail.erase(0, tail.size() - kTail);
-            if (pending.size() > 16 * 1024 || now_ms() - last_flush > 500) flush();
+        auto out = std::make_shared<Out>();
+        // Called with out->mu held; writes with it released, one write at a
+        // time and in order (write_mu, always taken after mu).
+        auto flush = [this, t, out](std::unique_lock<std::mutex>& lk) {
+            std::unique_lock<std::mutex> wl(out->write_mu);
+            std::string chunk;
+            chunk.swap(out->pending);
+            int64_t bytes = out->bytes;
+            lk.unlock();
+            if (!chunk.empty()) vfs::write_file(t->info.log, chunk, true);
+            wl.unlock();
+            {
+                Lock elk(mu_);
+                t->info.output_bytes = bytes;
+                if (now_ms() - out->last_event > 2000) {
+                    out->last_event = now_ms();
+                    emit_task(t->info);
+                }
+            }
+            lk.lock();
+        };
+        std::thread flusher([out, flush] {
+            std::unique_lock<std::mutex> lk(out->mu);
+            while (!out->done) {
+                out->cv.wait_for(lk, std::chrono::milliseconds(500));
+                if (!out->pending.empty()) flush(lk);
+            }
+        });
+        opt.on_output = [out, flush](const std::string& chunk) {
+            std::unique_lock<std::mutex> lk(out->mu);
+            out->pending += chunk;
+            out->tail += chunk;
+            out->bytes += (int64_t)chunk.size();
+            if (out->tail.size() > 2 * kTail) out->tail.erase(0, out->tail.size() - kTail);
+            if (out->pending.size() > 16 * 1024) flush(lk);
         };
         nxsh::Result res = nxsh::run(t->info.command, opt);
-        flush();
+        std::string tail;
+        {
+            std::unique_lock<std::mutex> lk(out->mu);
+            out->done = true;
+            out->last_event = 0;
+            flush(lk);
+            tail = out->tail;
+        }
+        out->cv.notify_all();
+        flusher.join();
         std::string status = res.cancelled || t->cancel.load() ? "cancelled" : res.exit_code == 0 && !res.timed_out ? "completed" : "failed";
         std::string error;
         if (res.timed_out) error = "It timed out after " + duration_text(limit) + ".";

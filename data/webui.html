@@ -148,6 +148,8 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .sr:hover { background: var(--hover); color: var(--text); }
 .sr.on { background: var(--pressed); color: var(--text); }
 .sr .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sr .sa { flex: none; max-width: 45%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px; color: var(--faint); }
+.sr:hover .sa { display: none; }
 .sr .acts { display: none; gap: 0; margin-right: -4px; }
 .sr:hover .acts { display: flex; }
 .sr:hover .mark { display: none; }
@@ -252,6 +254,20 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .pempty svg { width: 24px; height: 24px; color: var(--icon-faint); margin-bottom: 4px; }
 .pempty .pt { color: var(--text); font-weight: var(--w-medium); font-size: 14px; }
 .pempty .pd { max-width: 280px; }
+.tk { border-bottom: 1px solid var(--bm); }
+.tk summary { display: flex; align-items: center; gap: 8px; padding: 6px 4px; cursor: pointer; list-style: none; }
+.tk summary::-webkit-details-marker { display: none; }
+.tk summary .chev { width: 14px; height: 14px; flex: none; color: var(--icon-faint); transition: transform .12s; }
+.tk[open] summary .chev { transform: rotate(90deg); }
+.tk .tkd { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tk .tkt { font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk .tkm { font-size: 12px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tk.failed .mark { background: var(--bad); }
+.tk.completed .mark { background: var(--ok); }
+.tk.cancelled .mark { background: var(--faint); }
+.tk .tkcmd { font-family: var(--mono); font-size: 12px; color: var(--muted); padding: 0 4px 6px 26px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tk .tkout { font-family: var(--mono); font-size: 12px; margin: 0 4px 8px 26px; padding: 8px; background: var(--l1); border-radius: 6px; max-height: 320px; overflow: auto; white-space: pre-wrap; word-break: break-word; }
+.tk .pnote { padding-left: 26px; }
 .cf { border-radius: 6px; margin-bottom: 2px; }
 .cf > summary { list-style: none; height: 32px; display: flex; align-items: center; gap: 8px; padding: 0 4px 0 6px; border-radius: 6px; cursor: pointer; font-size: 13px; color: var(--muted); }
 .cf > summary::-webkit-details-marker { display: none; }
@@ -758,6 +774,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <button class="rtab" data-rt="changes" role="tab">Changes<span class="c" id="rc-changes"></span></button>
           <button class="rtab" data-rt="files" role="tab">Files</button>
           <button class="rtab" data-rt="todos" role="tab">To-dos<span class="c" id="rc-todos"></span></button>
+          <button class="rtab" data-rt="tasks" role="tab">Tasks<span class="c" id="rc-tasks"></span></button>
         </div>
         <span class="sp"></span>
         <button class="ib" id="rclose" title="Close" aria-label="Close the side panel"></button>
@@ -841,8 +858,9 @@ const S = {
   sid: localStorage.getItem("oc.sid") || "", sessions: [], msgs: [], busy: {}, retry: {}, perms: [], questions: [],
   config: {}, providers: [], agents: [], commands: [], agent: "build", app: {}, theme: "opencode", atts: [], turnStart: 0,
   view: localStorage.getItem("oc.view") || "session", tabs: JSON.parse(localStorage.getItem("oc.tabs") || "[]"),
-  project: "", loaded: false, open: {}, setPage: "general",
+  project: "", loaded: false, open: {}, setPage: "general", activity: {},
 };
+const TASK_LABEL = { running: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped" };
 let PW = localStorage.getItem("oc.pw") || "";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const cap = s => (s || "").charAt(0).toUpperCase() + (s || "").slice(1);
@@ -1213,6 +1231,7 @@ function toolHTML(p) {
       const tail = lines.slice(-60);
       const more = lines.length > tail.length ? `… ${lines.length - tail.length} earlier lines\n` : "";
       if (md_.exit !== undefined && md_.exit !== 0) extra = `exit ${md_.exit}`;
+      if (md_.background) { extra = "in the background"; body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}</div></div>`; break; }
       body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}</div>` + (out ? `<pre>${esc(more + tail.join("\n"))}</pre>` : "") + "</div>";
       break;
     }
@@ -1245,10 +1264,19 @@ function toolHTML(p) {
     }
     case "task": {
       ic = "task"; label = cap(md_.agent || inp.subagent_type || "general") + " Task"; arg = inp.description || arg;
+      if (md_.background) { extra = "in the background"; break; }
       if (!running && st.output) {
         const m = st.output.match(/<task_result>([\s\S]*?)<\/task_result>/);
         body = `<div class="md" style="color:var(--muted)">${md((m ? m[1] : st.output).trim().slice(0, 4000))}</div>`;
       }
+      break;
+    }
+    case "task_status": case "task_wait": case "task_cancel": {
+      ic = "task"; label = { task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" }[tool];
+      const t = md_.task;
+      arg = t ? t.description : inp.id || (st.title || "");
+      if (t) extra = (TASK_LABEL[t.status] || t.status) + (t.kind === "shell" && t.status !== "running" ? " · exit " + t.exit : "");
+      if (!running && st.output && details) body = `<pre class="tkout">${esc(st.output.slice(0, 4000))}</pre>`;
       break;
     }
     case "question": {
@@ -1286,7 +1314,11 @@ function relTime(ms) {
 function msgHTML(m, idx) {
   const info = m.info, parts = m.parts || [];
   if (info.role === "user") {
-    if (info.synthetic) return "";
+    if (info.synthetic) {
+      // A background task reported back: a line in the chat, the agent's answer follows.
+      const note = parts.map(p => p.text || "").join("").match(/<task-notification>\nTask (\S+) \((.*?)\) (\w+) after/);
+      return note ? `<div class="divider" title="${esc(note[1])}">Background task ${esc(note[3])}: ${esc(note[2].replace(/^[^:]*: /, ""))}</div>` : "";
+    }
     const vis = parts.filter(p => !p.synthetic);
     if (!vis.length) return "";
     const text = vis.filter(p => p.type === "text").map(p => p.text).join("\n");
@@ -1423,7 +1455,7 @@ const reqSession = r => r.sessionID || (r.request && r.request.sessionID) || "";
 function attention(id) { return S.perms.some(p => rootOf(reqSession(p)) === id) || S.questions.some(q => rootOf(reqSession(q)) === id); }
 function markHTML(id) {
   if (attention(id)) return '<span class="mark attention" title="Needs you"></span>';
-  if (S.busy[id]) return '<span class="mark busy" title="Working"></span>';
+  if (S.busy[id]) return `<span class="mark busy" title="${esc(S.activity[id] ? "Working: " + S.activity[id] : "Working")}"></span>`;
   return "";
 }
 function dayGroup(ms) {
@@ -1450,7 +1482,7 @@ function renderSessions() {
   const list = topSessions();
   $("#sessions").innerHTML = list.length ? grouped(list, s =>
     `<div class="sr${s.id === S.sid && S.view === "session" ? " on" : ""}" data-id="${esc(s.id)}" title="${esc(projectName(s.cwd))} · ${relTime(s.time.updated)}">` +
-    `<span class="t">${esc(s.title || "Untitled")}</span>${markHTML(s.id)}${rowActs(s.id)}</div>`) :
+    `<span class="t">${esc(s.title || "Untitled")}</span>${S.busy[s.id] && S.activity[s.id] ? `<span class="sa">${esc(S.activity[s.id])}</span>` : ""}${markHTML(s.id)}${rowActs(s.id)}</div>`) :
     `<div class="hempty">No sessions yet.</div>`;
   renderTabs();
   if (S.view === "home") renderHome();
@@ -1626,7 +1658,7 @@ async function loadAll() {
   ]);
   S.app = app; S.config = config; S.providers = prov.providers || []; S.agents = agents || []; S.commands = cmds || [];
   S.sessions = sessions || [];
-  S.sessions.forEach(s => S.busy[s.id] = s.busy);
+  S.sessions.forEach(s => { S.busy[s.id] = s.busy; S.activity[s.id] = s.activity || ""; });
   api("GET", "/folder").then(folderInfo).catch(() => {});
   S.loaded = true;
   if (!S.agent || !S.agents.find(a => a.name === S.agent)) S.agent = config.default_agent || "build";
@@ -1739,6 +1771,13 @@ function onEvent(e) {
     }
     case "session.error":
       toast(p.error || "error", "error");
+      break;
+    case "session.activity":
+      S.activity[p.sessionID] = p.activity || "";
+      renderSessions();
+      break;
+    case "task.updated":
+      taskEvent(p.task);
       break;
     case "message.updated": {
       const info = p.info;
@@ -2060,7 +2099,7 @@ async function pickModel(ref) {
 
 // ─── Side panel: the session's changes, its folder and its to-dos ───────────
 const R = { open: localStorage.getItem("oc.panel") === "1", tab: localStorage.getItem("oc.ptab") || "changes", diff: null, diffFor: "", nd: 0, ndFor: "", todos: null, todosFor: "",
-  root: "", dirs: {}, openDirs: new Set(), openFiles: new Set(), stale: true };
+  root: "", dirs: {}, openDirs: new Set(), openFiles: new Set(), stale: true, tasks: null, openTasks: new Set() };
 const docked = () => window.matchMedia("(min-width: 1200px)").matches;
 if (!docked()) R.open = false;   // on a small screen it covers the chat: start closed
 const panelShown = () => R.open && S.view === "session";
@@ -2078,6 +2117,8 @@ function panelCounts() {
   $("#rc-changes").textContent = nd || "";
   const td = R.todosFor === S.sid && R.todos ? R.todos : [];
   $("#rc-todos").textContent = td.length ? `${td.filter(t => t.status === "completed").length}/${td.length}` : "";
+  const run = (R.tasks || []).filter(t => t.status === "running").length;
+  $("#rc-tasks").textContent = run || "";
 }
 function renderPanel() {
   const show = panelShown();
@@ -2090,7 +2131,7 @@ function renderPanel() {
   if (!show) return;
   const box = $("#rbody");
   const keep = box.scrollTop;
-  box.innerHTML = R.tab === "changes" ? changesHTML() : R.tab === "files" ? filesHTML() : todosHTML();
+  box.innerHTML = R.tab === "changes" ? changesHTML() : R.tab === "files" ? filesHTML() : R.tab === "tasks" ? tasksHTML() : todosHTML();
   box.scrollTop = keep;
 }
 // Loads what the open tab shows, then draws it.
@@ -2108,6 +2149,10 @@ async function refreshPanel() {
       const t = sid ? await api("GET", `/session/${sid}/todo`) : [];
       if (seq !== panelSeq) return;
       R.todos = t; R.todosFor = sid;
+    } else if (R.tab === "tasks") {
+      const t = await api("GET", "/task");
+      if (seq !== panelSeq) return;
+      R.tasks = t;
     } else {
       const root = (cur() && cur().cwd) || S.workspace || "/";
       if (root !== R.root) { R.root = root; R.dirs = {}; R.openDirs = new Set(); R.git = null; }
@@ -2212,6 +2257,52 @@ function filesHTML() {
     (root.startsWith("/@") && S.placesWarning ? `<div class="pwarn">${icon("warning")}<span>${esc(S.placesWarning)}</span></div>` : "") +
     `<div class="ftree">${treeHTML(root, 0)}</div>`;
 }
+// Background tasks: subagents and shell commands the agent started with
+// `background`, this session's first, then the others'.
+function fmtDur(ms) {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor(s / 60 % 60) + "m";
+}
+function taskRow(t, others) {
+  const end = t.time.ended || Date.now();
+  const meta = [t.kind === "agent" ? "@" + t.agent : "shell", TASK_LABEL[t.status] || t.status, fmtDur(end - t.time.started)];
+  if (t.kind === "shell" && t.status !== "running") meta.push("exit " + t.exit);
+  if (t.kind === "shell" && t.outputBytes) meta.push(fmtSize(t.outputBytes));
+  if (others) meta.push(sessionTitle(t.sessionID));
+  const detail = t.kind === "shell" ? `<div class="tkcmd">$ ${esc(t.command)}</div>` : "";
+  const out = t.result || t.error ? `<pre class="tkout">${esc(t.error ? t.error + (t.result ? "\n\n" + t.result : "") : t.result)}</pre>` : t.status === "running" ? `<div class="pnote">Working…</div>` : "";
+  return `<details class="tk ${esc(t.status)}" data-task="${esc(t.id)}"${R.openTasks.has(t.id) ? " open" : ""}><summary>${icon("chevron-right", "chev")}` +
+    `<span class="mark${t.status === "running" ? " busy" : ""}"></span><span class="tkd"><span class="tkt">${esc(t.description)}</span><span class="tkm">${esc(meta.join(" · "))}</span></span>` +
+    (t.kind === "agent" ? `<button class="ib sm" data-tsess="${esc(t.childSessionID)}" title="Open its session" aria-label="Open its session">${icon("open-file")}</button>` : "") +
+    (t.kind === "shell" ? `<button class="ib sm" data-view="${esc(t.log)}" title="Open the whole output" aria-label="Open the whole output">${icon("file-document")}</button>` : "") +
+    (t.status === "running" ? `<button class="ib sm" data-tstop="${esc(t.id)}" title="Stop it" aria-label="Stop it">${icon("stop")}</button>` : "") +
+    `</summary>${detail}${out}</details>`;
+}
+function tasksHTML() {
+  if (!R.tasks) return `<div class="pnote">Loading…</div>`;
+  const root = rootOf(S.sid);
+  const mine = R.tasks.filter(t => S.sid && rootOf(t.sessionID) === root), rest = R.tasks.filter(t => !mine.includes(t));
+  if (!R.tasks.length) return pempty("checklist", "No background tasks", "When the agent starts a subagent or a long command in the background, it shows up here while it runs, with its result when it ends.");
+  const run = R.tasks.filter(t => t.status === "running").length;
+  let h = `<div class="rsum"><span>${run ? run + " running" : "None running"}</span></div>`;
+  if (mine.length) h += mine.map(t => taskRow(t, false)).join("");
+  else h += `<div class="pnote">None in this session.</div>`;
+  if (rest.length) h += `<div class="gh">Other sessions</div>` + rest.map(t => taskRow(t, true)).join("");
+  return h;
+}
+function taskEvent(t) {
+  if (!R.tasks) R.tasks = [];
+  const i = R.tasks.findIndex(x => x.id === t.id), was = i >= 0 ? R.tasks[i].status : "";
+  if (i >= 0) R.tasks[i] = t; else R.tasks.unshift(t);
+  if (was === "running" && t.status !== "running") {
+    const msg = `${t.status === "completed" ? "Finished" : TASK_LABEL[t.status] || t.status}: ${t.description}`;
+    toast(msg, t.status === "completed" ? "success" : t.status === "failed" ? "error" : "");
+    notify("done", "A background task ended", msg);
+  }
+  panelCounts();
+  if (panelShown() && R.tab === "tasks") renderPanel();
+}
+setInterval(() => { if (panelShown() && R.tab === "tasks" && (R.tasks || []).some(t => t.status === "running")) renderPanel(); }, 1000);
 function todosHTML() {
   const list = R.todosFor === S.sid && R.todos ? R.todos : null;
   if (!S.sid || (list && !list.length)) return pempty("checklist", "No to-dos", "When the agent plans a longer job, its to-do list shows up here and updates as it works.");
@@ -2869,8 +2960,13 @@ document.querySelector(".rtabs").onclick = e => { const b = e.target.closest("[d
 $("#rbody").addEventListener("toggle", e => {
   const d = e.target;
   if (d.matches && d.matches("details.cf")) { d.open ? R.openFiles.add(d.dataset.file) : R.openFiles.delete(d.dataset.file); }
+  if (d.matches && d.matches("details.tk")) { d.open ? R.openTasks.add(d.dataset.task) : R.openTasks.delete(d.dataset.task); }
 }, true);
 $("#rbody").onclick = async e => {
+  const ts = e.target.closest("[data-tstop]");
+  if (ts) { e.preventDefault(); try { taskEvent(await api("POST", `/task/${ts.dataset.tstop}/cancel`)); } catch (err) { fail(err); } return; }
+  const to = e.target.closest("[data-tsess]");
+  if (to) { e.preventDefault(); return openSession(to.dataset.tsess); }
   const v = e.target.closest("[data-view]");
   if (v) { e.preventDefault(); return viewFile(v.dataset.view); }
   const u = e.target.closest("[data-undo]");
