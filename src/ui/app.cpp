@@ -128,6 +128,17 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             runners_gen_++;   // a PC connected or left: Phone & PC shows it
         } else if (e.type == "mcp.updated") {
             mcp_gen_++;
+        } else if (e.type == "task.updated") {
+            tasks_gen_++;
+            const Json& t = e.properties["task"];
+            std::string st = t["status"].str();
+            if (st != "running") {
+                // Ended: a toast and a buzz, wherever the user is.
+                std::string what = st == "completed" ? "Finished" : st == "failed" ? "Failed" : "Stopped";
+                toast(what + ": " + shorten(t["description"].str(), 60) + " (X: Tasks)",
+                      st == "completed" ? th_->success : st == "failed" ? th_->error : th_->muted);
+                if (st != "cancelled") buzz_ = true;
+            }
         }
     });
 }
@@ -166,6 +177,27 @@ void App::update() {
     if (int g = mcp_gen_.load(); g != mcp_seen_) {
         mcp_seen_ = g;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "mcp") open_mcp();
+    }
+    {
+        int g = tasks_gen_.load();
+        bool shown = !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "tasks";
+        if (g != tasks_seen_ || (shown && running_tasks_ > 0 && frame_ms_ - tasks_drawn_ >= 1000)) {
+            tasks_seen_ = g;
+            running_tasks_ = eng_.running_tasks();
+            if (shown) open_tasks();
+            dirty_ = true;
+        }
+    }
+    if (buzz_.exchange(false)) platform::haptic_notify();
+    if (frame_ms_ - work_checked_ >= 250) {
+        // Awake, and running behind the HOME menu, while anything works.
+        work_checked_ = frame_ms_;
+        bool w = eng_.working();
+        if (w != working_) {
+            working_ = w;
+            platform::set_busy(w);
+            platform::set_background_work(w);
+        }
     }
     {
         // Flings and overscrolls.
@@ -218,6 +250,7 @@ void App::update() {
         if (!here.empty() && root == here) return true;
         waiting_.insert(root);
         if (notified_.insert(request_id).second) {
+            buzz_ = true;
             std::string title;
             eng_.with_session(root, [&](const SessionInfo& si) { title = si.title; });
             toast("\"" + shorten(title.empty() ? std::string("Untitled") : title, 40) + "\" is waiting for you (Y: sessions)", th_->warning);
@@ -264,7 +297,6 @@ void App::update() {
     busy_ = !sid_.empty() && eng_.busy(sid_);
     bool relayout = false;
     if (busy_ != was_busy_) {
-        platform::set_busy(busy_);
         if (busy_) busy_since_ = frame_ms_;
         else {
             std::lock_guard<std::mutex> lk(toast_mu_);
@@ -1330,6 +1362,11 @@ void App::draw_status() {
         int wx = x + cw * 3;
         x = g_.text(wx, y, std::to_string(waiting_.size()) + (waiting_.size() == 1 ? " session waits for you" : " sessions wait for you"), th.warning);
         add_hit(wx - 6, y0, x - wx + 12, sh, [this] { open_sessions(); });
+    }
+    if (running_tasks_ > 0) {
+        int tx = x + cw * 3;
+        x = g_.text(tx, y, std::to_string(running_tasks_) + (running_tasks_ == 1 ? " task running" : " tasks running"), th.primary);
+        add_hit(tx - 6, y0, x - tx + 12, sh, [this] { open_tasks(); });
     }
 
     // Right: context use, cost, key hints.
@@ -2462,6 +2499,7 @@ void App::open(const std::string& what) {
     else if (what == "explorer") open_explorer();
     else if (starts_with(what, "explorer:")) open_explorer(vfs::normalize(cwd_, what.substr(9)));
     else if (what == "changes") open_changes();
+    else if (what == "tasks") open_tasks();
     else if (starts_with(what, "diff:")) open_diff(vfs::normalize(cwd_, what.substr(5)));
     else if (starts_with(what, "edit:")) {
         // "edit:a.json,b.lua:12" opens each; the last stays in front.
@@ -2635,6 +2673,7 @@ void App::run_slash(const std::string& line) {
             open_file(full, line);
         } else open_editor();
     } else if (name == "changes" || name == "diff") open_changes();
+    else if (name == "tasks") open_tasks();
     else if (name == "exit" || name == "quit" || name == "q") quit_ = true;
     else {
         for (const auto& c : eng_.commands()) {
@@ -2679,6 +2718,7 @@ void App::open_palette() {
                item("explorer", "Explorer", "/files"),
                item("editor", tabs_.empty() ? "Editor" : "Editor (" + std::to_string(tabs_.size()) + " open)", "/edit"),
                item("changes", changed_files_ ? "Changes (" + std::to_string(changed_files_) + ")" : "Changes", "/changes"),
+               item("tasks", running_tasks_ ? "Tasks (" + std::to_string(running_tasks_) + " running)" : "Tasks", "/tasks"),
                header("Agent"),
                item("models", "Switch model", "/models"),
                item("agents", "Switch agent", "L R  /agents"),
@@ -2704,6 +2744,7 @@ void App::open_palette() {
         else if (id == "explorer") open_explorer();
         else if (id == "editor") open_editor();
         else if (id == "changes") open_changes();
+        else if (id == "tasks") open_tasks();
         else if (id == "models") open_models();
         else if (id == "agents") open_agents();
         else if (id == "variants") open_variants();
@@ -2737,7 +2778,10 @@ void App::open_sessions() {
         it.id = s.id;
         it.label = s.title.empty() ? s.id : s.title;
         it.detail = relative_time(s.updated) + " · " + std::to_string(s.message_count) + " msg";
-        if (eng_.busy(s.id)) it.detail = "working · " + it.detail;
+        if (eng_.busy(s.id)) {
+            std::string act = eng_.activity(s.id);
+            it.detail = (act.empty() ? std::string("working") : "working: " + shorten(act, 40)) + " · " + it.detail;
+        }
         bool needs_you = waiting_.count(s.id) > 0;
         if (needs_you) it.detail = "needs you · " + it.detail;
         it.has_color = true;
@@ -3759,6 +3803,71 @@ void App::open_phone() {
 
 // ─── MCP servers ─────────────────────────────────────────────────────────────
 
+void App::open_tasks() {
+    ListModal l;
+    l.title = "Tasks";
+    l.tag = "tasks";
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto dur = [](int64_t ms) {
+        int64_t s = std::max<int64_t>(0, ms / 1000);
+        return s < 60 ? std::to_string(s) + "s" : s < 3600 ? std::to_string(s / 60) + "m " + std::to_string(s % 60) + "s"
+                                                           : std::to_string(s / 3600) + "h " + std::to_string(s / 60 % 60) + "m";
+    };
+    auto list = eng_.tasks();
+    std::string here = sid_.empty() ? std::string() : eng_.root_session(sid_);
+    // This session's first.
+    std::stable_sort(list.begin(), list.end(), [&](const Engine::BgTask& a, const Engine::BgTask& b) {
+        return (a.session_id == here) > (b.session_id == here);
+    });
+    int64_t now = now_ms();
+    if (list.empty()) {
+        l.items.push_back(note("No background tasks yet"));
+        l.items.push_back(note("Subagents and long commands the agent"));
+        l.items.push_back(note("starts in the background show up here"));
+    }
+    for (const auto& t : list) {
+        ListItem it;
+        it.id = "task:" + t.id;
+        it.label = t.description;
+        std::string d = t.kind == "agent" ? "@" + t.agent : "shell";
+        d += t.status == "running" ? " · running" : t.status == "completed" ? " · done" : t.status == "failed" ? " · failed" : " · stopped";
+        d += " · " + dur((t.ended ? t.ended : now) - t.started);
+        if (t.kind == "shell" && t.status != "running") d += " · exit " + std::to_string(t.exit_code);
+        if (t.session_id != here) {
+            std::string title;
+            eng_.with_session(t.session_id, [&](const SessionInfo& si) { title = si.title; });
+            d += " · " + shorten(title.empty() ? std::string("Untitled") : title, 30);
+        }
+        it.detail = d;
+        it.has_color = true;
+        it.color = t.status == "running" ? th_->primary : t.status == "completed" ? th_->success : t.status == "failed" ? th_->error : th_->border;
+        l.items.push_back(it);
+    }
+    if (!list.empty()) l.items.push_back(note("A opens a subagent's session or a command's output"));
+    l.on_pick = [this](const ListItem& it) {
+        if (!starts_with(it.id, "task:")) return;
+        Engine::BgTask t;
+        if (!eng_.task(it.id.substr(5), t)) return;
+        if (t.kind == "agent") open_session(t.child_session);
+        else open_file(t.log);
+    };
+    if (!list.empty()) l.x_label = "Stop";
+    l.on_x = [this](const ListItem& it) {
+        if (!starts_with(it.id, "task:")) return;
+        if (eng_.cancel_task(it.id.substr(5))) toast("Stopping it…", th_->muted);
+        else toast("It already ended", th_->muted);
+        open_tasks();
+    };
+    tasks_drawn_ = frame_ms_;
+    push_list(std::move(l));
+}
+
 void App::open_mcp() {
     ListModal l;
     l.title = "MCP servers";
@@ -4179,7 +4288,7 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
                                          "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
-                                         "files", "edit", "changes", "exit"};
+                                         "files", "edit", "changes", "tasks", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

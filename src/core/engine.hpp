@@ -284,6 +284,9 @@ public:
     // Marks the result as seen by the session, so no notification follows.
     void mark_task_delivered(const std::string& id);
     int running_tasks();
+    // Any session working, or a background task running (the console stays
+    // awake, and keeps running behind the HOME menu).
+    bool working();
     // What a busy session is doing ("thinking", "writing", "shell: npm test",
     // "waiting for permission"); "" when idle. Events: session.activity.
     std::string activity(const std::string& session_id);

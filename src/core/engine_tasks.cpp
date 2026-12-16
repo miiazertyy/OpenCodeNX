@@ -370,6 +370,15 @@ void Engine::mark_task_delivered(const std::string& id) {
     if (it != tasks_.end() && it->second->info.status != "running") it->second->info.delivered = true;
 }
 
+bool Engine::working() {
+    Lock lk(mu_);
+    for (auto& kv : sessions_)
+        if (kv.second->busy || kv.second->worker_running) return true;
+    for (auto& kv : tasks_)
+        if (kv.second->info.status == "running") return true;
+    return false;
+}
+
 int Engine::running_tasks() {
     Lock lk(mu_);
     int n = 0;

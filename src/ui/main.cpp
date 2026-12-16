@@ -283,6 +283,10 @@ int main(int argc, char** argv) {
             // Draw only when something changed; otherwise rest until the next
             // pass, about one screen refresh away (presenting waits for it too).
             app.update();
+            if (platform::in_background()) {   // the HOME menu is on the screen: work goes on, nothing to draw
+                svcSleepThread(50'000'000);
+                continue;
+            }
             bool drew = app.frame_due();
             if (drew) app.render();
             app.perf_sample(now_us() - pass_start, drew);

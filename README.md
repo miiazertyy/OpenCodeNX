@@ -619,6 +619,25 @@ in a Chrome window on the paired PC, whose cookies then come back so the
 sign-in holds for the agent too. Downloads saved with **http** show their progress, and one
 that stops part way resumes where it stopped.
 
+### Background work
+
+The agent can start subagents and shell commands in the background and keep
+working while they run, several at once: a build, a download, a server, or
+two searches side by side. A command's output goes to `jobs/<id>.log` as it
+comes. When one ends, the agent hears about it and goes on with its result;
+meanwhile it can check on them, wait for one or stop one
+(`task_status`, `task_wait`, `task_cancel`). Every session works on its own,
+so several sessions can be busy at the same time, and the session lists show
+what each one is doing ("thinking", "shell: make", "waiting for permission").
+
+* **Tasks**: on the console, **X › Tasks** (or the "tasks running" count at
+  the bottom) lists them with their state and time; A opens a subagent's
+  session or a command's output, X stops one. In the WebUI they are in the
+  side panel's **Tasks** tab.
+* A toast and a short rumble say when a task ends, or when a session needs
+  you. The console stays awake while anything works, and in title override
+  the HOME menu leaves OpenCodeNX running until the work is done.
+
 ### MCP servers
 
 Tools from MCP servers join the agent's own, named `server_tool` as in

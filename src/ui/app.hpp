@@ -217,6 +217,14 @@ private:
     std::atomic<int> variants_gen_{0};
     std::atomic<int> runners_gen_{0};
     int runners_seen_ = 0;
+    std::atomic<int> tasks_gen_{0};      // a background task started, moved on or ended
+    int tasks_seen_ = 0;
+    int64_t tasks_drawn_ = 0;            // the Tasks list's times, redrawn each second
+    std::atomic<bool> buzz_{false};      // rumble for a notification (on the UI thread)
+    bool working_ = false;               // any session or background task at work
+    int64_t work_checked_ = 0;
+    int running_tasks_ = 0;
+    void open_tasks();                   // background tasks: their state, open one, stop one
     std::atomic<int> mcp_gen_{0};   // an MCP server's state changed
     int mcp_seen_ = 0;
     std::string variants_key_;

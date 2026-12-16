@@ -72,11 +72,18 @@ std::string time_zone_name();
 
 // Keeps the console awake while the agent works.
 void set_busy(bool busy);
+// While something works (a turn, a background task): in title override,
+// the HOME menu leaves the app running instead of suspending it. The main
+// loop then skips drawing while in_background().
+void set_background_work(bool working);
+bool in_background();
 
 // A short HD Rumble click (the keyboard's keys), and stopping it: call
 // haptic_update every pass of the main loop. Nothing on other platforms.
 void haptic_click();
 void haptic_update(int64_t now_ms);
+// A longer buzz for a notification (a task ended, a prompt waits).
+void haptic_notify();
 
 // Runs `fn` on a new thread with a large stack (detached).
 void spawn_thread(std::function<void()> fn, size_t stack_size = 512 * 1024);

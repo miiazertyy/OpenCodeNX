@@ -224,8 +224,11 @@ void random_bytes(void* out, size_t n) {
 }
 std::vector<std::string> system_ca_certs() { return {}; }
 void set_busy(bool) {}
+void set_background_work(bool) {}
+bool in_background() { return false; }
 void haptic_click() {}
 void haptic_update(int64_t) {}
+void haptic_notify() {}
 
 // The size asked for, when it is more than the 8 MB threads get anyway.
 void spawn_thread(std::function<void()> fn, size_t stack_size) {

@@ -384,11 +384,25 @@ void haptic_click() {
     g_vib_until = now_ms() + 18;
 }
 
+void haptic_notify() {
+    haptic_click();   // sets the devices up
+    vib_send(0.45f);
+    g_vib_until = now_ms() + 140;
+}
+
 void haptic_update(int64_t now) {
     if (!g_vib_on || now < g_vib_until) return;
     vib_send(0.0f);
     g_vib_on = false;
 }
+
+void set_background_work(bool working) {
+    AppletType at = appletGetAppletType();
+    if (at != AppletType_Application && at != AppletType_SystemApplication) return;   // an applet is always suspended
+    appletSetFocusHandlingMode(working ? AppletFocusHandlingMode_NoSuspend : AppletFocusHandlingMode_SuspendHomeSleep);
+}
+
+bool in_background() { return appletGetFocusState() == AppletFocusState_Background; }
 
 void set_busy(bool busy) {
     int n = busy ? ++g_busy : --g_busy;
