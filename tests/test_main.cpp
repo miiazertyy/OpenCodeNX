@@ -1651,12 +1651,17 @@ TEST(runner_pc) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 return true;
             };
-            t.size = [&](int& rows, int& cols) {
-                bool later = ++calls > 1;
+            std::mutex out_mu;
+            t.size = [&](int& rows, int& cols) {   // the terminal grows once the first size is printed
+                std::lock_guard<std::mutex> lk(out_mu);
+                bool later = ++calls > 1 && out.find("T2") != std::string::npos;
                 rows = later ? 40 : 30;
                 cols = later ? 120 : 100;
             };
-            t.output = [&](const std::string& o) { out += o; };
+            t.output = [&](const std::string& o) {
+                std::lock_guard<std::mutex> lk(out_mu);
+                out += o;
+            };
             int code = hub().terminal("", "stty size; test -t 0 && echo T$((1+1)); sleep 0.5; stty size; exit 3", t, &err);
             CHECK_EQ(code, 3);
             CHECK(out.find("30 100\r\nT2\r\n40 120\r\n") != std::string::npos);
