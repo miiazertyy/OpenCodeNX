@@ -921,7 +921,9 @@ and the NRO is about 270 KB bigger:
 make -j8
 ```
 
-A build is a development build (0.0.0-dev) unless it is made for a release.
+A build is a development build unless it is made for a release: CI names
+it after its commit (`dev-5959ce0`, shown in **+ › Updates**), and a local
+`make` says `0.0.0-dev`.
 To release, publish a release on GitHub with a new tag like `0.2.0` (named
 `0.2.0` too). The build workflow starts by itself, builds that version (the
 app, the Homebrew Menu and the WebUI all show it) and attaches

@@ -1803,6 +1803,8 @@ TEST(updater_versions_and_releases) {
     CHECK(!version_greater("0.2.0", "0.2.0"));
     CHECK(!version_greater("0.2.0-beta", "0.2.0"));
     CHECK(version_greater("0.0.1", "0.0.0-dev"));
+    CHECK(version_greater("0.0.1", "dev-5959ce0"));   // CI's development builds
+    CHECK(!version_greater("dev-5959ce0", "0.0.1"));
     Json j = Json::parse_or(R"({"tag_name":"v0.3.1","body":"## New\n* QR codes","draft":false,"prerelease":false,
         "assets":[{"name":"other.zip","browser_download_url":"https://x/o","size":5},
                   {"name":"OpenCodeNX.nro","browser_download_url":"https://x/n","size":24,

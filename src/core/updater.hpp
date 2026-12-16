@@ -13,7 +13,7 @@
 //
 // The version comes from the release tag the build was made from (the
 // Makefile takes APP_VERSION from the workflow). Any other build is a
-// development build, 0.0.0-dev: every release is newer than it.
+// development build (0.0.0-dev, or CI's dev-<commit>): every release is newer than it.
 #pragma once
 #include <cstdint>
 #include <string>
