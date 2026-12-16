@@ -742,6 +742,27 @@ console and keeps working when the app is closed.
   online games can get the console banned from Nintendo's online
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).
 
+### Mini-apps
+
+Ask the agent for a small app ("a tip calculator", "a reaction game", "a
+to-do list for the couch") and it writes one in Lua or JavaScript with the
+`miniapp` tool. Mini-apps live in `/switch/OpenCodeNX/apps/<id>/` and open
+from **Menu › Mini-apps**, full screen; **+** and **−** together come back.
+
+* **What they can do:** draw (rectangles, lines, circles, text in the
+  console's font, PNG images), read the buttons, sticks and touch screen,
+  build menus with a small ui kit (buttons, toggles, sliders, choices, text
+  fields with the keyboard; the D-pad moves between them), keep data across
+  runs, and fetch from the web.
+* **How the agent checks its work:** it runs the app without a screen,
+  presses buttons on given frames, and looks at a picture of the result
+  and at the widgets as text, before it shows you.
+* **Their own .nro:** the agent can export one as a homebrew app of its
+  own, with its name, version and icon in the homebrew menu (a copy of
+  OpenCodeNX's `.nro` that starts straight into the mini-app; its data goes
+  to `/config/<id>/`).
+* On a PC, `opencodenx-ui --miniapp DIR` runs one in a window.
+
 ---
 
 ## Install

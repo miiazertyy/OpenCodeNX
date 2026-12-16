@@ -241,6 +241,7 @@ private:
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
     void open_mcp();                                    // MCP servers: their state, on and off
+    void open_miniapps();                               // the mini-apps the agent made: open one
     void open_update();                                 // check, download and install a release
     void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
     int qr_modules(const std::string& text);            // QR side in modules (0 = too long)

@@ -23,10 +23,12 @@
 #endif
 
 #include "app.hpp"
+#include "miniapp_screen.hpp"
 #ifndef __SWITCH__
 #include "bench.hpp"
 #endif
 #include "core/engine.hpp"
+#include "core/miniapp.hpp"
 #include "core/updater.hpp"
 #include "core/http.hpp"
 #include "core/util.hpp"
@@ -133,6 +135,46 @@ static bool swkbd_input(const std::string& title, const std::string& initial, bo
     return true;
 }
 
+// A mini-app's controller, touch screen and keyboard on the console.
+static MiniappHost switch_host(SDL_Renderer* ren, PadState& pad) {
+    MiniappHost h;
+    h.ren = ren;
+    h.poll = [&pad](miniapp::Pad& p) {
+        if (!appletMainLoop() || platform::exit_requested()) return false;
+        padUpdate(&pad);
+        u64 held = padGetButtons(&pad);
+        struct Map { u64 mask; uint32_t bit; };
+        const Map maps[] = {{HidNpadButton_A, miniapp::B_A},         {HidNpadButton_B, miniapp::B_B},
+                            {HidNpadButton_X, miniapp::B_X},         {HidNpadButton_Y, miniapp::B_Y},
+                            {HidNpadButton_L, miniapp::B_L},         {HidNpadButton_R, miniapp::B_R},
+                            {HidNpadButton_ZL, miniapp::B_ZL},       {HidNpadButton_ZR, miniapp::B_ZR},
+                            {HidNpadButton_Plus, miniapp::B_PLUS},   {HidNpadButton_Minus, miniapp::B_MINUS},
+                            {HidNpadButton_Left, miniapp::B_LEFT},   {HidNpadButton_Up, miniapp::B_UP},
+                            {HidNpadButton_Right, miniapp::B_RIGHT}, {HidNpadButton_Down, miniapp::B_DOWN},
+                            {HidNpadButton_StickL, miniapp::B_LSTICK}, {HidNpadButton_StickR, miniapp::B_RSTICK}};
+        for (const auto& m : maps)
+            if (held & m.mask) p.held |= m.bit;
+        HidAnalogStickState ls = padGetStickPos(&pad, 0), rs = padGetStickPos(&pad, 1);
+        p.lx = ls.x / 32767.0f;
+        p.ly = ls.y / 32767.0f;
+        p.rx = rs.x / 32767.0f;
+        p.ry = rs.y / 32767.0f;
+        HidTouchScreenState ts = {};
+        if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
+            p.touching = true;
+            p.tx = (int)ts.touches[0].x;
+            p.ty = (int)ts.touches[0].y;
+        }
+        platform::haptic_update(now_ms());
+        return true;
+    };
+    h.keyboard = [](const std::string& title, const std::string& initial, std::string& out) {
+        return swkbd_input(title, initial, false, false, out);
+    };
+    h.hidden = [] { return platform::in_background(); };
+    return h;
+}
+
 int main(int argc, char** argv) {
     romfsInit();
     platform::init();
@@ -155,11 +197,28 @@ int main(int argc, char** argv) {
     SDL_Window* win = SDL_CreateWindow("OpenCodeNX", 0, 0, 1280, 720, 0);
     SDL_Renderer* ren = SDL_CreateRenderer(win, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
 
+    // The console's fonts for mini-apps.
+    const PlSharedFontType font_types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
+                                           PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
+                                           PlSharedFontType_KO, PlSharedFontType_NintendoExt};
+    for (auto t : font_types) {
+        PlFontData fd;
+        if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) miniapp::add_system_font(fd.address, fd.size);
+    }
+    // An .nro exported from a mini-app is that app, and only that.
+    miniapp::Info solo;
+    miniapp::Files solo_files;
+    bool standalone = miniapp::bundled(updater::self_path(), solo, solo_files);
+    if (standalone) {
+        MiniappHost host = switch_host(ren, pad);
+        run_miniapp(host, solo, std::move(solo_files), "/config/" + solo.id + "/storage.json");
+    }
+
     // Everything that runs threads lives in this block, and is stopped and
     // destroyed before the system services close (as TomoToolNX does): a
     // thread still running then crashes the app on its way out, and the
     // console says the software was closed because an error occurred.
-    {
+    if (!standalone) {
         Engine eng;
         std::string err;
         eng.init(kDataDir, "/", &err);
@@ -195,6 +254,7 @@ int main(int argc, char** argv) {
 
         App app(eng, &srv, gfx, 1280, 720);
         app.set_base_font_px(base_px);
+        miniapp_install_opener();
         app.set_keyboard(swkbd_input);
         app.set_osk_allowed(true);
         if (!eng.config().errors.empty()) app.toast("Config: " + eng.config().errors[0], 0xf5a742);
@@ -205,6 +265,13 @@ int main(int argc, char** argv) {
 
         AppletFocusState focus = appletGetFocusState();
         while (appletMainLoop() && !app.quit_requested() && !platform::exit_requested()) {
+            std::string mini;
+            if (miniapp_take_request(mini)) {   // a mini-app, full screen, until + and -
+                MiniappHost host = switch_host(ren, pad);
+                if (!run_miniapp(host, mini)) break;
+                app.invalidate();
+                continue;
+            }
             int64_t pass_start = now_us();
             int64_t now = now_ms();
             AppletFocusState f = appletGetFocusState();
@@ -296,6 +363,7 @@ int main(int argc, char** argv) {
 
         // Stop every thread while all the services are still up: the Web UI
         // server, the agent's turns, the update check, the saver.
+        miniapp::set_opener(nullptr);
         srv.stop();
         updater::shutdown();
         eng.shutdown();
@@ -319,6 +387,62 @@ int main(int argc, char** argv) {
 
 #else
 // ─── Desktop preview ─────────────────────────────────────────────────────────
+
+// A mini-app on the desktop: keys and a game controller for the console's
+// buttons, the mouse for a finger.
+static MiniappHost desktop_host(SDL_Renderer* ren, SDL_GameController*& pad) {
+    MiniappHost h;
+    h.ren = ren;
+    h.poll = [&pad](miniapp::Pad& p) {
+        SDL_Event ev;
+        bool leave = false;
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) return false;
+            if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) leave = true;
+            if (ev.type == SDL_CONTROLLERDEVICEADDED && !pad) pad = SDL_GameControllerOpen(ev.cdevice.which);
+        }
+        const Uint8* k = SDL_GetKeyboardState(nullptr);
+        struct Key { SDL_Scancode sc; uint32_t bit; };
+        const Key keys[] = {{SDL_SCANCODE_RETURN, miniapp::B_A}, {SDL_SCANCODE_A, miniapp::B_A},   {SDL_SCANCODE_BACKSPACE, miniapp::B_B},
+                            {SDL_SCANCODE_B, miniapp::B_B},      {SDL_SCANCODE_X, miniapp::B_X},   {SDL_SCANCODE_Y, miniapp::B_Y},
+                            {SDL_SCANCODE_Q, miniapp::B_L},      {SDL_SCANCODE_W, miniapp::B_R},   {SDL_SCANCODE_1, miniapp::B_ZL},
+                            {SDL_SCANCODE_2, miniapp::B_ZR},     {SDL_SCANCODE_EQUALS, miniapp::B_PLUS},
+                            {SDL_SCANCODE_MINUS, miniapp::B_MINUS}, {SDL_SCANCODE_LEFT, miniapp::B_LEFT},
+                            {SDL_SCANCODE_UP, miniapp::B_UP},    {SDL_SCANCODE_RIGHT, miniapp::B_RIGHT},
+                            {SDL_SCANCODE_DOWN, miniapp::B_DOWN}};
+        for (const auto& key : keys)
+            if (k[key.sc]) p.held |= key.bit;
+        if (leave) p.held |= miniapp::B_PLUS | miniapp::B_MINUS;
+        if (pad) {
+            struct Btn2 { SDL_GameControllerButton b; uint32_t bit; };
+            const Btn2 bs[] = {{SDL_CONTROLLER_BUTTON_A, miniapp::B_A},          {SDL_CONTROLLER_BUTTON_B, miniapp::B_B},
+                               {SDL_CONTROLLER_BUTTON_X, miniapp::B_X},          {SDL_CONTROLLER_BUTTON_Y, miniapp::B_Y},
+                               {SDL_CONTROLLER_BUTTON_LEFTSHOULDER, miniapp::B_L}, {SDL_CONTROLLER_BUTTON_RIGHTSHOULDER, miniapp::B_R},
+                               {SDL_CONTROLLER_BUTTON_START, miniapp::B_PLUS},   {SDL_CONTROLLER_BUTTON_BACK, miniapp::B_MINUS},
+                               {SDL_CONTROLLER_BUTTON_DPAD_LEFT, miniapp::B_LEFT}, {SDL_CONTROLLER_BUTTON_DPAD_UP, miniapp::B_UP},
+                               {SDL_CONTROLLER_BUTTON_DPAD_RIGHT, miniapp::B_RIGHT}, {SDL_CONTROLLER_BUTTON_DPAD_DOWN, miniapp::B_DOWN},
+                               {SDL_CONTROLLER_BUTTON_LEFTSTICK, miniapp::B_LSTICK}, {SDL_CONTROLLER_BUTTON_RIGHTSTICK, miniapp::B_RSTICK}};
+            for (const auto& b : bs)
+                if (SDL_GameControllerGetButton(pad, b.b)) p.held |= b.bit;
+            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERLEFT) > 16000) p.held |= miniapp::B_ZL;
+            if (SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) > 16000) p.held |= miniapp::B_ZR;
+            auto ax = [&](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(pad, a) / 32767.0f; };
+            p.lx = ax(SDL_CONTROLLER_AXIS_LEFTX);
+            p.ly = -ax(SDL_CONTROLLER_AXIS_LEFTY);
+            p.rx = ax(SDL_CONTROLLER_AXIS_RIGHTX);
+            p.ry = -ax(SDL_CONTROLLER_AXIS_RIGHTY);
+        }
+        int mx, my;
+        if (SDL_GetMouseState(&mx, &my) & SDL_BUTTON(SDL_BUTTON_LEFT)) {
+            p.touching = true;
+            p.tx = mx;
+            p.ty = my;
+        }
+        return true;
+    };
+    h.keyboard = [](const std::string&, const std::string&, std::string&) { return false; };
+    return h;
+}
 
 static void usage() {
     printf(
@@ -347,6 +471,8 @@ static void usage() {
         "  --buttons LIST      with --screenshot: press controller buttons in turn (A,B,X,Y,L,R,ZL,ZR,Plus,Minus,Up,Down,Left,Right)\n"
         "  --taps X,Y;X,Y...   with --screenshot: tap these points in turn (after --buttons)\n"
         "  --places DIR        show DIR's folders as the console's /@ places (a preview)\n"
+        "  --miniapp DIR       run the mini-app in DIR (keys: arrows, Enter/A, Backspace/B, X, Y, Q/W for L/R,\n"
+        "                      1/2 for ZL/ZR, = and - for + and -, Esc to leave; the mouse is a finger)\n"
         "  --hold X,Y,MS       with --screenshot: hold a finger at X,Y for MS ms and take the shot before it lifts\n"
         "  --bench             measure the UI and the session store, headless; ERASES --root's OpenCodeNX folder\n\n"
         "Keys: Enter send · Shift+Enter newline · Esc back/stop · Tab agent · F1 help · F2/Ctrl+P commands\n"
@@ -355,7 +481,7 @@ static void usage() {
 
 int main(int argc, char** argv) {
     std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
-    std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places;
+    std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places, mini_dir;
     bool osk = false, kb_dual = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
     bool no_server = false, wait = false, with_server = false, bench_mode = false;
@@ -389,6 +515,7 @@ int main(int argc, char** argv) {
         else if (a == "--type") type_text = next();
         else if (a == "--taps") taps = next();
         else if (a == "--places") places = next();
+        else if (a == "--miniapp") mini_dir = next();
         else if (a == "-h" || a == "--help") { usage(); return 0; }
         else { fprintf(stderr, "unknown option %s\n", a.c_str()); usage(); return 1; }
     }
@@ -414,6 +541,30 @@ int main(int argc, char** argv) {
             return 1;
         }
         with_server = true;
+    }
+
+    if (!mini_dir.empty()) {   // one mini-app, in a window of its own
+        char real_dir[PATH_MAX];
+        if (!realpath(mini_dir.c_str(), real_dir)) {
+            fprintf(stderr, "no folder %s\n", mini_dir.c_str());
+            return 1;
+        }
+        std::string vdir = std::string(real_dir).rfind(vfs::root(), 0) == 0 ? std::string(real_dir).substr(vfs::root().size()) : "";
+        if (vdir.empty()) {
+            fprintf(stderr, "the mini-app's folder must be inside --root (%s)\n", vfs::root().c_str());
+            return 1;
+        }
+        SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER);
+        SDL_Window* mw = SDL_CreateWindow("Mini-app (preview)", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, 0);
+        SDL_Renderer* mr = SDL_CreateRenderer(mw, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+        if (!mr) mr = SDL_CreateRenderer(mw, -1, SDL_RENDERER_SOFTWARE);
+        SDL_GameController* mpad = nullptr;
+        MiniappHost host = desktop_host(mr, mpad);
+        run_miniapp(host, vdir);
+        SDL_DestroyRenderer(mr);
+        SDL_DestroyWindow(mw);
+        SDL_Quit();
+        return 0;
     }
 
     Engine eng;
@@ -604,7 +755,15 @@ int main(int argc, char** argv) {
 
     SDL_GameController* pad = nullptr;
     bool mouse_down = false;
+    miniapp_install_opener();
     while (!app.quit_requested() && !platform::exit_requested()) {
+        std::string mini;
+        if (miniapp_take_request(mini)) {   // a mini-app over the whole window, until Esc
+            MiniappHost host = desktop_host(ren, pad);
+            if (!run_miniapp(host, mini)) break;
+            app.invalidate();
+            continue;
+        }
         SDL_Event ev;
         bool got = SDL_WaitEventTimeout(&ev, 16);
         while (got) {
@@ -713,6 +872,7 @@ int main(int argc, char** argv) {
         app.perf_sample(now_us() - pass_start, drew);
         if (drew) SDL_RenderPresent(ren);
     }
+    miniapp::set_opener(nullptr);
     srv.stop();
     if (!app.session().empty()) eng.abort(app.session());
     gfx.shutdown();

@@ -12,6 +12,7 @@
 #include "core/util.hpp"
 #include "core/claude_oauth.hpp"
 #include "core/console_ctl.hpp"
+#include "core/miniapp.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
 #include "core/updater.hpp"
@@ -3180,6 +3181,7 @@ void App::open_settings() {
     for (const auto& st : servers) up += st.status == "connected";
     std::string mcp_detail = servers.empty() ? "none" : std::to_string(up) + " of " + std::to_string(servers.size()) + " connected";
     std::string console_detail = vfs::is_file(std::string(console::kProgramDir) + "/flags/boot2.flag") ? "on" : "off";
+    size_t apps = miniapp::list(eng_.data_dir()).size();
     l.items = {h1,
                item("auto", "Auto-approve permissions", onoff(cfg.auto_approve)),
                item("expert", "Expert mode (auto-approve covers system data)", onoff(cfg.expert_mode)),
@@ -3196,6 +3198,7 @@ void App::open_settings() {
                item("server", "Phone & PC (Web UI, QR code)", srv),
                item("mcp", "MCP servers", mcp_detail),
                item("console", "Console control (screen, controller, game memory)", console_detail),
+               item("miniapps", "Mini-apps", apps ? std::to_string(apps) : "none yet"),
                h2,
                item("update", "Updates", updater::state() == updater::State::UpdateAvailable ? updater::latest().version + " is out"
                                          : updater::state() == updater::State::Ready ? "ready to install" : ""),
@@ -3268,6 +3271,9 @@ void App::open_settings() {
             return;
         } else if (id == "console") {
             open_console_control();
+            return;
+        } else if (id == "miniapps") {
+            open_miniapps();
             return;
         } else if (id == "update") {
             open_update();
@@ -3958,6 +3964,36 @@ void App::open_tasks() {
         open_tasks();
     };
     tasks_drawn_ = frame_ms_;
+    push_list(std::move(l));
+}
+
+void App::open_miniapps() {
+    ListModal l;
+    l.title = "Mini-apps";
+    l.tag = "miniapps";
+    auto apps = miniapp::list(eng_.data_dir());
+    for (const auto& a : apps) {
+        ListItem it;
+        it.id = "app:" + a.dir;
+        it.label = a.name;
+        it.detail = a.version + " · " + (a.lang() == "js" ? "JavaScript" : "Lua") + (a.description.empty() ? "" : " · " + a.description);
+        l.items.push_back(it);
+    }
+    ListItem note;
+    note.note = true;
+    note.label = apps.empty() ? "None yet. Ask the agent for one: \"make me a mini-app that…\"" : "A to open one; + and - together come back here";
+    l.items.push_back(note);
+    if (!apps.empty()) {
+        ListItem more;
+        more.note = true;
+        more.label = "The agent can export one as an .nro of its own, for the homebrew menu";
+        l.items.push_back(more);
+    }
+    l.on_pick = [this](const ListItem& it) {
+        if (!starts_with(it.id, "app:")) return;
+        std::string err;
+        if (!miniapp::open(it.id.substr(4), &err)) toast(err, th_->error);
+    };
     push_list(std::move(l));
 }
 
