@@ -129,6 +129,10 @@ Nothing else needed, and nothing else on the network.
 <td width="50%"><img src="assets/screenshots/webui-folders.png" alt="The WebUI's Open folder window: places on the left, the folders of switch/lumen on the right, and the Open lumen button"></td>
 </tr>
 <tr>
+<td width="50%"><img src="assets/screenshots/webui-terminal.png" alt="The WebUI's terminal panel under a chat: nxsh greps Atmosphère's settings, then git, lua and node print their versions; the side panel lists the changed file"></td>
+<td width="50%"><img src="assets/screenshots/webui-console.png" alt="The WebUI's Console tab beside a chat: the console's screen as a live picture, and buttons for the controller below it"></td>
+</tr>
+<tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
 <td width="50%"><img src="assets/screenshots/console-keyboard-floating.png" alt="The floating keyboard in AZERTY, holding e to show è é ê ë and more"></td>
 </tr>
