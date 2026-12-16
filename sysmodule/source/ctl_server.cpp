@@ -22,7 +22,7 @@ namespace {
 constexpr size_t kMaxBody = 1 << 20;
 // Connections kept at once: waiting for their request, being answered, or
 // read to their end after the answer. Past it a new one is answered 503.
-constexpr size_t kMaxHeld = 24;
+constexpr size_t kMaxHeld = 16;
 constexpr uint64_t kIdleMs = 15000;     // a connection that sends nothing is closed
 constexpr uint64_t kDrainMs = 3000;     // the most an answered one is read after
 constexpr int kWorkers = 4;   // threads answering requests
@@ -445,7 +445,10 @@ void Server::serve() {
             sockaddr_in peer{};
             socklen_t len = sizeof peer;
             int fd = accept(p[k].fd, (sockaddr*)&peer, &len);
-            if (fd < 0) continue;
+            if (fd < 0) {
+                nap(50);   // out of sockets: the connection waits in the backlog
+                continue;
+            }
             bool lan;
             {
                 std::lock_guard<std::mutex> g(cfg_mu_);
