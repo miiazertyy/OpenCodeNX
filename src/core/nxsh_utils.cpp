@@ -34,6 +34,7 @@ int c_bc(Cmd& c);                                             // nxsh_bc.cpp
 int c_dc(Cmd& c);                                             // nxsh_bc.cpp
 int c_nc(Cmd& c);                                             // nxsh_net.cpp
 int c_serve(Cmd& c);                                          // nxsh_serve.cpp
+int c_ftpd(Cmd& c);                                           // nxsh_ftpd.cpp
 int c_ping(Cmd& c);                                           // nxsh_ping.cpp
 int c_tcping(Cmd& c);                                         // nxsh_ping.cpp
 int c_watch(Cmd& c);                                          // nxsh_ping.cpp
@@ -67,6 +68,7 @@ void util_builtins(std::map<std::string, Builtin>& m) {
     m["nc"] = c_nc;
     m["netcat"] = c_nc;
     m["serve"] = c_serve;
+    m["ftpd"] = c_ftpd;
     m["ping"] = c_ping;
     m["ping4"] = c_ping;
     m["ping6"] = c_ping;
@@ -100,6 +102,7 @@ void util_help(std::map<std::string, std::string>& h) {
     h["dc"] = "dc [-e EXPR] [-f FILE] [FILE...]   reverse-Polish calculator (registers, macros, arrays; GNU dc)";
     h["nc"] = "nc [-46CdklNnuvz] [-p port] [-q secs] [-s addr] [-w secs] [-x proxy] [host] port...   netcat: TCP/UDP connect and listen, port scans, proxies (OpenBSD netcat)";
     h["netcat"] = h["nc"];
+    h["ftpd"] = "ftpd [-p PORT] [-u USER] [-P PASSWORD] [DIRECTORY]   FTP server on port 2121 for a folder (/ is the SD card), until stopped: passive and active mode, resume, MLSD";
     h["serve"] = "serve [-b ADDRESS] [-d DIRECTORY] [-p VERSION] [port]   static file server on port 8000, like python3 -m http.server (listings, index.html, HEAD, 304)";
     h["ping"] = "ping [-c count] [-i secs] [-W secs] [-w secs] [-s size] [-t ttl] [-nqDO46] host   ICMP echo, as iputils ping does it (a TCP fallback where ICMP isn't allowed)";
     h["ping4"] = h["ping"];

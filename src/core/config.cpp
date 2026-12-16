@@ -510,6 +510,13 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         kb_dual = st["kb_dual"].boolean(kb_dual);
         kb_rumble = st["kb_rumble"].boolean(kb_rumble);
         renderer = st["renderer"].str(renderer) == "cpu" ? "cpu" : "gpu";
+        const Json& ftp = st["ftp"];
+        ftp_enabled = ftp["enabled"].boolean(ftp_enabled);
+        int fp = (int)ftp["port"].integer(ftp_port);
+        if (fp > 0 && fp < 65536) ftp_port = fp;
+        ftp_user = ftp["user"].str(ftp_user);
+        ftp_password = ftp["password"].str(ftp_password);
+        mtp_enabled = st["mtp"].boolean(mtp_enabled);
         kb_float_x = (int)st["kb_float_x"].number(kb_float_x);
         kb_float_y = (int)st["kb_float_y"].number(kb_float_y);
         workspace = st["workspace"].str(workspace);
@@ -664,6 +671,13 @@ bool Config::save_state(std::string* err) const {
     st["kb_dual"] = kb_dual;
     st["kb_rumble"] = kb_rumble;
     st["renderer"] = renderer;
+    Json ftp = Json::object();
+    ftp["enabled"] = ftp_enabled;
+    ftp["port"] = ftp_port;
+    ftp["user"] = ftp_user;
+    ftp["password"] = ftp_password;
+    st["ftp"] = ftp;
+    st["mtp"] = mtp_enabled;
     st["kb_float_x"] = kb_float_x;
     st["kb_float_y"] = kb_float_y;
     st["workspace"] = workspace;

@@ -150,7 +150,7 @@ Nothing else needed, and nothing else on the network.
 | **X** | Command palette |
 | **Y** | Sessions |
 | **L / R** | Switch agent (Build, Plan…) |
-| **+** | Menu: models, providers and keys, Phone & PC, themes, updates, settings, the performance overlay, and Drawing: GPU (SDL2) or CPU (the framebuffer, without SDL2's window), from the next start |
+| **+** | Menu: models, providers and keys, Phone & PC, the FTP server and MTP over USB, themes, updates, settings, the performance overlay, and Drawing: GPU (SDL2) or CPU (the framebuffer, without SDL2's window), from the next start |
 | **−** | Help |
 | D-pad, left stick | Move in menus; in the chat, scroll |
 | Right stick, **ZL / ZR** | Scroll |
@@ -497,6 +497,8 @@ chat.
     port, and HTTPS with `--tls-cert`, `--tls-key` and
     `--tls-password-file` (Python 3.14's options, on Mbed TLS); on the
     console it also prints the address to open from a phone or PC;
+  * `ftpd`: the app's FTP server for a folder (port 2121, `-p`, `-u`,
+    `-P`), until it is stopped; the menu's FTP server is the same one;
   * `ping` (iputils): echo requests with iputils' reply lines and
     statistics, `-c`, `-i`, `-W`, `-w`, `-s`, `-t`, `-p`, `-q`, `-D`, `-O`
     and `-4`/`-6`. Where ICMP isn't allowed (the console, a locked-down
@@ -692,6 +694,26 @@ WebUI (**Settings › Extensions**), or in the `mcp` section of
   WebUI shows dots in their place.
 * `opencodenx mcp` lists the servers and their tools on a PC, and
   `"enabled": false` keeps one in the file but off.
+
+### Files from a PC: FTP and MTP
+
+Two switches in the **+** menu share the SD card with a PC, without taking
+the card out:
+
+* **FTP server**: on port 5000 (+ › FTP server sets the port, a user name
+  and a password). Type the address it shows (`ftp://192.168.x.x:5000`) in
+  FileZilla, WinSCP, Windows Explorer or Finder. Passive and active mode,
+  resumed transfers, MLSD, renames and dates all work. Without a password
+  anyone on the network can change the card, so set one on a network you
+  don't trust.
+* **MTP over USB**: connect the console to a PC with a USB-C cable in
+  handheld mode, and the card shows up as a "Nintendo Switch" device, like
+  a phone: Windows Explorer and Linux file managers open it as it is, and
+  on a Mac OpenMTP or Android File Transfer does. Copy, rename, move and
+  delete files and folders.
+
+Both stay on across restarts until they are turned off, and only the SD
+card is shared (never the system's own partitions).
 
 ### A paired PC
 

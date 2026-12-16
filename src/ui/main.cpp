@@ -36,6 +36,8 @@
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "server/ftp_server.hpp"
+#include "core/mtp.hpp"
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.1.0"
@@ -499,7 +501,9 @@ int main(int argc, char** argv) {
         // server, the agent's turns, the update check, the saver.
         miniapp::set_opener(nullptr);
         srv.stop();
-        exit_log("server stopped");
+        ftp::shared().stop();
+        mtp::stop();
+        exit_log("servers stopped");
         updater::shutdown();
         eng.shutdown();
         exit_log("engine stopped");
@@ -1097,6 +1101,7 @@ int main(int argc, char** argv) {
     }
     miniapp::set_opener(nullptr);
     srv.stop();
+    ftp::shared().stop();
     if (!app.session().empty()) eng.abort(app.session());
     gfx.shutdown();
     if (soft_tex) SDL_DestroyTexture(soft_tex);

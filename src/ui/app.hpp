@@ -240,6 +240,9 @@ private:
     void open_commands();
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
+    void open_ftp();                                    // FTP server for the SD card: on/off, port, sign-in
+    bool start_ftp();                                   // with the settings, a toast when it fails
+    void open_mtp();                                    // MTP over USB for the SD card: on/off, status
     void open_mcp();                                    // MCP servers: their state, on and off
     void open_miniapps();                               // the mini-apps the agent made: open one
     void open_update();                                 // check, download and install a release

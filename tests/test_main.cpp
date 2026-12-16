@@ -60,9 +60,11 @@
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
 #include "core/miniapp.hpp"
+#include "core/mtp.hpp"
 #include "core/image.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "server/ftp_server.hpp"
 #ifndef __SWITCH__
 #include "core/screenshot.hpp"
 #endif
@@ -5350,6 +5352,314 @@ TEST(nxsh_lua) {
 
 // The NRO carries CPython after its assets (tools/nro_python.py): python3
 // asks before unpacking it, and --runtime install takes it from there.
+TEST(ftp_server) {
+    // The FTP server of + > FTP server, driven by hand: sign-in, folders,
+    // a passive upload and download, resume, rename and delete.
+    sh("rm -rf /ftpt; mkdir -p /ftpt/d && printf hello > /ftpt/d/a.txt");
+    ftp::Server srv;
+    ftp::Options fo;
+    fo.port = 0;
+    fo.user = "nx";
+    fo.password = "pw";
+    fo.root = "/ftpt";
+    std::string err;
+    CHECK(srv.start(fo, &err));
+    CHECK(srv.port() > 0);
+    auto dial = [](int port) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        struct sockaddr_in a {};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(fd, (struct sockaddr*)&a, sizeof a) != 0) {
+            close(fd);
+            return -1;
+        }
+        struct timeval tv = {5, 0};
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+        return fd;
+    };
+    int c = dial(srv.port());
+    CHECK(c >= 0);
+    std::string buf;
+    auto line = [&]() {
+        for (;;) {
+            size_t nl = buf.find("\r\n");
+            if (nl != std::string::npos) {
+                std::string l = buf.substr(0, nl);
+                buf.erase(0, nl + 2);
+                return l;
+            }
+            char b[512];
+            ssize_t n = recv(c, b, sizeof b, 0);
+            if (n <= 0) return std::string("EOF");
+            buf.append(b, (size_t)n);
+        }
+    };
+    auto cmd = [&](const std::string& s) {
+        std::string x = s + "\r\n";
+        send(c, x.data(), x.size(), 0);
+        return line();
+    };
+    auto pasv = [&]() {
+        std::string r = cmd("EPSV");
+        size_t a = r.find("|||");
+        return a == std::string::npos ? -1 : dial(atoi(r.c_str() + a + 3));
+    };
+    auto drain = [](int fd) {
+        std::string o;
+        char b[4096];
+        ssize_t n;
+        while ((n = recv(fd, b, sizeof b, 0)) > 0) o.append(b, (size_t)n);
+        close(fd);
+        return o;
+    };
+    CHECK_EQ(line(), std::string("220 OpenCodeNX FTP server ready."));
+    CHECK_EQ(cmd("LIST").substr(0, 3), std::string("530"));
+    CHECK_EQ(cmd("USER nx").substr(0, 3), std::string("331"));
+    CHECK_EQ(cmd("PASS nope").substr(0, 3), std::string("530"));
+    CHECK_EQ(cmd("USER nx").substr(0, 3), std::string("331"));
+    CHECK_EQ(cmd("PASS pw"), std::string("230 Signed in."));
+    CHECK_EQ(cmd("CWD d"), std::string("250 Folder changed to /d."));
+    CHECK_EQ(cmd("PWD"), std::string("257 \"/d\" is the current folder."));
+    CHECK_EQ(cmd("SIZE a.txt"), std::string("213 5"));
+    CHECK_EQ(cmd("CWD ../../.."), std::string("250 Folder changed to /."));
+    // A listing, then an upload.
+    int d = pasv();
+    CHECK(d >= 0);
+    CHECK_EQ(cmd("NLST d").substr(0, 3), std::string("150"));
+    CHECK_EQ(drain(d), std::string("a.txt\r\n"));
+    CHECK_EQ(line(), std::string("226 Transfer complete."));
+    d = pasv();
+    CHECK_EQ(cmd("STOR d/up.bin").substr(0, 3), std::string("150"));
+    send(d, "0123456789", 10, 0);
+    close(d);
+    CHECK_EQ(line(), std::string("226 Transfer complete."));
+    std::string got;
+    CHECK(vfs::read_file("/ftpt/d/up.bin", got) && got == "0123456789");
+    // A download from an offset.
+    CHECK_EQ(cmd("REST 6"), std::string("350 Restarting at 6."));
+    d = pasv();
+    CHECK_EQ(cmd("RETR d/up.bin").substr(0, 3), std::string("150"));
+    CHECK_EQ(drain(d), std::string("6789"));
+    CHECK_EQ(line(), std::string("226 Transfer complete."));
+    CHECK_EQ(cmd("RNFR d/up.bin").substr(0, 3), std::string("350"));
+    CHECK_EQ(cmd("RNTO d/moved.bin"), std::string("250 Renamed."));
+    CHECK(vfs::is_file("/ftpt/d/moved.bin"));
+    CHECK_EQ(cmd("DELE d/moved.bin"), std::string("250 Deleted."));
+    CHECK_EQ(cmd("MKD \"q\""), std::string("257 \"/\"\"q\"\"\" created."));
+    CHECK_EQ(cmd("RMD \"q\""), std::string("250 Folder removed."));
+    CHECK_EQ(cmd("RETR nothing").substr(0, 3), std::string("550"));
+    CHECK_EQ(cmd("MDTM d/a.txt").size(), (size_t)18);
+    CHECK_EQ(cmd("QUIT"), std::string("221 Goodbye."));
+    close(c);
+    // Stopping closes what is still open.
+    c = dial(srv.port());
+    CHECK(c >= 0);
+    buf.clear();
+    CHECK_EQ(line().substr(0, 3), std::string("220"));
+    int64_t t0 = now_ms();
+    srv.stop();
+    CHECK(!srv.running());
+    CHECK(now_ms() - t0 < 2500);
+    CHECK_EQ(line(), std::string("EOF"));
+    close(c);
+}
+
+// A USB link in memory for MTP: 512-byte packets, the device's transfers
+// at most `buf` bytes, a zero-length packet after a whole-packet transfer.
+struct FakeUsb : mtp::Transport {
+    std::vector<uint8_t> b;
+    std::deque<std::string> in;     // the PC's transfers
+    std::vector<std::string> out;   // the device's transfers
+    explicit FakeUsb(size_t buf) : b(buf) {}
+    uint8_t* buffer() override { return b.data(); }
+    size_t buffer_size() const override { return b.size(); }
+    size_t packet_size() const override { return 512; }
+    long read() override {
+        if (in.empty()) return -1;
+        std::string& t = in.front();
+        size_t n = std::min(t.size(), b.size());
+        memcpy(b.data(), t.data(), n);
+        if (n == t.size()) in.pop_front();
+        else t.erase(0, n);
+        return (long)n;
+    }
+    bool write(size_t n) override {
+        out.push_back(std::string((const char*)b.data(), n));
+        return true;
+    }
+    void send(const std::string& t) {
+        in.push_back(t);
+        if (!t.empty() && t.size() % 512 == 0) in.push_back("");
+    }
+};
+
+static std::string mtp_le(uint64_t v, int n) {
+    std::string s;
+    for (int i = 0; i < n; i++) s += (char)((v >> (8 * i)) & 0xff);
+    return s;
+}
+static uint32_t mtp_u32(const std::string& s, size_t at) {
+    return (uint32_t)(uint8_t)s[at] | ((uint32_t)(uint8_t)s[at + 1] << 8) | ((uint32_t)(uint8_t)s[at + 2] << 16) |
+           ((uint32_t)(uint8_t)s[at + 3] << 24);
+}
+static std::string mtp_str(const std::string& a) {
+    std::string s(1, (char)(a.size() + 1));
+    for (char c : a) s += mtp_le((uint8_t)c, 2);
+    return s + mtp_le(0, 2);
+}
+
+TEST(mtp_responder) {
+    sh("rm -rf /mtpt; mkdir -p /mtpt/d && printf hello > /mtpt/a.txt && head -c 3000 /dev/zero | tr '\\0' x > /mtpt/d/big.bin"
+       " && head -c 500 /dev/zero | tr '\\0' y > /mtpt/d/even.bin");
+    FakeUsb usb(1024);
+    mtp::Responder r(usb, "/mtpt", "Test Switch");
+    uint32_t tid = 0;
+    // Runs one operation: its data phase (if any) and response.
+    struct Res {
+        uint16_t code = 0;
+        std::vector<uint32_t> params;
+        std::string data;
+        size_t data_transfers = 0;
+        bool zlp = false;
+    };
+    auto op = [&](uint16_t code, std::vector<uint32_t> params, const std::string* payload = nullptr) {
+        tid++;
+        std::string c = mtp_le(12 + 4 * params.size(), 4) + mtp_le(1, 2) + mtp_le(code, 2) + mtp_le(tid, 4);
+        for (uint32_t p : params) c += mtp_le(p, 4);
+        usb.send(c);
+        if (payload) usb.send(mtp_le(12 + payload->size(), 4) + mtp_le(2, 2) + mtp_le(code, 2) + mtp_le(tid, 4) + *payload);
+        usb.out.clear();
+        while (!usb.in.empty() && r.step()) {
+        }
+        Res res;
+        size_t i = 0;
+        if (!usb.out.empty() && usb.out[0].size() >= 6 && usb.out[0][4] == 2) {
+            std::string all;
+            for (; i < usb.out.size(); i++) {
+                all += usb.out[i];
+                res.data_transfers++;
+                if (usb.out[i].size() % 512 != 0) {
+                    i++;
+                    break;
+                }
+                if (usb.out[i].empty()) {
+                    res.zlp = true;
+                    i++;
+                    break;
+                }
+            }
+            res.data = all.substr(12);
+            CHECK_EQ((size_t)mtp_u32(all, 0), all.size());
+        }
+        if (i < usb.out.size()) {
+            const std::string& rsp = usb.out[i];
+            res.code = (uint16_t)((uint8_t)rsp[6] | ((uint8_t)rsp[7] << 8));
+            CHECK_EQ(mtp_u32(rsp, 8), tid);
+            for (size_t at = 12; at + 4 <= rsp.size(); at += 4) res.params.push_back(mtp_u32(rsp, at));
+        }
+        return res;
+    };
+    auto handles = [](const std::string& d) {
+        std::vector<uint32_t> h;
+        for (uint32_t i = 0; i < mtp_u32(d, 0); i++) h.push_back(mtp_u32(d, 4 + 4 * i));
+        return h;
+    };
+    auto info_name = [](const std::string& d) {
+        std::string n;
+        size_t len = (uint8_t)d[52];
+        for (size_t k = 0; k + 1 < len; k++) n += d[53 + 2 * k];
+        return n;
+    };
+
+    Res x = op(0x1001, {});
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    CHECK(x.data.find(std::string("m\0i\0c\0r\0o\0s\0o\0f\0t", 17)) != std::string::npos);
+    CHECK_EQ(op(0x1004, {}).code, (uint16_t)0x2003);   // no session yet
+    CHECK_EQ(op(0x1002, {1}).code, (uint16_t)0x2001);
+    x = op(0x1004, {});
+    CHECK(handles(x.data) == std::vector<uint32_t>{0x10001});
+    x = op(0x1005, {0x10001});
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    CHECK_EQ(op(0x1005, {7}).code, (uint16_t)0x2008);
+    // The top folder: a.txt and d.
+    x = op(0x1007, {0x10001, 0, 0xFFFFFFFF});
+    auto top = handles(x.data);
+    CHECK_EQ(top.size(), (size_t)2);
+    x = op(0x1008, {top[0]});
+    CHECK_EQ(info_name(x.data), std::string("a.txt"));
+    CHECK_EQ(mtp_u32(x.data, 8), (uint32_t)5);
+    x = op(0x1008, {top[1]});
+    CHECK_EQ(info_name(x.data), std::string("d"));
+    CHECK_EQ((int)(uint8_t)x.data[4] | ((uint8_t)x.data[5] << 8), 0x3001);
+    x = op(0x1009, {top[0]});
+    CHECK_EQ(x.data, std::string("hello"));
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    // Inside d: a file over several transfers, and one ending on a packet.
+    x = op(0x1007, {0x10001, 0, top[1]});
+    auto in_d = handles(x.data);
+    CHECK_EQ(in_d.size(), (size_t)2);
+    x = op(0x1009, {in_d[0]});
+    CHECK_EQ(x.data, std::string(3000, 'x'));
+    CHECK_EQ(x.data_transfers, (size_t)3);
+    CHECK(!x.zlp);
+    x = op(0x1009, {in_d[1]});
+    CHECK_EQ(x.data, std::string(500, 'y'));
+    CHECK(x.zlp);
+    x = op(0x101B, {in_d[0], 2990, 100});
+    CHECK_EQ(x.data, std::string(10, 'x'));
+    CHECK(x.params == std::vector<uint32_t>{10});
+    // Upload into d: the info, then the data over several transfers.
+    std::string info = mtp_le(0x10001, 4) + mtp_le(0x3000, 2) + mtp_le(0, 2) + mtp_le(2000, 4) + std::string(26, '\0') +
+                       mtp_le(top[1], 4) + mtp_le(0, 2) + mtp_le(0, 4) + mtp_le(0, 4) + mtp_str("new.bin") + mtp_str("") +
+                       mtp_str("") + mtp_str("");
+    x = op(0x100C, {0x10001, top[1]}, &info);
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    CHECK_EQ(x.params.size(), (size_t)3);
+    uint32_t nh = x.params.size() == 3 ? x.params[2] : 0;
+    std::string body;
+    for (int i = 0; i < 2000; i++) body += (char)('a' + i % 26);
+    x = op(0x100D, {}, &body);
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    std::string got;
+    CHECK(vfs::read_file("/mtpt/d/new.bin", got) && got == body);
+    // Rename, move to the top, copy back, delete.
+    std::string nn = mtp_str("renamed.bin");
+    CHECK_EQ(op(0x9804, {nh, 0xDC07}, &nn).code, (uint16_t)0x2001);
+    CHECK(vfs::is_file("/mtpt/d/renamed.bin") && !vfs::exists("/mtpt/d/new.bin"));
+    CHECK_EQ(op(0x1019, {nh, 0x10001, 0xFFFFFFFF}).code, (uint16_t)0x2001);
+    CHECK(vfs::is_file("/mtpt/renamed.bin"));
+    x = op(0x1009, {nh});
+    CHECK_EQ(x.data, body);
+    x = op(0x101A, {nh, 0x10001, top[1]});
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    CHECK(vfs::is_file("/mtpt/d/renamed.bin"));
+    CHECK_EQ(op(0x100B, {nh, 0}).code, (uint16_t)0x2001);
+    CHECK(!vfs::exists("/mtpt/renamed.bin"));
+    CHECK_EQ(op(0x1008, {nh}).code, (uint16_t)0x2009);
+    // A new folder, then the properties of what's in the top folder.
+    std::string finfo = mtp_le(0x10001, 4) + mtp_le(0x3001, 2) + mtp_le(0, 2) + mtp_le(0, 4) + std::string(26, '\0') +
+                        mtp_le(0, 4) + mtp_le(1, 2) + mtp_le(0, 4) + mtp_le(0, 4) + mtp_str("New folder") + mtp_str("") +
+                        mtp_str("") + mtp_str("");
+    CHECK_EQ(op(0x100C, {0x10001, 0xFFFFFFFF}, &finfo).code, (uint16_t)0x2001);
+    CHECK(vfs::is_dir("/mtpt/New folder"));
+    x = op(0x9805, {0xFFFFFFFF, 0, 0xDC07, 0, 1});
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    CHECK_EQ(mtp_u32(x.data, 0), (uint32_t)3);
+    x = op(0x9801, {0x3000});
+    CHECK_EQ(x.code, (uint16_t)0x2001);
+    x = op(0x9803, {top[0], 0xDC04});
+    CHECK_EQ(x.data, mtp_le(5, 8));
+    CHECK_EQ(op(0x9999, {}).code, (uint16_t)0x2005);
+    // A name that would leave the folder.
+    std::string bad = mtp_le(0x10001, 4) + mtp_le(0x3000, 2) + mtp_le(0, 2) + mtp_le(1, 4) + std::string(26, '\0') +
+                      mtp_le(0, 4) + mtp_le(0, 2) + mtp_le(0, 4) + mtp_le(0, 4) + mtp_str("../x") + mtp_str("") +
+                      mtp_str("") + mtp_str("");
+    CHECK_EQ(op(0x100C, {0x10001, 0xFFFFFFFF}, &bad).code, (uint16_t)0x201D);
+    CHECK_EQ(op(0x1003, {}).code, (uint16_t)0x2001);
+}
+
 TEST(platform_live_threads) {
     // Threads from spawn_thread are counted until they return, so the console
     // can wait for all of them before going back to the homebrew menu. (Other

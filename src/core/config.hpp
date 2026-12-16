@@ -128,6 +128,12 @@ public:
     // How the console draws the UI: "gpu" (SDL2 on the GPU) or "cpu" (the
     // framebuffer, drawn by the processor). Read when the app starts.
     std::string renderer = "gpu";
+    // File transfer from + > FTP server and + > MTP over USB: the SD card.
+    bool ftp_enabled = false;
+    int ftp_port = 5000;
+    std::string ftp_user;       // empty: any name
+    std::string ftp_password;   // empty: no password
+    bool mtp_enabled = false;
     // The keyboard: OpenCodeNX's own ("builtin") or the system one ("nintendo").
     std::string keyboard = "builtin";
     std::vector<std::string> kb_layouts;   // enabled layouts, in order (empty: from the console's language)

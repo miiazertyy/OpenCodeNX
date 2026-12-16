@@ -15,6 +15,8 @@
 #include "core/miniapp.hpp"
 #include "platform/platform.hpp"
 #include "server/server.hpp"
+#include "server/ftp_server.hpp"
+#include "core/mtp.hpp"
 #include "core/updater.hpp"
 #include "core/permission.hpp"
 #include "core/runner.hpp"
@@ -143,6 +145,12 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             }
         }
     });
+    // File transfer that was on last time comes back on.
+    if (eng_.config().ftp_enabled) start_ftp();
+    if (eng_.config().mtp_enabled && mtp::supported()) {
+        std::string err;
+        if (!mtp::start(&err)) toast("MTP: " + err, th_->error);
+    }
 }
 
 App::~App() { eng_.unsubscribe(sub_); }
@@ -3197,6 +3205,8 @@ void App::open_settings() {
                item("models", "Model", model_label(model_ref_)),
                item("connect", "Providers & API keys", ""),
                item("server", "Phone & PC (Web UI, QR code)", srv),
+               item("ftp", "FTP server (SD card)", ftp::shared().running() ? ftp::shared().url() : "off"),
+               item("mtp", "MTP over USB (SD card)", mtp::running() ? mtp::status() : "off"),
                item("mcp", "MCP servers", mcp_detail),
                item("console", "Console control (screen, controller, game memory)", console_detail),
                item("miniapps", "Mini-apps", apps ? std::to_string(apps) : "none yet"),
@@ -3272,6 +3282,12 @@ void App::open_settings() {
             return;
         } else if (id == "server") {
             open_phone();
+            return;
+        } else if (id == "ftp") {
+            open_ftp();
+            return;
+        } else if (id == "mtp") {
+            open_mtp();
             return;
         } else if (id == "mcp") {
             open_mcp();
@@ -3726,6 +3742,153 @@ static std::string ago(int64_t ms) {
     if (s < 3600) return std::to_string(s / 60) + " min ago";
     if (s < 86400) return std::to_string(s / 3600) + " h ago";
     return std::to_string(s / 86400) + " days ago";
+}
+
+void App::open_ftp() {
+    auto& cfg = eng_.config();
+    auto& srv = ftp::shared();
+    bool on = srv.running();
+    ListModal l;
+    l.title = "FTP server";
+    l.tag = "ftp";
+    l.close_on_pick = false;
+    auto item = [](const std::string& id, const std::string& label, const std::string& detail) {
+        ListItem it;
+        it.id = id;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    l.items.push_back(item("toggle", "FTP server", on ? "on" : "off"));
+    l.items.back().has_color = true;
+    l.items.back().color = on ? th_->success : th_->border;
+    if (on) {
+        l.items.push_back(note("Address", srv.url()));
+        int n = srv.clients();
+        l.items.push_back(note("Connected", n == 0 ? "nobody yet" : std::to_string(n) + (n == 1 ? " client" : " clients")));
+    }
+    l.items.push_back(item("port", "Port", std::to_string(cfg.ftp_port)));
+    l.items.push_back(item("user", "User name", cfg.ftp_user.empty() ? "any" : cfg.ftp_user));
+    l.items.push_back(item("password", "Password", cfg.ftp_password.empty() ? "none" : "set"));
+    l.items.back().has_color = true;
+    l.items.back().color = cfg.ftp_password.empty() ? th_->warning : th_->success;
+    l.items.push_back(note("FileZilla, WinSCP, Windows Explorer or Finder: type the address to open the SD card."));
+    l.items.push_back(note(cfg.ftp_password.empty() ? "Without a password, anyone on this network can change the SD card."
+                                                    : "Plain FTP: use it on a network you trust."));
+    l.on_pick = [this](const ListItem& it) {
+        auto& c = eng_.config();
+        auto& srv = ftp::shared();
+        auto restart = [this, &c, &srv] {
+            if (!srv.running()) return;
+            srv.stop();
+            start_ftp();
+        };
+        if (it.id == "toggle") {
+            if (srv.running()) {
+                srv.stop();
+                c.ftp_enabled = false;
+            } else {
+                c.ftp_enabled = true;
+                start_ftp();
+            }
+            save_state();
+        } else if (it.id == "port") {
+            ask_text("FTP port (1-65535)", std::to_string(c.ftp_port), false, [this, restart](const std::string& t) {
+                int p = atoi(trim(t).c_str());
+                if (p < 1 || p > 65535) {
+                    toast("A port is a number from 1 to 65535", th_->error);
+                    return;
+                }
+                eng_.config().ftp_port = p;
+                save_state();
+                restart();
+                open_ftp();
+            });
+            return;
+        } else if (it.id == "user") {
+            ask_text("FTP user name (empty: any)", c.ftp_user, false, [this, restart](const std::string& t) {
+                eng_.config().ftp_user = trim(t);
+                save_state();
+                restart();
+                open_ftp();
+            });
+            return;
+        } else if (it.id == "password") {
+            ask_text("FTP password (empty: none)", "", false, [this, restart](const std::string& t) {
+                eng_.config().ftp_password = t;
+                save_state();
+                restart();
+                open_ftp();
+            }, true);
+            return;
+        }
+        open_ftp();   // refresh the values in place
+    };
+    push_list(std::move(l));
+}
+
+bool App::start_ftp() {
+    auto& c = eng_.config();
+    ftp::Options o;
+    o.port = c.ftp_port;
+    o.user = c.ftp_user;
+    o.password = c.ftp_password;
+    std::string err;
+    if (!ftp::shared().start(o, &err)) {
+        toast("FTP: " + err, th_->error);
+        return false;
+    }
+    return true;
+}
+
+void App::open_mtp() {
+    bool on = mtp::running();
+    ListModal l;
+    l.title = "MTP over USB";
+    l.tag = "mtp";
+    l.close_on_pick = false;
+    ListItem t;
+    t.id = "toggle";
+    t.label = "MTP over USB";
+    t.detail = on ? "on" : "off";
+    t.has_color = true;
+    t.color = on ? th_->success : th_->border;
+    l.items.push_back(t);
+    auto note = [](const std::string& label, const std::string& detail = "") {
+        ListItem it;
+        it.note = true;
+        it.label = label;
+        it.detail = detail;
+        return it;
+    };
+    if (on) l.items.push_back(note("Status", mtp::status()));
+    if (!mtp::supported()) l.items.push_back(note("This works on the console, with its USB-C port."));
+    l.items.push_back(note("Connect the console to a PC with a USB-C cable: the SD card shows up as \"Nintendo Switch\"."));
+    l.items.push_back(note("Windows and Linux open it like a phone; on a Mac use OpenMTP or Android File Transfer."));
+    l.items.push_back(note("Docked, the USB-C port goes to the dock: use it in handheld mode."));
+    l.on_pick = [this](const ListItem& it) {
+        auto& c = eng_.config();
+        if (it.id == "toggle") {
+            if (mtp::running()) {
+                mtp::stop();
+                c.mtp_enabled = false;
+            } else {
+                std::string err;
+                if (mtp::start(&err)) c.mtp_enabled = true;
+                else toast("MTP: " + err, th_->error);
+            }
+            save_state();
+        }
+        open_mtp();   // refresh the values in place
+    };
+    push_list(std::move(l));
 }
 
 void App::open_phone() {
