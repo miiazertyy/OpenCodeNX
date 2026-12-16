@@ -1842,6 +1842,156 @@ TEST(updater_versions_and_releases) {
     CHECK_EQ(self_path(), std::string("/switch/OpenCodeNX/OpenCodeNX.nro"));
 }
 
+// A stand-in for GitHub: the release JSON and its NRO, with ranges. The first
+// full download of /OpenCodeNX.nro stops after 100000 bytes, as a stalled
+// Wi-Fi connection would, so the updater has to pick it up where it stopped.
+struct FakeGithub {
+    std::atomic<bool> stop{false};
+    std::atomic<int> mode{0};   // 0 good, 1 wrong hash, 2 no release, 3 no asset
+    std::atomic<int> nro_requests{0}, ranged{0};
+    std::string nro, base;
+};
+static void serve_fake_github(int fd, FakeGithub* g) {
+    while (!g->stop.load()) {
+        int c = accept(fd, nullptr, nullptr);
+        if (c < 0) break;
+        std::string in;
+        char buf[4096];
+        while (in.find("\r\n\r\n") == std::string::npos) {
+            ssize_t n = recv(c, buf, sizeof buf, 0);
+            if (n <= 0) break;
+            in.append(buf, (size_t)n);
+        }
+        std::string head = in.substr(0, in.find("\r\n\r\n"));
+        std::string path = head.substr(head.find(' ') + 1);
+        path = path.substr(0, path.find(' '));
+        std::string range;
+        for (const auto& l : split_lines(head))
+            if (to_lower(l.substr(0, l.find(':'))) == "range") range = trim(l.substr(l.find(':') + 1));
+        std::string status = "200 OK", out, extra;
+        if (path == "/repos/miiazertyy/OpenCodeNX/releases/latest") {
+            if (g->mode == 2) status = "404 Not Found", out = "{}";
+            else {
+                std::string digest = g->mode == 1 ? std::string(64, 'a') : sha256_hex(g->nro);
+                out = "{\"tag_name\":\"v99.0.0\",\"body\":\"new\",\"draft\":false,\"prerelease\":false,\"assets\":[";
+                if (g->mode != 3)
+                    out += "{\"name\":\"OpenCodeNX.nro\",\"browser_download_url\":\"" + g->base + "/OpenCodeNX.nro\",\"size\":" +
+                           std::to_string(g->nro.size()) + ",\"digest\":\"sha256:" + digest + "\"}";
+                out += "]}";
+            }
+        } else if (path == "/OpenCodeNX.nro") {
+            size_t from = starts_with(range, "bytes=") ? (size_t)atol(range.c_str() + 6) : 0;
+            if (from) g->ranged++;
+            if (g->nro_requests++ == 0) {
+                std::string resp = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(g->nro.size()) + "\r\nConnection: close\r\n\r\n" +
+                                   g->nro.substr(0, 100000);
+                send(c, resp.data(), resp.size(), 0);
+                close(c);
+                continue;
+            }
+            if (from) status = "206 Partial Content", extra = "Content-Range: bytes " + std::to_string(from) + "-" + std::to_string(g->nro.size() - 1) + "/" + std::to_string(g->nro.size()) + "\r\n";
+            out = g->nro.substr(from);
+        } else status = "404 Not Found";
+        std::string resp = "HTTP/1.1 " + status + "\r\n" + extra + "Content-Length: " + std::to_string(out.size()) + "\r\nConnection: close\r\n\r\n" + out;
+        send(c, resp.data(), resp.size(), 0);
+        close(c);
+    }
+}
+
+TEST(updater_test_button) {
+    using namespace oc::updater;
+    http::global_init();
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    int one = 1, port = 0;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47830; p < 47880 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 8) == 0);
+    FakeGithub g;
+    g.base = "http://127.0.0.1:" + std::to_string(port);
+    g.nro = std::string(0x10, '\0') + "NRO0";
+    while (g.nro.size() < 300000) g.nro += (char)('a' + g.nro.size() % 23);
+    std::thread th(serve_fake_github, fd, &g);
+    set_api_base(g.base);
+    vfs::mkdirs("/upd");
+    vfs::write_file("/upd/OpenCodeNX.nro", "this copy");
+    set_self_path("sdmc:/upd/OpenCodeNX.nro");
+    auto run = [&] {
+        start_test();
+        TestReport t;
+        for (int i = 0; i < 500; i++) {
+            t = test_report();
+            if (t.done) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        return t;
+    };
+    auto has = [](const TestReport& t, const std::string& text) {
+        for (const auto& s : t.steps)
+            if (contains(s.text, text)) return true;
+        return false;
+    };
+    TestReport t = run();
+    CHECK(t.done && t.ok && !t.running);
+    CHECK_EQ(t.steps.size(), (size_t)5);
+    for (const auto& s : t.steps) CHECK(s.ok);
+    CHECK(has(t, "99.0.0 (newer than this copy)"));
+    CHECK(has(t, "with its SHA-256"));
+    CHECK(has(t, "Downloaded and checked"));
+    CHECK_EQ(t.progress, 1.0f);
+    // It was picked up where it stopped, not started over.
+    CHECK_EQ(g.nro_requests.load(), 2);
+    CHECK_EQ(g.ranged.load(), 1);
+    // Nothing is left behind, and this copy is untouched.
+    CHECK(!vfs::exists("/upd/OpenCodeNX.nro.test"));
+    CHECK(!vfs::exists("/upd/OpenCodeNX.nro.test.part"));
+    CHECK(!vfs::exists("/upd/OpenCodeNX.nro.test.old"));
+    std::string self;
+    CHECK(vfs::read_file("/upd/OpenCodeNX.nro", self) && self == "this copy");
+    CHECK(status_json()["test"]["ok"].boolean());
+    // A file that doesn't match GitHub's hash.
+    g.mode = 1;
+    t = run();
+    CHECK(t.done && !t.ok);
+    CHECK(has(t, "does not match the release"));
+    CHECK(!t.steps.back().ok);
+    CHECK(!vfs::exists("/upd/OpenCodeNX.nro.test.part"));
+    // No release yet, and a release without the NRO.
+    g.mode = 2;
+    t = run();
+    CHECK(!t.ok && has(t, "No release has been published yet"));
+    CHECK_EQ(t.steps.size(), (size_t)1);
+    g.mode = 3;
+    t = run();
+    CHECK(!t.ok && has(t, "has no OpenCodeNX.nro attached"));
+    // The real thing: the same download, kept as the .new copy to install.
+    g.mode = 0;
+    g.nro_requests = 0;
+    g.ranged = 0;
+    start_check();
+    for (int i = 0; i < 300 && state() == State::Checking; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(state() == State::UpdateAvailable);
+    start_download();
+    for (int i = 0; i < 500 && state() == State::Downloading; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CHECK(state() == State::Ready);
+    CHECK_EQ(g.ranged.load(), 1);
+    std::string got;
+    CHECK(vfs::read_file("/upd/OpenCodeNX.nro.new", got, 1u << 20) && got == g.nro);
+    CHECK(!vfs::exists("/upd/OpenCodeNX.nro.new.part"));
+    g.stop = true;
+    shutdown(fd, SHUT_RDWR);
+    close(fd);
+    th.join();
+    vfs::remove_tree("/upd");
+    set_api_base("https://api.github.com");
+    set_self_path("\"sdmc:/switch/OpenCodeNX/OpenCodeNX.nro\"");
+}
+
 // ───────────────────────── claude.ai login (OAuth) ─────────────────────────
 
 TEST(claude_oauth_begin) {

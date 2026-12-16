@@ -4563,6 +4563,22 @@ void App::open_update() {
             l.items.push_back(note("Or keep working: it installs when you close OpenCodeNX."));
             break;
     }
+    // The test: the whole way an update goes, without installing it.
+    updater::TestReport t = updater::test_report();
+    if (t.running || t.done) {
+        ListItem h;
+        h.header = true;
+        h.label = "Test the update";
+        l.items.push_back(h);
+        for (const auto& s : t.steps) l.items.push_back(note((s.ok ? "✓ " : "✗ ") + s.text));
+        if (t.running) {
+            l.items.push_back(note(t.progress > 0 ? "Downloading the test copy" : "Testing…", t.progress > 0 ? std::to_string((int)(t.progress * 100)) + "%" : ""));
+            l.items.push_back(item("cancel", "Stop the test"));
+        }
+        else l.items.push_back(note(t.ok ? "All good: an update would download and install." : "An update would not go through: see the ✗ above."));
+    }
+    if (!t.running && us != State::Checking && us != State::Downloading)
+        l.items.push_back(item("test", t.done ? "Test again" : "Test the update", "downloads the latest release and checks it; installs nothing"));
     if (!r.notes.empty() && (us == State::UpdateAvailable || us == State::Downloading || us == State::Ready)) {
         ListItem h;
         h.header = true;
@@ -4583,8 +4599,12 @@ void App::open_update() {
             l.items.push_back(note(line.empty() ? " " : line));
         }
     }
+    if (t.running)
+        l.items.erase(std::remove_if(l.items.begin(), l.items.end(), [](const ListItem& it) { return it.id == "check" || it.id == "download"; }),
+                      l.items.end());
     l.on_pick = [this](const ListItem& it) {
         if (it.id == "check") updater::start_check();
+        else if (it.id == "test") updater::start_test();
         else if (it.id == "download") updater::start_download();
         else if (it.id == "cancel") updater::cancel();
         else if (it.id == "restart") {
@@ -4597,9 +4617,15 @@ void App::open_update() {
     // Follow the download live.
     State shown = us;
     int shown_pct = us == State::Downloading ? (int)(updater::progress() * 100) : -1;
-    l.tick = [this, shown, shown_pct] {
+    size_t shown_steps = t.steps.size();
+    int shown_test = t.running ? (int)(t.progress * 100) : -1;
+    bool shown_done = t.done;
+    l.tick = [this, shown, shown_pct, shown_steps, shown_test, shown_done] {
         State now = updater::state();
-        if (now != shown || (now == State::Downloading && (int)(updater::progress() * 100) != shown_pct)) open_update();
+        updater::TestReport t = updater::test_report();
+        if (now != shown || (now == State::Downloading && (int)(updater::progress() * 100) != shown_pct) ||
+            t.steps.size() != shown_steps || t.done != shown_done || (t.running && (int)(t.progress * 100) != shown_test))
+            open_update();
     };
     push_list(std::move(l));
 }

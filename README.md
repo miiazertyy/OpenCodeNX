@@ -864,7 +864,11 @@ to get more.
 
 When a newer version is out, OpenCodeNX says so. **+ › Updates** shows what's
 new: **Update now** downloads and checks it, and it takes its place when you
-close the app (or straight away with **Restart now**).
+close the app (or straight away with **Restart now**). A download that stalls
+picks up where it stopped. **Test the update** goes through all of it (the
+check, the download, its size, SHA-256 and NRO header, renaming next to the
+app) without installing anything, and lists each step with ✓ or ✗; the
+WebUI's Settings has the same **Test** button.
 
 ---
 

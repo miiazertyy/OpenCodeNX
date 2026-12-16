@@ -4,7 +4,9 @@
 #include <atomic>
 #include <chrono>
 #include <thread>
+#include <cstdio>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -30,6 +32,8 @@ std::atomic<bool> worker{false};
 bool then_download = false;   // "Update now" while the release had no file yet
 bool restart = false;
 std::string self = "/switch/OpenCodeNX/OpenCodeNX.nro";
+std::string api_base = "https://api.github.com";
+TestReport test;
 
 using Lock = std::lock_guard<std::mutex>;
 
@@ -56,26 +60,118 @@ void finish(State s, const std::string& e = "") {
 
 void download_now();
 
-void check_now() {
+// The latest release, from GitHub.
+bool fetch_release(Release& r, std::string& why) {
     http::Request req;
-    req.url = std::string("https://api.github.com/repos/") + kRepo + "/releases/latest";
+    req.url = api_base + "/repos/" + kRepo + "/releases/latest";
     req.headers = {{"Accept", "application/vnd.github+json"}};
     req.timeout_sec = 15;
     req.max_body = 512 * 1024;
     req.cancel = &cancel_flag;
     http::Response res = http::perform(req);
-    auto failed = [](const std::string& why) {
+    if (!res.error.empty()) why = "Network error: " + res.error;
+    else if (res.status == 404) why = "No release has been published yet";
+    else if (res.status != 200) why = "GitHub answered HTTP " + std::to_string(res.status);   // 403/429: the hourly limit
+    else if (!parse_release(Json::parse_or(res.body, Json()), r)) why = "Could not read the release";
+    else return true;
+    return false;
+}
+
+// Downloads the release's NRO to dest, as TomoToolNX does: into dest.part,
+// hashing as it arrives; a connection that stalls part way (Wi-Fi, or a
+// server that keeps the socket open after the last byte) is picked up where
+// it stopped with a range request, a few times. The size and the hash decide
+// whether the file is whole, not how the connection ended. Then the NRO
+// header is checked and the file takes dest's name.
+bool fetch_asset(const Release& r, const std::string& dest, const std::function<void(float)>& on_prog, std::string& why) {
+    std::string part = dest + ".part";
+    vfs::remove_file(part);
+    vfs::mkdirs(vfs::dirname(dest));
+    FILE* f = fopen(vfs::real(part).c_str(), "wb");
+    if (!f) {
+        why = "Could not write to the SD card";
+        return false;
+    }
+    Sha256 sha;
+    uint64_t got = 0;
+    bool write_failed = false;
+    http::Response res;
+    for (int attempt = 0; attempt < 5 && !cancel_flag; attempt++) {
+        if (r.size && got == r.size) break;
+        const uint64_t from = got;
+        http::Request req;
+        req.url = r.url;
+        req.low_speed_time_sec = 20;   // no limit on the whole: 38 MB on slow Wi-Fi takes a while
+        req.cancel = &cancel_flag;
+        if (from) req.headers.push_back({"Range", "bytes=" + std::to_string(from) + "-"});
+        req.on_headers = [&](long status, const std::vector<std::pair<std::string, std::string>>&) {
+            if (from && status == 200) {
+                // The server ignored the range and sends the file again from the start.
+                fclose(f);
+                f = fopen(vfs::real(part).c_str(), "wb");
+                if (!f) {
+                    write_failed = true;
+                    return false;
+                }
+                got = 0;
+                sha = Sha256();
+            }
+            return true;
+        };
+        req.on_data = [&](const char* d, size_t n) {
+            if (got + n > (256ull << 20)) return false;   // no NRO is that big
+            if (fwrite(d, 1, n, f) != n) {
+                write_failed = true;
+                return false;
+            }
+            sha.update(d, n);
+            got += n;
+            if (r.size && on_prog) on_prog((float)((double)got / (double)r.size));
+            return true;
+        };
+        res = http::perform(req);
+        if (write_failed || res.ok()) break;
+        if (res.status >= 400) break;   // the server said no: not worth another try
+    }
+    bool closed = f && fclose(f) == 0;
+    auto fail = [&](const std::string& w) {
+        vfs::remove_file(part);
+        why = w;
+        return false;
+    };
+    if (cancel_flag) return fail("");
+    if (write_failed) return fail("Could not write to the SD card (is it full?)");
+    bool whole = r.size ? got == r.size : (res.ok() && got > 0);
+    if (!whole) {
+        if (res.status >= 400) return fail("GitHub answered HTTP " + std::to_string(res.status));
+        if (!res.error.empty()) return fail("Network error: " + res.error);
+        return fail("The download is incomplete");
+    }
+    if (!closed) return fail("Could not write to the SD card");
+    if (!r.sha256.empty() && sha.hex() != r.sha256) return fail("The download does not match the release");
+    {
+        char head[0x14] = {0};
+        FILE* h = fopen(vfs::real(part).c_str(), "rb");
+        bool nro = h && fread(head, 1, sizeof head, h) == sizeof head && memcmp(head + 0x10, "NRO0", 4) == 0;
+        if (h) fclose(h);
+        if (!nro) return fail("The download is not an NRO");
+    }
+    vfs::remove_file(dest);
+    if (!vfs::rename(part, dest)) return fail("Could not write to the SD card");
+    return true;
+}
+
+void check_now() {
+    Release r;
+    std::string why;
+    if (!fetch_release(r, why)) {
         Lock lk(mu);
         bool from_update = then_download && !rel.version.empty();
         then_download = false;
         st = from_update ? State::UpdateAvailable : State::Error;
         err = why;
-    };
-    if (!res.error.empty()) return failed("Network error: " + res.error);
-    if (res.status == 404) return failed("No release has been published yet");
-    if (res.status != 200) return failed("GitHub answered HTTP " + std::to_string(res.status));
-    Release r;
-    if (!parse_release(Json::parse_or(res.body, Json()), r)) return failed("Could not read the release");
+        return;
+    }
     bool go;
     {
         Lock lk(mu);
@@ -98,32 +194,69 @@ void download_now() {
         Lock lk(mu);
         r = rel;
     }
-    std::string next = self + ".new";
-    auto fail = [&](const std::string& why) {
-        vfs::remove_file(next);
-        finish(State::UpdateAvailable, why);
-    };
-    http::Response res = http::download(r.url, next, [&](uint64_t now, uint64_t total) {
-        uint64_t want = r.size ? r.size : total;
-        if (want) {
-            Lock lk(mu);
-            prog = (float)((double)now / (double)want);
-        }
-        return !cancel_flag.load();
-    }, &cancel_flag);
-    if (cancel_flag) {
-        vfs::remove_file(next);
-        finish(State::UpdateAvailable);
+    std::string why;
+    bool ok = fetch_asset(r, self + ".new", [](float p) {
+        Lock lk(mu);
+        prog = p;
+    }, why);
+    if (!ok) {
+        vfs::remove_file(self + ".new");
+        finish(State::UpdateAvailable, why);   // cancelled: no reason
         return;
     }
-    if (!res.ok()) return fail(res.error.empty() ? "GitHub answered HTTP " + std::to_string(res.status) : "Network error: " + res.error);
-    std::string why;
-    if (!verify_download(next, r, &why)) return fail(why);
     {
         Lock lk(mu);
         prog = 1;
     }
     finish(State::Ready);
+}
+
+void test_now() {
+    auto step = [](bool ok, const std::string& text) {
+        Lock lk(mu);
+        test.steps.push_back({ok, text});
+    };
+    auto end = [](bool ok) {
+        Lock lk(mu);
+        test.running = false;
+        test.done = true;
+        test.ok = ok;
+    };
+    Release r;
+    std::string why;
+    if (!fetch_release(r, why)) {
+        step(false, "Find the latest release on GitHub: " + why);
+        return end(false);
+    }
+    step(true, "Latest release on GitHub: " + r.version +
+                   (version_greater(r.version, APP_VERSION) ? " (newer than this copy)" : " (not newer than this copy)"));
+    if (r.url.empty() || !r.size) {
+        step(false, std::string("The release has no ") + kAsset + " attached");
+        return end(false);
+    }
+    step(true, std::string(kAsset) + " is on it: " + human_bytes(r.size) + (r.sha256.empty() ? ", without a SHA-256 from GitHub" : ", with its SHA-256"));
+    std::string copy = self + ".test";
+    if (!fetch_asset(r, copy, [](float p) {
+            Lock lk(mu);
+            test.progress = p;
+        }, why)) {
+        step(false, "Download: " + (why.empty() ? std::string("stopped") : why));
+        return end(false);
+    }
+    {
+        Lock lk(mu);
+        test.progress = 1;
+    }
+    step(true, std::string("Downloaded and checked: its size, ") + (r.sha256.empty() ? "" : "its SHA-256, ") + "its NRO header");
+    // Installing renames this copy and the new one, next to each other.
+    bool here = vfs::is_file(self);
+    step(here, here ? "This copy is at " + self + ", where the update goes" : "This copy isn't at " + self + ", where the update goes");
+    std::string moved = self + ".test.old";
+    bool renamed = vfs::rename(copy, moved) && vfs::rename(moved, copy);
+    step(renamed, renamed ? "Files next to this copy can be renamed, as installing does" : "Files next to this copy couldn't be renamed");
+    vfs::remove_file(copy);
+    vfs::remove_file(moved);
+    end(here && renamed);
 }
 
 bool run_worker(void (*fn)()) {
@@ -175,30 +308,66 @@ bool parse_release(const Json& j, Release& out) {
 }
 
 bool verify_download(const std::string& vpath, const Release& r, std::string* why) {
-    std::string data;
-    if (!vfs::read_file(vpath, data, 128u << 20)) {
+    // In pieces: the NRO is tens of megabytes.
+    FILE* f = fopen(vfs::real(vpath).c_str(), "rb");
+    if (!f) {
         if (why) *why = "Could not read the download";
         return false;
     }
-    if (r.size && data.size() != r.size) {
+    Sha256 sha;
+    uint64_t size = 0;
+    char head[0x14] = {0};
+    std::vector<char> buf(1u << 20);
+    size_t n;
+    while ((n = fread(buf.data(), 1, buf.size(), f)) > 0) {
+        if (size < sizeof head) memcpy(head + size, buf.data(), std::min(n, (size_t)(sizeof head - size)));
+        sha.update(buf.data(), n);
+        size += n;
+    }
+    fclose(f);
+    if (r.size && size != r.size) {
         if (why) *why = "The download is incomplete";
         return false;
     }
-    if (!r.sha256.empty() && sha256_hex(data) != r.sha256) {
+    if (!r.sha256.empty() && sha.hex() != r.sha256) {
         if (why) *why = "The download does not match the release";
         return false;
     }
-    if (data.size() < 0x14 || memcmp(data.data() + 0x10, "NRO0", 4) != 0) {
+    if (size < sizeof head || memcmp(head + 0x10, "NRO0", 4) != 0) {
         if (why) *why = "The download is not an NRO";
         return false;
     }
     return true;
 }
 
+void set_api_base(const std::string& base) { api_base = base; }
+
+void start_test() {
+    {
+        Lock lk(mu);
+        if (test.running) return;
+        if (st == State::Checking || st == State::Downloading) return;
+        test = TestReport();
+        test.running = true;
+        cancel_flag = false;
+    }
+    if (!run_worker(test_now)) {
+        Lock lk(mu);
+        test.running = false;
+        test.done = true;
+        test.steps.push_back({false, "Busy with an update check: try again in a moment"});
+    }
+}
+
+TestReport test_report() {
+    Lock lk(mu);
+    return test;
+}
+
 void start_check() {
     {
         Lock lk(mu);
-        if (st == State::Checking || st == State::Downloading || st == State::Ready) return;
+        if (st == State::Checking || st == State::Downloading || st == State::Ready || test.running) return;
         st = State::Checking;
         err.clear();
         cancel_flag = false;
@@ -210,7 +379,7 @@ void start_download() {
     bool has_file;
     {
         Lock lk(mu);
-        if (st == State::Checking || st == State::Downloading || st == State::Ready) return;
+        if (st == State::Checking || st == State::Downloading || st == State::Ready || test.running) return;
         has_file = !rel.url.empty() && rel.size > 0;
         cancel_flag = false;
         if (!has_file) {
@@ -271,6 +440,15 @@ Json status_json() {
     j["has_file"] = !rel.url.empty();
     j["progress"] = prog;
     j["error"] = err;
+    Json t = Json::object();
+    t["running"] = test.running;
+    t["done"] = test.done;
+    t["ok"] = test.ok;
+    t["progress"] = test.progress;
+    Json steps = Json::array();
+    for (const auto& s : test.steps) steps.push_back(Json::object().set("ok", s.ok).set("text", s.text));
+    t["steps"] = steps;
+    j["test"] = t;
     return j;
 }
 
@@ -285,6 +463,9 @@ std::string self_path() { return self; }
 void clean_leftovers() {
     vfs::remove_file(self + ".part");
     vfs::remove_file(self + ".new.part");
+    vfs::remove_file(self + ".test");
+    vfs::remove_file(self + ".test.part");
+    vfs::remove_file(self + ".test.old");
     vfs::remove_file(self + ".old");
     if (state() != State::Ready) vfs::remove_file(self + ".new");
 }

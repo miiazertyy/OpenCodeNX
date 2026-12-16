@@ -3679,7 +3679,7 @@ async function settingsPage(page) {
       el.innerHTML = `<h2>${title}</h2>` +
         srow(esc(S.app.name || "OpenCodeNX") + " " + esc(S.app.version || ""), "An OpenCode-style coding agent for the Nintendo Switch, running on " + esc(S.app.platform || "the console") + ".", "") +
         srow("Data folder", esc(S.app.data_dir || ""), "") +
-        srow("Updates", `<span id="supd"></span>`, `<button class="btn" id="supdbtn">Check</button>`) +
+        srow("Updates", `<span id="supd"></span><div id="supdtest" class="muted"></div>`, `<button class="btn" id="supdbtn">Check</button> <button class="btn" id="supdtbtn" title="Downloads the latest release and checks it; installs nothing">Test</button>`) +
         `<h3>Credits</h3>` +
         srow("OpenCode", "The design of this WebUI follows OpenCode's web app: colours, sizes, wording and icons (MIT).", `<a class="btn ghost" href="/assets/opencode-license.txt" target="_blank">Licence</a>`) +
         srow("Inter", "Interface font, by The Inter Project Authors (SIL OFL 1.1).", `<a class="btn ghost" href="/assets/inter-ofl.txt" target="_blank">Licence</a>`) +
@@ -3810,7 +3810,19 @@ async function showUpdate(action) {
   btn.textContent = u.state === "available" ? "Download" : "Check";
   btn.style.display = u.state === "checking" || u.state === "downloading" || u.state === "ready" ? "none" : "";
   btn.onclick = () => showUpdate(u.state === "available" ? "download" : "check");
-  if (u.state === "checking" || u.state === "downloading") setTimeout(() => showUpdate(), 1000);
+  const t = u.test || {}, tb = $("#supdtbtn"), tl = $("#supdtest");
+  if (tb) {
+    tb.style.display = t.running || u.state === "checking" || u.state === "downloading" ? "none" : "";
+    tb.textContent = t.done ? "Test again" : "Test";
+    tb.onclick = () => showUpdate("test");
+  }
+  if (tl) {
+    const lines = (t.steps || []).map(x => (x.ok ? "✓ " : "✗ ") + x.text);
+    if (t.running) lines.push(t.progress > 0 ? "Downloading the test copy · " + Math.round(t.progress * 100) + "%" : "Testing…");
+    else if (t.done) lines.push(t.ok ? "All good: an update would download and install." : "An update would not go through: see the ✗ above.");
+    tl.innerHTML = lines.map(x => "<div>" + esc(x) + "</div>").join("");
+  }
+  if (u.state === "checking" || u.state === "downloading" || t.running) setTimeout(() => showUpdate(), 1000);
 }
 
 // ─── Start ──────────────────────────────────────────────────────────────────

@@ -883,6 +883,7 @@ void Server::handle(int fd) {
     if (m == "GET" && req.path == "/update") { json(fd, updater::status_json()); return; }
     if (m == "POST" && req.path == "/update/check") { updater::start_check(); json(fd, updater::status_json()); return; }
     if (m == "POST" && req.path == "/update/download") { updater::start_download(); json(fd, updater::status_json()); return; }
+    if (m == "POST" && req.path == "/update/test") { updater::start_test(); json(fd, updater::status_json()); return; }
 
     // ── Paired PCs (`opencodenx runner`) ──
     if (m == "GET" && req.path == "/runner") {

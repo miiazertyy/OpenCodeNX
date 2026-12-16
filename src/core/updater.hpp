@@ -3,9 +3,10 @@
 //
 // Check:    GET /repos/miiazertyy/OpenCodeNX/releases/latest; read the tag,
 //           the notes and the OpenCodeNX.nro asset (URL, size, "sha256:…").
-// Download: to "<this nro>.part", then the size, the SHA-256 (when GitHub
-//           gives one) and the NRO header are checked, and the file becomes
-//           "<this nro>.new".
+// Download: to "<this nro>.new.part", hashing as it arrives, picked up where
+//           it stopped with a range request when the connection stalls (five
+//           tries); then the size, the SHA-256 (when GitHub gives one) and
+//           the NRO header are checked, and the file becomes "<this nro>.new".
 // Install:  when the app closes: this copy becomes ".old", ".new" takes its
 //           name, and with "Restart now" the loader starts it. The ".old"
 //           copy is removed on the next start.
@@ -16,6 +17,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "json.hpp"
 
@@ -51,6 +53,8 @@ bool version_greater(const std::string& a, const std::string& b);
 bool parse_release(const Json& j, Release& out);
 // Size, SHA-256 and the "NRO0" magic of a downloaded file.
 bool verify_download(const std::string& vpath, const Release& r, std::string* why);
+// For tests: where GitHub's API is ("https://api.github.com").
+void set_api_base(const std::string& base);
 
 // Background work (one worker thread at a time).
 void start_check();
@@ -64,6 +68,22 @@ Release latest();
 std::string error();
 float progress();
 Json status_json();          // for the WebUI
+
+// "Test the update": the whole way an update goes, without installing
+// anything: the check, the download (picked up where it stopped if the
+// connection stalls), its size, SHA-256 and NRO header, and renaming a file
+// next to this copy as installing does. The test copy is removed after.
+struct TestStep {
+    bool ok = false;
+    std::string text;
+};
+struct TestReport {
+    bool running = false, done = false, ok = false;
+    float progress = 0;   // the download, 0..1
+    std::vector<TestStep> steps;
+};
+void start_test();
+TestReport test_report();
 
 // Where this copy lives, from argv[0] ("sdmc:/switch/OpenCodeNX/OpenCodeNX.nro").
 void set_self_path(const std::string& argv0);
