@@ -100,6 +100,8 @@ public:
     // The player's own controller (handheld or player 1), for recording.
     virtual bool pad_read(PadState& out, std::string& err) = 0;
     virtual bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) = 0;  // empty: lift
+    // The touch screen as the player touches it now (empty: not touched), for recording.
+    virtual bool touch_read(std::vector<TouchPoint>& out, std::string& err) = 0;
     virtual bool keys_set(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err) = 0;
     virtual void sleep_ms(int ms) = 0;
     virtual uint64_t now_ms() = 0;
@@ -161,6 +163,7 @@ private:
     std::mutex run_mu_;
     std::atomic<bool> cancel_{false};
     PadState pad_;
+    bool touching_ = false;   // a "set" step's touch is down
     int64_t elapsed_ = 0;
     int pressed_ = 0;
     std::atomic<uint64_t> last_{0};

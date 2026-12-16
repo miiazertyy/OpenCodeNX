@@ -775,11 +775,13 @@ working when the app is closed, and updates it with the app.
   allowed. Open the app and the same tab turns back into the WebUI.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
-  **Console** tab has a live view: a click on the picture touches the
-  screen there, and the buttons below it press the controller's.
+  **Console** tab has a live view: a tap, a long press or a drag on the
+  picture touches the screen there (a drag is a swipe), and the buttons
+  below it press the controller's.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
-  real controller can be recorded and played back later.
+  real controller and the touch screen can be recorded and played back
+  later.
 * **Game memory:** the running game's memory regions, reading and writing
   (`main+0x1234`, `[heap+0x40]+0x8` for a pointer), searches that narrow
   down a value as it changes, freezing a value, and pausing the game.

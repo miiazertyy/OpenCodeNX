@@ -96,15 +96,30 @@ public:
 
     bool pad_attached() override { std::lock_guard<std::mutex> g(hid_mu_); return attached_; }
 
+    bool hid_init(std::string& err) {
+        if (hid_) return true;
+        Result rc = hidInitialize();
+        if (R_FAILED(rc)) { err = rc_text("hid", rc); return false; }
+        padConfigureInput(8, HidNpadStyleSet_NpadStandard);
+        padInitialize(&player_, HidNpadIdType_No1, HidNpadIdType_Handheld);
+        hidInitializeTouchScreen();
+        hid_ = true;
+        return true;
+    }
+
+    bool touch_read(std::vector<TouchPoint>& out, std::string& err) override {
+        std::lock_guard<std::mutex> g(hid_mu_);
+        if (!hid_init(err)) return false;
+        out.clear();
+        HidTouchScreenState st = {};
+        if (hidGetTouchScreenStates(&st, 1))
+            for (s32 i = 0; i < st.count && i < 4; i++) out.push_back({(int32_t)st.touches[i].x, (int32_t)st.touches[i].y});
+        return true;
+    }
+
     bool pad_read(PadState& out, std::string& err) override {
         std::lock_guard<std::mutex> g(hid_mu_);
-        if (!hid_) {
-            Result rc = hidInitialize();
-            if (R_FAILED(rc)) { err = rc_text("hid", rc); return false; }
-            padConfigureInput(8, HidNpadStyleSet_NpadStandard);
-            padInitialize(&player_, HidNpadIdType_No1, HidNpadIdType_Handheld);
-            hid_ = true;
-        }
+        if (!hid_init(err)) return false;
         padUpdate(&player_);
         out = PadState();
         out.buttons = padGetButtons(&player_) & 0xFFFF;
@@ -116,7 +131,14 @@ public:
     bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) override {
         std::lock_guard<std::mutex> g(hid_mu_);
         if (!hiddbg_init(err)) return false;
-        if (pts.empty()) { hiddbgUnsetTouchScreenAutoPilotState(); return true; }
+        if (pts.empty()) {
+            // As sys-botbase lets go: no fingers for a frame, so games and
+            // the HOME menu see the finger lift, then the real panel again.
+            hiddbgSetTouchScreenAutoPilotState(nullptr, 0);
+            svcSleepThread(17000000ll);
+            hiddbgUnsetTouchScreenAutoPilotState();
+            return true;
+        }
         HidTouchState st[4] = {};
         int n = pts.size() > 4 ? 4 : (int)pts.size();
         for (int i = 0; i < n; i++) {

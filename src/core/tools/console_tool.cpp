@@ -60,11 +60,12 @@ public:
     std::string name() const override { return "console"; }
     std::string description() const override {
         return "Uses the console itself through the OpenCodeNX sysmodule (console control): sees the screen, presses buttons, "
-               "moves the sticks, touches and types like a player, reads and changes the running game's memory, manages cheats, "
+               "moves the sticks, touches the screen and types like a player, reads and changes the running game's memory, manages cheats, "
                "and lists, starts and closes games. Actions: status; screen (a screenshot you see); press (buttons, ms), stick "
-               "(stick, x and y from -1 to 1, up is +y, ms), touch (x, y on the 1280x720 screen), swipe (points), type (text, into "
+               "(stick, x and y from -1 to 1, up is +y, ms), touch (x, y on the 1280x720 screen; ms holds it, a long press), swipe (points, "
+               "ms: how long the drag takes), type (text, into "
                "the system keyboard), key (Enter, Backspace, Escape, Tab, arrows), input (steps, a whole sequence), release; record "
-               "(seconds, name: the player's own controller, saved for play), play (name), sequences; regions, read (address with "
+               "(seconds, name: the player's own controller and touches, saved for play), play (name), sequences; regions, read (address with "
                "size or type), write (address with type and value, or hex), search (type, value, cmp, where; new: true starts "
                "over), results, freeze (address, type, value), unfreeze, frozen, pause, resume; cheats, cheat_add (text in "
                "Atmosphere's format: [Name] then 8-digit hex words), cheat_toggle (id), cheat_remove (id), cheats_save (to "

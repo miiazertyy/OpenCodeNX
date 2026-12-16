@@ -166,6 +166,7 @@ bool Input::check(const Json& steps, std::string& err, int depth) {
             const Json& v = s["set"];
             if (!v.is_object()) { err = where + "set is an object"; return false; }
             if (v.has("buttons") && !buttons_of(v["buttons"], b, err)) { err = where + err; return false; }
+            if (v.has("touch") && !point_of(v["touch"], p)) { err = where + "set's touch is [x, y] on the 1280x720 screen"; return false; }
         } else if (s.has("wait")) {
             if (!s["wait"].is_number()) { err = where + "wait is milliseconds"; return false; }
         } else if (s.has("touch")) {
@@ -277,7 +278,18 @@ bool Input::step(const Json& s, std::string& err, int depth) {
         p.lx = axis(v["left"], 0); p.ly = axis(v["left"], 1);
         p.rx = axis(v["right"], 0); p.ry = axis(v["right"], 1);
         pad_ = p;
-        return apply(err);
+        if (!apply(err)) return false;
+        // A finger on the screen until a "set" without one (recordings).
+        if (v.has("touch")) {
+            TouchPoint t;
+            point_of(v["touch"], t);
+            if (!be_.touch_set({t}, err)) return false;
+            touching_ = true;
+        } else if (touching_) {
+            touching_ = false;
+            if (!be_.touch_set({}, err)) return false;
+        }
+        return true;
     }
     if (s.has("wait")) {
         if (!wait(ms_of(s, "wait", 0))) { err = "stopped"; return false; }
@@ -389,6 +401,7 @@ void Input::release() {
     pad_ = PadState();
     if (be_.pad_attached()) be_.pad_set(pad_, err);
     be_.touch_set({}, err);
+    touching_ = false;
     be_.keys_set(0, {}, err);
     be_.pad_detach();
     cancel_ = false;
@@ -398,16 +411,24 @@ bool Input::record(int ms, Json& steps, std::string& err) {
     if (ms <= 0 || ms > 60000) { err = "record for 1 to 60 seconds"; return false; }
     steps = Json::array();
     PadState last;
+    std::vector<TouchPoint> last_touch;
     bool first = true;
     uint64_t t0 = be_.now_ms(), changed = t0;
     auto near = [](int a, int b) { return std::abs(a - b) < 2000; };
     while (be_.now_ms() - t0 < (uint64_t)ms) {
         PadState p;
         if (!be_.pad_read(p, err)) return false;
+        // The player's finger too: down, up, or moved a few pixels.
+        std::vector<TouchPoint> touch;
+        std::string terr;
+        if (!be_.touch_read(touch, terr)) touch.clear();
+        if (touch.size() > 1) touch.resize(1);
+        bool touch_diff = touch.size() != last_touch.size() ||
+                          (!touch.empty() && (std::abs(touch[0].x - last_touch[0].x) >= 4 || std::abs(touch[0].y - last_touch[0].y) >= 4));
         // Small stick wobble isn't worth a step.
         auto dz = [](int v) { return std::abs(v) < 3000 ? 0 : v; };
         p.lx = dz(p.lx); p.ly = dz(p.ly); p.rx = dz(p.rx); p.ry = dz(p.ry);
-        bool diff = first || p.buttons != last.buttons || !near(p.lx, last.lx) || !near(p.ly, last.ly) ||
+        bool diff = first || touch_diff || p.buttons != last.buttons || !near(p.lx, last.lx) || !near(p.ly, last.ly) ||
                     !near(p.rx, last.rx) || !near(p.ry, last.ry) ||
                     ((p.lx == 0) != (last.lx == 0)) || ((p.ly == 0) != (last.ly == 0)) ||
                     ((p.rx == 0) != (last.rx == 0)) || ((p.ry == 0) != (last.ry == 0));
@@ -425,10 +446,12 @@ bool Input::record(int ms, Json& steps, std::string& err) {
             set["buttons"] = btn;
             if (p.lx || p.ly) { Json a = Json::array(); a.push_back((double)p.lx); a.push_back((double)p.ly); set["left"] = a; }
             if (p.rx || p.ry) { Json a = Json::array(); a.push_back((double)p.rx); a.push_back((double)p.ry); set["right"] = a; }
+            if (!touch.empty()) { Json a = Json::array(); a.push_back((double)touch[0].x); a.push_back((double)touch[0].y); set["touch"] = a; }
             Json st = Json::object();
             st["set"] = set;
             steps.push_back(st);
             last = p;
+            last_touch = touch;
             changed = now;
             first = false;
         }

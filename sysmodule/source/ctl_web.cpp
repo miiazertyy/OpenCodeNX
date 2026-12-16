@@ -86,7 +86,7 @@ header{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:
 main{max-width:1100px;margin:0 auto;padding:16px;display:grid;gap:16px}
 .note{background:var(--panel);border:1px solid var(--bd);padding:12px 14px;color:var(--muted)}
 .note b{color:var(--text)}
-#scr{width:100%;aspect-ratio:16/9;background:#000;border:1px solid var(--bd);display:block;cursor:crosshair;object-fit:contain}
+#scr{width:100%;aspect-ratio:16/9;background:#000;border:1px solid var(--bd);display:block;cursor:crosshair;object-fit:contain;touch-action:none;user-select:none}
 .pad{display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start}
 .grp{display:grid;gap:4px}.row{display:flex;gap:4px}
 button{background:var(--panel);color:var(--text);border:1px solid var(--bd);padding:8px 12px;min-width:44px;font:inherit;cursor:pointer}
@@ -100,7 +100,8 @@ input{background:var(--panel);color:var(--text);border:1px solid var(--bd);paddi
 <div class="note" id="closed"><b>OpenCodeNX is closed on the console.</b> This page drives the console until it opens again, then the chats come back here by themselves.</div>
 <div class="note" id="signin" hidden><b>This browser isn't allowed yet.</b> Open OpenCodeNX on the console and reload this page: the console asks whether to allow it.</div>
 <div id="live" hidden>
-<img id="scr" alt="The console's screen" title="Click to touch the screen">
+<img id="scr" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false">
+<p class="cap">Tap, hold or drag on the picture to touch the console's screen. Games may ignore touches while the console is docked.</p>
 <p id="err"></p>
 <div class="pad">
 <div class="grp"><p class="cap">D-pad</p><div class="row"><button data-b="UP">&uarr;</button></div><div class="row"><button data-b="LEFT">&larr;</button><button data-b="DOWN">&darr;</button><button data-b="RIGHT">&rarr;</button></div></div>
@@ -150,11 +151,23 @@ async function status() {
   } catch (e) { $("#dot").classList.remove("on"); }
 }
 document.querySelectorAll("[data-b]").forEach(b => b.onclick = () => steps([{ press: b.dataset.b }]));
-$("#scr").onclick = e => {
-  const r = e.target.getBoundingClientRect();
-  const x = Math.round((e.clientX - r.left) / r.width * 1280), y = Math.round((e.clientY - r.top) / r.height * 720);
-  steps([{ touch: [x, y] }]);
+// A tap is a touch, a long press a held touch, a drag a swipe along the path.
+let finger = null;
+const spot = e => {
+  const r = $("#scr").getBoundingClientRect();
+  return [Math.min(1279, Math.max(0, Math.round((e.clientX - r.left) / r.width * 1280))), Math.min(719, Math.max(0, Math.round((e.clientY - r.top) / r.height * 720)))];
 };
+const far = (a, b, d) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= d;
+$("#scr").addEventListener("pointerdown", e => { e.preventDefault(); $("#scr").setPointerCapture(e.pointerId); finger = { t: Date.now(), pts: [spot(e)] }; });
+$("#scr").addEventListener("pointermove", e => { if (finger && finger.pts.length < 40 && far(spot(e), finger.pts[finger.pts.length - 1], 12)) finger.pts.push(spot(e)); });
+$("#scr").addEventListener("pointercancel", () => { finger = null; });
+$("#scr").addEventListener("pointerup", e => {
+  if (!finger) return;
+  const f = finger, p = spot(e), ms = Math.min(5000, Math.max(80, Date.now() - f.t));
+  finger = null;
+  if (far(p, f.pts[f.pts.length - 1], 4)) f.pts.push(p);
+  steps(far(f.pts[f.pts.length - 1], f.pts[0], 12) ? [{ swipe: f.pts, ms }] : [{ touch: f.pts[0], ms }]);
+});
 $("#send").onclick = () => { const t = $("#txt").value; if (t) { $("#txt").value = ""; steps([{ type: t }]); } };
 $("#txt").onkeydown = e => { if (e.key === "Enter") $("#send").onclick(); };
 $("#close").onclick = async () => { if (!confirm("Close the running game or app?")) return; try { await api("POST", "apps/close", {}); err(); } catch (e) { err(e); } status(); };

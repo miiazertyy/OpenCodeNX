@@ -51,6 +51,20 @@ void FakeBackend::set_player(std::vector<std::pair<uint64_t, PadState>> script) 
     player_t0_ = clock_;
 }
 
+void FakeBackend::set_player_touch(std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> script) {
+    std::lock_guard<std::mutex> g(mu_);
+    player_touch_ = std::move(script);
+}
+
+bool FakeBackend::touch_read(std::vector<TouchPoint>& out, std::string&) {
+    std::lock_guard<std::mutex> g(mu_);
+    out.clear();
+    uint64_t t = clock_ - player_t0_;
+    for (auto& e : player_touch_)
+        if (e.first <= t) out = e.second;
+    return true;
+}
+
 Json FakeBackend::info() {
     Json j = Json::object();
     j["firmware"] = "19.0.1";

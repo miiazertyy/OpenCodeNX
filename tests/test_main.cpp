@@ -8979,6 +8979,25 @@ TEST(ocnxd_server) {
     CHECK(saw_a);
     call("POST", "/v1/input/release", "");
     CHECK(st == 200 && be.events().back().what == "detach");
+    // The player's finger is recorded too: down, dragged, lifted.
+    be.set_player({{0, PadState()}});
+    be.set_player_touch({{0, {}}, {100, {{200, 300}}}, {200, {{202, 301}}}, {300, {{260, 300}}}, {400, {}}});
+    r = call("POST", "/v1/input/record", R"({"seconds":0.6})");
+    CHECK_EQ(st, 200);
+    rec = r["steps"].dump();
+    CHECK(rec.find(R"({"set":{"buttons":[],"touch":[200,300]}})") != std::string::npos);
+    CHECK(rec.find("[202,301]") == std::string::npos);   // under 4 pixels: the same touch
+    CHECK(rec.find(R"("touch":[260,300])") != std::string::npos);
+    be.clear_events();
+    call("POST", "/v1/input", "{\"steps\":" + r["steps"].dump() + "}");
+    CHECK_EQ(st, 200);
+    std::vector<std::string> touches;
+    for (auto& e : be.events())
+        if (starts_with(e.what, "touch ")) touches.push_back(e.what);
+    CHECK(touches.size() == 3 && touches[0] == "touch 200,300" && touches[1] == "touch 260,300" && touches[2] == "touch -");
+    be.set_player_touch({});
+    call("POST", "/v1/input", R"({"steps":[{"set":{"touch":[5]}}]})");
+    CHECK_EQ(st, 400);
 
     // Memory.
     r = call("GET", "/v1/memory/regions", "");

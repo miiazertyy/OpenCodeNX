@@ -20,6 +20,7 @@ public:
     bool pad_attached() override;
     bool pad_read(PadState& out, std::string& err) override;
     bool touch_set(const std::vector<TouchPoint>& pts, std::string& err) override;
+    bool touch_read(std::vector<TouchPoint>& out, std::string& err) override;
     bool keys_set(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err) override;
     void sleep_ms(int ms) override;
     uint64_t now_ms() override;
@@ -48,6 +49,8 @@ public:
     void clear_events();
     void game_tick();                 // the game's health goes down by 7, its timer up by 1
     void set_player(std::vector<std::pair<uint64_t, PadState>> script);  // the player's pad over time
+    // The player's finger over time (empty: lifted), from the same start as set_player.
+    void set_player_touch(std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> script);
     void set_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); screen_ = std::move(jpg); }
     // The user picker: open until A is pressed; it answers once it has been
     // up for a moment, as the console's does.
@@ -67,6 +70,7 @@ private:
     std::vector<Event> events_;
     std::vector<std::pair<uint64_t, PadState>> player_;
     uint64_t player_t0_ = 0;
+    std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> player_touch_;
     std::vector<AppInfo> apps_;
     std::string screen_;
     bool picker_ = false;
