@@ -4,6 +4,7 @@
 #define _GNU_SOURCE   // fopencookie() in newlib
 #endif
 #define NXLUA_GLUE
+#include <algorithm>
 #include <climits>   // LLONG_MAX for luaconf.h (devkitA64's <limits.h> hides it from C++)
 extern "C" {
 #include "../third_party/lua/lua.h"

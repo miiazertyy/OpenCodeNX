@@ -1,6 +1,7 @@
 // nxsh_compress.cpp — gzip, gunzip, zcat, bzip2, bunzip2, bzcat, xz, unxz,
 // xzcat, lzma, unlzma, lzcat, zstd, unzstd and zstdcat, with the options and
 // the messages of the real tools, on the streaming codecs of codec.hpp.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>

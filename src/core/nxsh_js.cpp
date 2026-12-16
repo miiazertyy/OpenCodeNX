@@ -13,6 +13,7 @@
 //
 // The state is per thread: two sessions can run JavaScript at the same time,
 // and a script can run node again through child_process.
+#include <algorithm>
 #include <climits>   // LLONG_MAX (devkitA64's <limits.h> hides it from C++)
 // quickjs.c's hook for local time (see js_local_offset)
 extern "C" int (*opencodenx_local_offset)(double time, int is_local, int* offset_s);

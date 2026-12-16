@@ -6,6 +6,7 @@
 #define NXAWK_GLUE
 #include "../third_party/awk/nxawk.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <csetjmp>
 #include <map>
