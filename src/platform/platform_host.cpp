@@ -296,6 +296,9 @@ bool wait_threads(int timeout_ms) {
 
 std::string live_thread_report() { return std::to_string(g_live.load()) + " threads"; }
 
+// The PC's threads end with the process.
+int stop_threads() { return 0; }
+
 bool exit_requested() { return g_exit.load(); }
 void request_exit() { g_exit = true; }
 

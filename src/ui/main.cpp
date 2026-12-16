@@ -508,15 +508,17 @@ int main(int argc, char** argv) {
         eng.shutdown();
         exit_log("engine stopped");
         // Then wait for every other thread (a shell command, a compaction, a
-        // download) before anything is destroyed: the homebrew loader takes the
-        // app's code away once main returns, and a thread still running then
-        // crashes the console's applet.
-        if (!platform::wait_threads(10000)) {
-            // One that won't end: leave the whole loader, which the system
-            // takes as a normal exit, rather than crash on the way back to the
-            // homebrew menu.
-            exit_log("still running: " + platform::live_thread_report() + "; leaving to HOME");
-            svcExitProcess();
+        // download) and close it before anything is destroyed: the homebrew
+        // loader takes the app's code away once main returns and loads hbmenu
+        // where the app's memory was, so no thread may run on, and no thread's
+        // stack may stay mapped (TomoToolNX joins each of its threads the
+        // same way).
+        if (!platform::wait_threads(8000)) {
+            // One that won't end: paused for good and closed, so it never
+            // runs once the code is gone; then the usual way out.
+            exit_log("still running: " + platform::live_thread_report());
+            int n = platform::stop_threads();
+            exit_log("paused and closed " + std::to_string(n));
         }
         exit_log("threads ended");
         platform::set_busy(false);

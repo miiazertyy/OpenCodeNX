@@ -108,6 +108,9 @@ bool wait_threads(int timeout_ms);
 // Where the running ones were started: "3 threads: +0x1a2b40 x2, +0x88c10"
 // (offsets of the callers from spawn_thread itself, for the .elf's symbols).
 std::string live_thread_report();
+// Pauses and closes the threads still running after wait_threads gave up,
+// so none of them runs once the app's code is gone; returns how many.
+int stop_threads();
 
 // The console's own web browser (the web applet), for pages the user must see
 // on the screen: sign-ins, captchas. It runs on the UI thread (the caller

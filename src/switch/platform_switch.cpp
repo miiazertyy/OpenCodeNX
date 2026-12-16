@@ -6,6 +6,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -467,11 +468,6 @@ std::atomic<int> g_live{0};
 std::mutex g_sites_mu;
 std::map<uintptr_t, int> g_sites;
 
-struct Job {
-    std::function<void()> fn;
-    uintptr_t site;
-};
-
 void started(uintptr_t site) {
     g_live++;
     std::lock_guard<std::mutex> lk(g_sites_mu);
@@ -487,8 +483,49 @@ void ended(uintptr_t site) {
     g_live--;
 }
 
-void* thread_entry(void* arg) {
-    std::unique_ptr<Job> job((Job*)arg);
+// libnx has no detached threads: pthread_create ignores the attribute, and a
+// thread's stack stays mapped (svcMapMemory) and its handle open until
+// threadClose. Left that way, each thread kept its stack for good, and on the
+// way out the homebrew loader crashed loading hbmenu into memory those stacks
+// still held ("the software was closed because an error occurred"). So, as
+// TomoToolNX does with each of its threads, every thread is kept here and
+// closed (threadWaitForExit + threadClose) once it has ended.
+struct Worker {
+    Thread thr;   // first: pthread_self() inside the thread is this
+    std::function<void()> fn;
+    uintptr_t site = 0;
+    std::atomic<bool> done{false};
+};
+std::mutex g_workers_mu;
+std::vector<Worker*> g_workers;
+
+// Closes the threads that ended; returns how many are still running.
+size_t reap() {
+    std::vector<Worker*> finished;
+    size_t running = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_workers_mu);
+        for (size_t i = 0; i < g_workers.size();) {
+            if (g_workers[i]->done.load()) {
+                finished.push_back(g_workers[i]);
+                g_workers[i] = g_workers.back();
+                g_workers.pop_back();
+            } else {
+                i++;
+            }
+        }
+        running = g_workers.size();
+    }
+    for (Worker* w : finished) {
+        threadWaitForExit(&w->thr);   // past its last instruction
+        threadClose(&w->thr);         // unmaps the stack, closes the handle
+        delete w;
+    }
+    return running;
+}
+
+void thread_entry(void* arg) {
+    Worker* w = (Worker*)arg;
     if (g_worker_cores) {
         // Take turns on the free cores; each thread may still move between them.
         int cores[64], n = 0;
@@ -497,35 +534,57 @@ void* thread_entry(void* arg) {
         int ideal = cores[g_next_core++ % (unsigned)n];
         svcSetThreadCoreMask(CUR_THREAD_HANDLE, ideal, (u32)g_worker_cores);
     }
-    uintptr_t site = job->site;
     try {
-        job->fn();
+        w->fn();
     } catch (...) {
         // An exception leaving a thread would end the app with an error.
     }
-    job.reset();   // what the function held goes before the count drops
-    ended(site);
-    return nullptr;
+    try {
+        w->fn = nullptr;   // what the function held goes before the count drops
+    } catch (...) {
+    }
+    ended(w->site);
+    w->done = true;   // the last thing it touches: reap() may close it now
 }
 
 bool start_thread(std::function<void()>& fn, size_t stack_size, uintptr_t site, bool inline_if_full) {
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, stack_size < 64 * 1024 ? 64 * 1024 : stack_size);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_t t;
-    auto* job = new Job{std::move(fn), site};
+    reap();
+    size_t ss = stack_size < 64 * 1024 ? 64 * 1024 : stack_size;
+    ss = (ss + 0xFFF) & ~(size_t)0xFFF;
+    auto* w = new Worker;
+    w->fn = std::move(fn);
+    w->site = site;
     started(site);
-    bool ok = pthread_create(&t, &attr, thread_entry, job) == 0;
-    pthread_attr_destroy(&attr);
+    // pthreads' priority, on the process's default core until it moves.
+    bool ok = R_SUCCEEDED(threadCreate(&w->thr, thread_entry, w, nullptr, ss, 0x3B, -2));
+    if (ok) {
+        {
+            std::lock_guard<std::mutex> lk(g_workers_mu);
+            g_workers.push_back(w);
+        }
+        if (R_FAILED(threadStart(&w->thr))) {
+            {
+                std::lock_guard<std::mutex> lk(g_workers_mu);
+                g_workers.erase(std::find(g_workers.begin(), g_workers.end(), w));
+            }
+            threadClose(&w->thr);
+            ok = false;
+        }
+    }
     if (ok) return true;
     if (inline_if_full) {
         // Out of threads: run inline rather than drop the work.
-        thread_entry(job);
+        try {
+            w->fn();
+        } catch (...) {
+        }
+        w->fn = nullptr;
+        ended(site);
+        delete w;
         return true;
     }
-    fn = std::move(job->fn);
-    delete job;
+    fn = std::move(w->fn);
+    delete w;
     ended(site);
     return false;
 }
@@ -542,11 +601,27 @@ __attribute__((noinline)) bool try_spawn_thread(std::function<void()> fn, size_t
 int live_threads() { return g_live.load(); }
 
 bool wait_threads(int timeout_ms) {
-    for (int waited = 0; g_live.load() > 0; waited += 10) {
+    for (int waited = 0; g_live.load() > 0 || reap() > 0; waited += 10) {
         if (waited >= timeout_ms) return false;
         svcSleepThread(10'000'000);
     }
     return true;
+}
+
+int stop_threads() {
+    reap();
+    std::vector<Worker*> left;
+    {
+        std::lock_guard<std::mutex> lk(g_workers_mu);
+        left.swap(g_workers);
+    }
+    for (Worker* w : left) {
+        // Paused for good, then closed: it never runs again, so its stack can
+        // go back. The Worker stays (the paused thread still points at it).
+        svcSetThreadActivity(w->thr.handle, ThreadActivity_Paused);
+        threadClose(&w->thr);
+    }
+    return (int)left.size();
 }
 
 std::string live_thread_report() {
