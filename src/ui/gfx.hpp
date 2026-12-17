@@ -78,6 +78,15 @@ public:
     int add_image(const uint32_t* rgba, int w, int h);
     void image(int id, int x, int y);
     void drop_image(int id);
+    // A picture of what is drawn between snap_begin and snap_end (the screen
+    // behind a dialog), drawn again in one go by snap_draw while it is still
+    // right. snap_begin returns false when the renderer can't draw into a
+    // picture; then draw the usual way.
+    bool snap_begin(int w, int h);
+    void snap_end();
+    bool snap_ready() const { return snap_ok_; }
+    void snap_draw();
+    void snap_drop();
     void hline(int x, int y, int w, uint32_t color);
     void vline(int x, int y, int h, uint32_t color);
     void clip(int x, int y, int w, int h);
@@ -138,6 +147,12 @@ private:
         bool used = false;
     };
     std::vector<Pic> pics_;
+    // The snapshot: a target texture (GPU) or pixels (CPU).
+    SDL_Texture* snap_tex_ = nullptr;
+    std::vector<uint32_t> snap_px_;
+    int snap_w_ = 0, snap_h_ = 0;
+    bool snap_ok_ = false, snapping_ = false;
+    Canvas snap_saved_;
     int page_w_ = 1024, page_h_ = 1024;
     int pen_x_ = 0, pen_y_ = 0, row_h_ = 0;
     int calls_ = 0;

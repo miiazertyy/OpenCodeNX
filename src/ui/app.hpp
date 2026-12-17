@@ -119,6 +119,8 @@ private:
         Scroller sc;            // pixel scrolling of the rows
         bool reveal = true;     // bring the selection into view on next draw
         int first_vis = 0, last_vis = -1;   // rows on screen at the last draw
+        int need_w = -1;        // the widest row, measured once for these items
+        size_t need_key = 0;
         std::string filter;
         std::function<void(const ListItem&)> on_pick;
         std::function<void(const ListItem&)> on_y;
@@ -221,7 +223,12 @@ private:
     void draw_line(const Line& l, int x, int y, int w);
     void draw_permission();
     void draw_question();
-    void draw_modal(Modal& m);
+    void draw_modal(Modal& m, bool dim = true);
+    // The screen behind the top dialog, kept as a picture while it is open
+    // (Gfx::snap_*): what it was drawn from, and when.
+    bool draw_backdrop(size_t from, size_t top, bool home);
+    uint64_t snap_hard_ = 0, snap_soft_ = 0;
+    int64_t snap_ms_ = 0;
     void draw_list(ListModal& l);
     void draw_text_modal(TextModal& t);
     void draw_confirm(ConfirmModal& c);

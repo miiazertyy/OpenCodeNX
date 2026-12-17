@@ -1066,7 +1066,6 @@ void App::render() {
     const Theme& th = *th_;
     g_.reset_stats();
     hits_.clear();
-    g_.fill(0, 0, w_, h_, th.bg);
     int lh = g_.line_h();
     int top_h = lh + 16;
     int status_h = this->status_h();
@@ -1096,15 +1095,26 @@ void App::render() {
     size_t from = 0;
     for (size_t k = 0; k < modals_.size(); k++)
         if (modals_[k].kind == Kind::Code) from = k + 1;
-    if (from == 0) {
-        draw_chat();
-        draw_top();
-        if (!home) draw_input();
-        if (osk_h_ == 0) draw_status();
+    if (from > 0) from--;
+    // Under a dialog nothing moves while it is open: what is behind it is
+    // drawn once into a picture, and each frame draws the picture and the
+    // dialog alone, so menus scroll as fast as the chat.
+    bool under = !modals_.empty() && modals_.back().kind != Kind::Code && draw_backdrop(from, modals_.size() - 1, home);
+    if (under) {
+        g_.snap_draw();
+        draw_modal(modals_.back(), false);
     } else {
-        from--;
+        if (!modals_.empty()) g_.snap_drop();
+        g_.fill(0, 0, w_, h_, th.bg);
+        if (from == 0) {
+            draw_chat();
+            draw_top();
+            if (!home) draw_input();
+            if (osk_h_ == 0) draw_status();
+        }
+        for (size_t k = from; k < modals_.size(); k++) draw_modal(modals_[k]);
     }
-    for (size_t k = from; k < modals_.size(); k++) draw_modal(modals_[k]);
+    if (modals_.empty() && g_.snap_ready()) g_.snap_drop();
     // The agent's requests take the buttons, so they go on top of everything.
     if (!perm_id_.empty()) draw_permission();
     else if (!question_id_.empty()) draw_question();
@@ -1711,13 +1721,55 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
     y += dlg_head();
 }
 
-void App::draw_modal(Modal& m) {
+bool App::draw_backdrop(size_t from, size_t top, bool home) {
+    // What the picture shows. A change in the first key redraws it now; in the
+    // second (the chat growing, the clock, a turn's timer) at most twice a
+    // second, which a dimmed screen doesn't show.
+    auto mix = [](uint64_t& k, uint64_t v) { k = (k ^ v) * 1099511628211ull; };
+    uint64_t hard = 1469598103934665603ull, soft = hard;
+    mix(hard, (uint64_t)w_ << 32 | (uint32_t)h_);
+    mix(hard, (uint64_t)(uintptr_t)th_);
+    mix(hard, (uint64_t)g_.px());
+    mix(hard, (uint64_t)osk_h_);
+    mix(hard, (uint64_t)from << 32 | top);
+    mix(hard, home ? 1 : 2);
+    for (size_t k = 0; k < top; k++) mix(hard, (uint64_t)modals_[k].kind + 7 * (uint64_t)(uintptr_t)&modals_[k]);
+    mix(hard, std::hash<std::string>{}(sid_));
+    mix(hard, std::hash<std::string>{}(in_.text));
+    mix(hard, (uint64_t)queued_.size());
+    mix(hard, (uint64_t)input_h_);
+    mix(soft, seen_version_);
+    mix(soft, (uint64_t)layout_gen_);
+    mix(soft, (uint64_t)(int64_t)std::floor(chat_sc_.pos));
+    mix(soft, busy_ ? (uint64_t)(frame_ms_ / 1000) + 1 : 0);
+    mix(soft, std::hash<std::string>{}(clock_));
+    mix(soft, (uint64_t)(battery_ + 1) * 2 + (charging_ ? 1 : 0));
+    bool fresh = g_.snap_ready() && hard == snap_hard_ && (soft == snap_soft_ || frame_ms_ - snap_ms_ < 500);
+    if (fresh) return true;
+    if (!g_.snap_begin(w_, h_)) return false;
+    g_.fill(0, 0, w_, h_, th_->bg);
+    if (from == 0) {
+        draw_chat();
+        draw_top();
+        if (!home) draw_input();
+        if (osk_h_ == 0) draw_status();
+    }
+    for (size_t k = from; k < top; k++) draw_modal(modals_[k]);
+    g_.fill(0, 0, w_, h_, 0x000000, 150);   // the top dialog's dimming
+    g_.snap_end();
+    snap_hard_ = hard;
+    snap_soft_ = soft;
+    snap_ms_ = frame_ms_;
+    return true;
+}
+
+void App::draw_modal(Modal& m, bool dim) {
     if (m.kind == Kind::Code) {   // full screen, opaque
         draw_code();
         return;
     }
     // Dim what is behind; a tap outside closes.
-    g_.fill(0, 0, w_, h_, 0x000000, 150);
+    if (dim) g_.fill(0, 0, w_, h_, 0x000000, 150);
     add_hit(0, 0, w_, h_, [this] {
         if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
         else press(Btn::B);
@@ -1810,14 +1862,21 @@ void App::draw_list(ListModal& l) {
     // OpenCode's dialogs are 60 columns wide, or 88 ("large") when what
     // they list needs it; lists with pictures get more.
     int cw = g_.char_w();
-    int need = 0;
-    if (!qr_n && !l.icons)
+    // Measuring every row each frame costs more than drawing the rows on
+    // screen: measure again only when the items or the font change.
+    size_t nk = l.items.size() * 1000003u + (size_t)g_.px();
+    for (const auto& it : l.items) nk = nk * 31 + it.label.size() * 7 + it.detail.size() * 3 + it.badge.size() + (size_t)it.indent;
+    if (l.need_w < 0 || l.need_key != nk) {
+        l.need_w = 0;
+        l.need_key = nk;
         for (const auto& it : l.items) {
             if (it.header) continue;
             int iw = g_.width(it.label, kBold) + (it.detail.empty() ? 0 : g_.width(it.detail) + 3 * cw) +
                      (it.badge.empty() ? 0 : g_.width(it.badge) + 2 * cw) + (it.has_color ? 2 * cw : 0) + it.indent * 2 * cw;
-            need = std::max(need, iw);
+            l.need_w = std::max(l.need_w, iw);
         }
+    }
+    int need = qr_n || l.icons ? 0 : l.need_w;
     int list_w = std::clamp(need + 2 * dlg_pad() + 3 * cw, 60 * cw, 88 * cw);
     int pw = std::min(qr_n ? 1180 : l.icons ? 940 : list_w, w_ - (qr_n ? 60 : 120));
     int ph = dlg_head() + (show_filter ? filter_h : 0) + rows * row_h + dlg_foot();

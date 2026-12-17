@@ -408,6 +408,22 @@ int run(Engine& eng, App& app, Gfx& gfx, const std::string& long_id) {
     }
     scroll.print("scroll");
 
+    // The menus: the + menu and the model list (hundreds of rows), scrolled
+    // as the stick does, a few pixels each frame.
+    for (const char* what : {"settings", "models"}) {
+        app.open(what);
+        frame(app, gfx, open);
+        printf("\nScrolling the %s list (240 frames)\n", what);
+        FrameStats ms;
+        for (int i = 0; i < 240; i++) {
+            app.scroll_by(i < 120 ? 24.0f : -24.0f);
+            frame(app, gfx, ms);
+        }
+        ms.print("scroll");
+        app.press(Btn::B);
+        frame(app, gfx, open);
+    }
+
     printf("\nStreaming a 1500-word answer (about 330 words a second)\n");
     std::atomic<int> deltas{0}, events{0};
     int sub = eng.subscribe([&](const Event& e) {

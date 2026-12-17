@@ -1,6 +1,8 @@
 // gfx.cpp — see gfx.hpp.
 #include "gfx.hpp"
 
+#include <cstring>
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -157,6 +159,7 @@ bool Gfx::set_size(int px) {
 }
 
 void Gfx::shutdown() {
+    snap_drop();
     free_fonts();
     clear_cache();
     for (size_t i = 0; i < pics_.size(); i++) drop_image((int)i);
@@ -416,6 +419,78 @@ void Gfx::image(int id, int x, int y) {
             else if (a) row[xx] = mix(row[xx], s, a);
         }
     }
+}
+
+bool Gfx::snap_begin(int w, int h) {
+    if (w <= 0 || h <= 0 || snapping_) return false;
+    flush();
+    snap_ok_ = false;
+    if (!soft()) {
+        if (!SDL_RenderTargetSupported(r_)) return false;
+        if (snap_tex_ && (snap_w_ != w || snap_h_ != h)) {
+            SDL_DestroyTexture(snap_tex_);
+            snap_tex_ = nullptr;
+        }
+        if (!snap_tex_) {
+            snap_tex_ = SDL_CreateTexture(r_, SDL_PIXELFORMAT_RGBA32, SDL_TEXTUREACCESS_TARGET, w, h);
+            if (!snap_tex_) return false;
+            SDL_SetTextureBlendMode(snap_tex_, SDL_BLENDMODE_NONE);
+        }
+        if (SDL_SetRenderTarget(r_, snap_tex_) != 0) return false;
+        SDL_RenderSetClipRect(r_, nullptr);
+    } else {
+        if (!cv_.px) return false;
+        snap_px_.resize((size_t)w * h);
+        snap_saved_ = cv_;
+        bool was_clipped = clipped_;
+        clipped_ = false;
+        set_canvas(Canvas{snap_px_.data(), w, h, w});
+        clipped_ = was_clipped;
+        clip_ = SDL_Rect{0, 0, w, h};
+    }
+    snap_w_ = w;
+    snap_h_ = h;
+    snapping_ = true;
+    return true;
+}
+
+void Gfx::snap_end() {
+    if (!snapping_) return;
+    flush();
+    snapping_ = false;
+    snap_ok_ = true;
+    if (!soft()) {
+        SDL_SetRenderTarget(r_, nullptr);
+        SDL_RenderSetClipRect(r_, nullptr);
+    } else {
+        clipped_ = false;
+        set_canvas(snap_saved_);
+    }
+}
+
+void Gfx::snap_draw() {
+    if (!snap_ok_) return;
+    if (!soft()) {
+        flush();
+        SDL_Rect dst{0, 0, snap_w_, snap_h_};
+        SDL_RenderCopy(r_, snap_tex_, nullptr, &dst);
+        calls_++;
+        return;
+    }
+    if (!cv_.px) return;
+    int w = std::min(snap_w_, cv_.w), h = std::min(snap_h_, cv_.h);
+    for (int y = 0; y < h; y++)
+        memcpy(cv_.px + (size_t)y * cv_.pitch, snap_px_.data() + (size_t)y * snap_w_, (size_t)w * 4);
+    calls_++;
+}
+
+void Gfx::snap_drop() {
+    if (snapping_) snap_end();
+    if (snap_tex_) SDL_DestroyTexture(snap_tex_);
+    snap_tex_ = nullptr;
+    std::vector<uint32_t>().swap(snap_px_);
+    snap_ok_ = false;
+    snap_w_ = snap_h_ = 0;
 }
 
 void Gfx::clip(int x, int y, int w, int h) {
