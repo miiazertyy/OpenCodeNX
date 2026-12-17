@@ -177,6 +177,12 @@ private:
     int chat_w() const { return w_ - 6 * g_.char_w(); }
     // The status row under the prompt and the blank row below it.
     int status_h() const { return 2 * g_.line_h(); }
+    // Dialogs as OpenCode's: a blank row, the title row and a blank row
+    // above the content, 3 columns at the sides, and a blank row, the
+    // hints and a blank row at the bottom.
+    int dlg_head() const { return 3 * g_.line_h(); }
+    int dlg_pad() const { return 3 * g_.char_w(); }
+    int dlg_foot() const { return 3 * g_.line_h(); }
     // The caret's blink; screenshots (OC_CLOCK set) always show it.
     static bool blink_on(int64_t ms) {
         static const bool fixed = getenv("OC_CLOCK") != nullptr;

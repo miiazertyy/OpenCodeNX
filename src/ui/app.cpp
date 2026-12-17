@@ -1615,21 +1615,21 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
     h = std::min(h, h_ - 40);
     int avail = osk_h_ > 0 && !modals_.empty() && modals_.back().kind == Kind::Text ? h_ - osk_h_ : h_;
     x = (w_ - w) / 2;
-    y = std::max(20, (avail - h) / 2);
+    // A quarter of the way down, as OpenCode's dialogs, when it fits.
+    y = std::max(20, std::min(avail / 4, (avail - h) / 2));
     g_.fill(x, y, w, h, th.panel);
-    g_.rect(x, y, w, h, th.border);
-    int lh = g_.line_h();
-    g_.text(x + 24, y + 16, title, th.text, kBold);
+    int lh = g_.line_h(), pad = dlg_pad();
+    g_.text(x + pad, y + lh, title, th.text, kBold);
     bool kbd = osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text;
     const char* esc = kbd ? "−" : "B";
-    int ew = hint_width(g_, esc, "close");
-    hint(x + w - ew - 8, y + 16, esc, "close", [this] {
+    int ew = hint_width(g_, esc, "close") - g_.char_w() * 3;
+    hint(x + w - pad - ew, y + lh, esc, "close", [this] {
         if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
         else press(Btn::B);
     });
     (void)esc;
-    x += 24;
-    y += 16 + lh + 12;
+    x += pad;
+    y += dlg_head();
 }
 
 void App::draw_modal(Modal& m) {
@@ -1723,14 +1723,26 @@ void App::draw_list(ListModal& l) {
     }
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
     bool show_filter = !l.filter.empty() || (physical_kb() && l.items.size() > 8);
-    if (l.side) rows = std::max(1, (h_ - (16 + lh + 12) - (show_filter ? filter_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
+    if (l.side) rows = std::max(1, (h_ - dlg_head() - (show_filter ? filter_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
     std::string qr_text = l.qr ? l.qr() : "";
     int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
     int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
     int qr_px = qr_n ? (qr_n + 8) * qr_mp : 0;
-    int pw = std::min(qr_n ? 1180 : 940, w_ - (qr_n ? 60 : 120));
-    int ph = 16 + lh + 12 + (show_filter ? filter_h : 0) + rows * row_h + 16 + lh + 20;
-    if (qr_n) ph = std::max(ph, 16 + lh + 12 + qr_px + lh + 24 + lh + 20);
+    // OpenCode's dialogs are 60 columns wide, or 88 ("large") when what
+    // they list needs it; lists with pictures get more.
+    int cw = g_.char_w();
+    int need = 0;
+    if (!qr_n && !l.icons)
+        for (const auto& it : l.items) {
+            if (it.header) continue;
+            int iw = g_.width(it.label, kBold) + (it.detail.empty() ? 0 : g_.width(it.detail) + 3 * cw) +
+                     (it.badge.empty() ? 0 : g_.width(it.badge) + 2 * cw) + (it.has_color ? 2 * cw : 0) + it.indent * 2 * cw;
+            need = std::max(need, iw);
+        }
+    int list_w = std::clamp(need + 2 * dlg_pad() + 3 * cw, 60 * cw, 88 * cw);
+    int pw = std::min(qr_n ? 1180 : l.icons ? 940 : list_w, w_ - (qr_n ? 60 : 120));
+    int ph = dlg_head() + (show_filter ? filter_h : 0) + rows * row_h + dlg_foot();
+    if (qr_n) ph = std::max(ph, dlg_head() + qr_px + lh + 24 + dlg_foot());
     int x, y;
     if (l.side) {
         // A full-height panel on the left, like VS Code's side bar.
@@ -1742,11 +1754,11 @@ void App::draw_list(ListModal& l) {
         int ew = hint_width(g_, "B", "close");
         hint(pw - ew - 8, 16, "B", "close", [this] { press(Btn::B); });
         x = 24;
-        y = 16 + lh + 12;
+        y = dlg_head();
     } else {
         panel(pw, ph, l.title, x, y);
     }
-    int inner = pw - 48 - (qr_n ? qr_px + 32 : 0);
+    int inner = pw - 2 * dlg_pad() - (qr_n ? qr_px + 32 : 0);
     if (qr_n) {
         int qx = x + inner + 32, qy = y;
         draw_qr(qx, qy, qr_mp, qr_text);
@@ -1833,7 +1845,8 @@ void App::draw_list(ListModal& l) {
         } else if (l.side) {
             tx += 20;   // the tree lines up whether or not a file is marked
         }
-        int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), inner / 2);
+        int lw0 = g_.width(it.label, sel ? kBold : kRegular);
+        int dw = it.detail.empty() ? 0 : std::min(g_.width(it.detail), std::max(inner / 2, inner - (tx - x) - lw0 - 48));
         int bw = it.badge.empty() ? 0 : g_.width(it.badge) + 12;
         uint32_t lc = it.dim ? blend(th.muted, th.bg, 0.3f) : sel ? th.text : blend(th.text, th.muted, 0.25f);
         int lx = g_.text(tx, ry + 4, it.label, lc, sel ? kBold : kRegular,
@@ -1863,9 +1876,9 @@ void App::draw_list(ListModal& l) {
         g_.fill(x + inner + 10, y + (int)((view_h - thumb) * f), 3, thumb, th.border);
         std::string more = std::to_string(l.first_vis + 1) + "–" + std::to_string(std::max(l.first_vis + 1, l.last_vis + 1)) +
                            " of " + std::to_string(n);
-        if (!l.side) g_.text(x + inner - g_.width(more), y + view_h + 6, more, th.muted);
+        if (!l.side) g_.text(x + inner - g_.width(more), y + view_h + (l.side ? 6 : lh), more, th.muted);
     }
-    int hy = y + rows * row_h + 6;
+    int hy = y + rows * row_h + (l.side ? 6 : lh);   // after a blank row, as OpenCode's footer
     int hx = x;
     bool selectable = false;
     for (int i : vis)
@@ -1890,7 +1903,7 @@ void App::draw_text_modal(TextModal& t) {
     const Theme& th = *th_;
     int lh = g_.line_h();
     int pw = std::min(900, w_ - 120);
-    int max_nl = osk_h_ > 0 ? std::max(2, (h_ - osk_h_ - 40 - (16 + lh + 12 + 20 + 16 + lh + 20)) / lh) : 10;
+    int max_nl = osk_h_ > 0 ? std::max(2, (h_ - osk_h_ - 40 - (dlg_head() + 12 + dlg_foot())) / lh) : 10;
     max_nl = std::min(max_nl, 10);
     std::string shown = t.ed.text;
     if (t.secret) {
@@ -1898,13 +1911,14 @@ void App::draw_text_modal(TextModal& t) {
         size_t i = 0;
         while (i < t.ed.text.size()) { utf8_next(t.ed.text, i); shown += "*"; }
     }
-    int nl = std::clamp((int)wrap_edit(g_, shown, pw - 48 - 20).size(), 1, max_nl);
-    int ph = 16 + lh + 12 + nl * lh + 20 + 16 + lh + 20;
+    int inner = pw - 2 * dlg_pad();
+    int nl = std::clamp((int)wrap_edit(g_, shown, inner - 20).size(), 1, max_nl);
+    int ph = dlg_head() + nl * lh + 12 + dlg_foot();
     int x, y;
     panel(pw, ph, t.title, x, y);
-    g_.fill(x, y, pw - 48, nl * lh + 12, th.element);
-    draw_editor(t.ed, x + 10, y + 6, pw - 48 - 20, max_nl, blink_on(frame_ms_), t.secret, th.text);
-    int hy = y + nl * lh + 26;
+    g_.fill(x, y, inner, nl * lh + 12, th.element);
+    draw_editor(t.ed, x + 10, y + 6, inner - 20, max_nl, blink_on(frame_ms_), t.secret, th.text);
+    int hy = y + nl * lh + 12 + lh;
     int hx = x;
     if (osk_on()) {
         hx = hint(hx, hy, "ZR", "ok", [this] { key_enter(false); });
@@ -1920,18 +1934,19 @@ void App::draw_text_modal(TextModal& t) {
 void App::draw_confirm(ConfirmModal& c) {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    int pw = std::min(760, w_ - 160);
-    LayoutCtx ctx = layout_ctx(pw - 48);
+    int pw = std::min(60 * g_.char_w(), w_ - 160);
+    int inner = pw - 2 * dlg_pad();
+    LayoutCtx ctx = layout_ctx(inner);
     std::vector<Line> tmp;
     wrap(ctx, inline_runs(c.body, th.text, th), Line{}, tmp);
-    int ph = 16 + lh + 12 + (int)tmp.size() * lh + 20 + lh + 24;
+    int ph = dlg_head() + (int)tmp.size() * lh + dlg_foot();
     int x, y;
     panel(pw, ph, c.title, x, y);
     for (const auto& l : tmp) {
-        draw_line(l, x, y, pw - 48);
+        draw_line(l, x, y, inner);
         y += lh;
     }
-    y += 16;
+    y += lh;
     int hx = x;
     hx = hint(hx, y, "A", "Yes", [this] { press(Btn::A); });
     hint(hx, y, "B", "No", [this] { press(Btn::B); });
@@ -1962,7 +1977,7 @@ void App::draw_help() {
     };
     int n = (int)(sizeof(rows) / sizeof(rows[0]));
     int pw = std::min(900, w_ - 120);
-    int ph = 16 + lh + 12 + n * lh + 24;
+    int ph = dlg_head() + n * lh + lh;
     int x, y;
     panel(pw, ph, "Help · OpenCodeNX " + std::string(kVersion), x, y);
     int kw = g_.width("Stick / D-pad") + 30;
