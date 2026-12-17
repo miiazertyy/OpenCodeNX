@@ -1,8 +1,18 @@
 // console_ctl.cpp: see console_ctl.hpp.
 #include "console_ctl.hpp"
 
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -100,6 +110,157 @@ void install_agent(Engine& e) {
     vfs::write_file(dir + "/version", APP_VERSION);
 }
 
+uint64_t mono_ms() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Waits for fd in short steps (each wait holds one of the app's few network
+// sessions): 1 when it is ready, 0 at the deadline, -1 on an error.
+int wait_fd(int fd, short ev, uint64_t deadline) {
+    for (;;) {
+        uint64_t n = mono_ms();
+        if (n >= deadline) return 0;
+        pollfd p{fd, ev, 0};
+        int r = poll(&p, 1, (int)std::min<uint64_t>(100, deadline - n));
+        if (r < 0 && errno == EINTR) continue;
+        if (r < 0) return -1;
+        if (r > 0) return 1;
+    }
+}
+
+std::string header_value(const std::string& head, const char* name) {
+    std::string low = head;
+    for (auto& c : low) c = (char)tolower((unsigned char)c);
+    std::string key = std::string("\r\n") + name + ":";
+    size_t i = low.find(key);
+    if (i == std::string::npos) return "";
+    i += key.size();
+    size_t e = head.find("\r\n", i);
+    std::string v = head.substr(i, e == std::string::npos ? std::string::npos : e - i);
+    while (!v.empty() && (v[0] == ' ' || v[0] == '\t')) v.erase(0, 1);
+    while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.pop_back();
+    return v;
+}
+
+// One HTTP/1.0 exchange with the sysmodule over a plain socket. No curl in
+// between, and a failure says how far it got. connected: whether the
+// connection was made (when it wasn't, another address may work).
+Reply raw_call(const std::string& host, int port, const std::string& method, const std::string& path, const std::string& token,
+               const std::string& body, long timeout_sec, bool& connected) {
+    Reply r;
+    connected = false;
+    std::string where = host + ":" + std::to_string(port);
+    auto fail = [&](const std::string& why) {
+        r.cause = why;
+        return r;
+    };
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host.c_str(), &a.sin_addr) != 1) return fail("the address " + host + " isn't an IPv4 address");
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return fail(std::string("the app got no socket (") + strerror(errno) + ")");
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    uint64_t t0 = mono_ms();
+    uint64_t deadline = t0 + (uint64_t)(timeout_sec > 0 ? timeout_sec : 30) * 1000;
+    if (connect(fd, (sockaddr*)&a, sizeof a) != 0) {
+        if (errno != EINPROGRESS && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            std::string e = strerror(errno);
+            close(fd);
+            return fail("connecting to " + where + " failed: " + e);
+        }
+        int w = wait_fd(fd, POLLOUT, std::min(deadline, t0 + 3000));
+        int soerr = 0;
+        socklen_t sl = sizeof soerr;
+        if (w > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0) soerr = errno;
+        if (w <= 0 || soerr) {
+            close(fd);
+            return fail(w == 0 ? "connecting to " + where + " took over 3 s"
+                               : "connecting to " + where + " failed: " + strerror(soerr ? soerr : errno));
+        }
+    }
+    connected = true;
+    std::string req = method + " " + path + " HTTP/1.0\r\nHost: " + where + "\r\nConnection: close\r\n";
+    if (!token.empty()) req += "Authorization: Bearer " + token + "\r\n";
+    if (!body.empty() || method == "POST" || method == "PUT")
+        req += "Content-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n";
+    req += "\r\n";
+    req += body;
+#ifdef MSG_NOSIGNAL
+    const int flags = MSG_NOSIGNAL;
+#else
+    const int flags = 0;
+#endif
+    for (size_t off = 0; off < req.size();) {
+        ssize_t n = send(fd, req.data() + off, req.size() - off, flags);
+        if (n > 0) {
+            off += (size_t)n;
+            continue;
+        }
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && wait_fd(fd, POLLOUT, deadline) > 0) continue;
+        std::string e = n < 0 ? strerror(errno) : "timed out";
+        close(fd);
+        return fail("connected to " + where + ", but sending the request failed (" + e + ")");
+    }
+    std::string in;
+    size_t head = std::string::npos, want = std::string::npos;
+    std::string stopped;
+    for (;;) {
+        if (head != std::string::npos && want != std::string::npos && in.size() >= head + 4 + want) break;
+        char buf[16384];
+        ssize_t n = recv(fd, buf, sizeof buf, 0);
+        if (n > 0) {
+            in.append(buf, (size_t)n);
+            if (head == std::string::npos && (head = in.find("\r\n\r\n")) != std::string::npos) {
+                std::string cl = header_value(in.substr(0, head + 2), "content-length");
+                if (!cl.empty()) want = (size_t)strtoull(cl.c_str(), nullptr, 10);
+            }
+            if (in.size() > (size_t)(16u << 20)) {
+                stopped = "the answer is over 16 MB";
+                break;
+            }
+            continue;
+        }
+        if (n == 0) break;   // closed: the end of the answer
+        if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            int w = wait_fd(fd, POLLIN, deadline);
+            if (w > 0) continue;
+            stopped = w == 0 ? "timed out" : strerror(errno);
+            break;
+        }
+        stopped = strerror(errno);
+        break;
+    }
+    close(fd);
+    long secs = (long)((mono_ms() - t0 + 500) / 1000);
+    if (head == std::string::npos) {
+        if (in.empty())
+            return fail("connected to " + where + " and sent the request, but " +
+                        (stopped.empty() ? std::string("it closed the connection without answering")
+                         : stopped == "timed out" ? "no answer came in " + std::to_string(secs) + " s"
+                                                  : "the connection failed (" + stopped + ")"));
+        return fail("connected to " + where + ", but the answer stopped after " + std::to_string(in.size()) + " bytes" +
+                    (stopped.empty() ? "" : " (" + stopped + ")"));
+    }
+    if (in.compare(0, 5, "HTTP/") != 0) return fail("connected to " + where + ", but what came back isn't HTTP");
+    size_t sp = in.find(' ');
+    r.status = sp == std::string::npos ? 0 : strtol(in.c_str() + sp + 1, nullptr, 10);
+    std::string hd = in.substr(0, head + 2);
+    r.type = header_value(hd, "content-type");
+    r.body = in.substr(head + 4, want == std::string::npos ? std::string::npos : want);
+    if (want != std::string::npos && r.body.size() < want)
+        return fail("connected to " + where + ", but the answer stopped after " + std::to_string(r.body.size()) + " of " +
+                    std::to_string(want) + " bytes" + (stopped.empty() ? "" : " (" + stopped + ")"));
+    return r;
+}
+
+// The address that answered last: 127.0.0.1 normally, the console's own
+// address on the local network when this console doesn't let the app reach
+// the sysmodule on 127.0.0.1.
+std::mutex g_via_mu;
+std::string g_via;
+std::string g_last_cause;   // what the last failed request to it got
+
 }  // namespace
 
 std::string Reply::message() const {
@@ -130,7 +291,13 @@ bool target(Engine& e, Target& t, std::string& err) {
                     "its address and token in opencodenx.json: \"console\": {\"url\": \"http://CONSOLE-IP:4097\", \"token\": \"...\"}.";
         return false;
     }
-    t.base = "http://127.0.0.1:" + std::to_string((int)c["port"].integer(kPort));
+    t.port = (int)c["port"].integer(kPort);
+    t.lan = c["lan"].boolean(false);
+    {
+        std::lock_guard<std::mutex> g(g_via_mu);
+        t.host = t.lan && !g_via.empty() ? g_via : "127.0.0.1";
+    }
+    t.base = "http://" + t.host + ":" + std::to_string(t.port);
     t.token = c["token"].str();
     t.local = true;
     t.engine = &e;
@@ -138,6 +305,48 @@ bool target(Engine& e, Target& t, std::string& err) {
 }
 
 Reply call(const Target& t, const std::string& method, const std::string& path, const std::string& body, long timeout) {
+    if (t.local && !t.host.empty()) {
+        // The sysmodule on this console: a plain socket, then (when that
+        // address can't be reached and it listens on the local network) the
+        // console's own address.
+        bool connected = false;
+        Reply r = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected);
+        std::string host = t.host;
+        if (!r.cause.empty() && !connected && t.lan && platform::is_switch()) {
+            std::string ip = platform::local_ip();
+            if (!ip.empty() && ip != host && ip != "0.0.0.0") {
+                bool c2 = false;
+                Reply r2 = raw_call(ip, t.port, method, path, t.token, body, timeout, c2);
+                if (r2.cause.empty() || c2) {
+                    r2.cause = r2.cause.empty() ? "" : r2.cause + "; before that, " + r.cause;
+                    r = std::move(r2);
+                    host = ip;
+                } else {
+                    r.cause += "; and " + r2.cause;
+                }
+            }
+        }
+        {
+            std::lock_guard<std::mutex> g(g_via_mu);
+            if (r.cause.empty()) {
+                g_via = host == "127.0.0.1" ? "" : host;
+                g_last_cause.clear();
+            } else {
+                g_last_cause = r.cause;
+            }
+        }
+        if (!r.cause.empty()) {
+            r.error = "the OpenCodeNX sysmodule isn't answering: " + r.cause;
+            if (t.engine) {
+                std::string why = diagnose(*t.engine);
+                if (!why.empty()) r.error += " (" + why + ")";
+            }
+            return r;
+        }
+        if (r.type.find("json") != std::string::npos) Json::parse(r.body, r.json);
+        if (r.status == 401) r.json["error"] = "the OpenCodeNX sysmodule turned the token down (check the token in Settings, Console control)";
+        return r;
+    }
     http::Request rq;
     rq.method = method;
     rq.url = t.base + path;
@@ -186,18 +395,33 @@ Json state(Engine& e) {
     s["running"] = false;
     std::string got;   // what the app's request to it got
     if (target(e, t, err)) {
+        Reply r = call(t, "GET", "/v1/ping", "", 3);
+        if (t.local) target(e, t, err);   // the address that answered
         s["url"] = t.base;
         s["remote"] = !t.local;
-        Reply r = call(t, "GET", "/v1/ping", "", 3);
         if (r.ok()) {
             s["running"] = true;
             s["version"] = r.json["version"].str();
         } else {
-            got = !r.cause.empty() ? r.cause : "HTTP " + std::to_string(r.status);
+            got = !r.cause.empty() ? r.cause : "an answer with HTTP " + std::to_string(r.status) + (r.body.empty() ? "" : ": " + r.body.substr(0, 120));
         }
     }
-    if (!s["running"].boolean() && s["enabled"].boolean() && platform::is_switch())
-        s["problem"] = diagnose(e) + (got.empty() ? "" : "; the app's request to it got: " + got);
+    if (!s["running"].boolean() && s["enabled"].boolean() && platform::is_switch()) {
+        // In sentences, for the menu, and kept in a file to send.
+        std::string why = diagnose(e);
+        if (!why.empty()) why[0] = (char)toupper((unsigned char)why[0]);
+        std::string p = why + ".";
+        if (!got.empty()) p += " The app's request to it: " + got + ".";
+        s["problem"] = p;
+        std::string log = e.data_dir() + "/console-control.log";
+        std::string old;
+        vfs::read_file(log, old);
+        if (old.size() > 32 * 1024) old = old.substr(old.size() - 16 * 1024);
+        if (old.find(p) == std::string::npos) {
+            old += local_time_string(now_ms()) + "  " + p + "\n";
+            vfs::write_file(log, old);
+        }
+    }
     if (platform::is_switch()) s["address"] = platform::local_ip();
     return s;
 }

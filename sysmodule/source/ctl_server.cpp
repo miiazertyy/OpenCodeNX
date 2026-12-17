@@ -26,6 +26,7 @@ constexpr size_t kMaxBody = 1 << 20;
 constexpr size_t kMaxHeld = 16;
 constexpr uint64_t kIdleMs = 15000;     // a connection that sends nothing is closed
 constexpr uint64_t kDrainMs = 3000;     // the most an answered one is read after
+constexpr int kCtlLogFirst = 12;         // the control port's first requests are logged (then only failures)
 constexpr int kWorkers = 4;   // threads answering requests
 // The virtual controller is unplugged after this long unused.
 constexpr uint64_t kPadIdleMs = 120000;
@@ -466,17 +467,25 @@ void Server::serve() {
                 close(fd);
                 continue;
             }
-            if (!private_addr(ip) || (!lan && (ip >> 24) != 127)) {
-                char who[24];
-                snprintf(who, sizeof who, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
-                if (web) note(std::string("refused ") + who + ": not on the local network");
+            // 0.0.0.0: a peer this console doesn't name (a connection from
+            // this console itself; none comes from that address on a network).
+            bool here = (ip >> 24) == 127 || ip == 0;
+            char who[24];
+            snprintf(who, sizeof who, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+            const char* port_name = web ? "web" : "control";
+            if (!here && (!private_addr(ip) || !lan)) {
+                note(std::string(port_name) + " port: refused " + who + (lan ? ": not on the local network" : ": the local network is off"));
                 reject(fd, 403);
                 continue;
             }
             if (busy >= kMaxHeld) {
-                if (web) note("busy: " + std::to_string(busy) + " connections open, answered 503");
+                note(std::string(port_name) + " port: busy, " + std::to_string(busy) + " connections open, answered " + who + " with 503");
                 reject(fd, 503);
                 continue;
+            }
+            if (!web && ctl_logged_ < kCtlLogFirst) {
+                ctl_logged_++;
+                note(std::string("control port: connection from ") + who);
             }
             held_.push_back({fd, web, false, now});
         }
@@ -559,6 +568,10 @@ void Server::connection(int fd, bool web_port) {
     while ((head_end = req.find("\r\n\r\n")) == std::string::npos && req.size() < 16384)
         if (!readsome()) break;
     if (req.empty()) {   // the browser closed a connection it didn't use
+        if (!web_port && ctl_answered_ < kCtlLogFirst) {
+            ctl_answered_++;
+            note("control port: a connection closed or waited 15 s without a request");
+        }
         close(fd);
         conns_--;
         return;
@@ -617,9 +630,11 @@ void Server::connection(int fd, bool web_port) {
                        "\r\nContent-Type: " + type + "\r\nContent-Length: " + std::to_string(out.size()) +
                        "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
     bool sent = send_all(fd, resp.data(), resp.size()) && send_all(fd, out.data(), out.size());
-    if (web_port && (status != 200 || path == "/" || !sent))
-        note((method.empty() ? std::string("(no request)") : method + " " + path) + ": " + std::to_string(status) +
-             (sent ? "" : ", the browser left before the answer was sent"));
+    if (web_port ? (status != 200 || path == "/" || !sent) : (status != 200 || !sent || ctl_answered_ < kCtlLogFirst)) {
+        if (!web_port) ctl_answered_++;
+        note(std::string(web_port ? "" : "control port: ") + (method.empty() ? std::string("(no request)") : method + " " + path) + ": " +
+             std::to_string(status) + (sent ? "" : web_port ? ", the browser left before the answer was sent" : ", the answer couldn't be sent"));
+    }
     done_with(fd);
     conns_--;
 }

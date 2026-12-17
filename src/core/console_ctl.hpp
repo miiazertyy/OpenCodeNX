@@ -29,6 +29,11 @@ struct Target {
     std::string base, token;
     bool local = false;
     Engine* engine = nullptr;   // local: to say why it doesn't answer
+    // local: the sysmodule's address and port, and whether it also listens
+    // on the local network (then the console's own address is tried too)
+    std::string host;
+    int port = 0;
+    bool lan = false;
 };
 bool target(Engine& e, Target& t, std::string& err);
 

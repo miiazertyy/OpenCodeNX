@@ -4149,6 +4149,36 @@ int App::draw_qr(int x, int y, int mp, const std::string& text) {
 
 // ─── Phone & PC ──────────────────────────────────────────────────────────────
 
+// Splits text into lines of at most n characters, at spaces (for notes
+// in a list, which are one row each).
+static std::vector<std::string> wrap_words(const std::string& text, size_t n) {
+    std::vector<std::string> out;
+    std::string line;
+    size_t line_n = 0;
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t j = text.find(' ', i);
+        if (j == std::string::npos) j = text.size();
+        std::string w = text.substr(i, j - i);
+        size_t wn = 0;
+        for (unsigned char c : w) wn += (c & 0xC0) != 0x80;
+        if (line_n && line_n + 1 + wn > n) {
+            out.push_back(line);
+            line.clear();
+            line_n = 0;
+        }
+        if (line_n) {
+            line += ' ';
+            line_n++;
+        }
+        line += w;
+        line_n += wn;
+        i = j + 1;
+    }
+    if (!line.empty()) out.push_back(line);
+    return out;
+}
+
 static std::string ago(int64_t ms) {
     int64_t s = std::max<int64_t>(0, (now_ms() - ms) / 1000);
     if (s < 60) return "just now";
@@ -4462,13 +4492,17 @@ void App::open_console_control(bool refresh) {
         it.label = label;
         return it;
     };
+    // Notes are one row each: long ones go on several.
+    auto notes = [&](const std::string& text) {
+        for (const auto& line : wrap_words(text, 74)) l.items.push_back(note(line));
+    };
     bool on = st["enabled"].boolean() && st["boot"].boolean();
     std::string problem = st["problem"].str();
     std::string state = console_busy_ ? "working…" : !have ? "checking…" : !on ? "off" : st["running"].boolean() ? "on, running"
                                                                            : problem.empty() ? "on, starting" : "on, not answering";
     l.items.push_back(item("on", "Console control", state));
     if (have && on && !st["running"].boolean() && !console_busy_) {
-        if (!problem.empty()) l.items.push_back(note("The sysmodule " + problem + "."));
+        if (!problem.empty()) notes(problem);
         l.items.push_back(item("restart", "Restart the sysmodule", "stop it and start it again"));
     }
     l.items.push_back(item("lan", "Also from the local network", st["lan"].boolean() ? "on" : "off"));
@@ -4477,13 +4511,13 @@ void App::open_console_control(bool refresh) {
         if (st["lan"].boolean())
             l.items.push_back(item("addr", "Address", platform::local_ip() + ":" + std::to_string((int)st["port"].integer(console::kPort))));
     }
-    l.items.push_back(note("Lets the agent see the screen, press buttons, type and read or change the running game's memory"));
-    l.items.push_back(note("through the OpenCodeNX sysmodule, which keeps working while a game runs. It needs Atmosphere."));
+    notes("Lets the agent see the screen, press buttons, type and read or change the running game's memory "
+          "through the OpenCodeNX sysmodule, which keeps working while a game runs. It needs Atmosphere.");
     if (on)
-        l.items.push_back(note(st["overlay_loader"].boolean()
-                                   ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, cheats and macros."
-                                   : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand."));
-    l.items.push_back(note("Using it in online games can get the console banned from Nintendo's online services."));
+        notes(st["overlay_loader"].boolean()
+                  ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, cheats and macros."
+                  : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand.");
+    notes("Using it in online games can get the console banned from Nintendo's online services.");
     int gen = console_gen_;
     l.tick = [this, gen] {
         if (console_gen_ != gen && !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "console")

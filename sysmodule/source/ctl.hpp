@@ -344,6 +344,7 @@ private:
     uint64_t moved_at_ = 0;
     int moved_ = 0;
     std::atomic<int> conns_{0};
+    std::atomic<int> ctl_logged_{0}, ctl_answered_{0};   // the control port's connections logged so far
     uint64_t started_ = 0;
 };
 

@@ -9756,6 +9756,67 @@ TEST(chat_agent_handover) {
 }
 
 // The console tool and console control, against ocnxd on a pretend console.
+// The app's requests to the sysmodule on the console say how far they got.
+TEST(console_call_says_where_it_stopped) {
+    int ls = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(ls, (sockaddr*)&a, sizeof a) == 0 && listen(ls, 4) == 0);
+    socklen_t al = sizeof a;
+    getsockname(ls, (sockaddr*)&a, &al);
+    console::Target t;
+    t.local = true;
+    t.host = "127.0.0.1";
+    t.port = ntohs(a.sin_port);
+    t.base = "http://127.0.0.1:" + std::to_string(t.port);
+    std::string where = "127.0.0.1:" + std::to_string(t.port);
+    // Accepted, then nothing: no answer in the time given.
+    std::atomic<int> mode{0};
+    std::thread th([&] {
+        for (int i = 0; i < 3; i++) {
+            int fd = accept(ls, nullptr, nullptr);
+            if (fd < 0) return;
+            char buf[4096];
+            if (mode == 0) {
+                recv(fd, buf, sizeof buf, 0);
+                std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+            } else if (mode == 1) {
+                recv(fd, buf, sizeof buf, 0);
+            } else {
+                std::string got;
+                while (got.find("\r\n\r\n") == std::string::npos) {
+                    ssize_t n = recv(fd, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    got.append(buf, (size_t)n);
+                }
+                std::string body = got.find("GET /v1/ping HTTP/1.0\r\n") == 0 && got.find("Authorization: Bearer tok\r\n") != std::string::npos
+                                       ? "{\"ok\":true,\"version\":\"9\"}" : "{}";
+                std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                                   "\r\nConnection: close\r\n\r\n" + body;
+                send(fd, resp.data(), resp.size(), 0);
+            }
+            close(fd);
+            mode++;
+        }
+    });
+    t.token = "tok";
+    console::Reply r = console::call(t, "GET", "/v1/ping", "", 1);
+    CHECK_EQ(r.cause, "connected to " + where + " and sent the request, but no answer came in 1 s");
+    CHECK(!r.ok() && r.message().find("isn't answering: connected to") != std::string::npos);
+    while (mode == 0) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    r = console::call(t, "GET", "/v1/ping", "", 2);
+    CHECK_EQ(r.cause, "connected to " + where + " and sent the request, but it closed the connection without answering");
+    while (mode == 1) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    r = console::call(t, "GET", "/v1/ping", "", 2);
+    CHECK(r.ok() && r.json["version"].str() == "9");
+    th.join();
+    close(ls);
+    // Nothing listening.
+    r = console::call(t, "GET", "/v1/ping", "", 2);
+    CHECK_EQ(r.cause, "connecting to " + where + " failed: Connection refused");
+}
+
 TEST(console_tool) {
     using namespace ocnxd;
     vfs::mkdirs("/occ/data");
@@ -9860,7 +9921,8 @@ TEST(console_tool) {
     conf["port"] = 1;
     vfs::write_file("/occ/data/console-control.json", conf.dump());
     r = run(R"({"action":"status"})");
-    CHECK(r.error && r.output.find("the OpenCodeNX sysmodule isn't answering at http://127.0.0.1:1") == 0);
+    // It says how far the request got.
+    CHECK(r.error && r.output.find("the OpenCodeNX sysmodule isn't answering: connecting to 127.0.0.1:1 failed: Connection refused") == 0);
 
     CHECK(console::disable(e, err));
     st = console::state(e);
