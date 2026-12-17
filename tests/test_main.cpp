@@ -9261,6 +9261,12 @@ TEST(ocnxd_server) {
     CHECK_EQ(st, 200);
     rec = r["steps"].dump();
     CHECK(rec.find(R"({"set":{"buttons":[],"touch":[200,300]}})") != std::string::npos);
+    {
+        // The recording is written as text: still one JSON object, steps first.
+        std::string raw = http_call(port, "POST", "/v1/input/record", R"({"seconds":0.2})", tok, &st);
+        CHECK(st == 200 && raw.compare(0, 10, "{\"steps\":[") == 0 && raw.size() > 20 &&
+              raw.compare(raw.size() - 11, 11, ",\"ok\":true}") == 0);
+    }
     CHECK(rec.find("[202,301]") == std::string::npos);   // under 4 pixels: the same touch
     CHECK(rec.find(R"("touch":[260,300])") != std::string::npos);
     be.clear_events();
@@ -9271,6 +9277,36 @@ TEST(ocnxd_server) {
         if (starts_with(e.what, "touch ")) touches.push_back(e.what);
     CHECK(touches.size() == 3 && touches[0] == "touch 200,300" && touches[1] == "touch 260,300" && touches[2] == "touch -");
     be.set_player_touch({});
+    // Steps are read one at a time from the body's text, checked before
+    // anything is pressed; bodies that nest too deep are turned away.
+    be.clear_events();
+    r = call("POST", "/v1/input", R"({"steps":[{"press":"A"}, {"press":"B"} , {"press":"NOPE"}], "x": [1, {"y": "]"}]})");
+    CHECK(st == 400 && r["error"].str().find("step 3:") == 0);
+    CHECK(be.events().empty());
+    r = call("POST", "/v1/input", R"({"steps":[{"press":"A"},{"press":]}]})");
+    CHECK(st == 400);
+    r = call("POST", "/v1/input", R"({"steps":{"press":"A"}})");
+    CHECK(st == 400 && r["error"].str() == "steps are a list");
+    r = call("POST", "/v1/input", R"([1,2])");
+    CHECK(st == 400 && r["error"].str() == "the body is a JSON object");
+    {
+        std::string deep = "{\"steps\":[{\"press\":\"A\",\"x\":";
+        for (int k = 0; k < 40; k++) deep += "[";
+        for (int k = 0; k < 40; k++) deep += "]";
+        deep += "}]}";
+        r = call("POST", "/v1/input", deep);
+        CHECK(st == 400 && r["error"].str().find("over 32 deep") != std::string::npos);
+    }
+    r = call("POST", "/v1/input", R"({"steps":[{"press":"A","ms":10}, {"wait":5}]})");
+    CHECK_EQ(st, 200);
+    // Short of memory: a request is answered 503 instead of running it out.
+    be.set_heap(1536 * 1024, 100 * 1024);
+    r = call("GET", "/v1/status", "");
+    CHECK(st == 503 && r["error"].str().find("short of memory") != std::string::npos);
+    be.set_heap(1536 * 1024, 900 * 1024);
+    r = call("GET", "/v1/status", "");
+    CHECK_EQ(st, 200);
+    be.set_heap(0, 0);
     call("POST", "/v1/input", R"({"steps":[{"set":{"touch":[5]}}]})");
     CHECK_EQ(st, 400);
 

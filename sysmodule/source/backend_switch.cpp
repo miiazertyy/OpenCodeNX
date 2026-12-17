@@ -4,10 +4,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 #include <map>
+#include <unistd.h>
 #include <mutex>
 
 #include "ctl.hpp"
+
+extern "C" {
+extern void* fake_heap_start;
+extern void* fake_heap_end;
+}
 #include "dmntcht.h"
 
 namespace ocnxd {
@@ -49,14 +56,42 @@ public:
             if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
             caps_ = true;
         }
+        // The capture needs a 512 KB buffer, though a picture is usually
+        // 100 to 300 KB: the buffer is cut down to the picture before it's
+        // copied out, so the two are never both whole.
         const size_t cap = 0x80000;
         void* buf = malloc(cap);
-        if (!buf) { err = "out of memory for the screenshot"; return false; }
+        if (!buf) { err = "the sysmodule is short of memory for a screenshot right now; try again in a moment"; return false; }
         u64 size = 0;
         Result rc = capsscCaptureJpegScreenShot(&size, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
-        if (R_SUCCEEDED(rc)) out.assign((const char*)buf, size);
+        if (R_FAILED(rc)) { free(buf); err = rc_text("the screenshot", rc); return false; }
+        if (size > cap) size = cap;
+        void* small = realloc(buf, size ? size : 1);   // shrinks in place
+        if (small) buf = small;
+        size_t hs = 0, hf = 0, hp = 0;
+        if (heap(hs, hf, hp) && hf < size + 64 * 1024) {
+            free(buf);
+            err = "the sysmodule is short of memory for a screenshot right now; try again in a moment";
+            return false;
+        }
+        out.assign((const char*)buf, size);
         free(buf);
-        if (R_FAILED(rc)) { err = rc_text("the screenshot", rc); return false; }
+        return true;
+    }
+
+    bool heap(size_t& size, size_t& free_bytes, size_t& peak) override {
+        char* lo = (char*)fake_heap_start;
+        char* hi = (char*)fake_heap_end;
+        if (!lo || hi <= lo) return false;
+        struct mallinfo mi = mallinfo();
+        char* brk = (char*)sbrk(0);
+        size = (size_t)(hi - lo);
+        size_t top = (brk != (char*)-1 && brk >= lo && brk <= hi) ? (size_t)(hi - brk) : 0;
+        free_bytes = (size_t)mi.fordblks + top;
+        if (free_bytes > size) free_bytes = size;
+        // newlib's usmblks is the most it ever took with sbrk.
+        peak = (size_t)mi.usmblks > (size_t)mi.arena ? (size_t)mi.usmblks : (size_t)mi.arena;
+        if (peak > size) peak = size;
         return true;
     }
 

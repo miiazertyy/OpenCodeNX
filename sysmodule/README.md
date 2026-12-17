@@ -45,6 +45,19 @@ resets the connection, and the browser drops the answer).
 port: when the sysmodule took it or gave it to the app, why it couldn't
 take it, the page loads and every answer other than 200.
 
+### Memory
+
+The sysmodule takes about 2 MB of the system's memory while it runs: its
+code (about 300 KB), a 128 KB main stack and a 1.5 MB heap, which holds
+the socket pool (384 KB), four request threads with 64 KB stacks and, for
+the moment it's taken, a screenshot (512 KB). A request body is 512 KB at
+most and nests lists and objects 32 deep at most; input steps are built
+one at a time from the body's text, and a recording is written as text,
+so a minute of stick moves stays a few hundred KB. A request that would
+run the heap out is answered `503` ("short of memory") instead. web.log
+has `memory:` lines: the heap in use at the start, then each time its
+high-water mark grows by 64 KB.
+
 ### The chat agent (OpenCodeNX-chat)
 
 When an allowed browser asks for one of the app's routes (`/app`,

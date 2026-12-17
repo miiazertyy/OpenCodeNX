@@ -12,6 +12,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
+#include <algorithm>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -20,7 +21,13 @@ namespace ocnxd {
 
 namespace {
 
-constexpr size_t kMaxBody = 1 << 20;
+// A minute of recorded stick moves is about 250 KB of steps.
+constexpr size_t kMaxBody = 512 * 1024;
+constexpr int kMaxDepth = 32;            // lists and objects in a body, nested
+// A request isn't started with less of the heap free than this: it is
+// answered 503 instead of running out (which would crash the console).
+constexpr size_t kMinFree = 192 * 1024;
+constexpr size_t kWorkerStack = 64 * 1024;   // bodies nest 32 deep at most
 // Connections kept at once: waiting for their request, being answered, or
 // read to their end after the answer. Past it a new one is answered 503.
 constexpr size_t kMaxHeld = 16;
@@ -217,7 +224,7 @@ void Server::start_workers() {
     for (int i = 0; i < kWorkers; i++) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 128 * 1024);
+        pthread_attr_setstacksize(&attr, kWorkerStack);
         pthread_t th;
         if (pthread_create(&th, &attr, [](void* p) -> void* {
                 ((Server*)p)->worker();
@@ -384,7 +391,9 @@ void Server::pick_step() {
 }
 
 void Server::serve() {
+    bool first = workers_.empty();
     start_workers();
+    if (first) note_heap(true);
     uint64_t checked = real_ms();
     std::vector<pollfd> p;
     auto dispatch = [&](int fd, bool web) {
@@ -630,13 +639,21 @@ void Server::connection(int fd, bool web_port) {
             }
             i = e;
         }
+        size_t hsize = 0, hfree = 0, hpeak = 0;
+        bool known = be_.heap(hsize, hfree, hpeak);
         if (clen > kMaxBody) {
             status = 413;
-            out = "{\"ok\":false,\"error\":\"the body is over 1 MB\"}";
+            out = "{\"ok\":false,\"error\":\"the body is over 512 KB\"}";
+        } else if (known && hfree < kMinFree + clen) {
+            status = 503;
+            out = "{\"ok\":false,\"error\":\"the sysmodule is short of memory right now (" + std::to_string(hfree / 1024) +
+                  " KB free); try again in a moment\"}";
         } else {
+            req.reserve(head_end + 4 + clen);
             while (req.size() - head_end - 4 < clen)
                 if (!readsome()) break;
-            std::string body = req.substr(head_end + 4, clen);
+            // The body is read where it is, not copied.
+            std::string_view body(req.data() + head_end + 4, std::min(clen, req.size() - head_end - 4));
             if (web_port) {
                 web(method, path, query, body, auth, status, type, out);
             } else if (path == "/v1/ping") {
@@ -666,6 +683,17 @@ void Server::connection(int fd, bool web_port) {
     }
     done_with(fd);
     conns_--;
+    note_heap(false);
+}
+
+void Server::note_heap(bool start) {
+    size_t size = 0, free = 0, peak = 0;
+    if (!be_.heap(size, free, peak)) return;
+    size_t logged = heap_logged_;
+    if (!start && peak < logged + 64 * 1024) return;
+    if (!heap_logged_.compare_exchange_strong(logged, peak)) return;
+    note("memory: " + std::to_string((size - free) / 1024) + " KB of the heap's " + std::to_string(size / 1024) +
+         " KB in use" + (start ? "" : ", " + std::to_string(peak / 1024) + " KB at most so far"));
 }
 
 bool Server::proc(ProcInfo& p, std::string& err) { return be_.process(p, err); }
@@ -869,7 +897,7 @@ int Server::moved_port() {
     return moved_;
 }
 
-void Server::web(const std::string& method, const std::string& path, const std::string& query, const std::string& body,
+void Server::web(const std::string& method, const std::string& path, const std::string& query, std::string_view body,
                  const std::string& auth, int& status, std::string& type, std::string& out) {
     bool open;
     {
@@ -987,17 +1015,29 @@ std::string perm_str(uint32_t p) {
 }  // namespace
 
 void Server::handle(const std::string& method, const std::string& path, const std::string& query,
-                    const std::string& body, int& status, std::string& type, std::string& out) {
+                    std::string_view body, int& status, std::string& type, std::string& out) {
     Json req = Json::object(), res = Json::object();
     std::string err;
     type = "application/json";
     status = 200;
-    if (!body.empty() && (!Json::parse(body, req) || !req.is_object())) {
+    bool post = method == "POST", get = method == "GET";
+    // Deep nesting would take more stack than the request threads have.
+    if (json_depth(body) > kMaxDepth) {
+        status = 400;
+        out = "{\"ok\":false,\"error\":\"the body nests lists and objects over " + std::to_string(kMaxDepth) + " deep\"}";
+        return;
+    }
+    // Steps stay text and are built one at a time (a recording can be
+    // thousands of them); every other body is small.
+    std::string_view steps_text;
+    bool bad_body = false;
+    if (post && path == "/v1/input") bad_body = !body.empty() && !json_member(body, "steps", steps_text);
+    else bad_body = !body.empty() && (!Json::parse(body, req) || !req.is_object());
+    if (bad_body) {
         status = 400;
         out = "{\"ok\":false,\"error\":\"the body is a JSON object\"}";
         return;
     }
-    bool post = method == "POST", get = method == "GET";
     auto fail = [&](int st, const std::string& e) {
         status = st;
         Json j = Json::object();
@@ -1042,15 +1082,16 @@ void Server::handle(const std::string& method, const std::string& path, const st
         return;
     } else if (path == "/v1/input" && post) {
         Json rep;
-        if (!input_.run(req["steps"], rep, err)) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
+        if (!input_.run_text(steps_text, rep, err)) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
         res = rep;
     } else if (path == "/v1/input/release" && post) {
         input_.release();
     } else if (path == "/v1/input/record" && post) {
-        Json steps;
         double secs = req["seconds"].number(5);
-        if (!input_.record((int)(secs * 1000), steps, err)) return fail(400, err);
-        res["steps"] = steps;
+        out = "{\"steps\":";
+        if (!input_.record((int)(secs * 1000), out, err)) return fail(400, err);
+        out += ",\"ok\":true}";
+        return;
     } else if (path.compare(0, 11, "/v1/memory/") == 0 || path.compare(0, 12, "/v1/process/") == 0 ||
                path.compare(0, 10, "/v1/cheats") == 0) {
         ProcInfo p;

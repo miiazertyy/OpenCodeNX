@@ -3,7 +3,11 @@
 
 #include "ctl.hpp"
 
-#define INNER_HEAP_SIZE 0x300000
+// The heap is always taken in full, so it is the sysmodule's RAM. 1.5 MB
+// covers the socket pool (384 KB), four request threads (64 KB stacks) and a
+// screenshot (512 KB while it's captured); "memory:" lines in web.log show
+// how much is used, and a request that would run it out is answered 503.
+#define INNER_HEAP_SIZE 0x180000
 
 namespace ocnxd { Backend* switch_backend(); }
 

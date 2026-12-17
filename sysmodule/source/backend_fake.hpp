@@ -62,6 +62,15 @@ public:
     // The user picker: open until A is pressed; it answers once it has been
     // up for a moment, as the console's does.
     void open_picker(bool open) { std::lock_guard<std::mutex> g(mu_); picker_ = open; picker_since_ = clock_; }
+    // The heap the server sees (tests of its low-memory answer); unknown by default.
+    void set_heap(size_t size, size_t free) { heap_size_ = size; heap_free_ = free; }
+    bool heap(size_t& size, size_t& free, size_t& peak) override {
+        if (!heap_size_) return false;
+        size = heap_size_;
+        free = heap_free_;
+        peak = heap_size_ - heap_free_;
+        return true;
+    }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 
@@ -82,6 +91,7 @@ private:
     std::string screen_;
     bool picker_ = false;
     uint64_t picker_since_ = 0;
+    std::atomic<size_t> heap_size_{0}, heap_free_{0};
 };
 
 }  // namespace ocnxd

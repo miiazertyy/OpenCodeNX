@@ -148,8 +148,13 @@ bool key_for_name(const std::string& name, uint8_t& key) {
 bool Input::check(const Json& steps, std::string& err, int depth) {
     if (!steps.is_array()) { err = "steps are a list"; return false; }
     if (depth > 4) { err = "repeat goes 4 levels deep at most"; return false; }
-    for (size_t i = 0; i < steps.size(); i++) {
-        const Json& s = steps[i];
+    for (size_t i = 0; i < steps.size(); i++)
+        if (!check_one(steps[i], i, err, depth)) return false;
+    return true;
+}
+
+bool Input::check_one(const Json& s, size_t i, std::string& err, int depth) {
+    {
         std::string where = "step " + std::to_string(i + 1) + ": ";
         if (!s.is_object()) { err = where + "each step is an object"; return false; }
         uint64_t b;
@@ -367,18 +372,45 @@ bool Input::step(const Json& s, std::string& err, int depth) {
 
 bool Input::run(const Json& steps, Json& report, std::string& err) {
     if (!check(steps, err)) return false;
+    return play([&](const std::function<bool(const Json&, size_t)>& each) {
+        for (size_t i = 0; i < steps.size(); i++)
+            if (!each(steps[i], i)) return false;
+        return true;
+    }, report, err);
+}
+
+bool Input::run_text(std::string_view steps, Json& report, std::string& err) {
+    auto items = [&](const std::function<bool(const Json&, size_t)>& each) {
+        return json_items(steps, err, [&](std::string_view text, size_t i) {
+            Json s;
+            if (!Json::parse(text, s, nullptr, false)) {
+                err = "step " + std::to_string(i + 1) + ": isn't valid JSON";
+                return false;
+            }
+            return each(s, i);
+        });
+    };
+    // Every step is checked before anything is pressed, as run() does.
+    if (!items([&](const Json& s, size_t i) { return check_one(s, i, err, 0); })) {
+        if (err.empty()) err = "steps are a list";
+        return false;
+    }
+    return play(items, report, err);
+}
+
+bool Input::play(const std::function<bool(const std::function<bool(const Json&, size_t)>&)>& items, Json& report,
+                 std::string& err) {
     std::lock_guard<std::mutex> g(run_mu_);
     cancel_ = false;
     elapsed_ = 0;
     pressed_ = 0;
     uint64_t t0 = be_.now_ms();
-    bool ok = true;
-    for (size_t i = 0; i < steps.size() && ok; i++)
-        if (!step(steps[i], err, 0)) {
-            ok = false;
-            if (err == "stopped" && elapsed_ > kMaxMs) err = "the steps ran past two minutes; stopped there";
-            err = "step " + std::to_string(i + 1) + ": " + err;
-        }
+    bool ok = items([&](const Json& s, size_t i) {
+        if (step(s, err, 0)) return true;
+        if (err == "stopped" && elapsed_ > kMaxMs) err = "the steps ran past two minutes; stopped there";
+        err = "step " + std::to_string(i + 1) + ": " + err;
+        return false;
+    });
     if (!ok) {
         // Nothing stays held after a failure.
         std::string e2;
@@ -407,9 +439,18 @@ void Input::release() {
     cancel_ = false;
 }
 
-bool Input::record(int ms, Json& steps, std::string& err) {
+bool Input::record(int ms, std::string& out, std::string& err) {
     if (ms <= 0 || ms > 60000) { err = "record for 1 to 60 seconds"; return false; }
-    steps = Json::array();
+    // Written as text as it goes: a minute of stick moves is thousands of
+    // steps, far too many to hold as JSON objects in the sysmodule's memory.
+    out += '[';
+    bool any = false;
+    auto add = [&](const std::string& step) {
+        if (any) out += ',';
+        out += step;
+        any = true;
+    };
+    auto pair = [](int a, int b) { return "[" + std::to_string(a) + "," + std::to_string(b) + "]"; };
     PadState last;
     std::vector<TouchPoint> last_touch;
     bool first = true;
@@ -434,22 +475,23 @@ bool Input::record(int ms, Json& steps, std::string& err) {
                     ((p.rx == 0) != (last.rx == 0)) || ((p.ry == 0) != (last.ry == 0));
         if (diff) {
             uint64_t now = be_.now_ms();
-            if (!first && now > changed) {
-                Json w = Json::object();
-                w["wait"] = (double)(now - changed);
-                steps.push_back(w);
-            }
-            Json set = Json::object();
-            Json btn = Json::array();
+            if (!first && now > changed) add("{\"wait\":" + std::to_string(now - changed) + "}");
+            std::string set = "{\"set\":{\"buttons\":[";
+            bool b1 = true;
             for (const auto& b : kButtons)
-                if (p.buttons & b.bit) btn.push_back(b.name);
-            set["buttons"] = btn;
-            if (p.lx || p.ly) { Json a = Json::array(); a.push_back((double)p.lx); a.push_back((double)p.ly); set["left"] = a; }
-            if (p.rx || p.ry) { Json a = Json::array(); a.push_back((double)p.rx); a.push_back((double)p.ry); set["right"] = a; }
-            if (!touch.empty()) { Json a = Json::array(); a.push_back((double)touch[0].x); a.push_back((double)touch[0].y); set["touch"] = a; }
-            Json st = Json::object();
-            st["set"] = set;
-            steps.push_back(st);
+                if (p.buttons & b.bit) {
+                    if (!b1) set += ',';
+                    set += '"';
+                    set += b.name;
+                    set += '"';
+                    b1 = false;
+                }
+            set += ']';
+            if (p.lx || p.ly) set += ",\"left\":" + pair(p.lx, p.ly);
+            if (p.rx || p.ry) set += ",\"right\":" + pair(p.rx, p.ry);
+            if (!touch.empty()) set += ",\"touch\":" + pair(touch[0].x, touch[0].y);
+            set += "}}";
+            add(set);
             last = p;
             last_touch = touch;
             changed = now;
@@ -458,15 +500,118 @@ bool Input::record(int ms, Json& steps, std::string& err) {
         be_.sleep_ms(16);
     }
     uint64_t now = be_.now_ms();
-    if (now > changed) {
-        Json w = Json::object();
-        w["wait"] = (double)(now - changed);
-        steps.push_back(w);
-    }
-    Json st = Json::object();
-    st["set"] = Json::object();
-    steps.push_back(st);
+    if (now > changed) add("{\"wait\":" + std::to_string(now - changed) + "}");
+    add("{\"set\":{}}");
+    out += ']';
     return true;
+}
+
+namespace {
+
+void skip_ws(std::string_view a, size_t& i) {
+    while (i < a.size() && (a[i] == ' ' || a[i] == '\t' || a[i] == '\n' || a[i] == '\r')) i++;
+}
+
+// Moves i past one JSON value (a string, a number or word, or a whole list
+// or object). False if the text ends first or there is no value there.
+bool skip_value(std::string_view a, size_t& i) {
+    size_t start = i;
+    int depth = 0;
+    bool in_str = false;
+    for (; i < a.size(); i++) {
+        char c = a[i];
+        if (in_str) {
+            if (c == '\\') i++;
+            else if (c == '"') {
+                in_str = false;
+                if (depth == 0) { i++; return true; }
+            }
+            continue;
+        }
+        if (c == '"') {
+            if (depth == 0 && i > start) return false;
+            in_str = true;
+        } else if (c == '[' || c == '{') {
+            if (depth == 0 && i > start) return false;
+            depth++;
+        } else if (c == ']' || c == '}') {
+            if (depth == 0) return i > start;
+            if (--depth == 0) { i++; return true; }
+        } else if (depth == 0 && (c == ',' || c == ':' || c == ' ' || c == '\t' || c == '\n' || c == '\r')) {
+            return i > start;
+        }
+    }
+    return depth == 0 && !in_str && i > start;
+}
+
+}  // namespace
+
+bool json_member(std::string_view o, std::string_view key, std::string_view& value) {
+    value = {};
+    size_t i = 0;
+    skip_ws(o, i);
+    if (i >= o.size() || o[i] != '{') return false;
+    i++;
+    skip_ws(o, i);
+    if (i < o.size() && o[i] == '}') return true;
+    for (;;) {
+        skip_ws(o, i);
+        if (i >= o.size() || o[i] != '"') return false;
+        size_t ks = i;
+        if (!skip_value(o, i)) return false;
+        std::string_view k = o.substr(ks + 1, i - ks - 2);
+        skip_ws(o, i);
+        if (i >= o.size() || o[i] != ':') return false;
+        i++;
+        skip_ws(o, i);
+        size_t vs = i;
+        if (!skip_value(o, i)) return false;
+        if (k == key) value = o.substr(vs, i - vs);
+        skip_ws(o, i);
+        if (i < o.size() && o[i] == ',') { i++; continue; }
+        if (i < o.size() && o[i] == '}') return true;
+        return false;
+    }
+}
+
+bool json_items(std::string_view a, std::string& err, const std::function<bool(std::string_view, size_t)>& each) {
+    err.clear();
+    size_t i = 0;
+    skip_ws(a, i);
+    if (i >= a.size() || a[i] != '[') return false;
+    i++;
+    skip_ws(a, i);
+    if (i < a.size() && a[i] == ']') return true;
+    for (size_t n = 0;; n++) {
+        skip_ws(a, i);
+        size_t s = i;
+        if (!skip_value(a, i)) { err = "the steps list isn't valid JSON"; return false; }
+        if (!each(a.substr(s, i - s), n)) return false;
+        skip_ws(a, i);
+        if (i < a.size() && a[i] == ',') { i++; continue; }
+        if (i < a.size() && a[i] == ']') return true;
+        err = "the steps list isn't valid JSON";
+        return false;
+    }
+}
+
+int json_depth(std::string_view a) {
+    int depth = 0, most = 0;
+    bool in_str = false;
+    for (size_t i = 0; i < a.size(); i++) {
+        char c = a[i];
+        if (in_str) {
+            if (c == '\\') i++;
+            else if (c == '"') in_str = false;
+        } else if (c == '"') {
+            in_str = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > most) most = depth;
+        } else if (c == ']' || c == '}') {
+            depth--;
+        }
+    }
+    return most;
 }
 
 }  // namespace ocnxd

@@ -20,6 +20,7 @@
 #include <mutex>
 #include <pthread.h>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -144,6 +145,11 @@ public:
     // Starting and stopping a program of the console (the chat agent).
     virtual bool program_start(uint64_t program_id, std::string& err) = 0;
     virtual bool program_stop(uint64_t program_id) = 0;
+    // The sysmodule's own heap, so a request that would run it out is turned
+    // away instead of crashing the console. False where it isn't known.
+    // peak is the most of it ever taken from the system (what INNER_HEAP_SIZE
+    // has to cover).
+    virtual bool heap(size_t& size, size_t& free, size_t& peak) { (void)size; (void)free; (void)peak; return false; }
 };
 
 // ---- input sequences (ctl_input.cpp) ----
@@ -154,22 +160,37 @@ std::string button_names(uint64_t buttons);  // "A+ZR"
 bool key_for_char(uint32_t ch, uint8_t& key, bool& shift);
 bool key_for_name(const std::string& name, uint8_t& key);
 
+// The text of one member of a JSON object (empty when it has none), and the
+// text of each element of a JSON list, found without building them. False
+// when the text isn't an object or a list.
+bool json_member(std::string_view obj, std::string_view key, std::string_view& value);
+bool json_items(std::string_view list, std::string& err, const std::function<bool(std::string_view, size_t)>& each);
+// How deeply the text nests lists and objects.
+int json_depth(std::string_view text);
+
 class Input {
 public:
     explicit Input(Backend& be) : be_(be) {}
     // Runs steps (see the README for the step forms). Fails on a bad step
     // before anything is pressed.
     bool run(const Json& steps, Json& report, std::string& err);
+    // The same from the text of the steps list, one step built at a time, so
+    // a long recording stays text instead of a tree many times its size.
+    bool run_text(std::string_view steps, Json& report, std::string& err);
     bool check(const Json& steps, std::string& err, int depth = 0);
     void release();  // everything up, and the controller detached
     // Unplugs the virtual controller once nothing has used it for idle_ms
     // and nothing is held, so the console's own controllers are player 1 again.
     void idle(uint64_t idle_ms);
     void cancel() { cancel_ = true; }
-    // Records the player's controller for ms milliseconds, as "set"/"wait" steps.
-    bool record(int ms, Json& steps, std::string& err);
+    // Records the player's controller for ms milliseconds, as "set"/"wait"
+    // steps, appended to out as the text of a JSON list.
+    bool record(int ms, std::string& out, std::string& err);
 
 private:
+    bool check_one(const Json& s, size_t i, std::string& err, int depth);
+    bool play(const std::function<bool(const std::function<bool(const Json&, size_t)>&)>& items, Json& report,
+              std::string& err);
     bool step(const Json& s, std::string& err, int depth);
     bool wait(int ms);
     bool apply(std::string& err);
@@ -257,7 +278,7 @@ public:
     int port() const { return port_; }
     // One request, for tests and for the app's own proxy.
     void handle(const std::string& method, const std::string& path, const std::string& query,
-                const std::string& body, int& status, std::string& type, std::string& out);
+                std::string_view body, int& status, std::string& type, std::string& out);
     bool authorized(const std::string& auth_header, const std::string& query);
     void set_token(const std::string& t) { std::lock_guard<std::mutex> g(cfg_mu_); cfg_.token = t; }
 
@@ -266,8 +287,10 @@ public:
 
 private:
     void connection(int fd, bool web);
+    void note_heap(bool start);   // logs the heap's high-water mark when it rises
+    std::atomic<size_t> heap_logged_{0};
     // A request on the Web UI's port, while the app is closed.
-    void web(const std::string& method, const std::string& path, const std::string& query, const std::string& body,
+    void web(const std::string& method, const std::string& path, const std::string& query, std::string_view body,
              const std::string& auth, int& status, std::string& type, std::string& out);
     bool device_allowed(const std::string& token);
     void web_step();   // binds, keeps or lets go of the Web UI's port

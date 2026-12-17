@@ -196,6 +196,7 @@ struct Expr {
     const std::string& s;
     size_t i = 0;
     std::string err;
+    int depth = 0;   // [ ] pointers inside each other
 
     void ws() { while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) i++; }
 
@@ -203,9 +204,11 @@ struct Expr {
         ws();
         if (i >= s.size()) { err = "the address ends early"; return false; }
         if (s[i] == '[') {
+            if (++depth > 16) { err = "pointers nest 16 deep at most"; return false; }
             i++;
             uint64_t a;
             if (!expr(a)) return false;
+            depth--;
             ws();
             if (i >= s.size() || s[i] != ']') { err = "a [ has no ]"; return false; }
             i++;
