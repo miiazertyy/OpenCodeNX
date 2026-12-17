@@ -45,6 +45,26 @@ resets the connection, and the browser drops the answer).
 port: when the sysmodule took it or gave it to the app, why it couldn't
 take it, the page loads and every answer other than 200.
 
+### The chat agent (OpenCodeNX-chat)
+
+When an allowed browser asks for one of the app's routes (`/app`,
+`/session`...) while the app is closed, the sysmodule starts a second
+program, OpenCodeNX-chat (`0x420000000000C0DF`, built from `../agentd`), with
+`pm:shell`, and the app's routes answer `503 {"closed": true, "agent":
+"starting"}` until it has the port. It is the app's engine and WebUI server
+built without the UI, git, node, Python, Lua, TinyCC or SSH (about 3 MB of
+code), and its heap is what the system pool has free, up to 12 MB (it
+stops below 6 MB, with the reason in `/switch/OpenCodeNX/agentd/error.txt`).
+It takes the port like the app (`POST /v1/web/release` with
+`{"by": "agent"}`), gives it back after 10 minutes without a browser, and
+stops when the app opens: the app's release makes the sysmodule ask it to
+quit (`POST /agentd/quit`, with the control token), then stops it. The app
+installs it in `/atmosphere/contents/420000000000C0DF/exefs.nsp` with the
+sysmodule, and its WebUI files in `/switch/OpenCodeNX/agentd/romfs`.
+`"agent": false` in the `"web"` part turns it off (the app's setting
+**Chat with OpenCodeNX closed**). Its log is
+`/switch/OpenCodeNX/agentd/agentd.log`.
+
 Using any of this in online games can get a console banned from Nintendo's
 online services. Use it offline.
 

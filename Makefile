@@ -228,10 +228,17 @@ romfs:
 	@$(MAKE) --no-print-directory -C sysmodule
 	@mkdir -p $(DATA)/romfs/sysmodule
 	@$(MAKE) --no-print-directory -C overlay APP_VERSION=$(APP_VERSION)
-	@rm -f $(DATA)/romfs/sysmodule/exefs.nsp.br $(DATA)/romfs/sysmodule/exefs.nsp.gz $(DATA)/romfs/sysmodule/opencodenx.ovl.br $(DATA)/romfs/sysmodule/opencodenx.ovl.gz
+	@$(MAKE) --no-print-directory -C agentd APP_VERSION=$(APP_VERSION)
+	@rm -f $(DATA)/romfs/sysmodule/exefs.nsp.br $(DATA)/romfs/sysmodule/exefs.nsp.gz $(DATA)/romfs/sysmodule/opencodenx.ovl.br $(DATA)/romfs/sysmodule/opencodenx.ovl.gz \
+	       $(DATA)/romfs/sysmodule/agentd.nsp $(DATA)/romfs/sysmodule/agentd.nsp.br $(DATA)/romfs/sysmodule/agentd.nsp.gz
 	@cp sysmodule/OpenCodeNX.nsp $(DATA)/romfs/sysmodule/exefs.nsp
 	@cp overlay/opencodenx.ovl $(DATA)/romfs/sysmodule/opencodenx.ovl
 	@cp sysmodule/toolbox.json $(DATA)/romfs/sysmodule/toolbox.json
+ifneq ($(PYTHON3),)
+	@$(PYTHON3) tools/nsp_uncompress.py agentd/OpenCodeNX-chat.nsp $(DATA)/romfs/sysmodule/agentd.nsp
+else
+	@cp agentd/OpenCodeNX-chat.nsp $(DATA)/romfs/sysmodule/agentd.nsp
+endif
 ifneq ($(PYTHON3),)
 	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
 else
@@ -241,10 +248,12 @@ ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
 	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
+	                              $(DATA)/romfs/sysmodule/agentd.nsp \
 	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
 	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/sysmodule/exefs.nsp \
+	              $(DATA)/romfs/sysmodule/agentd.nsp \
 	              $(DATA)/romfs/sysmodule/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif
 	@gzip -9 -n -f $(DATA)/romfs/web/*.js
@@ -273,6 +282,7 @@ clean:
 	@echo clean ...
 	@rm -fr $(BUILD) $(DATA) $(TARGET).nro $(TARGET).nacp $(TARGET).elf
 	@$(MAKE) --no-print-directory -C sysmodule clean
+	@$(MAKE) --no-print-directory -C agentd clean
 	@$(MAKE) --no-print-directory -C overlay clean
 
 #---------------------------------------------------------------------------------

@@ -11,6 +11,9 @@ ifeq ($(strip $(DEVKITPRO)),)
 $(error "Please set DEVKITPRO in your environment. export DEVKITPRO=<path to>/devkitpro")
 endif
 
+# This folder, from the Makefile's own path (before any include): TOPDIR may
+# come from the app's Makefile, which builds this one from its romfs step.
+HERE := $(abspath $(dir $(lastword $(MAKEFILE_LIST))))
 TOPDIR ?= $(CURDIR)
 include $(DEVKITPRO)/libnx/switch_rules
 
@@ -18,8 +21,8 @@ TARGET      := OpenCodeNX-chat
 BUILD       := build
 DATA        := build_data
 APP_VERSION ?= 0.0.0-dev
-SRC         := $(TOPDIR)/../src
-LIST        := $(shell grep "^src/" $(TOPDIR)/sources.txt)
+SRC         := $(HERE)/../src
+LIST        := $(shell grep "^src/" $(HERE)/sources.txt)
 
 ARCH     := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 OPT      := -Os -ffunction-sections -fdata-sections -flto=auto
