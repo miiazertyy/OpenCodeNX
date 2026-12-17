@@ -868,7 +868,7 @@ std::string Server::agent_state() {
     std::lock_guard<std::mutex> g(agent_mu_);
     if (!agent_error_.empty()) return agent_error_;
     if (agent_started_ && real_ms() - agent_started_ < 20000) return "starting";
-    return "";
+    return be_.program_running(kChatAgent) ? "running" : "stopped";
 }
 
 int Server::moved_port() {
@@ -949,11 +949,27 @@ void Server::web(const std::string& method, const std::string& path, const std::
     if (path.compare(0, 6, "/pair/") == 0)
         return closed(503, "OpenCodeNX is closed on the console: open it there to allow this browser");
     std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
+    // The chat agent starts only when asked (the console page's "Start the
+    // chat"): it takes several MB of the memory every system module shares,
+    // and a forgotten browser tab polling the WebUI kept it running, leaving
+    // too little for a game to start (Atmosphere's fatal error).
+    if (method == "POST" && path == "/console/chat") {
+        if (!open && !device_allowed(token)) {
+            status = 401;
+            out = "{\"ok\":false,\"error\":\"this browser isn't allowed yet: open OpenCodeNX on the console to allow it\"}";
+            return;
+        }
+        wake_agent();
+        Json j = Json::object();
+        j["ok"] = true;
+        j["agent"] = agent_state();
+        status = 200;
+        out = j.dump();
+        return;
+    }
     // Everything else is the app's (/app, /event, /session...): the chat
-    // agent answers it in a moment, for a browser the app allowed, or the
-    // app once it is open.
+    // agent answers it once started, or the app once it is open.
     if (path.compare(0, pre.size(), pre) != 0) {
-        if (open || device_allowed(token)) wake_agent();
         closed(503, "OpenCodeNX is closed on the console");
         std::string st = agent_state();
         if (!st.empty()) {
@@ -1268,6 +1284,11 @@ void Server::handle(const std::string& method, const std::string& path, const st
             arr.push_back(j);
         }
         res["agents"] = arr;
+        // The chat agent: "stopped", "starting", "running", "off" or why it can't run.
+        res["chat"] = agent_state();
+    } else if (path == "/v1/agent/start" && post) {
+        wake_agent();
+        res["chat"] = agent_state();
     } else if (path == "/v1/agent" && post) {
         std::string url = req["url"].str();
         if (url.compare(0, 7, "http://") != 0 || url.size() > 200) return fail(400, "url is the agent's http:// address");

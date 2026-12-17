@@ -14,7 +14,9 @@ struct Options {
     std::string data_dir = "/switch/OpenCodeNX";
     std::string root = "/";
     int port = 0;                         // 0: the WebUI's port from the settings
-    int64_t idle_ms = 10 * 60 * 1000;     // quits after this long with no browser
+    // Quits this long after the last thing done in it (a message sent, a
+    // prompt answered...) once no turn runs; open pages don't keep it.
+    int64_t idle_ms = 5 * 60 * 1000;
     std::string log_path;                 // "": <data_dir>/agentd/agentd.log
 };
 

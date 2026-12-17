@@ -9771,10 +9771,16 @@ TEST(chat_agent_handover) {
     for (int i = 0; i < 100 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(sys.web_listening());
 
-    // A browser asks: the console page says the chat is starting...
+    // A browser asks: the chat agent doesn't start by itself (it takes
+    // memory games need), only from the console page's button...
     int st = 0;
     std::string body = http_call(webp, "GET", "/app", "", "", &st);
     CHECK_EQ(st, 503);
+    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("stopped"));
+    http_call(webp, "GET", "/session", "", "", &st);
+    CHECK_EQ(starts.load(), 0);
+    body = http_call(webp, "POST", "/console/chat", "", "", &st);
+    CHECK_EQ(st, 200);
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("starting"));
     CHECK_EQ(starts.load(), 1);
     // ...and a moment later the agent answers there (the WebUI's own sign-in).
@@ -9804,10 +9810,14 @@ TEST(chat_agent_handover) {
     vfs::read_file("/och/data/sysmodule/web.log", wlog);
     CHECK(wlog.find("chat agent: stopped, OpenCodeNX is opening") != std::string::npos);
 
-    // The app closed: the sysmodule has the port again, a browser wakes the
-    // agent again, and with nobody using it, it gives the port back.
+    // The app closed: the sysmodule has the port again; pages polling it
+    // don't wake the agent, the button does, and with nothing sent to it
+    // (reading doesn't count) it gives the port back.
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
+    for (int i = 0; i < 5; i++) http_call(webp, "GET", "/app", "", "", &st);
+    CHECK_EQ(starts.load(), 1);
+    http_call(webp, "POST", "/console/chat", "", "", &st);
     for (int i = 0; i < 100; i++) {
         http_call(webp, "GET", "/app", "", "", &st);
         if (st == 401) break;
@@ -9815,10 +9825,13 @@ TEST(chat_agent_handover) {
     }
     CHECK_EQ(st, 401);
     CHECK_EQ(starts.load(), 2);
-    for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int i = 0; i < 80 && agent_on.load(); i++) {
+        http_call(webp, "GET", "/app", "", "", &st);   // a page still open
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
     CHECK(!agent_on.load());
     vfs::read_file("/och/data/agentd/agentd.log", log);
-    CHECK(log.find("quit: no browser for 1 s") != std::string::npos);
+    CHECK(log.find("quit: unused for 1 s") != std::string::npos);
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
 
@@ -9830,6 +9843,8 @@ TEST(chat_agent_handover) {
         if (Json::parse_or(body)["agent"].str() == "off") break;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
+    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
+    body = http_call(webp, "POST", "/console/chat", "", "", &st);
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
     CHECK_EQ(starts.load(), 2);
 
@@ -10279,6 +10294,10 @@ TEST(overlay_app) {
     // The server says it's gone when it stops.
     srv.stop();
     CHECK(ovl::http("GET", ob + "/v1/agent", "", cfg.token, 2000).json["agents"].size() == 0);
+    // The sysmodule's chat agent: its state, and a start the overlay asks
+    // for with A (it stays stopped here: no WebUI port is set).
+    CHECK_EQ(ovl::http("GET", ob + "/v1/agent", "", cfg.token, 2000).json["chat"].str(), std::string("stopped"));
+    CHECK_EQ(ocx("/v1/agent/start", "{}").json["chat"].str(), std::string("stopped"));
     cs.stop();
     cth.join();
     e.shutdown();

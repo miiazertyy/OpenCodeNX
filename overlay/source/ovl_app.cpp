@@ -229,6 +229,7 @@ void App::refresh(uint64_t now) {
             if (g.age < 300) list.push_back(g);   // it says so every minute
         }
         agent_err_ = r.ok() ? "" : r.error;
+        chat_ = r.json["chat"].str();
         bool had = agent() != nullptr;
         agents_ = list;
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
@@ -467,6 +468,16 @@ void App::home_input(const Input& in) {
         sessions_ = perms_ = questions_ = Json();
         next_poll_ = 0;
         toast("Agent: " + agents_[agent_ix_].name);
+    }
+    // No agent: A starts the sysmodule's chat agent (never unasked: it
+    // takes memory games need).
+    if ((in.down & K_A) && tab_ == T_AGENT && agents_known_ && !agent() && chat_ == "stopped") {
+        request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
+            if (r.ok()) chat_ = r.json["chat"].str("starting");
+            toast(r.ok() ? "Starting the chat\xE2\x80\xA6" : r.error);
+            next_poll_ = 0;
+        });
+        return;
     }
     int n = (int)rows_.size();
     if (n == 0) return;
@@ -831,16 +842,25 @@ void App::draw_home(Canvas& c) {
     std::string hints;
     if (tab_ == T_AGENT) {
         if (!agents_known_) note("Looking for the agent\xE2\x80\xA6");
+        else if (!agent() && chat_ == "starting")
+            note("Starting the chat\xE2\x80\xA6 It shows up here in a few seconds.");
+        else if (!agent() && chat_ == "stopped")
+            note("No agent is connected. Press A to start the chat without the app: it takes about 10 MB of the "
+                 "console's memory and stops 5 minutes after its last message. Or open the OpenCodeNX app." +
+                 (agent_err_.empty() ? std::string() : "\n\n" + agent_err_));
         else if (!agent())
             note("No agent is connected. Open the OpenCodeNX app, or run OpenCodeNX on a PC with this console's address and "
                  "token in its settings (\"console\": {\"url\", \"token\"}); it shows up here within a minute." +
+                 (chat_.empty() || chat_ == "off" || chat_ == "running" ? std::string() : "\n\nThe chat without the app: " + chat_) +
                  (agent_err_.empty() ? std::string() : "\n\n" + agent_err_));
         else {
             const Agent* a = agent();
             font_.draw(c, kPad, top + 6, font_.fit("Agent: " + a->name + (agents_.size() > 1 ? "  (X: next)" : ""), 13, kWidth - 2 * kPad), 13, C_DIM);
             draw_list(c, top + 26, bottom);
         }
-        hints = agent() ? "A Open   Y New   L/R Tabs   \xE2\x88\x92 Hide   B Close" : "L/R Tabs   \xE2\x88\x92 Hide   B Close";
+        hints = agent() ? "A Open   Y New   L/R Tabs   \xE2\x88\x92 Hide   B Close"
+                : chat_ == "stopped" ? "A Start the chat   L/R Tabs   \xE2\x88\x92 Hide   B Close"
+                                     : "L/R Tabs   \xE2\x88\x92 Hide   B Close";
     } else {
         std::string empty;
         if (tab_ == T_TASKS) empty = !agent() ? "Tasks are the agent's: none is connected." : "No tasks.";

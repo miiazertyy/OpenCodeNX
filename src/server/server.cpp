@@ -889,6 +889,7 @@ void Server::handle(int fd) {
     if (!read_request(fd, req)) return;
     last_request_ms_ = now_ms();
     if (req.method == "OPTIONS") { respond(fd, 204, ""); return; }
+    if (req.method != "GET" && req.method != "HEAD") last_action_ms_ = now_ms();
     Engine& e = engine_;
     const std::string& m = req.method;
     auto parts = split(req.path, '/', false);

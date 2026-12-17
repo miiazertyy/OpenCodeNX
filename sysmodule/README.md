@@ -60,18 +60,23 @@ high-water mark grows by 64 KB.
 
 ### The chat agent (OpenCodeNX-chat)
 
-When an allowed browser asks for one of the app's routes (`/app`,
-`/session`...) while the app is closed, the sysmodule starts a second
-program, OpenCodeNX-chat (`0x420000000000C0DF`, built from `../agentd`), with
-`pm:shell`, and the app's routes answer `503 {"closed": true, "agent":
-"starting"}` until it has the port. It is the app's engine and WebUI server
-built without the UI, git, node, Python, Lua, TinyCC or SSH (about 3 MB of
-code), and its heap is what the system pool has free, up to 12 MB (it
-stops below 6 MB, with the reason in `/switch/OpenCodeNX/agentd/error.txt`).
+While the app is closed, the app's routes (`/app`, `/session`...) answer
+`503 {"closed": true, "agent": "stopped"}`, and the console page offers
+**Start the chat**. That button (`POST /console/chat`, for an allowed
+browser) or A in the overlay (`POST /v1/agent/start`, with the control
+token) makes the sysmodule start a second program, OpenCodeNX-chat
+(`0x420000000000C0DF`, built from `../agentd`), with `pm:shell`; nothing
+starts it by itself, since a page left open used to keep it running and
+its memory then kept games from starting. It is the app's engine and
+WebUI server built without the UI, git, node, Python, Lua, TinyCC or SSH
+(about 3 MB of code). Its heap is 6 to 8 MB of the system pool, and it
+starts only when 14 MB are free, so 8 MB stay for games and the system
+(otherwise the reason is in `/switch/OpenCodeNX/agentd/error.txt`).
 It takes the port like the app (`POST /v1/web/release` with
-`{"by": "agent"}`), gives it back after 10 minutes without a browser, and
-stops when the app opens: the app's release makes the sysmodule ask it to
-quit (`POST /agentd/quit`, with the control token), then stops it. The app
+`{"by": "agent"}`), quits 5 minutes after the last message or action
+once no turn is running (open pages don't keep it), and stops when the
+app opens: the app's release makes the sysmodule ask it to quit
+(`POST /agentd/quit`, with the control token), then stops it. The app
 installs it in `/atmosphere/contents/420000000000C0DF/exefs.nsp` with the
 sysmodule, and its WebUI files in `/switch/OpenCodeNX/agentd/romfs`.
 `"agent": false` in the `"web"` part turns it off (the app's setting

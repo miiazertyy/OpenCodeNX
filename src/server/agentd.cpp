@@ -83,10 +83,13 @@ int run(const Options& o, const std::atomic<bool>* stop) {
             why = give_back ? "asked to quit" : "OpenCodeNX is opening";
             break;
         }
-        int64_t last = std::max<int64_t>(srv.last_request_ms(), started);
-        if (now_ms() - last > o.idle_ms && srv.open_connections() == 0 && !eng.working()) {
-            why = o.idle_ms >= 60000 ? "no browser for " + std::to_string(o.idle_ms / 60000) + " min"
-                                     : "no browser for " + std::to_string(o.idle_ms / 1000) + " s";
+        // Reading (pages, the event stream) doesn't keep it: a browser tab
+        // left open would hold the system's memory for good.
+        int64_t last = std::max<int64_t>(srv.last_action_ms(), started);
+        if (eng.working()) last = now_ms();
+        if (now_ms() - last > o.idle_ms) {
+            why = o.idle_ms >= 60000 ? "unused for " + std::to_string(o.idle_ms / 60000) + " min"
+                                     : "unused for " + std::to_string(o.idle_ms / 1000) + " s";
             break;
         }
     }

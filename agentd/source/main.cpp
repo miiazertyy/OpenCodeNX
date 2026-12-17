@@ -15,10 +15,12 @@
 
 namespace {
 constexpr const char* kData = "/switch/OpenCodeNX";
-// Its heap: up to kHeapMax, leaving kLeave for the other system modules and
-// the overlay; under kHeapMin it doesn't start. Its code takes about 3 MB
-// more.
-constexpr u64 kHeapMax = 12ull << 20, kHeapMin = 6ull << 20, kLeave = 2ull << 20;
+// Its heap: up to kHeapMax, leaving kLeave for the other system modules, the
+// overlay and the games; under kHeapMin it doesn't start. Its code takes
+// about 3 MB more. Leaving only 2 MB wasn't enough: a game starting needs the
+// system's modules to grow (in 2 MB steps), one failed, and Atmosphere's
+// fatal error screen couldn't start either.
+constexpr u64 kHeapMax = 8ull << 20, kHeapMin = 6ull << 20, kLeave = 8ull << 20;
 u64 g_heap = 0, g_free = 0;
 }  // namespace
 
@@ -71,7 +73,7 @@ void __appInit(void) {
         .tcp_tx_buf_size = 0x4000,
         .tcp_rx_buf_size = 0x8000,
         .tcp_tx_buf_max_size = 0x10000,
-        .tcp_rx_buf_max_size = 0x20000,
+        .tcp_rx_buf_max_size = 0x10000,
         .udp_tx_buf_size = 0x2400,
         .udp_rx_buf_size = 0x2400,
         .sb_efficiency = 4,
@@ -114,8 +116,9 @@ int main(int, char**) {
     std::string err_file = std::string(kData) + "/agentd/error.txt";
     vfs::remove_file(err_file);
     if (g_heap < kHeapMin) {
-        std::string why = "not enough system memory for the chat: " + std::to_string(g_free >> 20) + " MB free, it needs " +
-                          std::to_string((kHeapMin + kLeave) >> 20) + " MB";
+        std::string why = "not enough system memory for the chat: " + std::to_string(g_free >> 20) + " MB free, and it needs " +
+                          std::to_string((kHeapMin + kLeave) >> 20) + " MB (" + std::to_string(kHeapMin >> 20) + " MB for itself, " +
+                          std::to_string(kLeave >> 20) + " MB left for games and the system)";
         agentd::log_line(log, why);
         vfs::write_file(err_file, why);
         return 2;

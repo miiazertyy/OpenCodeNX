@@ -792,17 +792,19 @@ working when the app is closed, and updates it with the app.
   already use still works: the sysmodule's page there sends the browser
   to the new port.
 * **Chat with the app closed:** a browser you allowed can keep chatting
-  at the same address while the app is closed. The sysmodule starts a
+  at the same address while the app is closed. Press **Start the chat**
+  on the console page (or A in the overlay): the sysmodule starts a
   second, smaller service, OpenCodeNX-chat, which runs the agent and the
   WebUI on its own; the page says "Starting the chat…" for a few seconds.
-  It stops when no browser has used it for 10 minutes, and as soon as the
-  app opens (the WebUI then carries on in the app). It reads your
-  sessions, settings and sign-ins from the SD card, and offers only the
-  models of the providers you've connected. Its tools are the files, the
-  web, `bash` with nxsh's own commands, and the console; `git`, `node`,
-  `python3`, `lua`, `tcc` and `ssh` run in the app. It needs about 6 MB
-  of the console's system memory, which other sysmodules share: when
-  there isn't enough, the page says so (the reason is in
+  It stops 5 minutes after its last message once the agent is done, and
+  as soon as the app opens (the WebUI then carries on in the app). It
+  reads your sessions, settings and sign-ins from the SD card, and offers
+  only the models of the providers you've connected. Its tools are the
+  files, the web, `bash` with nxsh's own commands, and the console;
+  `git`, `node`, `python3`, `lua`, `tcc` and `ssh` run in the app. It
+  takes 6 to 8 MB of the console's system memory, which other sysmodules
+  share, and starts only when 8 MB more stay free for games: when there
+  isn't enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `agentd.log`).
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 

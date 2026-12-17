@@ -82,6 +82,9 @@ public:
     void set_agentd(bool on) { agentd_ = on; }
     bool agentd() const { return agentd_; }
     int64_t last_request_ms() const { return last_request_ms_; }
+    // The last request that did something (not GET or HEAD): a message, an
+    // answer, a new session...
+    int64_t last_action_ms() const { return last_action_ms_; }
     int open_connections() const { return connections_; }
     // 0: keep going; 1: quit and give the port back; 2: quit, the app takes it.
     int quit_requested() const { return quit_; }
@@ -89,7 +92,7 @@ public:
 private:
     void accept_loop(int listen_fd);
     bool agentd_ = false;
-    std::atomic<int64_t> last_request_ms_{0};
+    std::atomic<int64_t> last_request_ms_{0}, last_action_ms_{0};
     std::atomic<int> quit_{0};
     void handle(int fd);
     void load_devices();   // with pair_mu_ held

@@ -184,17 +184,34 @@ $("#close").onclick = async () => { if (!confirm("Close the running game or app?
 const KEYS = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", Enter: "A", Backspace: "B", Escape: "B" };
 document.onkeydown = e => { if (e.target.tagName !== "INPUT" && KEYS[e.key]) { e.preventDefault(); steps([{ press: KEYS[e.key] }]); } };
 // The chat (the app, or its chat agent while the app is closed) takes this
-// address again: its Web UI comes back. Asking also starts the chat agent.
+// address again: its Web UI comes back. The chat agent starts only from the
+// button: it takes memory games need, so it never runs unasked.
+function showChat(a) {
+  const n = $("#chat");
+  n.hidden = a === "off";
+  n.textContent = "";
+  if (a === "starting") {
+    n.innerHTML = "<b>Starting the chat…</b> The WebUI comes back here in a few seconds.";
+  } else if (!a || a === "stopped" || a === "running") {
+    n.innerHTML = "<b>Chat without the app:</b> it takes about 10 MB of the console's memory while it runs, " +
+                  "and stops after 5 minutes unused. ";
+    const b = document.createElement("button");
+    b.textContent = "Start the chat";
+    b.className = "pri";
+    b.onclick = () => {
+      b.disabled = true;
+      fetch("/console/chat", { method: "POST", headers: H }).then(r => r.json()).then(j => showChat(j.agent || "starting"), () => { b.disabled = false; });
+    };
+    n.append(b);
+  } else {
+    n.innerHTML = "<b>The chat isn't available with OpenCodeNX closed:</b> ";
+    n.append(a);
+  }
+}
 function chat() {
   fetch("/app", { headers: H }).then(r => {
     if (r.status !== 503) return location.reload();
-    return r.json().then(j => {
-      const a = j.agent || "", n = $("#chat");
-      n.hidden = !a || a === "off";
-      n.innerHTML = a === "starting" ? "<b>Starting the chat…</b> The WebUI comes back here in a few seconds."
-                                     : "<b>The chat isn't available with OpenCodeNX closed:</b> ";
-      if (a !== "starting") n.append(a);
-    });
+    return r.json().then(j => showChat(j.agent || ""));
   }).catch(() => {});
 }
 setInterval(chat, 3000);
