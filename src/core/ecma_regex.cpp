@@ -2,6 +2,7 @@
 #include "ecma_regex.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 extern "C" {
@@ -30,6 +31,35 @@ EcmaRegex& EcmaRegex::operator=(EcmaRegex&& o) noexcept {
     return *this;
 }
 
+#ifdef OCNX_AGENTD
+// The headless agent has QuickJS's regular expressions without the rest of
+// QuickJS: libregexp asks its host for memory and for a stack check.
+static char g_no_runtime;
+extern "C" {
+void* lre_realloc(void*, void* ptr, size_t size) {
+    if (!size) {
+        free(ptr);
+        return nullptr;
+    }
+    return realloc(ptr, size);
+}
+// opaque: a byte on the stack where the compile or match started.
+int lre_check_stack_overflow(void* opaque, size_t alloca_size) {
+    char here;
+    const char* top = (const char*)opaque;
+    size_t used = top > &here ? (size_t)(top - &here) : (size_t)(&here - top);
+    return used + alloca_size > 48 * 1024;
+}
+int lre_check_timeout(void*) { return 0; }
+}
+
+void EcmaRegex::release() { ctx_ = rt_ = nullptr; }
+
+bool EcmaRegex::ensure_runtime() {
+    ctx_ = rt_ = &g_no_runtime;
+    return true;
+}
+#else
 void EcmaRegex::release() {
     if (ctx_) JS_FreeContext((JSContext*)ctx_);
     if (rt_) JS_FreeRuntime((JSRuntime*)rt_);
@@ -51,6 +81,7 @@ bool EcmaRegex::ensure_runtime() {
     ctx_ = ctx;
     return true;
 }
+#endif
 
 // Bytes from 0x80 up stand for themselves: each becomes the UTF-8 of the
 // code point with its value, which libregexp reads back as that one byte.
@@ -76,6 +107,10 @@ static bool compile_one(void* ctx, const std::string& pattern, int flags, std::v
     std::string p = bytes_as_latin1(pattern);
     char msg[128] = {0};
     int len = 0;
+#ifdef OCNX_AGENTD
+    char mark;
+    ctx = &mark;
+#endif
     uint8_t* bc = lre_compile(&len, msg, sizeof msg, p.c_str(), p.size(), re_flags, ctx);
     if (!bc) {
         err = msg[0] ? msg : "out of memory";
@@ -104,7 +139,13 @@ bool EcmaRegex::run(const std::vector<uint8_t>& bc, const char* text, size_t len
     if (bc.empty() || from > len || len > 0x7fffffff) return false;
     int n = lre_get_alloc_count(bc.data());
     std::vector<uint8_t*> cap((size_t)std::max(n, 2));
-    int r = lre_exec(cap.data(), bc.data(), (const uint8_t*)text, (int)from, (int)len, 0, ctx_);
+#ifdef OCNX_AGENTD
+    char mark;
+    void* opaque = &mark;
+#else
+    void* opaque = ctx_;
+#endif
+    int r = lre_exec(cap.data(), bc.data(), (const uint8_t*)text, (int)from, (int)len, 0, opaque);
     if (r != 1) return false;
     if (m) {
         int groups = lre_get_capture_count(bc.data());

@@ -215,11 +215,19 @@ void sync_web(Engine& e) {
     if (c.dump() != before) vfs::write_file(conf_path(e), c.dump(2) + "\n");
 }
 
+std::string control_token(Engine& e) {
+    Json c = read_conf(e);
+    std::string t = c["token"].str();
+    return c["enabled"].boolean(true) && t.size() >= 16 ? t : std::string();
+}
+
 bool release_web(Engine& e) {
     Target t;
     std::string err;
     if (!target(e, t, err) || !t.local) return false;
-    Reply r = call(t, "POST", "/v1/web/release", "", 4);
+    // The sysmodule may first have to stop the headless agent (chat while the
+    // app was closed), which saves its sessions before it goes.
+    Reply r = call(t, "POST", "/v1/web/release", "", 15);
     return r.ok() && r.json["released"].boolean(false);
 }
 

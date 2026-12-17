@@ -54,6 +54,9 @@ void startup(Engine& e);
 void sync_web(Engine& e);
 bool release_web(Engine& e);
 void return_web(Engine& e);
+// The sysmodule's key (console-control.json), "" with console control off:
+// the headless agent takes orders from the sysmodule with it.
+std::string control_token(Engine& e);
 
 }  // namespace console
 }  // namespace oc

@@ -1,0 +1,27 @@
+// agentd.hpp — the headless agent: the engine and the WebUI's server with no
+// screen, for chatting while the app is closed. The OpenCodeNX sysmodule
+// starts it (as its own program) when a browser opens the WebUI and the app
+// isn't running; it takes the WebUI's port from the sysmodule, quits when
+// nothing has used it for a while, and lets go of the port when the app opens.
+#pragma once
+#include <atomic>
+#include <cstdint>
+#include <string>
+
+namespace oc::agentd {
+
+struct Options {
+    std::string data_dir = "/switch/OpenCodeNX";
+    std::string root = "/";
+    int port = 0;                         // 0: the WebUI's port from the settings
+    int64_t idle_ms = 10 * 60 * 1000;     // quits after this long with no browser
+    std::string log_path;                 // "": <data_dir>/agentd/agentd.log
+};
+
+// Runs until idle, told to quit, or *stop is set. 0 when it ran.
+int run(const Options& o, const std::atomic<bool>* stop = nullptr);
+
+// One line in the agent's log (kept short: 64 KB, then .1).
+void log_line(const std::string& path, const std::string& line);
+
+}  // namespace oc::agentd

@@ -29,7 +29,10 @@ public:
     ~Server();
     // Starts listening on a background thread. False if the port is taken.
     bool start(int port, const std::string& password, std::string* err = nullptr);
-    void stop();
+    void stop() { stop(true); }
+    // give_back: the OpenCodeNX sysmodule answers on the port from now (false
+    // when the app is about to take it).
+    void stop(bool give_back);
     bool running() const { return running_; }
     int port() const { return port_; }
     std::string url() const;   // http://<ip>:<port>/
@@ -70,8 +73,22 @@ public:
     std::string ask(const std::string& name, const std::string& ip, std::string* err);   // the request's id
     Json ask_state(const std::string& id);
 
+    // ── The headless agent (server/agentd.cpp) ──
+    // While the app is closed, the OpenCodeNX sysmodule starts it to keep the
+    // WebUI's chat going: it serves this API on the same port, quits when
+    // nothing uses it, and lets go of the port when the app opens.
+    void set_agentd(bool on) { agentd_ = on; }
+    bool agentd() const { return agentd_; }
+    int64_t last_request_ms() const { return last_request_ms_; }
+    int open_connections() const { return connections_; }
+    // 0: keep going; 1: quit and give the port back; 2: quit, the app takes it.
+    int quit_requested() const { return quit_; }
+
 private:
     void accept_loop(int listen_fd);
+    bool agentd_ = false;
+    std::atomic<int64_t> last_request_ms_{0};
+    std::atomic<int> quit_{0};
     void handle(int fd);
     void load_devices();   // with pair_mu_ held
     void save_devices();   // with pair_mu_ held

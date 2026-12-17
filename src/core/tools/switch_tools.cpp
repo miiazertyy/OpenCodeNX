@@ -782,12 +782,18 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_shell_tool(reg);
     register_web_tools(reg);
     register_http_tool(reg);
+#ifndef OCNX_AGENTD   // the headless agent leaves these to the app
     register_browser_tool(reg);
+#endif
     register_session_tools(reg);
     register_switch_tools(reg);
+#ifndef OCNX_AGENTD
     register_runner_tool(reg);
+#endif
     register_console_tool(reg);
+#ifndef OCNX_AGENTD
     register_homebrew_tool(reg);
+#endif
 }
 
 }  // namespace oc

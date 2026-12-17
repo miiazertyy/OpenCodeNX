@@ -720,7 +720,7 @@ void Server::announce_loop() {
 
 // Waits for the accept thread and the connections: on the console, a thread
 // still running when the app closes its services crashes it on the way out.
-void Server::stop() {
+void Server::stop(bool give_back) {
     if (!running_) return;
     running_ = false;
     for (int i = 0; i < 100 && accepting_.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -733,7 +733,7 @@ void Server::stop() {
         close(udp_fd_);
         udp_fd_ = -1;
     }
-    console::return_web(engine_);   // the sysmodule answers on the port from now
+    if (give_back) console::return_web(engine_);   // the sysmodule answers on the port from now
     runner::hub().drop();
     for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
     for (int i = 0; i < 300 && announcing_.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -757,7 +757,9 @@ void Server::accept_loop(int lfd) {
         if (!(p[0].revents & POLLIN)) continue;
         int fd = accept(lfd, nullptr, nullptr);
         if (fd < 0) continue;
-        if (connections_.load() >= 12) {
+        // The headless agent lives in the system's small memory pool: each
+        // connection is a thread with its own stack.
+        if (connections_.load() >= (agentd_ ? 6 : 12)) {
             respond(fd, 500, "{\"error\":\"too many connections\"}");
             close(fd);
             continue;
@@ -775,6 +777,7 @@ void Server::accept_loop(int lfd) {
 void Server::handle(int fd) {
     Request req;
     if (!read_request(fd, req)) return;
+    last_request_ms_ = now_ms();
     if (req.method == "OPTIONS") { respond(fd, 204, ""); return; }
     Engine& e = engine_;
     const std::string& m = req.method;
@@ -820,7 +823,20 @@ void Server::handle(int fd) {
         json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()).set("ask", true));
         return;
     }
+    // The sysmodule tells the headless agent to go: idle, or the app opening.
+    if (agentd_ && m == "POST" && req.path == "/agentd/quit") {
+        std::string tok = console::control_token(e);
+        std::string given = req.header("authorization");
+        if (tok.empty() || given != "Bearer " + tok) { error(fd, 401, "the sysmodule's key is needed"); return; }
+        quit_ = body["give_back"].boolean(true) ? 1 : 2;
+        json(fd, Json::object().set("ok", true));
+        return;
+    }
     // A browser asks the console to let it in; someone at the console allows it.
+    if (agentd_ && req.path == "/pair/ask") {
+        error(fd, 503, "OpenCodeNX is closed on the console: open it there to allow this browser");
+        return;
+    }
     if (m == "POST" && req.path == "/pair/ask") {
         std::string ip;
         struct sockaddr_in peer;
@@ -1297,6 +1313,7 @@ void Server::handle(int fd) {
         j["platform"] = platform::name();
         j["url"] = url();
         j["data_dir"] = e.data_dir();
+        if (agentd_) j["agentd"] = true;   // the app is closed: the sysmodule runs the chat
         json(fd, j);
         return;
     }

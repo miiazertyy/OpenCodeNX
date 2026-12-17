@@ -45,6 +45,46 @@ int c_python(Cmd& c);                                         // nxsh_python.cpp
 int c_pip(Cmd& c);                                            // nxsh_pip.cpp
 int c_runner(Cmd& c);                                         // nxsh_runner.cpp
 
+#ifdef OCNX_AGENTD
+// The headless agent (chat while the app is closed) has the shell's language
+// and its file and text commands; these live in the app.
+static int c_in_app(Cmd& c) {
+    return c.fail("runs in the OpenCodeNX app: open it on the console (this chat runs in its sysmodule while the app is closed)", 127);
+}
+
+void util_builtins(std::map<std::string, Builtin>& m) {
+    m["awk"] = c_awk;
+    m["nawk"] = c_awk;
+    m["gawk"] = c_awk;
+    m["mawk"] = c_awk;
+    text_builtins(m);
+    sys_builtins(m);
+    file_builtins(m);
+    m["patch"] = c_patch;
+    m["bc"] = c_bc;
+    m["dc"] = c_dc;
+    m["sed"] = c_sed;
+    m["grep"] = c_grep;
+    m["egrep"] = c_grep;
+    m["fgrep"] = c_grep;
+    for (const char* n : {"lua", "lua5.4", "tcc", "node", "qjs", "git", "ssh", "scp", "sftp", "ssh-keygen", "ssh-agent",
+                          "ssh-add", "sshpass", "nc", "netcat", "serve", "ftpd", "ping", "ping4", "ping6", "tcping",
+                          "watch", "wasi", "python3", "python", "pip", "pip3", "runner", "tar", "zip", "unzip",
+                          "gzip", "gunzip", "zcat", "xz", "unxz", "xzcat", "bzip2", "bunzip2", "bzcat", "zstd",
+                          "unzstd", "zstdcat", "brotli", "wget"})
+        m[n] = c_in_app;
+}
+
+void util_help(std::map<std::string, std::string>& h) {
+    h["awk"] = "awk [-F FS] [-v VAR=VAL] [-f FILE | 'PROG'] [FILE...]   the One True AWK";
+    text_help(h);
+    sys_help(h);
+    file_help(h);
+    h["bc"] = "bc [-l] [-q] [-s] [-w] [FILE...]   arbitrary precision calculator (scale, ibase, obase, functions, -l math library)";
+    h["dc"] = "dc [-e EXPR] [-f FILE] [FILE...]   reverse-Polish calculator (registers, macros, arrays; GNU dc)";
+    h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
+}
+#else
 void util_builtins(std::map<std::string, Builtin>& m) {
     m["awk"] = c_awk;
     m["nawk"] = c_awk;
@@ -117,5 +157,6 @@ void util_help(std::map<std::string, std::string>& h) {
     h["wasi"] = "wasi [--dir DIR[::GUEST]]... [--env NAME=VALUE]... FILE.wasm [ARGS...]   run a WebAssembly program built for WASI (preview 1)";
     h["patch"] = "patch [-p N] [-R] [-N] [-i FILE] [--dry-run] [-b] [-o OUT] [-r REJ] [-F N] [-l] [FILE [PATCH]]   apply a diff (unified, context, normal, git)";
 }
+#endif
 
 }  // namespace oc::nxsh

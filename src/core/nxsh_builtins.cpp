@@ -881,7 +881,11 @@ const std::map<std::string, Builtin>& builtins() {
             {"readlink", c_realpath},
             {"whoami", c_whoami}, {"hostname", c_hostname}, {"sysinfo", c_sysinfo}, {"help", c_help},
             {"base64", c_base64},
-            {"curl", c_curl}, {"wget", c_wget}, {"tee", c_tee}, {"file", c_file},
+            {"curl", c_curl},
+#ifndef OCNX_AGENTD
+            {"wget", c_wget},
+#endif
+            {"tee", c_tee}, {"file", c_file},
             {"strings", c_strings}, {"rev", c_rev}, {"nl", c_nl}, {"jq", c_jq}, {"chmod", c_noop},
             {"chown", c_noop}, {"sync", c_noop}, {"ln", c_ln},
         };
