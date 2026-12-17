@@ -82,6 +82,12 @@ permission prompts and model and agent pickers as the console.
   is closed (see **Console control**).
 * **Notifications**: the tab's title, a sound or a browser notification
   when the agent finishes or needs you.
+* **Queued messages**: messages sent while the agent works line up above
+  the prompt, as in OpenCode's web app: drag to reorder, **Steer** to give
+  one to the agent between two steps, **Undo** to take it back into the
+  prompt, or remove it. **Stop** keeps them, and the first one waits for
+  **Send**. The console shows the same queue above its prompt: tap it for
+  the list (**A** steer or send, **Y** edit, **X** remove).
 * **Settings**: as in OpenCode, a message sent while the agent works can
   wait for it (**Queue**) or reach it between two steps (**Steer**); the
   agent can answer in a language you pick; and the session tabs, the
@@ -775,6 +781,12 @@ working when the app is closed, and updates it with the app.
   allowed. Open the app and the same tab turns back into the WebUI. If
   the address doesn't answer while the app is closed, send
   `/switch/OpenCodeNX/sysmodule/web.log` with the report.
+* **When it doesn't answer:** **Settings › Console control** says why:
+  not installed, the console wouldn't start it, it stopped with an error
+  (with the name of Atmosphère's crash report), or it runs without
+  answering (with the last line of its log). **Restart the sysmodule** is
+  in the same menu, and the app also restarts it once by itself when it
+  starts. The `console` tool's errors give the same reason.
 * **When the port is taken:** if the app can't get the WebUI's port
   (4096), it takes the next free one and says which. The address you
   already use still works: the sysmodule's page there sends the browser
