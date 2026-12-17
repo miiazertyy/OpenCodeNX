@@ -1261,7 +1261,7 @@ void Server::handle(const std::string& method, const std::string& path, const st
         // The app is opening and takes the Web UI's port, from the chat
         // agent if it has it.
         web_held_until_ = real_ms() + 20000;
-        stop_agent();
+        if (req["by"].str() != "agent") stop_agent();
         web_held_until_ = real_ms() + 20000;
         web_release_ = true;
         for (int i = 0; i < 40 && web_fd_ >= 0; i++) nap(50);

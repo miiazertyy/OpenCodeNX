@@ -102,6 +102,7 @@ public:
     int server_port = 4096;
     std::string server_password;
     bool server_pairing = true;       // devices sign in by scanning the QR code (state.json)
+    bool chat_when_closed = true;     // the chat agent answers the WebUI while the app is closed (state.json)
     int64_t tool_max_lines = 2000;
     int64_t tool_max_bytes = 50 * 1024;
     int max_steps = 60;

@@ -42,7 +42,31 @@ void put_web(Engine& e, Json& c) {
     w["on"] = cfg.server_enabled;
     w["port"] = (double)cfg.server_port;
     w["open"] = cfg.server_password.empty() && !cfg.server_pairing;
+    w["agent"] = cfg.chat_when_closed;
     c["web"] = w;
+}
+
+// The chat agent, and copies of what it reads from the app's bundle (the
+// WebUI's fonts and scripts, the model list): it runs without the app, so
+// it reads them from the SD card. Copied again when the app changes.
+void install_agent(Engine& e) {
+    std::string nsp;
+    if (!zip::read_bundled("romfs:/sysmodule/agentd.nsp", nsp, 16u << 20) || nsp.empty()) return;
+    bool ch;
+    std::string err;
+    if (!write_if_changed(std::string(kAgentDir) + "/exefs.nsp", nsp, ch, err)) return;
+    std::string dir = e.config().data_dir + "/agentd/romfs", stamp;
+    if (vfs::read_file(dir + "/version", stamp) && stamp == APP_VERSION) return;
+    vfs::mkdirs(dir + "/web");
+    std::vector<vfs::Entry> files;
+    vfs::list_dir("romfs:/web", files);
+    for (const auto& f : files) {
+        std::string data;
+        if (!f.is_dir && vfs::read_file("romfs:/web/" + f.name, data, 16u << 20)) write_if_changed(dir + "/web/" + f.name, data, ch, err);
+    }
+    std::string tsv, gz;
+    if (zip::read_bundled("romfs:/models.tsv", tsv, 16u << 20) && zip::gzip(tsv, gz)) write_if_changed(dir + "/models.tsv.gz", gz, ch, err);
+    vfs::write_file(dir + "/version", APP_VERSION);
 }
 
 }  // namespace
@@ -149,6 +173,7 @@ bool enable(Engine& e, bool lan, std::string& err) {
         err = "this build of OpenCodeNX doesn't carry its sysmodule";
         return false;
     }
+    install_agent(e);
     // The in-game overlay, for nx-ovlloader (the Tesla menu or Ultrahand).
     std::string ovl;
     if (zip::read_bundled("romfs:/sysmodule/opencodenx.ovl", ovl, 8u << 20) && !ovl.empty()) {
@@ -221,13 +246,13 @@ std::string control_token(Engine& e) {
     return c["enabled"].boolean(true) && t.size() >= 16 ? t : std::string();
 }
 
-bool release_web(Engine& e) {
+bool release_web(Engine& e, bool by_agent) {
     Target t;
     std::string err;
     if (!target(e, t, err) || !t.local) return false;
     // The sysmodule may first have to stop the headless agent (chat while the
     // app was closed), which saves its sessions before it goes.
-    Reply r = call(t, "POST", "/v1/web/release", "", 15);
+    Reply r = call(t, "POST", "/v1/web/release", by_agent ? "{\"by\":\"agent\"}" : "", 15);
     return r.ok() && r.json["released"].boolean(false);
 }
 

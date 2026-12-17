@@ -666,7 +666,7 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     listen_fd_ = listen_on(port);
     // The sysmodule answers on this port while the app is closed: it lets go
     // when asked.
-    if (listen_fd_ < 0 && console::release_web(engine_))
+    if (listen_fd_ < 0 && console::release_web(engine_, agentd_))
         for (int i = 0; i < 30 && listen_fd_ < 0; i++) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             listen_fd_ = listen_on(port);

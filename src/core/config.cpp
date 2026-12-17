@@ -490,6 +490,7 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         expert_mode = st["expert_mode"].boolean(expert_mode);
         perf_overlay = st["perf_overlay"].boolean(perf_overlay);
         server_pairing = st["server_pairing"].boolean(server_pairing);
+        chat_when_closed = st["chat_when_closed"].boolean(chat_when_closed);
         show_thinking = st["show_thinking"].boolean(show_thinking);
         show_details = st["show_details"].boolean(show_details);
         followup = st["followup"].str(followup) == "steer" ? "steer" : "queue";
@@ -653,6 +654,7 @@ bool Config::save_state(std::string* err) const {
     st["expert_mode"] = expert_mode;
     st["perf_overlay"] = perf_overlay;
     st["server_pairing"] = server_pairing;
+    st["chat_when_closed"] = chat_when_closed;
     st["show_thinking"] = show_thinking;
     st["show_details"] = show_details;
     st["followup"] = followup;

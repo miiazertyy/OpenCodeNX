@@ -324,6 +324,12 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
 }
 
 void Engine::start_catalog_refresh(bool force) {
+#ifdef OCNX_AGENTD
+    // The chat agent reads the list the app keeps up to date: downloading
+    // and parsing models.dev takes more memory than it has.
+    (void)force;
+    return;
+#endif
     if (shut_down_ || catalog_busy_.exchange(true)) return;
     std::shared_ptr<const catalog::Data> cur = config_.catalog;
     if (!force && cur && cur->updated_ms > 0 && now_ms() - cur->updated_ms < catalog::kRefreshMs &&

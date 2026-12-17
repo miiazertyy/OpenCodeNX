@@ -65,6 +65,7 @@
 #include "core/mtp.hpp"
 #include "core/image.hpp"
 #include "platform/platform.hpp"
+#include "server/agentd.hpp"
 #include "server/server.hpp"
 #include "server/ftp_server.hpp"
 #ifndef __SWITCH__
@@ -9390,6 +9391,138 @@ TEST(console_shares_web_port) {
     th.join();
     vfs::remove_tree("/ocs");
     vfs::remove_tree("/atmosphere");
+}
+
+// Chat with the app closed: a browser wakes the chat agent through the
+// sysmodule, the agent takes the WebUI's port, the app opening stops it, and
+// it goes by itself when no browser uses it.
+TEST(chat_agent_handover) {
+    using namespace ocnxd;
+    vfs::mkdirs("/och/data");
+    vfs::mkdirs("/och/atmosphere/contents/420000000000C0DF");
+    vfs::write_file("/och/atmosphere/contents/420000000000C0DF/exefs.nsp", "nsp");
+    Engine e;
+    e.init("/och/data", "/och");
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48211), webp = free_port(48261);
+    e.config().server_port = webp;
+    e.config().server_pairing = false;   // the sysmodule's page lets every browser in
+    console::startup(e);
+    Json c = Json::parse_or([] { std::string t; vfs::read_file("/och/data/console-control.json", t); return t; }());
+    CHECK(c["web"]["agent"].boolean(false) && c["web"]["open"].boolean(false));
+    c["port"] = api;
+    vfs::write_file("/och/data/console-control.json", c.dump(2));
+
+    // The pretend console runs the agent in a thread of this process.
+    std::atomic<bool> agent_on{false}, agent_stop{false};
+    std::atomic<int> starts{0};
+    std::vector<std::thread> agents;
+    std::mutex amu;
+    FakeBackend be;
+    be.on_start = [&](uint64_t id, std::string& err) {
+        if (id != kChatAgent) { err = "no such program"; return false; }
+        if (agent_on) return true;
+        agent_on = true;
+        agent_stop = false;
+        starts++;
+        std::lock_guard<std::mutex> g(amu);
+        agents.emplace_back([&, webp] {
+            agentd::Options o;
+            o.data_dir = "/och/data";
+            o.root = "/och";
+            o.port = webp;
+            o.idle_ms = starts == 1 ? 60000 : 1500;
+            agentd::run(o, &agent_stop);
+            agent_on = false;
+        });
+        return true;
+    };
+    be.on_stop = [&](uint64_t) { agent_stop = true; };
+    be.is_running = [&](uint64_t id) { return id == kChatAgent && agent_on.load(); };
+    ocnxd::Server sys(be, vfs::real("/och/data"), vfs::real("/och"));
+    std::thread th([&] { sys.run(vfs::real("/och/data/console-control.json")); });
+    for (int i = 0; i < 100 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(sys.web_listening());
+
+    // A browser asks: the console page says the chat is starting...
+    int st = 0;
+    std::string body = http_call(webp, "GET", "/app", "", "", &st);
+    CHECK_EQ(st, 503);
+    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("starting"));
+    CHECK_EQ(starts.load(), 1);
+    // ...and a moment later the agent answers there (the WebUI's own sign-in).
+    for (int i = 0; i < 100; i++) {
+        http_call(webp, "GET", "/app", "", "", &st);
+        if (st == 401) break;   // 503 from the sysmodule, nothing while the port changes hands
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 401);
+    CHECK(!sys.web_listening());
+    std::string log;
+    vfs::read_file("/och/data/agentd/agentd.log", log);
+    CHECK(log.find("chat on port " + std::to_string(webp)) != std::string::npos);
+
+    // The app opens: the agent saves and goes, and the app gets the port.
+    {
+        std::string err;
+        oc::Server app(e);
+        CHECK(app.start(webp, "", &err));
+        CHECK_EQ(app.port(), webp);
+        CHECK(!agent_on.load());
+        vfs::read_file("/och/data/agentd/agentd.log", log);
+        CHECK(log.find("quit: OpenCodeNX is opening") != std::string::npos);
+        app.stop();
+    }
+    std::string wlog;
+    vfs::read_file("/och/data/sysmodule/web.log", wlog);
+    CHECK(wlog.find("chat agent: stopped, OpenCodeNX is opening") != std::string::npos);
+
+    // The app closed: the sysmodule has the port again, a browser wakes the
+    // agent again, and with nobody using it, it gives the port back.
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.web_listening());
+    for (int i = 0; i < 100; i++) {
+        http_call(webp, "GET", "/app", "", "", &st);
+        if (st == 401) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 401);
+    CHECK_EQ(starts.load(), 2);
+    for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!agent_on.load());
+    vfs::read_file("/och/data/agentd/agentd.log", log);
+    CHECK(log.find("quit: no browser for 1 s") != std::string::npos);
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.web_listening());
+
+    // Turned off in the app: the console page stays, nothing starts.
+    e.config().chat_when_closed = false;
+    console::sync_web(e);
+    for (int i = 0; i < 40; i++) {
+        body = http_call(webp, "GET", "/app", "", "", &st);
+        if (Json::parse_or(body)["agent"].str() == "off") break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
+    CHECK_EQ(starts.load(), 2);
+
+    agent_stop = true;
+    sys.stop();
+    th.join();
+    for (auto& t : agents) t.join();
+    vfs::remove_tree("/och");
 }
 
 // The console tool and console control, against ocnxd on a pretend console.

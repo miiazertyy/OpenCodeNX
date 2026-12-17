@@ -4165,6 +4165,11 @@ void App::open_phone() {
         // A PC pairs with the code even when browsers need no sign-in.
         l.items.push_back(note(server_->auth_required() ? "Code to type instead" : "Code for a PC", server_->pairing_code()));
         l.items.push_back(item("renew", "New code", "the old one stops working"));
+        if (platform::is_switch()) {
+            l.items.push_back(item("chat-closed", "Chat with OpenCodeNX closed", cfg.chat_when_closed ? "on" : "off"));
+            l.items.back().has_color = true;
+            l.items.back().color = cfg.chat_when_closed ? th_->success : th_->border;
+        }
         if (!cfg.server_password.empty()) l.items.push_back(note("A password is set (server.password); it works too"));
         auto devs = server_->devices();
         ListItem hd;
@@ -4206,6 +4211,11 @@ void App::open_phone() {
             save_state();
         } else if (it.id == "renew") {
             server_->renew_pairing_code();
+        } else if (it.id == "chat-closed") {
+            c.chat_when_closed = !c.chat_when_closed;
+            save_state();
+            toast(c.chat_when_closed ? "The WebUI keeps chatting while OpenCodeNX is closed"
+                                     : "With OpenCodeNX closed, the WebUI shows the console page", th_->success);
         } else if (starts_with(it.id, "dev:")) {
             std::string id = it.id.substr(4);
             confirm("Remove " + it.label + "?", "That browser will have to scan the QR code again.", [this, id] {

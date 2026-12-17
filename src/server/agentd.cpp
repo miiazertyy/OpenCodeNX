@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <set>
 #include <thread>
 
+#include "core/catalog.hpp"
+#include "core/config.hpp"
 #include "core/engine.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
@@ -24,11 +27,39 @@ void log_line(const std::string& path, const std::string& line) {
     }
 }
 
+// Only the models of the providers it can use are read: those with a key or
+// a login, the settings' own providers and models, and OpenCode's (its free
+// models need no key). Every provider stays listed. The whole list (about
+// 10,000 models) takes more memory than the agent has.
+static void keep_usable_models(const std::string& data_dir) {
+    std::set<std::string> keep = {"opencode"};
+    Json auth;
+    if (Config::read_config_file(data_dir + "/auth.json", auth))
+        for (const auto& m : auth.items()) keep.insert(m.first);
+    Json cfg;
+    if (Config::read_config_file(data_dir + "/opencodenx.json", cfg)) {
+        for (const char* k : {"model", "small_model"}) {
+            std::string m = cfg[k].str();
+            if (m.find('/') != std::string::npos) keep.insert(m.substr(0, m.find('/')));
+        }
+        const Json& pj = cfg["provider"].is_object() ? cfg["provider"] : cfg["providers"];
+        for (const auto& m : pj.items()) keep.insert(m.first);
+    }
+    catalog::set_model_filter([keep](const std::string& id) {
+        // models.dev's ids for two providers whose saved keys use other ones.
+        std::string as = id == "togetherai" ? "together" : id == "fireworks-ai" ? "fireworks" : id;
+        return keep.count(id) > 0 || keep.count(as) > 0;
+    });
+}
+
 int run(const Options& o, const std::atomic<bool>* stop) {
     std::string log = o.log_path.empty() ? o.data_dir + "/agentd/agentd.log" : o.log_path;
+    keep_usable_models(o.data_dir);
     Engine eng;
     std::string err;
-    if (!eng.init(o.data_dir, o.root, &err)) {
+    bool up = eng.init(o.data_dir, o.root, &err);
+    catalog::set_model_filter(nullptr);   // read once, at the start
+    if (!up) {
         log_line(log, "the engine didn't start: " + err);
         return 1;
     }

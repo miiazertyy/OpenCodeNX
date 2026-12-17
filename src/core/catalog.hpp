@@ -8,6 +8,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -83,6 +84,9 @@ bool decode(std::string_view text, Data& out, std::string* err = nullptr);
 std::string cache_path();        // ~/cache/models.tsv.gz
 std::string builtin_path();      // romfs:/models.tsv, packed (.br or .gz)
 bool load(Data& out, std::string* err = nullptr);
+// Only these providers' models are read (every provider is still listed):
+// the chat agent keeps the ones it can use. Empty: all of them.
+void set_model_filter(std::function<bool(const std::string& provider_id)> keep);
 bool save(const Data& d, std::string* err = nullptr);
 
 // Downloads models.dev and Zen's list and saves the result. Either half may

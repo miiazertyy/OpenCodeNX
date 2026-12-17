@@ -16,6 +16,10 @@ constexpr uint64_t kProgramId = 0x420000000000C0DEull;
 constexpr const char* kProgramDir = "/atmosphere/contents/420000000000C0DE";
 // Where nx-ovlloader's menus (the Tesla menu, Ultrahand) look for overlays.
 constexpr const char* kOverlayDir = "/switch/.overlays";
+// The chat agent (agentd/): a program the sysmodule starts while the app is
+// closed. No boot flag: it isn't a system module.
+constexpr uint64_t kAgentId = 0x420000000000C0DFull;
+constexpr const char* kAgentDir = "/atmosphere/contents/420000000000C0DF";
 constexpr int kPort = 4097;
 
 // Where ocnxd answers: OCNXD_URL / OCNXD_TOKEN, or opencodenx.json's
@@ -52,7 +56,8 @@ void startup(Engine& e);
 // app is closed (with the Web UI's settings, written by sync_web). The app
 // asks for the port when it opens, and gives it back when it closes.
 void sync_web(Engine& e);
-bool release_web(Engine& e);
+// by_agent: the chat agent asks (the sysmodule stops it when the app asks).
+bool release_web(Engine& e, bool by_agent = false);
 void return_web(Engine& e);
 // The sysmodule's key (console-control.json), "" with console control off:
 // the headless agent takes orders from the sysmodule with it.

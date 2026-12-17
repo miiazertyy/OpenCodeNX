@@ -435,7 +435,11 @@ static std::vector<std::string_view> fields(std::string_view line) {
 static int64_t to_i(std::string_view s) { return std::strtoll(std::string(s).c_str(), nullptr, 10); }
 static double to_d(std::string_view s) { return std::strtod(std::string(s).c_str(), nullptr); }
 
+static std::function<bool(const std::string&)> g_keep;
+void set_model_filter(std::function<bool(const std::string&)> keep) { g_keep = std::move(keep); }
+
 bool decode(std::string_view text, Data& out, std::string* err) {
+    bool keep = true;
     out = Data();
     size_t pos = 0;
     bool header = false;
@@ -465,8 +469,9 @@ bool decode(std::string_view text, Data& out, std::string* err) {
             p.base_url = std::string(f[5]);
             p.env = std::string(f[6]);
             p.doc = std::string(f[7]);
+            keep = !g_keep || g_keep(p.id);
             out.providers.push_back(std::move(p));
-        } else if (f[0] == "M" && f.size() >= 13 && !out.providers.empty()) {
+        } else if (f[0] == "M" && f.size() >= 13 && !out.providers.empty() && keep) {
             Model m;
             m.id = std::string(f[1]);
             m.name = f[2].empty() ? m.id : std::string(f[2]);
@@ -516,6 +521,13 @@ bool load(Data& out, std::string* err) {
     std::string e1, e2;
     Data sd, built;
     bool have_sd = vfs::is_file(cache_path()) && load_file(cache_path(), sd, &e1);
+#ifdef OCNX_AGENTD
+    // One copy at a time: the SD's, which the app keeps current.
+    if (have_sd) {
+        out = std::move(sd);
+        return true;
+    }
+#endif
     std::string text;
     bool have_built = zip::read_bundled(builtin_path(), text, 16u << 20) && decode(text, built, &e2);
     if (!have_built && e2.empty()) e2 = builtin_path() + ": not found";
