@@ -399,8 +399,28 @@ void Server::serve() {
         }
         q_cv_.notify_one();
     };
+    // A slow pass of this loop (nothing is accepted meanwhile) goes in the
+    // log with the step that took the time.
+    uint64_t pass_t = real_ms();
+    const char* slow_step = nullptr;
+    uint64_t slow_ms = 0;
+    auto timed = [&](const char* name, uint64_t t) {
+        uint64_t d = real_ms() - t;
+        if (d > slow_ms) { slow_ms = d; slow_step = name; }
+    };
     while (!stop_ && !relisten_) {
+        {
+            uint64_t now = real_ms();
+            if (now - pass_t > 5000)
+                note("main loop: a pass took " + std::to_string((now - pass_t) / 1000) + " s (the slowest step: " +
+                     (slow_step ? slow_step : "?") + ", " + std::to_string(slow_ms / 1000) + " s)");
+            pass_t = now;
+            slow_step = nullptr;
+            slow_ms = 0;
+        }
+        uint64_t t = real_ms();
         web_step();
+        timed("taking the web port", t);
         {
             std::lock_guard<std::mutex> g(closing_mu_);
             for (int fd : closing_in_) held_.push_back({fd, false, true, real_ms()});
@@ -412,9 +432,15 @@ void Server::serve() {
         if (wfd >= 0) p.push_back({wfd, POLLIN, 0});
         size_t base = p.size();
         for (auto& h : held_) p.push_back({h.fd, POLLIN, 0});
+        t = real_ms();
         int r = poll(p.data(), p.size(), 200);
+        timed("waiting for connections", t);
+        t = real_ms();
         pick_step();
+        timed("answering the user picker", t);
+        t = real_ms();
         input_.idle(kPadIdleMs);
+        timed("letting go of the virtual controller", t);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
             checked = real_ms();
             if (reload_config()) { relisten_ = true; break; }
