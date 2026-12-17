@@ -255,7 +255,19 @@ bool FakeBackend::users(std::vector<UserInfo>& out, int& last, std::string&) {
     return true;
 }
 
+bool FakeBackend::program_start(uint64_t program_id, std::string& err) {
+    if (on_start) return on_start(program_id, err);
+    err = "no such program";
+    return false;
+}
+
+bool FakeBackend::program_stop(uint64_t program_id) {
+    if (on_stop) on_stop(program_id);
+    return true;
+}
+
 bool FakeBackend::program_running(uint64_t program_id) {
+    if (is_running && program_id != kPlayerSelect && program_id != 0x0100000000010000ull) return is_running(program_id);
     std::lock_guard<std::mutex> g(mu_);
     if (program_id == kPlayerSelect) return picker_;
     return running_ && program_id == 0x0100000000010000ull;

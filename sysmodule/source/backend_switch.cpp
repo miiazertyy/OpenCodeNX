@@ -457,6 +457,41 @@ public:
         return R_SUCCEEDED(pmdmntGetProcessId(&pid, program_id)) && pid;
     }
 
+    bool program_start(uint64_t program_id, std::string& err) override {
+        if (program_running(program_id)) return true;
+        Result rc = pmshellInitialize();
+        if (R_FAILED(rc)) {
+            err = "pm:shell is unavailable (" + result_code(rc) + ")";
+            return false;
+        }
+        NcmProgramLocation loc = {program_id, NcmStorageId_None, {}};
+        u64 pid = 0;
+        rc = pmshellLaunchProgram(0, &loc, &pid);
+        pmshellExit();
+        if (R_FAILED(rc)) {
+            // The kernel's "out of resource", "out of memory" and "limit
+            // reached": the system's memory, shared by every system module.
+            bool memory = R_MODULE(rc) == 1 && (R_DESCRIPTION(rc) == 103 || R_DESCRIPTION(rc) == 104 || R_DESCRIPTION(rc) == 132);
+            err = memory ? "not enough system memory to start it (" + result_code(rc) + "): other system modules use it"
+                         : "the console couldn't start it (" + result_code(rc) + ")";
+            return false;
+        }
+        return true;
+    }
+
+    bool program_stop(uint64_t program_id) override {
+        if (R_FAILED(pmshellInitialize())) return false;
+        bool ok = R_SUCCEEDED(pmshellTerminateProgram(program_id));
+        pmshellExit();
+        return ok;
+    }
+
+    static std::string result_code(Result rc) {
+        char b[24];
+        snprintf(b, sizeof b, "%04u-%04u", 2000 + R_MODULE(rc), R_DESCRIPTION(rc));
+        return b;
+    }
+
 private:
     bool cht_open() {
         if (!cht_) cht_ = R_SUCCEEDED(dmntchtInitialize());

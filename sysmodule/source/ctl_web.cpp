@@ -107,6 +107,7 @@ input{background:var(--panel);color:var(--text);border:1px solid var(--bd);paddi
 <header><span class="logo">opencode<b>nx</b></span><span class="dot" id="dot"></span><span id="app">Console</span></header>
 <main>
 <div class="note" id="closed"><b>OpenCodeNX is closed on the console.</b> This page drives the console until it opens again, then the chats come back here by themselves.</div>
+<div class="note" id="chat" hidden></div>
 <div class="note" id="signin" hidden><b>This browser isn't allowed yet.</b> Open OpenCodeNX on the console and reload this page: the console asks whether to allow it.</div>
 <div id="live" hidden>
 <img id="scr" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false">
@@ -182,8 +183,22 @@ $("#txt").onkeydown = e => { if (e.key === "Enter") $("#send").onclick(); };
 $("#close").onclick = async () => { if (!confirm("Close the running game or app?")) return; try { await api("POST", "apps/close", {}); err(); } catch (e) { err(e); } status(); };
 const KEYS = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", Enter: "A", Backspace: "B", Escape: "B" };
 document.onkeydown = e => { if (e.target.tagName !== "INPUT" && KEYS[e.key]) { e.preventDefault(); steps([{ press: KEYS[e.key] }]); } };
-// The app is back: its Web UI takes this address again.
-setInterval(() => fetch("/app", { headers: H }).then(r => { if (r.status !== 503) location.reload(); }).catch(() => {}), 3000);
+// The chat (the app, or its chat agent while the app is closed) takes this
+// address again: its Web UI comes back. Asking also starts the chat agent.
+function chat() {
+  fetch("/app", { headers: H }).then(r => {
+    if (r.status !== 503) return location.reload();
+    return r.json().then(j => {
+      const a = j.agent || "", n = $("#chat");
+      n.hidden = !a || a === "off";
+      n.innerHTML = a === "starting" ? "<b>Starting the chat…</b> The WebUI comes back here in a few seconds."
+                                     : "<b>The chat isn't available with OpenCodeNX closed:</b> ";
+      if (a !== "starting") n.append(a);
+    });
+  }).catch(() => {});
+}
+setInterval(chat, 3000);
+chat();
 setInterval(() => { if (!document.hidden && !busy) frame(); }, 1000);
 setInterval(status, 5000);
 status(); frame();

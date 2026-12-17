@@ -85,6 +85,9 @@ struct UserInfo {
 
 // The system's user picker ("Who will use this software?").
 constexpr uint64_t kPlayerSelect = 0x0100000000001007ull;
+// OpenCodeNX's chat agent: a program of its own (agentd/), started while the
+// app is closed so the WebUI keeps working.
+constexpr uint64_t kChatAgent = 0x420000000000C0DFull;
 
 // What the console does. Every call returns false and sets err on failure.
 class Backend {
@@ -130,6 +133,9 @@ public:
     virtual bool users(std::vector<UserInfo>& out, int& last, std::string& err) = 0;
     // Whether a program (a system applet, a game) is running now.
     virtual bool program_running(uint64_t program_id) = 0;
+    // Starting and stopping a program of the console (the chat agent).
+    virtual bool program_start(uint64_t program_id, std::string& err) = 0;
+    virtual bool program_stop(uint64_t program_id) = 0;
 };
 
 // ---- input sequences (ctl_input.cpp) ----
@@ -220,6 +226,7 @@ struct Config {
     // there (ctl_web.cpp), so a browser keeps one address. 0: off.
     int web_port = 0;
     bool web_open = false;   // the app signs no one in (no password, no pairing)
+    bool web_agent = true;   // the chat agent answers there while the app is closed
 };
 bool config_load(const std::string& path, Config& out);
 
@@ -325,6 +332,14 @@ private:
     // UI's, because that one was taken: its port, or 0. Checked by
     // connecting, at most every 2 s.
     int moved_port();
+    // The chat agent: started when a browser asks for the WebUI while the
+    // app is closed, stopped when the app opens (it has the port then).
+    void wake_agent();
+    bool stop_agent();                 // true: it isn't running (any more)
+    std::string agent_state();         // "", "starting", or why it didn't start
+    std::mutex agent_mu_;
+    uint64_t agent_started_ = 0, agent_retry_ = 0;
+    std::string agent_error_;
     std::mutex moved_mu_;
     uint64_t moved_at_ = 0;
     int moved_ = 0;

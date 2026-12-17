@@ -6,6 +6,7 @@
 
 #include "ctl.hpp"
 
+#include <functional>
 #include <map>
 
 namespace ocnxd {
@@ -42,6 +43,12 @@ public:
     bool app_remove(uint64_t id, std::string& err) override;
     bool users(std::vector<UserInfo>& out, int& last, std::string& err) override;
     bool program_running(uint64_t program_id) override;
+    bool program_start(uint64_t program_id, std::string& err) override;
+    bool program_stop(uint64_t program_id) override;
+    // Tests: what starting, stopping and asking about other programs does.
+    std::function<bool(uint64_t, std::string&)> on_start;
+    std::function<void(uint64_t)> on_stop;
+    std::function<bool(uint64_t)> is_running;
 
     // For tests.
     struct Event { uint64_t t; std::string what; };

@@ -148,6 +148,7 @@ bool config_load(const std::string& path, Config& out) {
     out.web_port = w["on"].boolean(false) ? (int)w["port"].integer(0) : 0;
     if (out.web_port < 0 || out.web_port > 65535 || out.web_port == out.port) out.web_port = 0;
     out.web_open = w["open"].boolean(false);
+    out.web_agent = w["agent"].boolean(true);
     return out.token.size() >= 16;
 }
 
@@ -280,6 +281,7 @@ bool Server::reload_config() {
     cfg_.token = c.token;
     cfg_.web_port = c.web_port;
     cfg_.web_open = c.web_open;
+    cfg_.web_agent = c.web_agent;
     if (moved) { cfg_.port = c.port; cfg_.lan = c.lan; }
     return moved;
 }
@@ -668,6 +670,125 @@ bool local_port_open(int port) {
 }
 }  // namespace
 
+namespace {
+// A POST to a port of the console itself; true on a 200.
+bool local_post(int port, const std::string& path, const std::string& body, const std::string& token) {
+    if (port <= 0) return false;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct timeval tv = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    bool ok = false;
+    if (connect(fd, (struct sockaddr*)&a, sizeof a) == 0) {
+        std::string rq = "POST " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer " + token +
+                         "\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                         "\r\nConnection: close\r\n\r\n" + body;
+        if (send(fd, rq.data(), rq.size(), MSG_NOSIGNAL) == (ssize_t)rq.size()) {
+            char buf[64];
+            ssize_t n = recv(fd, buf, sizeof buf - 1, 0);
+            if (n > 12) {
+                buf[n] = 0;
+                ok = strncmp(buf + 8, " 200", 4) == 0;
+            }
+        }
+    }
+    close(fd);
+    return ok;
+}
+}  // namespace
+
+void Server::wake_agent() {
+    int web;
+    {
+        std::lock_guard<std::mutex> c(cfg_mu_);
+        if (!cfg_.web_agent) return;
+        web = cfg_.web_port;
+    }
+    uint64_t t = real_ms();
+    if (web <= 0 || t < web_held_until_) return;   // off, or the app is opening
+    std::lock_guard<std::mutex> g(agent_mu_);
+    if (t < agent_retry_) return;
+    if (agent_started_ && t - agent_started_ < 20000) return;   // it takes the port in a moment
+    if (be_.program_running(kChatAgent)) return;
+    // It ran and stopped without the port, saying why (not enough memory).
+    std::string why;
+    if (agent_started_) {
+        if (FILE* f = fopen((data_dir_ + "/agentd/error.txt").c_str(), "rb")) {
+            char b[300];
+            size_t n = fread(b, 1, sizeof b - 1, f);
+            fclose(f);
+            why.assign(b, n);
+        }
+    }
+    agent_started_ = 0;
+    if (!why.empty()) {
+        agent_error_ = why;
+        agent_retry_ = t + 60000;
+        note("chat agent: " + why);
+        return;
+    }
+    struct stat st;
+    if (stat((sd_root_ + "/atmosphere/contents/420000000000C0DF/exefs.nsp").c_str(), &st) != 0) {
+        agent_error_ = "the chat isn't installed yet: open OpenCodeNX once";
+        agent_retry_ = t + 30000;
+        return;
+    }
+    std::string err;
+    if (!be_.program_start(kChatAgent, err)) {
+        agent_error_ = err;
+        agent_retry_ = t + 60000;
+        note("chat agent: " + err);
+        return;
+    }
+    agent_started_ = t;
+    agent_error_.clear();
+    note("chat agent: started");
+}
+
+bool Server::stop_agent() {
+    if (!be_.program_running(kChatAgent)) return true;
+    std::string token;
+    int web;
+    {
+        std::lock_guard<std::mutex> c(cfg_mu_);
+        token = cfg_.token;
+        web = cfg_.web_port;
+    }
+    int mv = moved_port();
+    // It saves its sessions and goes, leaving the port to the app.
+    const std::string body = "{\"give_back\":false}";
+    bool asked = local_post(web, "/agentd/quit", body, token) || (mv && local_post(mv, "/agentd/quit", body, token));
+    for (int i = 0; asked && i < 160 && be_.program_running(kChatAgent); i++) nap(50);
+    bool gone = !be_.program_running(kChatAgent);
+    if (!gone) {
+        be_.program_stop(kChatAgent);
+        for (int i = 0; i < 40 && be_.program_running(kChatAgent); i++) nap(50);
+        gone = !be_.program_running(kChatAgent);
+    }
+    note(gone ? (asked ? "chat agent: stopped, OpenCodeNX is opening" : "chat agent: ended (it didn't answer), OpenCodeNX is opening")
+              : "chat agent: still running after being told to end");
+    std::lock_guard<std::mutex> g(agent_mu_);
+    agent_started_ = 0;
+    return gone;
+}
+
+std::string Server::agent_state() {
+    {
+        std::lock_guard<std::mutex> c(cfg_mu_);
+        if (!cfg_.web_agent) return "off";
+    }
+    std::lock_guard<std::mutex> g(agent_mu_);
+    if (!agent_error_.empty()) return agent_error_;
+    if (agent_started_ && real_ms() - agent_started_ < 20000) return "starting";
+    return "";
+}
+
 int Server::moved_port() {
     uint64_t t = real_ms();
     std::lock_guard<std::mutex> g(moved_mu_);
@@ -745,10 +866,21 @@ void Server::web(const std::string& method, const std::string& path, const std::
     }
     if (path.compare(0, 6, "/pair/") == 0)
         return closed(503, "OpenCodeNX is closed on the console: open it there to allow this browser");
-    // Everything else is the app's (/app, /event, /session...): it answers
-    // again once it is open.
-    if (path.compare(0, pre.size(), pre) != 0) return closed(503, "OpenCodeNX is closed on the console");
     std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
+    // Everything else is the app's (/app, /event, /session...): the chat
+    // agent answers it in a moment, for a browser the app allowed, or the
+    // app once it is open.
+    if (path.compare(0, pre.size(), pre) != 0) {
+        if (open || device_allowed(token)) wake_agent();
+        closed(503, "OpenCodeNX is closed on the console");
+        std::string st = agent_state();
+        if (!st.empty()) {
+            Json j = Json::parse_or(out);
+            j["agent"] = st;
+            out = j.dump();
+        }
+        return;
+    }
     if (!open && !device_allowed(token)) {
         status = 401;
         out = "{\"ok\":false,\"error\":\"this browser isn't allowed yet: open OpenCodeNX on the console to allow it\"}";
@@ -1126,7 +1258,10 @@ void Server::handle(const std::string& method, const std::string& path, const st
         }
         res["apps"] = arr;
     } else if (path == "/v1/web/release" && post) {
-        // The app is opening and takes the Web UI's port.
+        // The app is opening and takes the Web UI's port, from the chat
+        // agent if it has it.
+        web_held_until_ = real_ms() + 20000;
+        stop_agent();
         web_held_until_ = real_ms() + 20000;
         web_release_ = true;
         for (int i = 0; i < 40 && web_fd_ >= 0; i++) nap(50);
