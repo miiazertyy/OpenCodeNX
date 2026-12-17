@@ -244,6 +244,8 @@ public:
     // listens, follows changes to it (port, lan, token, "enabled": false),
     // and serves until stop().
     void run(const std::string& config_path);
+    // A line logged after "started" (main.cpp: the socket buffers it got).
+    void set_note_on_start(const std::string& line) { start_note_ = line; }
     int port() const { return port_; }
     // One request, for tests and for the app's own proxy.
     void handle(const std::string& method, const std::string& path, const std::string& query,
@@ -302,8 +304,6 @@ private:
     void reject(int fd, int status);
     // A short log of the Web UI's port (sysmodule/web.log), for reports.
     void note(const std::string& line);
-    // A line logged after "started" (main.cpp: the socket buffers it got).
-    void set_note_on_start(const std::string& line) { start_note_ = line; }
     std::mutex note_mu_;
     std::string note_last_;
     int note_repeats_ = 0;
