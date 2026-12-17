@@ -371,6 +371,17 @@ bool copy_tree(const std::string& from, const std::string& to, std::string* err)
     return true;
 }
 
+int rename_real(const std::string& from, const std::string& to) {
+    if (::rename(from.c_str(), to.c_str()) == 0) return 0;
+    int e = errno;
+    struct stat sf, st;
+    if (from != to && ::stat(from.c_str(), &sf) == 0 && ::stat(to.c_str(), &st) == 0 && !S_ISDIR(sf.st_mode) &&
+        !S_ISDIR(st.st_mode) && ::unlink(to.c_str()) == 0)
+        return ::rename(from.c_str(), to.c_str());
+    errno = e;
+    return -1;
+}
+
 bool rename(const std::string& from, const std::string& to, std::string* err) {
     if (!mkdirs(dirname(to), err)) return false;
     Loc lf, lt;

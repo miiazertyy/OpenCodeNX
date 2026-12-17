@@ -42,7 +42,9 @@ It runs on the app's Mbed TLS (src/third_party/mbedtls) and libssh2
   are given to libgit2 without the `sdmc:` device, the default one, which
   libgit2 would take for part of a relative path. `p_getcwd` drops it, and
   `p_realpath` resolves `.` and `..` itself (the SD card has no symbolic
-  links).
+  links). `p_rename` removes the target first when the SD card's FAT/exFAT
+  refuses to rename over it, so lock files (`config.lock`, `HEAD.lock`...)
+  replace the file they lock.
 - `src/libgit2/stash.c` writes stash messages without the trailing newline
   git doesn't write, so a stash's commits (and the ids `git stash` prints)
   are the ones git makes.

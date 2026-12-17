@@ -681,7 +681,7 @@ int p_rename(const char* from, const char* to) {
         if (r->pending) stop(1);
         return -1;
     }
-    int rc = ::rename(vfs::real(a).c_str(), vfs::real(b).c_str());
+    int rc = vfs::rename_real(vfs::real(a), vfs::real(b));
     if (rc == 0) {
         r->written.insert(a);
         r->written.insert(b);

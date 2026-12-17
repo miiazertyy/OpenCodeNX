@@ -166,6 +166,17 @@ int p_rename(const char *from, const char *to)
 	if (!rename(from, to))
 		return 0;
 
+#ifdef __SWITCH__
+	/* OpenCodeNX: the SD card's FAT/exFAT won't rename over an existing
+	 * file ("File exists"), so the old one goes first; git's lock files
+	 * (config.lock, HEAD.lock, index.lock...) then take its place. */
+	{
+		struct stat st;
+		if (stat(to, &st) == 0 && !S_ISDIR(st.st_mode) && unlink(to) == 0 && !rename(from, to))
+			return 0;
+	}
+#endif
+
 	return -1;
 }
 

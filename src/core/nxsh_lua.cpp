@@ -460,7 +460,7 @@ int nxlua_rename(const char* from, const char* to) {
         return -1;
     }
     if (!may_write(a) || !may_write(b)) return -1;
-    int rc = ::rename(vfs::real(a).c_str(), vfs::real(b).c_str());
+    int rc = vfs::rename_real(vfs::real(a), vfs::real(b));
     if (rc == 0) {
         r->written.insert(a);
         r->written.insert(b);

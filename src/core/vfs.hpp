@@ -26,6 +26,10 @@ const std::string& romfs();
 std::string normalize(const std::string& cwd, const std::string& path);
 std::string real(const std::string& vpath);
 bool is_romfs(const std::string& vpath);
+// rename(2) on real paths as POSIX has it: an existing file at `to` is
+// replaced (the SD card's FAT/exFAT refuses, so it goes first). 0 or -1
+// with errno, like rename.
+int rename_real(const std::string& from, const std::string& to);
 
 std::string dirname(const std::string& p);
 std::string basename(const std::string& p);
