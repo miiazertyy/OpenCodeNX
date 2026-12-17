@@ -7,6 +7,16 @@
 
 namespace ocnxd { Backend* switch_backend(); }
 
+static int g_sock_kb = 0, g_sock_sessions = 0;
+
+// The socket buffer pool a config asks for (libnx's own formula).
+static int pool_kb(const SocketInitConfig& c) {
+    u32 tx = c.tcp_tx_buf_max_size ? c.tcp_tx_buf_max_size : c.tcp_tx_buf_size;
+    u32 rx = c.tcp_rx_buf_max_size ? c.tcp_rx_buf_max_size : c.tcp_rx_buf_size;
+    u32 sum = (tx + rx + c.udp_tx_buf_size + c.udp_rx_buf_size + 0xFFF) & ~0xFFFu;
+    return (int)(c.sb_efficiency * sum / 1024);
+}
+
 extern "C" {
 
 u32 __nx_applet_type = AppletType_None;
@@ -32,22 +42,37 @@ void __appInit(void) {
     rc = fsInitialize();
     if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_FS));
     fsdevMountSdmc();
-    // Small socket buffers: this lives in the system's memory pool.
+    // Socket buffers come from one pool (from this heap): sb_efficiency
+    // sockets at the max sizes. Sockets start small and grow when they need
+    // to, so a dozen fit: both listening ports, the app's requests and the
+    // browsers'. (With fixed 64 KB buffers and 2 of them, a second
+    // connection was reset before it was accepted.)
     static SocketInitConfig sock = {
-        .tcp_tx_buf_size = 0x10000,
-        .tcp_rx_buf_size = 0x10000,
-        .tcp_tx_buf_max_size = 0,
-        .tcp_rx_buf_max_size = 0,
-        .udp_tx_buf_size = 0x2400,
-        .udp_rx_buf_size = 0x2400,
-        .sb_efficiency = 2,
+        .tcp_tx_buf_size = 0x4000,
+        .tcp_rx_buf_size = 0x4000,
+        .tcp_tx_buf_max_size = 0x10000,   // screen pictures go out in a few
+        .tcp_rx_buf_max_size = 0x8000,    // requests are small
+        .udp_tx_buf_size = 0,
+        .udp_rx_buf_size = 0,
+        .sb_efficiency = 4,
         .num_bsd_sessions = 6,   // each waiting socket call holds one
         .bsd_service_type = BsdServiceType_Auto,
     };
-    if (R_FAILED(socketInitialize(&sock))) {
+    bool ok = R_SUCCEEDED(socketInitialize(&sock));
+    if (!ok) {
         sock.num_bsd_sessions = 3;   // the console's own limit was lower
-        socketInitialize(&sock);
+        ok = R_SUCCEEDED(socketInitialize(&sock));
     }
+    if (!ok) {
+        // What worked before (room for 2 sockets).
+        sock.tcp_tx_buf_size = sock.tcp_rx_buf_size = 0x10000;
+        sock.tcp_tx_buf_max_size = sock.tcp_rx_buf_max_size = 0;
+        sock.udp_tx_buf_size = sock.udp_rx_buf_size = 0x2400;
+        sock.sb_efficiency = 2;
+        ok = R_SUCCEEDED(socketInitialize(&sock));
+    }
+    g_sock_kb = ok ? pool_kb(sock) : 0;
+    g_sock_sessions = ok ? (int)sock.num_bsd_sessions : 0;
     // sm stays open: the services are opened when first used.
 }
 
@@ -63,6 +88,7 @@ void __appExit(void) {
 int main(int, char**) {
     ocnxd::Backend* be = ocnxd::switch_backend();
     ocnxd::Server srv(*be, "/switch/OpenCodeNX", "");
+    srv.set_note_on_start("sockets: " + std::to_string(g_sock_kb) + " KB of buffers, " + std::to_string(g_sock_sessions) + " sessions");
     srv.run("/switch/OpenCodeNX/console-control.json");
     return 0;
 }

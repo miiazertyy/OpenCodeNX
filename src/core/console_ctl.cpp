@@ -311,6 +311,12 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
         // console's own address.
         bool connected = false;
         Reply r = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected);
+        if (!r.cause.empty() && !connected && r.cause.find("reset") != std::string::npos) {
+            // Turned away while it was out of sockets for a moment: once more.
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            Reply again = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected);
+            if (again.cause.empty() || connected) r = std::move(again);
+        }
         std::string host = t.host;
         if (!r.cause.empty() && !connected && t.lan && platform::is_switch()) {
             std::string ip = platform::local_ip();

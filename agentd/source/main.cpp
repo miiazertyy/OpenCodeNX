@@ -64,19 +64,31 @@ void __appInit(void) {
     if (R_SUCCEEDED(timeInitialize())) __libnx_init_time();
     // Socket buffers sized for a WebUI and a model's stream, not for
     // downloads: this is system memory.
+    // The pool holds sb_efficiency sockets at the max sizes; sockets start
+    // small and grow, so the WebUI's browsers, the model's stream and the
+    // requests to the sysmodule all fit (fixed buffers left room for 2).
     static SocketInitConfig sock = {
-        .tcp_tx_buf_size = 0x10000,
-        .tcp_rx_buf_size = 0x20000,
-        .tcp_tx_buf_max_size = 0,
-        .tcp_rx_buf_max_size = 0,
+        .tcp_tx_buf_size = 0x4000,
+        .tcp_rx_buf_size = 0x8000,
+        .tcp_tx_buf_max_size = 0x10000,
+        .tcp_rx_buf_max_size = 0x20000,
         .udp_tx_buf_size = 0x2400,
         .udp_rx_buf_size = 0x2400,
-        .sb_efficiency = 2,
+        .sb_efficiency = 4,
         .num_bsd_sessions = 6,   // each waiting socket call holds one
         .bsd_service_type = BsdServiceType_Auto,
     };
-    if (R_FAILED(socketInitialize(&sock))) {
+    bool ok = R_SUCCEEDED(socketInitialize(&sock));
+    if (!ok) {
         sock.num_bsd_sessions = 3;   // the console's own limit was lower
+        ok = R_SUCCEEDED(socketInitialize(&sock));
+    }
+    if (!ok) {
+        // What worked before.
+        sock.tcp_tx_buf_size = 0x10000;
+        sock.tcp_rx_buf_size = 0x20000;
+        sock.tcp_tx_buf_max_size = sock.tcp_rx_buf_max_size = 0;
+        sock.sb_efficiency = 2;
         socketInitialize(&sock);
     }
 }

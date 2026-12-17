@@ -479,6 +479,7 @@ void Server::serve() {
             socklen_t len = sizeof peer;
             int fd = accept(p[k].fd, (sockaddr*)&peer, &len);
             if (fd < 0) {
+                note(std::string(web ? "web" : "control") + " port: couldn't accept a connection (" + strerror(errno) + ")");
                 nap(50);   // out of sockets: the connection waits in the backlog
                 continue;
             }
@@ -533,6 +534,7 @@ void Server::serve() {
 void Server::run(const std::string& config_path) {
     config_path_ = config_path;
     note(std::string("started, version ") + kVersion);
+    if (!start_note_.empty()) note(start_note_);
     while (!stop_) {
         relisten_ = false;
         config_mtime_ = -1;

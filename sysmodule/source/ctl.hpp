@@ -302,6 +302,8 @@ private:
     void reject(int fd, int status);
     // A short log of the Web UI's port (sysmodule/web.log), for reports.
     void note(const std::string& line);
+    // A line logged after "started" (main.cpp: the socket buffers it got).
+    void set_note_on_start(const std::string& line) { start_note_ = line; }
     std::mutex note_mu_;
     std::string note_last_;
     int note_repeats_ = 0;
@@ -343,6 +345,7 @@ private:
     std::mutex moved_mu_;
     uint64_t moved_at_ = 0;
     int moved_ = 0;
+    std::string start_note_;
     std::atomic<int> conns_{0};
     std::atomic<int> ctl_logged_{0}, ctl_answered_{0};   // the control port's connections logged so far
     uint64_t started_ = 0;
