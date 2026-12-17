@@ -1176,6 +1176,49 @@ static std::string http_call(int port, const std::string& method, const std::str
     return h == std::string::npos ? out : out.substr(h + 4);
 }
 
+// Browsers open connections ahead and leave them idle; with more of those
+// than the server has threads, a request still gets its answer (it once got
+// "too many connections").
+TEST(server_idle_connections_wait) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47421; p < 47441 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    std::vector<int> idle;
+    for (int i = 0; i < 20; i++) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(fd, (sockaddr*)&a, sizeof a) == 0) idle.push_back(fd);
+        else close(fd);
+    }
+    CHECK_EQ(idle.size(), (size_t)20);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    int st = 0;
+    std::string page = http_call(port, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 200);
+    // Several at once, more than its threads: each gets its answer.
+    std::vector<std::thread> ts;
+    std::atomic<int> ok{0};
+    for (int i = 0; i < 16; i++)
+        ts.emplace_back([&] {
+            int s2 = 0;
+            http_call(port, "GET", "/session", "", "", &s2);
+            if (s2 == 200) ok++;
+        });
+    for (auto& t : ts) t.join();
+    CHECK_EQ(ok.load(), 16);
+    for (int fd : idle) close(fd);
+    srv.stop();
+}
+
 // The reply routes must hand the engine the reply the client sent (a mutable
 // request body once lost "reply" when the "response" fallback added a key).
 TEST(server_permission_reply) {
@@ -10187,6 +10230,15 @@ TEST(overlay_app) {
         d = step();
     }
     CHECK(d.find("session ") == 0 && d.find("user: q\n") != std::string::npos && d.find("assistant: Q done") != std::string::npos);
+
+    // On the main screen: − hides the overlay (it keeps running), B closes it.
+    step(ovl::K_B);   // back from the session
+    CHECK(!app.wants_exit());
+    step(ovl::K_MINUS);
+    CHECK(!app.wants_exit());
+    app.show(true);
+    step(ovl::K_B);
+    CHECK(app.wants_exit());
 
     // The server says it's gone when it stops.
     srv.stop();

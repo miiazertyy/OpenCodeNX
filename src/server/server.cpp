@@ -800,6 +800,17 @@ void Server::stop(bool give_back) {
 }
 
 void Server::accept_loop(int lfd) {
+    // Connections wait here, without a thread, until their request starts
+    // (browsers open some ahead and leave them idle), and while every
+    // thread is busy (then they get one when a request ends).
+    struct Waiting {
+        int fd;
+        int64_t since;
+        bool ready;   // its request has started
+    };
+    std::vector<Waiting> waiting;
+    const int limit = agentd_ ? 8 : 12;   // threads answering requests
+    std::vector<pollfd> p;
     while (running_) {
         int nfd = swap_fd_.exchange(-1);
         if (nfd >= 0) {
@@ -810,9 +821,40 @@ void Server::accept_loop(int lfd) {
             listen_fd_ = nfd;
             port_ = wanted_port_;
         }
-        struct pollfd p[2] = {{lfd, POLLIN, 0}, {udp_fd_, POLLIN, 0}};
-        int pr = poll(p, udp_fd_ >= 0 ? 2 : 1, 100);
-        if (pr <= 0 || !running_) continue;
+        p.clear();
+        p.push_back({lfd, POLLIN, 0});
+        p.push_back({udp_fd_, POLLIN, 0});
+        size_t base = p.size();
+        for (const auto& w : waiting) p.push_back({w.ready ? -1 : w.fd, POLLIN, 0});
+        int pr = poll(p.data(), p.size(), 100);
+        if (!running_) break;
+        int64_t now = now_ms();
+        std::vector<Waiting> keep;
+        for (size_t i = 0; i < waiting.size(); i++) {
+            Waiting w = waiting[i];
+            short ev = pr > 0 && !w.ready ? p[base + i].revents : 0;
+            if (ev & POLLIN) w.ready = true;
+            else if (ev & (POLLHUP | POLLERR | POLLNVAL)) { close(w.fd); continue; }
+            if (w.ready && connections_.load() < limit) {
+                connections_++;
+                int fd = w.fd;
+                platform::spawn_thread([this, fd] {
+                    handle(fd);
+                    close(fd);
+                    connections_--;
+                }, 256 * 1024);
+                continue;
+            }
+            if (!w.ready && now - w.since > 15000) { close(w.fd); continue; }   // never sent a request
+            if (w.ready && now - w.since > 30000) {   // waited its turn too long
+                respond(w.fd, 503, "{\"error\":\"busy: " + std::to_string(limit) + " requests are being answered; try again\"}");
+                close(w.fd);
+                continue;
+            }
+            keep.push_back(w);
+        }
+        waiting.swap(keep);
+        if (pr <= 0) continue;
         if (udp_fd_ >= 0 && (p[1].revents & POLLIN)) {
             char msg[64];
             struct sockaddr_in from;
@@ -826,20 +868,19 @@ void Server::accept_loop(int lfd) {
         if (!(p[0].revents & POLLIN)) continue;
         int fd = accept(lfd, nullptr, nullptr);
         if (fd < 0) continue;
-        // The headless agent lives in the system's small memory pool: each
-        // connection is a thread with its own stack.
-        if (connections_.load() >= (agentd_ ? 6 : 12)) {
-            respond(fd, 500, "{\"error\":\"too many connections\"}");
-            close(fd);
-            continue;
+        if (waiting.size() >= 48) {   // the oldest idle one makes room
+            auto it = std::find_if(waiting.begin(), waiting.end(), [](const Waiting& w) { return !w.ready; });
+            if (it == waiting.end()) {
+                respond(fd, 503, "{\"error\":\"busy; try again\"}");
+                close(fd);
+                continue;
+            }
+            close(it->fd);
+            waiting.erase(it);
         }
-        connections_++;
-        platform::spawn_thread([this, fd] {
-            handle(fd);
-            close(fd);
-            connections_--;
-        }, 256 * 1024);
+        waiting.push_back({fd, now_ms(), false});
     }
+    for (const auto& w : waiting) close(w.fd);
     accepting_ = false;
 }
 

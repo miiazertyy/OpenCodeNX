@@ -163,6 +163,7 @@ private:
     int agent_ix_ = 0;
     bool agents_known_ = false;
     Json status_, cheats_, frozen_, sessions_, perms_, questions_, tasks_;
+    std::string sessions_err_;   // why the session list didn't load
     std::string cheats_err_, frozen_err_, agent_err_;
     std::vector<std::string> macros_;
     std::vector<Row> rows_;

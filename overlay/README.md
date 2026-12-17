@@ -23,10 +23,10 @@ It is a panel on the left of the screen, over the running game:
   `/switch/OpenCodeNX/console/sequences` (the console tool's `record`, or
   "Record a macro" here), played on the game.
 
-L and R change tabs, B hides the panel, the menu's key combo
-(`L+DDOWN+RS` unless `/config/ultrahand/config.ini` or
-`/config/tesla/config.ini` says otherwise) shows it again, and Minus
-closes it.
+L and R change tabs and B closes the overlay. Minus hides the panel and
+keeps the agent's questions coming as a line at the top of the screen; the
+menu's key combo (`L+DDOWN+RS` unless `/config/ultrahand/config.ini` or
+`/config/tesla/config.ini` says otherwise) shows it again.
 
 ## How it's made
 

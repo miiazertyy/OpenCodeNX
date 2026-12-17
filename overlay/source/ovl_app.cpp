@@ -275,7 +275,10 @@ void App::refresh_agent_lists() {
     if (!shown_) return;
     if (screen_ == S_SESSION) refresh_session();
     else if (tab_ == T_AGENT)
-        request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) { if (r.ok()) sessions_ = r.json; });
+        request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) {
+            if (r.ok()) sessions_ = r.json;
+            sessions_err_ = r.ok() ? "" : r.error.empty() ? "the agent answered " + std::to_string(r.status) : r.error;
+        });
     else if (tab_ == T_TASKS)
         request("GET", agent_url("/task"), "", tok, [this](Reply& r) { tasks_ = r.ok() ? r.json : Json(); });
 }
@@ -284,7 +287,7 @@ void App::refresh_session() {
     const Agent* a = agent();
     if (!a || sid_.empty()) return;
     std::string sid = sid_;
-    request("GET", agent_url("/session/" + sid + "/brief?limit=12"), "", a->token, [this, sid](Reply& r) {
+    request("GET", agent_url("/session/" + sid + "/brief?limit=30"), "", a->token, [this, sid](Reply& r) {
         if (sid != sid_) return;
         if (r.ok()) brief_ = r.json;
         else if (r.status == 404) { screen_ = S_HOME; toast("That session is gone"); }
@@ -374,6 +377,13 @@ void App::rows_for_tab() {
         n.text = "New session";
         n.sub = "Ask the agent something";
         rows_.push_back(n);
+        if (!sessions_err_.empty() && sessions_.size() == 0) {
+            Row r;
+            r.kind = 0;
+            r.text = "The sessions didn't load";
+            r.sub = sessions_err_;
+            rows_.push_back(r);
+        }
         for (const auto& s : sessions_.elements()) {
             Row r;
             r.kind = 4;
@@ -448,8 +458,10 @@ void App::home_input(const Input& in) {
         rows_for_tab();
         return;
     }
-    if (in.down & K_B) { show(false); return; }
-    if (in.down & K_MINUS) { exit_ = true; return; }
+    // B leaves the overlay; − hides it and keeps the agent's questions
+    // coming as a line at the top of the screen.
+    if (in.down & K_B) { exit_ = true; return; }
+    if (in.down & K_MINUS) { show(false); return; }
     if ((in.down & K_X) && tab_ == T_AGENT && agents_.size() > 1) {
         agent_ix_ = (agent_ix_ + 1) % (int)agents_.size();
         sessions_ = perms_ = questions_ = Json();
@@ -828,7 +840,7 @@ void App::draw_home(Canvas& c) {
             font_.draw(c, kPad, top + 6, font_.fit("Agent: " + a->name + (agents_.size() > 1 ? "  (X: next)" : ""), 13, kWidth - 2 * kPad), 13, C_DIM);
             draw_list(c, top + 26, bottom);
         }
-        hints = agent() ? "A Open   Y New   B Hide   L/R Tabs   \xE2\x88\x92 Close" : "B Hide   L/R Tabs   \xE2\x88\x92 Close";
+        hints = agent() ? "A Open   Y New   L/R Tabs   \xE2\x88\x92 Hide   B Close" : "L/R Tabs   \xE2\x88\x92 Hide   B Close";
     } else {
         std::string empty;
         if (tab_ == T_TASKS) empty = !agent() ? "Tasks are the agent's: none is connected." : "No tasks.";
@@ -836,8 +848,8 @@ void App::draw_home(Canvas& c) {
         if (tab_ == T_VALUES) empty = !frozen_err_.empty() ? frozen_err_ : "Nothing is frozen. The agent freezes values it finds in the game's memory.";
         if (rows_.empty()) note(empty);
         draw_list(c, top, bottom);
-        hints = tab_ == T_TASKS ? "X Stop   B Hide   L/R Tabs" : tab_ == T_CHEATS ? "A On/off   B Hide   L/R Tabs"
-              : tab_ == T_VALUES ? "A Let go   B Hide   L/R Tabs" : "A Play   Y Record   B Hide   L/R Tabs";
+        hints = tab_ == T_TASKS ? "X Stop   L/R Tabs   B Close" : tab_ == T_CHEATS ? "A On/off   L/R Tabs   B Close"
+              : tab_ == T_VALUES ? "A Let go   L/R Tabs   B Close" : "A Play   Y Record   L/R Tabs   B Close";
     }
     draw_footer(c, hints);
 }
