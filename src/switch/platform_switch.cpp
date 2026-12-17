@@ -85,14 +85,18 @@ void init() {
         if (R_SUCCEEDED(svcGetInfo(&mask, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0)) && ui >= 0 && ui < 64)
             g_worker_cores = mask & ~(1ull << ui);
     }
-    socketInitializeDefault();
+#ifndef OCNX_AGENTD
+    socketInitializeDefault();   // the agent (agentd/source/main.cpp) opens its own, with small buffers
+#endif
     g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
     g_set = R_SUCCEEDED(setInitialize());
     g_setsys = R_SUCCEEDED(setsysInitialize());
     g_spl = R_SUCCEEDED(splInitialize());
     g_psm = R_SUCCEEDED(psmInitialize());
     g_ns = R_SUCCEEDED(nsInitialize());
+#ifndef OCNX_AGENTD
     vfs::set_provider(make_places());   // /@nand, /@saves, /@system-saves, /@romfs
+#endif
 }
 
 void shutdown() {
@@ -103,7 +107,9 @@ void shutdown() {
     if (g_setsys) setsysExit();
     if (g_set) setExit();
     if (g_nifm) nifmExit();
+#ifndef OCNX_AGENTD
     socketExit();
+#endif
 }
 
 bool is_switch() { return true; }
@@ -225,6 +231,11 @@ bool launch_nro(const std::string& vpath, const std::string& args, std::string* 
 }
 
 bool launch_application(uint64_t app_id, std::string* err) {
+#ifdef OCNX_AGENTD
+    (void)app_id;
+    if (err) *err = "games start from the OpenCodeNX app: open it on the console";
+    return false;
+#endif
     AppletType t = appletGetAppletType();
     if (t != AppletType_Application && t != AppletType_SystemApplication && t != AppletType_LibraryApplet) {
         if (err) *err = "this loader can't start games (start OpenCodeNX from the Homebrew Menu)";
@@ -418,6 +429,9 @@ void vib_send(float amp) {
 }  // namespace
 
 void haptic_click() {
+#ifdef OCNX_AGENTD
+    return;
+#endif
     if (!g_vib_ready) {
         g_vib_ready = true;
         if (R_SUCCEEDED(hidInitializeVibrationDevices(g_vib[0].h, 2, HidNpadIdType_Handheld, HidNpadStyleTag_NpadHandheld))) g_vib[0].n = 2;
@@ -430,26 +444,46 @@ void haptic_click() {
 }
 
 void haptic_notify() {
+#ifdef OCNX_AGENTD
+    return;
+#endif
     haptic_click();   // sets the devices up
     vib_send(0.45f);
     g_vib_until = now_ms() + 140;
 }
 
 void haptic_update(int64_t now) {
+#ifdef OCNX_AGENTD
+    return;
+#endif
     if (!g_vib_on || now < g_vib_until) return;
     vib_send(0.0f);
     g_vib_on = false;
 }
 
 void set_background_work(bool working) {
+#ifdef OCNX_AGENTD
+    (void)working;
+    return;
+#endif
     AppletType at = appletGetAppletType();
     if (at != AppletType_Application && at != AppletType_SystemApplication) return;   // an applet is always suspended
     appletSetFocusHandlingMode(working ? AppletFocusHandlingMode_NoSuspend : AppletFocusHandlingMode_SuspendHomeSleep);
 }
 
-bool in_background() { return appletGetFocusState() == AppletFocusState_Background; }
+bool in_background() {
+#ifdef OCNX_AGENTD
+    return false;
+#else
+    return appletGetFocusState() == AppletFocusState_Background;
+#endif
+}
 
 void set_busy(bool busy) {
+#ifdef OCNX_AGENTD
+    (void)busy;
+    return;
+#endif
     int n = busy ? ++g_busy : --g_busy;
     if (busy && n == 1) {
         appletSetAutoSleepDisabled(true);
@@ -643,6 +677,17 @@ std::string live_thread_report() {
 // A tool thread asks; the UI thread shows it (its loop stops drawing while the
 // applet is in front, as with the keyboard) and the tool thread waits, asking
 // the applet to close when the call is cancelled or runs out of time.
+#ifdef OCNX_AGENTD
+// The agent runs with OpenCodeNX closed: the console's browser needs the app.
+WebPageResult show_web_page(const WebPage&) {
+    WebPageResult r;
+    r.ended = "error";
+    r.error = "the console's browser opens from the OpenCodeNX app: open it on the console";
+    return r;
+}
+
+void run_ui_requests() {}
+#else
 namespace {
 struct WebJob {
     WebPage page;
@@ -773,6 +818,7 @@ void run_ui_requests() {
     g_web_job = nullptr;
     g_web_cv.notify_all();
 }
+#endif
 
 bool exit_requested() { return g_exit.load(); }
 void request_exit() { g_exit = true; }

@@ -365,6 +365,7 @@ private:
 
     Engine& eng_;
     Server* server_;
+    int port_told_ = 0;   // the other port the Web UI was moved to, once said
     Gfx& g_;
     int w_, h_;
     const Theme* th_;

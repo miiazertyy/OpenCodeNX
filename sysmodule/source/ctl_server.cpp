@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
@@ -643,6 +644,56 @@ bool Server::device_allowed(const std::string& token) {
     return false;
 }
 
+namespace {
+// Something listens on this port of the console itself.
+bool local_port_open(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return false;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    bool ok = connect(fd, (struct sockaddr*)&a, sizeof a) == 0;
+    if (!ok && errno == EINPROGRESS) {
+        struct pollfd p = {fd, POLLOUT, 0};
+        int err = 0;
+        socklen_t len = sizeof err;
+        ok = poll(&p, 1, 300) == 1 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err == 0;
+    }
+    close(fd);
+    return ok;
+}
+}  // namespace
+
+int Server::moved_port() {
+    uint64_t t = real_ms();
+    std::lock_guard<std::mutex> g(moved_mu_);
+    if (moved_at_ && t - moved_at_ < 2000) return moved_;
+    moved_at_ = t;
+    moved_ = 0;
+    int web;
+    {
+        std::lock_guard<std::mutex> c(cfg_mu_);
+        web = cfg_.web_port;
+    }
+    std::vector<int> ports;
+    {
+        const std::string local = "http://127.0.0.1:";
+        std::lock_guard<std::mutex> a(agents_mu_);
+        for (auto& ag : agents_)
+            if (ag.url.compare(0, local.size(), local) == 0 && t - ag.seen < 150000) ports.push_back(atoi(ag.url.c_str() + local.size()));
+    }
+    for (int p : ports)
+        if (p > 0 && p < 65536 && p != web && p != port_ && local_port_open(p)) {
+            moved_ = p;
+            break;
+        }
+    return moved_;
+}
+
 void Server::web(const std::string& method, const std::string& path, const std::string& query, const std::string& body,
                  const std::string& auth, int& status, std::string& type, std::string& out) {
     bool open;
@@ -659,6 +710,24 @@ void Server::web(const std::string& method, const std::string& path, const std::
         j["error"] = msg;
         out = j.dump();
     };
+    const std::string pre = "/console/v1/";
+    // OpenCodeNX is open on another port (this one was taken when it
+    // started): browsers go there.
+    if (path.compare(0, pre.size(), pre) != 0)
+        if (int mv = moved_port()) {
+            if (method == "GET" && (path == "/" || path == "/index.html")) {
+                status = 200;
+                type = "text/html; charset=utf-8";
+                out = moved_page(mv);
+            } else if (path == "/app") {
+                status = 200;
+                out = "{\"ok\":false,\"moved\":" + std::to_string(mv) + "}";
+            } else {
+                status = 503;
+                out = "{\"ok\":false,\"moved\":" + std::to_string(mv) + ",\"error\":\"OpenCodeNX is open on port " + std::to_string(mv) + "\"}";
+            }
+            return;
+        }
     if (method == "GET" && (path == "/" || path == "/index.html")) {
         status = 200;
         type = "text/html; charset=utf-8";
@@ -676,7 +745,6 @@ void Server::web(const std::string& method, const std::string& path, const std::
     }
     if (path.compare(0, 6, "/pair/") == 0)
         return closed(503, "OpenCodeNX is closed on the console: open it there to allow this browser");
-    const std::string pre = "/console/v1/";
     // Everything else is the app's (/app, /event, /session...): it answers
     // again once it is open.
     if (path.compare(0, pre.size(), pre) != 0) return closed(503, "OpenCodeNX is closed on the console");
@@ -975,18 +1043,22 @@ void Server::handle(const std::string& method, const std::string& path, const st
     } else if (path == "/v1/agent" && post) {
         std::string url = req["url"].str();
         if (url.compare(0, 7, "http://") != 0 || url.size() > 200) return fail(400, "url is the agent's http:// address");
-        std::lock_guard<std::mutex> g(agents_mu_);
-        for (size_t i = 0; i < agents_.size(); i++)
-            if (agents_[i].url == url) { agents_.erase(agents_.begin() + (long)i); break; }
-        if (!req["gone"].boolean(false)) {
-            Agent a;
-            a.url = url;
-            a.token = req["token"].str().substr(0, 128);
-            a.name = req["name"].str().substr(0, 60);
-            a.seen = real_ms();
-            agents_.insert(agents_.begin(), a);
-            if (agents_.size() > 4) agents_.resize(4);
+        {
+            std::lock_guard<std::mutex> g(agents_mu_);
+            for (size_t i = 0; i < agents_.size(); i++)
+                if (agents_[i].url == url) { agents_.erase(agents_.begin() + (long)i); break; }
+            if (!req["gone"].boolean(false)) {
+                Agent a;
+                a.url = url;
+                a.token = req["token"].str().substr(0, 128);
+                a.name = req["name"].str().substr(0, 60);
+                a.seen = real_ms();
+                agents_.insert(agents_.begin(), a);
+                if (agents_.size() > 4) agents_.resize(4);
+            }
         }
+        std::lock_guard<std::mutex> m(moved_mu_);
+        moved_at_ = 0;   // checked again at the next request
     } else if (path == "/v1/users" && get) {
         std::vector<UserInfo> us;
         int last = -1;

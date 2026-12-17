@@ -73,6 +73,15 @@ std::string sha256_hex(const std::string& s) {
     return x.hex();
 }
 
+std::string moved_page(int port) {
+    std::string p = std::to_string(port);
+    return "<!doctype html><html lang=en><head><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">"
+           "<title>OpenCodeNX</title></head><body style=\"background:#0a0a0a;color:#eee;font:16px system-ui,sans-serif;padding:24px\">"
+           "<p>OpenCodeNX is open on port " + p + ". <a id=go style=\"color:#fab283\" href=\"/\">Open it</a></p>"
+           "<script>var u=location.protocol+\"//\"+location.hostname+\":" + p + "/\"+location.search+location.hash;"
+           "document.getElementById(\"go\").href=u;location.replace(u);</script></body></html>";
+}
+
 const char* web_page() {
     return R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

@@ -184,6 +184,13 @@ void App::update() {
         layout_gen_++;
         dirty_ = true;
     }
+    // The Web UI's port was taken: it runs on the next free one.
+    if (server_ && server_->running()) {
+        int moved = server_->port() != server_->wanted_port() ? server_->port() : 0;
+        if (moved && moved != port_told_)
+            toast("Port " + std::to_string(server_->wanted_port()) + " was taken: the Web UI is on port " + std::to_string(moved), th_->warning);
+        port_told_ = moved;
+    }
     if (int g = runners_gen_.load(); g != runners_seen_) {
         runners_seen_ = g;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "phone") open_phone();

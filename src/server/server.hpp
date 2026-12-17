@@ -35,6 +35,8 @@ public:
     void stop(bool give_back);
     bool running() const { return running_; }
     int port() const { return port_; }
+    // The port asked for: port() is another one when that was taken.
+    int wanted_port() const { return wanted_port_; }
     std::string url() const;   // http://<ip>:<port>/
 
     // ── Pairing ──
@@ -109,6 +111,7 @@ private:
     int listen_fd_ = -1;
     int udp_fd_ = -1;   // answers PCs looking for the console (runner_client.cpp)
     int port_ = 0;
+    int wanted_port_ = 0;
     std::string password_;
     std::atomic<bool> running_{false};
     std::atomic<bool> accepting_{false};   // the accept thread is still running

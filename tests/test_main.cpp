@@ -9356,6 +9356,36 @@ TEST(console_shares_web_port) {
     CHECK(sys.web_listening());
     http_call(webp, "GET", "/app", "", "", &st);
     CHECK_EQ(st, 503);
+    {
+        // The sysmodule doesn't let go (here: the app can't reach it): the
+        // app takes the next free port, and the sysmodule's page sends
+        // browsers there once the app says where it is.
+        setenv("OCNXD_URL", "http://127.0.0.1:1", 1);
+        oc::Server app(e);
+        CHECK(app.start(webp, "", &err));
+        unsetenv("OCNXD_URL");
+        CHECK(sys.web_listening());
+        CHECK(app.port() != webp && app.port() > webp && app.wanted_port() == webp && app.port() != console::kPort);
+        http_call(app.port(), "GET", "/app", "", "", &st);
+        CHECK_EQ(st, 401);
+        Json say = Json::object();
+        say["url"] = "http://127.0.0.1:" + std::to_string(app.port()) + "/";
+        say["token"] = "t";
+        http_call(api, "POST", "/v1/agent", say.dump(), c["token"].str(), &st);
+        CHECK_EQ(st, 200);
+        std::string page = http_call(webp, "GET", "/", "", "", &st);
+        CHECK_EQ(st, 200);
+        CHECK(page.find("open on port " + std::to_string(app.port())) != std::string::npos &&
+              page.find("location.replace") != std::string::npos);
+        std::string moved = http_call(webp, "GET", "/app", "", "", &st);
+        CHECK_EQ(st, 200);
+        CHECK_EQ(Json::parse_or(moved)["moved"].integer(), (int64_t)app.port());
+        app.stop();
+    }
+    // The app closed: after a moment the sysmodule answers for itself again.
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
+    http_call(webp, "GET", "/app", "", "", &st);
+    CHECK_EQ(st, 503);
     sys.stop();
     th.join();
     vfs::remove_tree("/ocs");

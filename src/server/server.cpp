@@ -641,32 +641,55 @@ bool Server::token_valid(const std::string& token) {
 
 std::string Server::url() const { return "http://" + platform::local_ip() + ":" + std::to_string(port_) + "/"; }
 
-bool Server::start(int port, const std::string& password, std::string* err) {
-    if (running_) return true;
-    password_ = password;
-    listen_fd_ = socket(AF_INET, SOCK_STREAM, 0);
-    if (listen_fd_ < 0) { if (err) *err = "socket() failed"; return false; }
+namespace {
+// A listening socket on the port, or -1.
+int listen_on(int port) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
     int one = 1;
-    setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof addr);
     addr.sin_family = AF_INET;
     addr.sin_addr.s_addr = htonl(INADDR_ANY);
     addr.sin_port = htons((uint16_t)port);
-    bool bound = bind(listen_fd_, (struct sockaddr*)&addr, sizeof addr) == 0;
+    if (bind(fd, (struct sockaddr*)&addr, sizeof addr) == 0 && listen(fd, 16) == 0) return fd;
+    close(fd);
+    return -1;
+}
+}  // namespace
+
+bool Server::start(int port, const std::string& password, std::string* err) {
+    if (running_) return true;
+    password_ = password;
+    wanted_port_ = port;
+    listen_fd_ = listen_on(port);
     // The sysmodule answers on this port while the app is closed: it lets go
     // when asked.
-    if (!bound && console::release_web(engine_))
-        for (int i = 0; i < 30 && !bound; i++) {
+    if (listen_fd_ < 0 && console::release_web(engine_))
+        for (int i = 0; i < 30 && listen_fd_ < 0; i++) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
-            bound = bind(listen_fd_, (struct sockaddr*)&addr, sizeof addr) == 0;
+            listen_fd_ = listen_on(port);
         }
-    if (!bound || listen(listen_fd_, 16) < 0) {
-        if (err) *err = "port " + std::to_string(port) + " is not available";
-        close(listen_fd_);
-        listen_fd_ = -1;
+    // Still taken (something else has it, or the sysmodule didn't let go):
+    // the next free port, skipping the sysmodule's own. The sysmodule's page
+    // on the usual port sends browsers to this one.
+    int used = port;
+    for (int p = port + 1; listen_fd_ < 0 && p < port + 40 && p < 65536; p++) {
+        if (p == console::kPort) continue;
+        listen_fd_ = listen_on(p);
+        if (listen_fd_ >= 0) used = p;
+    }
+    if (listen_fd_ < 0) {
+        if (err) *err = "port " + std::to_string(port) + " and the 39 after it are taken";
         return false;
     }
+    port = used;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_ANY);
+    addr.sin_port = htons((uint16_t)wanted_port_);
     port_ = port;
     // PCs running `opencodenx runner` find the console by asking on the network.
     udp_fd_ = socket(AF_INET, SOCK_DGRAM, 0);

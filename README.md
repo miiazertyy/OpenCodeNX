@@ -775,6 +775,10 @@ working when the app is closed, and updates it with the app.
   allowed. Open the app and the same tab turns back into the WebUI. If
   the address doesn't answer while the app is closed, send
   `/switch/OpenCodeNX/sysmodule/web.log` with the report.
+* **When the port is taken:** if the app can't get the WebUI's port
+  (4096), it takes the next free one and says which. The address you
+  already use still works: the sysmodule's page there sends the browser
+  to the new port.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
   **Console** tab has a live view: a tap, a long press or a drag on the

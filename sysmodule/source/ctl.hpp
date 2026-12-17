@@ -321,6 +321,13 @@ private:
     struct Agent { std::string url, token, name; uint64_t seen = 0; };
     std::mutex agents_mu_;
     std::vector<Agent> agents_;
+    // OpenCodeNX (or its chat agent) running on another port than the Web
+    // UI's, because that one was taken: its port, or 0. Checked by
+    // connecting, at most every 2 s.
+    int moved_port();
+    std::mutex moved_mu_;
+    uint64_t moved_at_ = 0;
+    int moved_ = 0;
     std::atomic<int> conns_{0};
     uint64_t started_ = 0;
 };
@@ -328,6 +335,7 @@ private:
 // ctl_web.cpp
 std::string sha256_hex(const std::string& s);
 const char* web_page();
+std::string moved_page(int port);   // sends the browser to OpenCodeNX on that port
 
 // The fake console for host tests (backend_fake.cpp).
 Backend* fake_backend();
