@@ -271,7 +271,9 @@ void Engine::write_pending() {
             jobs.push_back(std::move(job));
         }
     }
+    bool any_full = false;
     for (const auto& j : jobs) {
+        any_full = any_full || j.full;
         if (j.full ? store_.write(j.id, j.data, j.sum) : store_.append(j.id, j.data, j.sum)) continue;
         // Not written: write everything next time.
         Lock lk(mu_);
@@ -279,6 +281,12 @@ void Engine::write_pending() {
         if (it == sessions_.end()) continue;
         it->second->saved_full = false;
         it->second->save_pending = true;
+    }
+    // The list of sessions (titles, times, sizes) too, so the chat agent and
+    // the next start find it current and read no session file to list them.
+    if (!jobs.empty() && (any_full || now_ms() - index_flushed_ >= 5000)) {
+        store_.flush_index();
+        index_flushed_ = now_ms();
     }
 }
 
@@ -476,6 +484,14 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
         for (const auto& m : r->info.messages) r->saved.emplace_back(m.id, 0);
         r->saved_full = true;
         r->full_bytes = (size_t)vfs::stat(store_.dir() + "/" + id + ".json").size;
+    }
+    // Images were moved out of the file as it was read: write it again
+    // without them.
+    if (r->info.blobs_moved) {
+        r->info.blobs_moved = false;
+        r->saved_full = false;
+        r->save_pending = true;
+        save_cv_.notify_one();
     }
     SessionRt* raw = r.get();
     sessions_[id] = std::move(r);
@@ -1700,6 +1716,17 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         abort_flag = &r->abort;
     }
     auto finish = [&](const ToolResult& res) {
+        // Images go to files of their own (before the lock: it's card I/O),
+        // so the session file stays small.
+        Json atts = Json::array();
+        for (const auto& img : res.images) {
+            Json j = Json::object();
+            j["mime"] = img.mime;
+            std::string name;
+            if (store_.put_blob(id, img.base64, name)) j["blob"] = name;
+            else j["data"] = img.base64;
+            atts.push_back(j);
+        }
         Lock lk(mu_);
         SessionRt* r = rt(id);
         Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
@@ -1710,16 +1737,7 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         if (!res.title.empty()) p->state.title = res.title;
         if (res.metadata.is_object())
             for (const auto& kv : res.metadata.items()) p->state.metadata[kv.first] = kv.second;
-        if (!res.images.empty()) {
-            Json arr = Json::array();
-            for (const auto& img : res.images) {
-                Json j = Json::object();
-                j["mime"] = img.mime;
-                j["data"] = img.base64;
-                arr.push_back(j);
-            }
-            p->state.metadata["attachments"] = arr;
-        }
+        if (!res.images.empty()) p->state.metadata["attachments"] = atts;
         p->state.end = now_ms();
         p->time_end = p->state.end;
         p->version++;
@@ -2113,6 +2131,17 @@ std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const Prov
     for (size_t i = start; i < s.messages.size(); i++)
         if (s.messages[i].role == "user") last_user = i;
 
+    // Images the tools returned: with a cap (the chat agent's few MB),
+    // only the newest go to the model.
+    size_t skip_images = 0, images_seen = 0;
+    if (history_images_ > 0) {
+        size_t n = 0;
+        for (size_t i = start; i < s.messages.size(); i++)
+            for (const auto& part : s.messages[i].parts)
+                if (part.type == "tool") n += part.state.metadata["attachments"].size();
+        if (n > (size_t)history_images_) skip_images = n - (size_t)history_images_;
+    }
+
     // Prune old tool outputs: keep the newest ~40k tokens of them.
     std::set<std::string> pruned;
     {
@@ -2194,8 +2223,17 @@ std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const Prov
             else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
             else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
             for (const auto& att : st.metadata["attachments"].elements()) {
-                llm::Image img{att["mime"].str(), att["data"].str()};
                 if (!m.images) continue;
+                if (images_seen++ < skip_images) {
+                    t.text += "\n[An image this tool returned is left out to save memory.]";
+                    continue;
+                }
+                llm::Image img{att["mime"].str(), att["data"].str()};
+                if (img.base64.empty() && att["blob"].is_string() && !store_.get_blob(att["blob"].str(), img.base64)) {
+                    t.text += "\n[An image this tool returned is no longer on the SD card.]";
+                    continue;
+                }
+                if (img.base64.empty()) continue;
                 if (model_api(p, m) == "anthropic") t.images.push_back(img);
                 else images.push_back(img);
             }

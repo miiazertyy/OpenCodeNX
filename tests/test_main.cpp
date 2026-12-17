@@ -988,6 +988,122 @@ TEST(session_index_and_saves) {
     CHECK(!contains(idx, sid));
 }
 
+// Tool images live in files of their own: a session file with them inside
+// is read a piece at a time (the chat agent has a few MB), its images move
+// out, and the list never reads its messages.
+TEST(session_blobs) {
+    std::string root = "/switch/OpenCodeNX/test-blobs";
+    vfs::remove_tree(root);
+    std::string dir = root + "/sessions";
+    vfs::mkdirs(dir);
+    SessionStore store;
+    store.set_dir(dir);
+    std::string pic(300000, 'A');
+    for (size_t i = 0; i < pic.size(); i += 7) pic[i] = 'x';
+    pic += "/+==";
+    SessionInfo s;
+    s.id = "ses_blob";
+    s.title = "Pictures";
+    s.log_gen = 3;
+    MessageInfo u;
+    u.id = "msg_u";
+    u.role = "user";
+    Part fp;
+    fp.id = "prt_f";
+    fp.type = "file";
+    fp.mime = "image/png";
+    fp.path = "a.png";
+    fp.data = std::string(9000, 'B');
+    u.parts.push_back(fp);
+    MessageInfo a;
+    a.id = "msg_a";
+    a.role = "assistant";
+    Part tp;
+    tp.id = "prt_t";
+    tp.type = "tool";
+    tp.tool = "console";
+    tp.state.status = "completed";
+    tp.state.output = "Screenshot attached";
+    Json att = Json::array();
+    att.push_back(Json::object().set("mime", "image/jpeg").set("data", pic));
+    att.push_back(Json::object().set("mime", "image/png").set("data", "c21hbGw="));
+    tp.state.metadata = Json::object();
+    tp.state.metadata["attachments"] = att;
+    a.parts.push_back(tp);
+    s.messages = {u, a};
+    // As an older app wrote it: the image inline, indented, with an escape.
+    std::string text = s.to_json(true).dump(2);
+    size_t at = text.find("/+==");
+    CHECK(at != std::string::npos);
+    text.replace(at, 1, "\\/");
+    CHECK(vfs::write_file(dir + "/ses_blob.json", text));
+
+    // Listed without reading the messages.
+    bool listed = false;
+    for (const auto& x : store.list())
+        if (x.id == "ses_blob") listed = x.title == "Pictures" && x.message_count == 2;
+    CHECK(listed);
+
+    SessionInfo l;
+    CHECK(store.load("ses_blob", l));
+    CHECK(l.blobs_moved);
+    CHECK_EQ(l.messages.size(), (size_t)2);
+    CHECK_EQ(l.messages[0].parts[0].data.size(), (size_t)9000);   // the user's own picture stays
+    const Json& atts = l.messages[1].parts[0].state.metadata["attachments"];
+    CHECK_EQ(atts.size(), (size_t)2);
+    std::string name = atts[0]["blob"].str();
+    CHECK(!name.empty() && !atts[0].has("data"));
+    CHECK_EQ(atts[1]["data"].str(), std::string("c21hbGw="));   // small: kept
+    CHECK(vfs::is_file(root + "/blobs/" + name));
+    std::string back;
+    CHECK(store.get_blob(name, back));
+    CHECK(back == pic);
+    CHECK(!store.get_blob("ses_blob/../../auth.json", back));
+    CHECK(!store.get_blob("../x/0123456789abcdef.b64", back));
+
+    // Written again, the file is small and reads as is.
+    CHECK(store.save(l));
+    std::string small;
+    CHECK(vfs::read_file(dir + "/ses_blob.json", small));
+    CHECK(small.size() < 20000);
+    SessionInfo l2;
+    CHECK(store.load("ses_blob", l2));
+    CHECK(!l2.blobs_moved);
+    CHECK_EQ(l2.messages[1].parts[0].state.metadata["attachments"][0]["blob"].str(), name);
+
+    // put_blob names a picture after what it holds.
+    std::string n1, n2;
+    CHECK(store.put_blob("ses_blob", "aGVsbG8=", n1));
+    CHECK(store.put_blob("ses_blob", "aGVsbG8=", n2));
+    CHECK_EQ(n1, n2);
+    CHECK(store.get_blob(n1, back) && back == "aGVsbG8=");
+    CHECK(!store.put_blob("../etc", "aGVsbG8=", n1));
+
+    // A cut-short file doesn't open.
+    CHECK(vfs::write_file(dir + "/ses_cut.json", text.substr(0, 200000)));
+    SessionInfo cut;
+    CHECK(!store.load("ses_cut", cut));
+
+    // Removing the session takes its pictures.
+    CHECK(store.remove("ses_blob"));
+    CHECK(!vfs::exists(root + "/blobs/ses_blob"));
+
+    // The engine writes a session again once it moved its pictures out.
+    {
+        Engine e;
+        e.init(root, "/");
+        CHECK(vfs::write_file(dir + "/ses_blob.json", text));
+        SessionInfo c;
+        CHECK(e.session_copy("ses_blob", c));
+        e.flush_saves();
+        std::string after;
+        CHECK(vfs::read_file(dir + "/ses_blob.json", after));
+        CHECK(after.size() < 20000 && contains(after, "\"blob\""));
+        CHECK(!contains(after, "AAAAAAA"));
+    }
+    vfs::remove_tree(root);
+}
+
 TEST(session_log_replay) {
     std::string dir = "/switch/OpenCodeNX/test-log-sessions";
     vfs::remove_tree(dir);

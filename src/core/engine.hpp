@@ -328,6 +328,9 @@ public:
     // Keeps a file's current content before a change (for /undo); system
     // data is also copied to <data>/backups/.
     void record_snapshot(const std::string& session_id, const std::string& message_id, const std::string& vpath);
+    // Only the newest `n` tool images go to the model (the chat agent's
+    // few MB of memory); 0 for all of them.
+    void set_history_images(int n) { history_images_ = n; }
 private:
     struct Waiter;
     struct SessionRt;
@@ -361,6 +364,8 @@ private:
     AgentRegistry agents_;
     ToolRegistry tools_;
     SessionStore store_;
+    int history_images_ = 0;   // 0: every image the tools returned goes to the model
+    int64_t index_flushed_ = 0;   // write_pending (io_mu_)
     std::string data_dir_, project_dir_;
     std::vector<CommandInfo> commands_;
     std::vector<SkillInfo> skills_;

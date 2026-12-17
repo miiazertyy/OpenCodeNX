@@ -100,6 +100,7 @@ struct SessionInfo {
     llm::Usage tokens;
     bool title_generated = false;
     uint64_t log_gen = 0;             // which <id>.log lines belong to this file (SessionStore)
+    bool blobs_moved = false;         // load() moved images out of the file: write it again in full
 
     Json to_json(bool with_messages = true) const;
     // with_state: approvals, changes and redo (what the session file keeps
@@ -142,6 +143,13 @@ public:
     std::vector<SessionSummary> list() const;
     void flush_index() const;   // writes the index if it changed
     std::string snapshot_dir(const std::string& session_id) const;
+    // Images the tools return are kept in files of their own,
+    // <data>/blobs/<session id>/<hash>.b64 (base64), and the session holds
+    // their name ("blob" instead of "data" in metadata.attachments), so a
+    // session file stays small enough to read in a few MB of memory.
+    bool put_blob(const std::string& session_id, std::string_view base64, std::string& name) const;
+    bool get_blob(const std::string& name, std::string& base64) const;
+    std::string blob_dir() const;
 private:
     struct IndexEntry {
         SessionSummary s;

@@ -2,6 +2,8 @@
 #include "session.hpp"
 
 #include <atomic>
+#include <cctype>
+#include <cstdio>
 
 #include <set>
 
@@ -282,6 +284,300 @@ const MessageInfo* SessionInfo::last_assistant() const {
 
 // ─── Store ───────────────────────────────────────────────────────────────────
 
+namespace {
+
+uint64_t fnv1a_step(uint64_t h, char c) { return (h ^ (unsigned char)c) * 1099511628211ull; }
+
+bool safe_id(const std::string& id) {
+    if (id.empty() || id.size() > 64) return false;
+    for (char c : id)
+        if (!isalnum((unsigned char)c) && c != '_' && c != '-') return false;
+    return true;
+}
+
+// Reads a session file a piece at a time, so its images never sit in
+// memory whole: kMove writes each tool image (a "data" string in
+// metadata.attachments) to a blob file and leaves "blob": its name;
+// kSummary drops the messages and keeps their number ("__count"), for the
+// list. What comes out is JSON for Json::parse, which checks the rest.
+class Slim {
+public:
+    enum Mode { kMove, kSummary };
+    Slim(FILE* f, Mode m, const SessionStore* store, const std::string& sid)
+        : f_(f), mode_(m), store_(store), sid_(sid), buf_(16384, '\0') {}
+
+    bool run(std::string& out, int& moved) {
+        std::vector<char> st;            // '{' or '['
+        std::vector<std::string> keys;   // the key each open container is the value of
+        bool want_key = false;
+        std::string pending;             // the key whose value comes next
+        int c;
+        while ((c = get()) >= 0) {
+            if (c == '"') {
+                if (!st.empty() && st.back() == '{' && want_key) {
+                    std::string key;
+                    if (!raw_string(&key, 4096)) {
+                        // An odd key: copy it as it is.
+                        out += '"';
+                        out += key;
+                        if (!copy_rest(out)) return false;
+                        want_key = false;
+                        pending.clear();
+                        continue;
+                    }
+                    want_key = false;
+                    std::string between;
+                    while (is_ws(peek())) between += (char)get();
+                    if (peek() != ':') return false;
+                    between += (char)get();
+                    while (is_ws(peek())) between += (char)get();
+                    int v = peek();
+                    bool in_attachment = st.size() >= 2 && st[st.size() - 2] == '[' && keys[keys.size() - 2] == "attachments";
+                    if (key == "data" && v == '"' && (mode_ == kSummary || in_attachment)) {
+                        get();
+                        if (!data(out, between, moved)) return false;
+                        continue;
+                    }
+                    if (mode_ == kSummary && st.size() == 1 && key == "messages" && v == '[') {
+                        get();
+                        long n = count_items();
+                        if (n < 0) return false;
+                        out += "\"__count\":" + std::to_string(n) + ",\"messages\":[]";
+                        continue;
+                    }
+                    out += '"';
+                    out += key;
+                    out += '"';
+                    out += between;
+                    pending = key;
+                    continue;
+                }
+                out += '"';
+                if (!copy_rest(out)) return false;
+                pending.clear();
+                continue;
+            }
+            switch (c) {
+            case '{':
+            case '[':
+                st.push_back((char)c);
+                keys.push_back(pending);
+                want_key = c == '{';
+                break;
+            case '}':
+            case ']':
+                if (st.empty() || st.back() != (c == '}' ? '{' : '[')) return false;
+                st.pop_back();
+                keys.pop_back();
+                break;
+            case ',':
+                if (!st.empty() && st.back() == '{') want_key = true;
+                break;
+            default:
+                break;
+            }
+            pending.clear();
+            out += (char)c;
+        }
+        return st.empty() && !out.empty();
+    }
+
+private:
+    static bool is_ws(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
+    int peek() {
+        if (p_ == n_) {
+            n_ = fread(&buf_[0], 1, buf_.size(), f_);
+            p_ = 0;
+            if (n_ == 0) return -1;
+        }
+        return (unsigned char)buf_[p_];
+    }
+    int get() {
+        int c = peek();
+        if (c >= 0) p_++;
+        return c;
+    }
+    // The rest of a string (after its opening quote) into *out as written,
+    // up to `limit` bytes: false when it is longer (what was read is in
+    // *out) or cut short.
+    bool raw_string(std::string* out, size_t limit) {
+        int c;
+        while ((c = get()) >= 0) {
+            if (c == '"') return true;
+            out->push_back((char)c);
+            if (c == '\\') {
+                int d = get();
+                if (d < 0) return false;
+                out->push_back((char)d);
+            }
+            if (out->size() >= limit) return false;
+        }
+        return false;
+    }
+    bool copy_rest(std::string& out) {
+        int c;
+        while ((c = get()) >= 0) {
+            out.push_back((char)c);
+            if (c == '"') return true;
+            if (c == '\\') {
+                int d = get();
+                if (d < 0) return false;
+                out.push_back((char)d);
+            }
+        }
+        return false;
+    }
+    bool skip_rest(uint64_t* hash, FILE* to) {
+        int c;
+        while ((c = get()) >= 0) {
+            if (c == '"') return true;
+            char ch = (char)c;
+            if (hash) *hash = fnv1a_step(*hash, ch);
+            if (to && fputc(ch, to) == EOF) return false;
+            if (c == '\\') {
+                int d = get();
+                if (d < 0) return false;
+                if (hash) *hash = fnv1a_step(*hash, (char)d);
+                if (to && fputc(d, to) == EOF) return false;
+            }
+        }
+        return false;
+    }
+    // A "data" string, its opening quote read.
+    bool data(std::string& out, const std::string& between, int& moved) {
+        const size_t kSmall = 4096;
+        std::string head;
+        if (raw_string(&head, kSmall)) {
+            out += "\"data\"" + between + "\"" + head + "\"";
+            return true;
+        }
+        if (head.size() < kSmall) return false;   // cut short
+        if (mode_ == kSummary) {
+            out += "\"data\"" + between + "\"\"";
+            return skip_rest(nullptr, nullptr);
+        }
+        // Into a blob file, named after what it holds.
+        std::string dir = store_ ? store_->blob_dir() + "/" + sid_ : std::string();
+        std::string tmp = dir + "/incoming.tmp";
+        FILE* to = nullptr;
+        if (store_ && safe_id(sid_) && vfs::mkdirs(dir)) to = fopen(vfs::real(tmp).c_str(), "wb");
+        if (!to) {
+            // Kept in the file as before.
+            out += "\"data\"" + between + "\"" + head;
+            return copy_rest(out);
+        }
+        uint64_t h = 1469598103934665603ull;
+        for (char ch : head) h = fnv1a_step(h, ch);
+        bool ok = fwrite(head.data(), 1, head.size(), to) == head.size();
+        bool ended = skip_rest(&h, ok ? to : nullptr);
+        ok = fclose(to) == 0 && ok && ended;
+        if (!ended) {
+            vfs::remove_file(tmp);
+            return false;
+        }
+        char hex[17];
+        snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+        std::string name = sid_ + "/" + hex + ".b64";
+        std::string final_path = store_->blob_dir() + "/" + name;
+        if (ok) {
+            if (vfs::exists(final_path)) vfs::remove_file(tmp);   // the same image, already there
+            else ok = vfs::rename(tmp, final_path);
+        }
+        if (!ok) {
+            // The card is full or read-only: the image is lost from this
+            // copy, but the session still opens.
+            vfs::remove_file(tmp);
+            out += "\"data\"" + between + "\"\"";
+            return true;
+        }
+        out += "\"blob\"" + between + "\"" + name + "\"";
+        moved++;
+        return true;
+    }
+    // The items of an array, its '[' read, up to and with its ']'.
+    long count_items() {
+        long commas = 0;
+        int depth = 0;
+        bool any = false;
+        int c;
+        while ((c = get()) >= 0) {
+            if (c == '"') {
+                if (!skip_rest(nullptr, nullptr)) return -1;
+                any = true;
+            } else if (c == '{' || c == '[') {
+                depth++;
+                any = true;
+            } else if (c == '}' || c == ']') {
+                if (depth == 0) return c == ']' ? (any ? commas + 1 : 0) : -1;
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                commas++;
+            } else if (!is_ws(c)) {
+                any = true;
+            }
+        }
+        return -1;
+    }
+
+    FILE* f_;
+    Mode mode_;
+    const SessionStore* store_;
+    std::string sid_;
+    std::string buf_;   // on the heap: some threads have small stacks
+    size_t p_ = 0, n_ = 0;
+};
+
+// Reads <path> through Slim into JSON.
+bool slim_read(const std::string& vpath, Slim::Mode mode, const SessionStore* store, const std::string& sid, Json& out,
+               int& moved, std::string* err) {
+    FILE* f = fopen(vfs::real(vpath).c_str(), "rb");
+    if (!f) {
+        if (err) *err = vfs::errno_string();
+        return false;
+    }
+    std::string text;
+    moved = 0;
+    bool ok = Slim(f, mode, store, sid).run(text, moved);
+    fclose(f);
+    if (!ok) {
+        if (err) *err = "the file is cut short or isn't JSON";
+        return false;
+    }
+    return Json::parse(text, out, err, false);
+}
+
+}  // namespace
+
+std::string SessionStore::blob_dir() const { return vfs::dirname(dir_) + "/blobs"; }
+
+bool SessionStore::put_blob(const std::string& session_id, std::string_view base64, std::string& name) const {
+    if (!safe_id(session_id)) return false;
+    uint64_t h = 1469598103934665603ull;
+    for (char c : base64) h = fnv1a_step(h, c);
+    char hex[17];
+    snprintf(hex, sizeof hex, "%016llx", (unsigned long long)h);
+    name = session_id + "/" + hex + ".b64";
+    std::string path = blob_dir() + "/" + name;
+    if (vfs::exists(path)) return true;
+    return vfs::mkdirs(blob_dir() + "/" + session_id) && vfs::write_file_atomic(path, base64);
+}
+
+bool SessionStore::get_blob(const std::string& name, std::string& base64) const {
+    size_t slash = name.find('/');
+    if (slash == std::string::npos || !safe_id(name.substr(0, slash))) return false;
+    std::string file = name.substr(slash + 1);
+    if (file.size() != 20 || file.compare(16, 4, ".b64") != 0 || file.find_first_not_of("0123456789abcdef") != 16) return false;
+    if (!vfs::read_file(blob_dir() + "/" + name, base64, 64u << 20)) return false;
+    if (base64.find('\\') != std::string::npos) {
+        // Written as it was in the session file: undo JSON's escapes.
+        Json j;
+        if (!Json::parse("\"" + base64 + "\"", j, nullptr, false)) return false;
+        base64 = j.str();
+    }
+    return true;
+}
+
+
 void SessionStore::set_dir(const std::string& vdir) {
     std::lock_guard<std::mutex> lk(idx_mu_);
     dir_ = vdir;
@@ -434,11 +730,12 @@ static void apply_log(const std::string& text, SessionInfo& s) {
 }
 
 bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err) const {
-    std::string text;
-    if (!vfs::read_file(dir_ + "/" + id + ".json", text, 256u << 20, err)) return false;
     Json j;
-    if (!Json::parse(text, j, err, false)) return false;
+    int moved = 0;
+    if (!slim_read(dir_ + "/" + id + ".json", Slim::kMove, this, id, j, moved, err)) return false;
     out = SessionInfo::from_json(j);
+    j = Json();
+    out.blobs_moved = moved > 0;
     std::string log;
     if (out.log_gen && vfs::read_file(dir_ + "/" + id + ".log", log, 256u << 20)) apply_log(log, out);
     return !out.id.empty();
@@ -446,6 +743,7 @@ bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* er
 
 bool SessionStore::remove(const std::string& id) const {
     vfs::remove_tree(snapshot_dir(id));
+    if (safe_id(id) && vfs::exists(blob_dir() + "/" + id)) vfs::remove_tree(blob_dir() + "/" + id);
     bool ok = vfs::remove_file(dir_ + "/" + id + ".json");
     if (vfs::exists(dir_ + "/" + id + ".log")) vfs::remove_file(dir_ + "/" + id + ".log");
     std::lock_guard<std::mutex> lk(idx_mu_);
@@ -486,11 +784,11 @@ std::vector<SessionSummary> SessionStore::list() const {
             out.push_back(it->second.s);
             continue;
         }
-        // New or changed outside this store: read it once.
-        std::string text;
-        if (!vfs::read_file(dir_ + "/" + e.name, text, 256u << 20)) continue;
+        // New or changed outside this store: read it once, without its
+        // messages (a few MB of memory must do in the chat agent).
         Json j;
-        if (!Json::parse(text, j, nullptr, false)) continue;
+        int moved = 0;
+        if (!slim_read(dir_ + "/" + e.name, Slim::kSummary, this, key, j, moved, nullptr)) continue;
         SessionSummary s;
         s.id = j["id"].str();
         if (s.id.empty()) continue;
@@ -500,7 +798,7 @@ std::vector<SessionSummary> SessionStore::list() const {
         s.model = j["model"].str();
         s.created = j["time"]["created"].integer();
         s.updated = j["time"]["updated"].integer();
-        s.message_count = j["messages"].size();
+        s.message_count = (size_t)std::max<int64_t>(0, j["__count"].integer());
         s.cost = j["cost"].number();
         IndexEntry& ie = index_[key];
         ie.s = s;

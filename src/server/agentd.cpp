@@ -57,6 +57,7 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     keep_usable_models(o.data_dir);
     Engine eng;
     std::string err;
+    eng.set_history_images(2);   // a screenshot is a few hundred KB, and 6 to 8 MB must do
     bool up = eng.init(o.data_dir, o.root, &err);
     catalog::set_model_filter(nullptr);   // read once, at the start
     if (!up) {

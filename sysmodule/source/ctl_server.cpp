@@ -345,6 +345,13 @@ void Server::web_step() {
     web_bind_errno_ = 0;
     web_fd_ = fd;
     note("port " + std::to_string(want) + ": answering while OpenCodeNX is closed");
+    // Whoever said it was on this port is gone (an app that closed without
+    // saying so): the overlay shouldn't keep asking it for sessions.
+    {
+        const std::string here = "http://127.0.0.1:" + std::to_string(want) + "/";
+        std::lock_guard<std::mutex> g(agents_mu_);
+        agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [&](const Agent& ag) { return ag.url == here; }), agents_.end());
+    }
 }
 
 // The picker lists the users left to right and keeps the cursor where it

@@ -922,6 +922,7 @@ Everything lives in `sdmc:/switch/OpenCodeNX/`:
 | `auth.json` | API keys and the claude.ai login, kept apart from the config the way OpenCode does it |
 | `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their OpenCode counterparts |
 | `sessions/` | The saved conversations |
+| `blobs/<session>/` | The pictures the tools returned in each conversation (screenshots, images read from files), kept out of the conversation's file so it stays small. Deleting a conversation deletes them |
 | `backups/` | Copies of system files from before the agent changed them |
 | `devices.json` | The phones and browsers signed in, with the QR code or allowed on the console (only a hash of each token) |
 | `runners.json` | The paired PCs, each with the key it connects with |
