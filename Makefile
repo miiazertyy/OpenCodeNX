@@ -171,7 +171,8 @@ export VPATH    := $(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(foreach dir,$(DA
 export DEPSDIR  := $(CURDIR)/$(BUILD)
 
 CFILES    := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES  := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))
+# agentd*.cpp: the chat agent's own (agentd/Makefile builds it).
+CPPFILES  := $(filter-out agentd.cpp agentd_stubs.cpp,$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))))
 SFILES    := $(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES  := webui.bin
 
