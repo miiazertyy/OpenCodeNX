@@ -86,7 +86,16 @@ void init() {
             g_worker_cores = mask & ~(1ull << ui);
     }
 #ifndef OCNX_AGENTD
-    socketInitializeDefault();   // the agent (agentd/source/main.cpp) opens its own, with small buffers
+    // libnx opens 3 sessions to the network service by default, and every
+    // socket call that waits (poll, accept, recv) holds one meanwhile: the
+    // WebUI's idle connections and a model's stream were enough to keep the
+    // app's other calls waiting. More when the console allows them. (The
+    // agent, agentd/source/main.cpp, opens its own with small buffers.)
+    {
+        SocketInitConfig sc = *socketGetDefaultInitConfig();
+        sc.num_bsd_sessions = 8;
+        if (R_FAILED(socketInitialize(&sc))) socketInitializeDefault();
+    }
 #endif
     g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));
     g_set = R_SUCCEEDED(setInitialize());

@@ -35,6 +35,7 @@ bool target(Engine& e, Target& t, std::string& err);
 struct Reply {
     long status = 0;
     std::string body, type, error;  // error: no answer at all
+    std::string cause;              // then what the connection got (a timeout, refused...)
     Json json;
     bool ok() const { return error.empty() && status == 200; }
     std::string message() const;    // the error to show for a failed call

@@ -118,13 +118,26 @@ void respond(int fd, int code, const std::string& body, const std::string& type 
 void json(int fd, const Json& j, int code = 200) { respond(fd, code, j.dump()); }
 void error(int fd, int code, const std::string& msg) { json(fd, Json::object().set("error", msg), code); }
 
+// Waits up to ms for fd to have something to read. On the console each
+// poll() holds one of the app's few sessions to the network service for as
+// long as it waits, so a browser's idle connections kept every other socket
+// call in the app waiting (the sysmodule looked as if it wasn't answering):
+// wait in short steps instead.
+bool wait_readable(int fd, int ms) {
+    for (int waited = 0; waited < ms; waited += 100) {
+        struct pollfd p{fd, POLLIN, 0};
+        int r = poll(&p, 1, std::min(100, ms - waited));
+        if (r != 0) return r > 0;
+    }
+    return false;
+}
+
 bool read_request(int fd, Request& req) {
     std::string buf;
     char tmp[8192];
     size_t header_end = std::string::npos;
     while (header_end == std::string::npos) {
-        struct pollfd p{fd, POLLIN, 0};
-        if (poll(&p, 1, 15000) <= 0) return false;
+        if (!wait_readable(fd, 15000)) return false;
         ssize_t n = recv(fd, tmp, sizeof tmp, 0);
         if (n <= 0) return false;
         buf.append(tmp, (size_t)n);
@@ -151,8 +164,7 @@ bool read_request(int fd, Request& req) {
     size_t len = (size_t)atoll(req.header("Content-Length").c_str());
     if (len > 64u * 1024 * 1024) return false;
     while (req.body.size() < len) {
-        struct pollfd p{fd, POLLIN, 0};
-        if (poll(&p, 1, 30000) <= 0) return false;
+        if (!wait_readable(fd, 30000)) return false;
         ssize_t n = recv(fd, tmp, sizeof tmp, 0);
         if (n <= 0) return false;
         req.body.append(tmp, (size_t)n);

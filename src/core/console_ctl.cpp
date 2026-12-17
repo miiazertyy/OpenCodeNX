@@ -151,11 +151,12 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     http::Response rs = http::perform(rq);
     Reply r;
     if (!rs.error.empty()) {
-        r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base +
-                  (t.local ? " (Settings, Console control: is it on? It needs Atmosphere.)" : " (" + rs.error + ")");
+        r.cause = rs.error;
+        r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base + " (" + rs.error +
+                  (t.local ? "; Settings, Console control: is it on? It needs Atmosphere.)" : ")");
         if (t.local && t.engine) {
             std::string why = diagnose(*t.engine);
-            if (!why.empty()) r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base + ": " + why;
+            if (!why.empty()) r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base + " (" + rs.error + "): " + why;
         }
         return r;
     }
@@ -183,6 +184,7 @@ Json state(Engine& e) {
     Target t;
     std::string err;
     s["running"] = false;
+    std::string got;   // what the app's request to it got
     if (target(e, t, err)) {
         s["url"] = t.base;
         s["remote"] = !t.local;
@@ -190,9 +192,12 @@ Json state(Engine& e) {
         if (r.ok()) {
             s["running"] = true;
             s["version"] = r.json["version"].str();
+        } else {
+            got = !r.cause.empty() ? r.cause : "HTTP " + std::to_string(r.status);
         }
     }
-    if (!s["running"].boolean() && s["enabled"].boolean() && platform::is_switch()) s["problem"] = diagnose(e);
+    if (!s["running"].boolean() && s["enabled"].boolean() && platform::is_switch())
+        s["problem"] = diagnose(e) + (got.empty() ? "" : "; the app's request to it got: " + got);
     if (platform::is_switch()) s["address"] = platform::local_ip();
     return s;
 }

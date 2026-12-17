@@ -64,7 +64,7 @@ void __appInit(void) {
     if (R_SUCCEEDED(timeInitialize())) __libnx_init_time();
     // Socket buffers sized for a WebUI and a model's stream, not for
     // downloads: this is system memory.
-    static const SocketInitConfig sock = {
+    static SocketInitConfig sock = {
         .tcp_tx_buf_size = 0x10000,
         .tcp_rx_buf_size = 0x20000,
         .tcp_tx_buf_max_size = 0,
@@ -72,10 +72,13 @@ void __appInit(void) {
         .udp_tx_buf_size = 0x2400,
         .udp_rx_buf_size = 0x2400,
         .sb_efficiency = 2,
-        .num_bsd_sessions = 3,
+        .num_bsd_sessions = 6,   // each waiting socket call holds one
         .bsd_service_type = BsdServiceType_Auto,
     };
-    socketInitialize(&sock);
+    if (R_FAILED(socketInitialize(&sock))) {
+        sock.num_bsd_sessions = 3;   // the console's own limit was lower
+        socketInitialize(&sock);
+    }
 }
 
 void __appExit(void) {

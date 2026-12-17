@@ -549,7 +549,8 @@ void Server::connection(int fd, bool web_port) {
     uint64_t t0 = real_ms();
     auto readsome = [&]() {
         pollfd p{fd, POLLIN, 0};
-        if (poll(&p, 1, 1000) <= 0) return real_ms() - t0 < 15000;
+        // Short waits: each poll holds one of the few network sessions.
+        if (poll(&p, 1, 100) <= 0) return real_ms() - t0 < 15000;
         ssize_t n = recv(fd, buf, sizeof buf, 0);
         if (n <= 0) return false;
         req.append(buf, (size_t)n);

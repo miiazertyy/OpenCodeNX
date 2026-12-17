@@ -33,7 +33,7 @@ void __appInit(void) {
     if (R_FAILED(rc)) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_FS));
     fsdevMountSdmc();
     // Small socket buffers: this lives in the system's memory pool.
-    static const SocketInitConfig sock = {
+    static SocketInitConfig sock = {
         .tcp_tx_buf_size = 0x10000,
         .tcp_rx_buf_size = 0x10000,
         .tcp_tx_buf_max_size = 0,
@@ -41,10 +41,13 @@ void __appInit(void) {
         .udp_tx_buf_size = 0x2400,
         .udp_rx_buf_size = 0x2400,
         .sb_efficiency = 2,
-        .num_bsd_sessions = 3,
+        .num_bsd_sessions = 6,   // each waiting socket call holds one
         .bsd_service_type = BsdServiceType_Auto,
     };
-    socketInitialize(&sock);
+    if (R_FAILED(socketInitialize(&sock))) {
+        sock.num_bsd_sessions = 3;   // the console's own limit was lower
+        socketInitialize(&sock);
+    }
     // sm stays open: the services are opened when first used.
 }
 
