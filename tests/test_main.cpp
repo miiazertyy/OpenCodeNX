@@ -9611,6 +9611,12 @@ TEST(console_shares_web_port) {
         std::string moved = http_call(webp, "GET", "/app", "", "", &st);
         CHECK_EQ(st, 200);
         CHECK_EQ(Json::parse_or(moved)["moved"].integer(), (int64_t)app.port());
+        // Once the sysmodule can be asked, the app takes the usual port back.
+        for (int i = 0; i < 100 && app.port() != webp; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK_EQ(app.port(), webp);
+        CHECK(!sys.web_listening());
+        http_call(webp, "GET", "/app", "", "", &st);
+        CHECK_EQ(st, 401);
         app.stop();
     }
     // The app closed: after a moment the sysmodule answers for itself again.

@@ -732,7 +732,24 @@ bool Server::start(int port, const std::string& password, std::string* err) {
 void Server::announce_loop() {
     std::string said;   // the ocnxd it last told
     int64_t next = 0;
+    int64_t reclaim = now_ms() + 5000;
     while (running_) {
+        // On another port because the sysmodule held the usual one (it
+        // couldn't be asked, or it was being updated): asked again, and the
+        // server moves back to the usual port when it's free.
+        if (now_ms() >= reclaim && port_ != wanted_port_ && swap_fd_.load() < 0) {
+            reclaim = now_ms() + 15000;
+            int fd = listen_on(wanted_port_);
+            if (fd < 0 && console::release_web(engine_, agentd_))
+                for (int i = 0; i < 30 && fd < 0 && running_; i++) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    fd = listen_on(wanted_port_);
+                }
+            if (fd >= 0) {
+                swap_fd_ = fd;
+                next = now_ms() + 500;   // tell the sysmodule the new address
+            }
+        }
         if (now_ms() >= next) {
             next = now_ms() + 60 * 1000;
             console::Target t;
@@ -771,6 +788,7 @@ void Server::stop(bool give_back) {
         close(listen_fd_);
         listen_fd_ = -1;
     }
+    if (int sfd = swap_fd_.exchange(-1); sfd >= 0) close(sfd);
     if (udp_fd_ >= 0) {
         close(udp_fd_);
         udp_fd_ = -1;
@@ -783,6 +801,15 @@ void Server::stop(bool give_back) {
 
 void Server::accept_loop(int lfd) {
     while (running_) {
+        int nfd = swap_fd_.exchange(-1);
+        if (nfd >= 0) {
+            // Back on the wanted port.
+            shutdown(lfd, SHUT_RDWR);
+            close(lfd);
+            lfd = nfd;
+            listen_fd_ = nfd;
+            port_ = wanted_port_;
+        }
         struct pollfd p[2] = {{lfd, POLLIN, 0}, {udp_fd_, POLLIN, 0}};
         int pr = poll(p, udp_fd_ >= 0 ? 2 : 1, 100);
         if (pr <= 0 || !running_) continue;

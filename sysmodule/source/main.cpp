@@ -48,8 +48,8 @@ void __appInit(void) {
     // browsers'. (With fixed 64 KB buffers and 2 of them, a second
     // connection was reset before it was accepted.)
     static SocketInitConfig sock = {
-        .tcp_tx_buf_size = 0x4000,
-        .tcp_rx_buf_size = 0x4000,
+        .tcp_tx_buf_size = 0x2000,        // like sys-ftpd: small, growing
+        .tcp_rx_buf_size = 0x2000,
         .tcp_tx_buf_max_size = 0x10000,   // screen pictures go out in a few
         .tcp_rx_buf_max_size = 0x8000,    // requests are small
         .udp_tx_buf_size = 0,

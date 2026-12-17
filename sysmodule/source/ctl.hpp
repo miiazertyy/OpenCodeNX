@@ -30,6 +30,14 @@ namespace ocnxd {
 using oc::Json;
 
 constexpr const char* kVersion = "1.0.0";
+// The app build this sysmodule came with.
+#if defined(OCNX_BUILD)
+constexpr const char* kBuild = OCNX_BUILD;
+#elif defined(APP_VERSION)
+constexpr const char* kBuild = APP_VERSION;
+#else
+constexpr const char* kBuild = "";
+#endif
 constexpr int kDefaultPort = 4097;
 
 // HID button bits, as the console numbers them.

@@ -110,7 +110,7 @@ private:
     Engine& engine_;
     int listen_fd_ = -1;
     int udp_fd_ = -1;   // answers PCs looking for the console (runner_client.cpp)
-    int port_ = 0;
+    std::atomic<int> port_{0};
     int wanted_port_ = 0;
     std::string password_;
     std::atomic<bool> running_{false};
@@ -118,6 +118,9 @@ private:
     std::atomic<int> connections_{0};
     std::string overlay_token_;
     std::atomic<bool> announcing_{false};   // the thread that tells ocnxd where this server is
+    // A socket on the wanted port, once it's free again: the accept thread
+    // moves to it.
+    std::atomic<int> swap_fd_{-1};
     void announce_loop();
 
     // Pending claude.ai logins started from the WebUI, one per provider.

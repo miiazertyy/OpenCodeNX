@@ -533,7 +533,7 @@ void Server::serve() {
 
 void Server::run(const std::string& config_path) {
     config_path_ = config_path;
-    note(std::string("started, version ") + kVersion);
+    note(std::string("started, version ") + kVersion + ", build " + kBuild);
     if (!start_note_.empty()) note(start_note_);
     while (!stop_) {
         relisten_ = false;
@@ -644,6 +644,7 @@ void Server::connection(int fd, bool web_port) {
                 j["ok"] = true;
                 j["name"] = "OpenCodeNX";
                 j["version"] = kVersion;
+                j["build"] = kBuild;
                 status = 200;
                 out = j.dump();
             } else if (!authorized(auth, query)) {
@@ -1015,6 +1016,7 @@ void Server::handle(const std::string& method, const std::string& path, const st
     if (path == "/v1/status" && get) {
         res = be_.info();
         res["version"] = kVersion;
+        res["build"] = kBuild;
         res["uptime_s"] = (double)((be_.now_ms() - started_) / 1000);
         uint64_t prog = 0, pid = 0;
         std::string e;

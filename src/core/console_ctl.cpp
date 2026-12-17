@@ -408,6 +408,7 @@ Json state(Engine& e) {
         if (r.ok()) {
             s["running"] = true;
             s["version"] = r.json["version"].str();
+            s["build"] = r.json["build"].str();
         } else {
             got = !r.cause.empty() ? r.cause : "an answer with HTTP " + std::to_string(r.status) + (r.body.empty() ? "" : ": " + r.body.substr(0, 120));
         }
@@ -429,6 +430,7 @@ Json state(Engine& e) {
         }
     }
     if (platform::is_switch()) s["address"] = platform::local_ip();
+    s["app_build"] = APP_VERSION;
     return s;
 }
 
@@ -467,9 +469,19 @@ bool enable(Engine& e, bool lan, std::string& err) {
     put_web(e, c);
     if (!vfs::write_file(conf_path(e), c.dump(2) + "\n")) { err = "can't write " + conf_path(e); return false; }
     if (!platform::is_switch()) return true;
+    // Running, but not the build this app carries (an older one kept
+    // running): replaced too.
+    if (!updated && platform::program_running(kProgramId)) {
+        Target t;
+        std::string e2;
+        if (target(e, t, e2)) {
+            Reply r = call(t, "GET", "/v1/ping", "", 2);
+            if (r.ok() && r.json["build"].str() != APP_VERSION) updated = true;
+        }
+    }
     if (updated && platform::program_running(kProgramId)) {
         platform::stop_program(kProgramId);
-        for (int i = 0; i < 20 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        for (int i = 0; i < 30 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if (!platform::start_program(kProgramId, &err)) {
         set_start_error(err);

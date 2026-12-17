@@ -225,7 +225,7 @@ romfs:
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
-	@$(MAKE) --no-print-directory -C sysmodule
+	@$(MAKE) --no-print-directory -C sysmodule APP_VERSION=$(APP_VERSION)
 	@mkdir -p $(DATA)/romfs/sysmodule
 	@$(MAKE) --no-print-directory -C overlay APP_VERSION=$(APP_VERSION)
 	@$(MAKE) --no-print-directory -C agentd APP_VERSION=$(APP_VERSION)

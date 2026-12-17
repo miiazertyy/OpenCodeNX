@@ -52,7 +52,10 @@ ARCH	:=	-march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 CFLAGS	:=	-g -Wall -Os -ffunction-sections -fdata-sections \
 			$(ARCH) $(DEFINES)
 
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__
+# The app's build (dev-<commit> from CI): the app restarts a sysmodule
+# whose build differs from the one it carries.
+APP_VERSION ?= 0.0.0-dev
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DOCNX_BUILD=\"$(APP_VERSION)\"
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 

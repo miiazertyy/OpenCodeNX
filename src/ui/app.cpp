@@ -4505,6 +4505,11 @@ void App::open_console_control(bool refresh) {
         if (!problem.empty()) notes(problem);
         l.items.push_back(item("restart", "Restart the sysmodule", "stop it and start it again"));
     }
+    if (have && on) {
+        std::string b = st["build"].str(), ab = st["app_build"].str();
+        notes(st["running"].boolean() ? "Sysmodule build " + (b.empty() ? std::string("(older, without one)") : b) + "; this app " + ab + "."
+                                      : "This app is build " + ab + ".");
+    }
     l.items.push_back(item("lan", "Also from the local network", st["lan"].boolean() ? "on" : "off"));
     if (on) {
         l.items.push_back(item("token", "Token (a PC needs it)", st["token"].str()));
