@@ -198,7 +198,10 @@ void Server::note(const std::string& line) {
     }
     std::string path = data_dir_ + "/sysmodule/web.log";
     struct stat st;
-    if (stat(path.c_str(), &st) == 0 && st.st_size > 64 * 1024) rename(path.c_str(), (path + ".1").c_str());
+    if (stat(path.c_str(), &st) == 0 && st.st_size > 64 * 1024) {
+        remove((path + ".1").c_str());   // the SD card won't rename onto a file
+        rename(path.c_str(), (path + ".1").c_str());
+    }
     FILE* f = fopen(path.c_str(), "ab");
     if (!f) return;
     if (note_repeats_) fprintf(f, "  (%d more times)\n", note_repeats_);
