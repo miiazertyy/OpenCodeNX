@@ -507,12 +507,18 @@ void Server::run(const std::string& config_path) {
         if (c.token.empty()) {
             if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
             input_.release();
+            note("off: " + config_path + " is missing, turned off or has no token");
             nap(1000);
             continue;
         }
         if (c.port <= 0) c.port = kDefaultPort;
         std::string err;
-        if (!listen(c, err)) { nap(3000); continue; }
+        if (!listen(c, err)) {
+            note("can't listen: " + err + " (trying again every 3 s)");
+            nap(3000);
+            continue;
+        }
+        note("listening on port " + std::to_string(port_) + (c.lan ? " (local network too)" : ""));
         serve();
     }
 }

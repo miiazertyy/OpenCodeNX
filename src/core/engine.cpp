@@ -813,17 +813,54 @@ bool Engine::model_supports_images(const std::string& session_id) {
 
 // ─────────────────────────────── prompts ───────────────────────────────
 
+// The session's queue as the WebUI and the console show it.
+static Json queue_json(const std::string& id, const std::deque<PromptInput>& q) {
+    Json items = Json::array();
+    for (const auto& p : q) {
+        if (p.synthetic) continue;
+        Json it = Json::object();
+        it["id"] = p.queue_id;
+        it["text"] = p.text;
+        it["files"] = (int64_t)p.files.size();
+        it["steer"] = p.steer;
+        it["parked"] = p.parked;
+        items.push_back(it);
+    }
+    return Json::object().set("sessionID", id).set("items", items);
+}
+
 bool Engine::prompt(const PromptInput& in, std::string* err) {
     Lock lk(mu_);
     SessionRt* r = rt(in.session_id);
     if (!r) { if (err) *err = "unknown session"; return false; }
-    r->queue.push_back(in);
+    PromptInput q = in;
+    q.queue_id = new_id("que");
+    q.parked = false;
+    // A prompt sent while the session is idle runs now, ahead of prompts a
+    // stopped turn left parked; one sent while it works waits its turn.
+    bool waits = r->worker_running || r->busy;
+    if (waits) r->queue.push_back(q);
+    else r->queue.push_front(q);
+    if (waits) emit("session.queue", queue_json(in.session_id, r->queue));
     if (!r->worker_running) {
         r->worker_running = true;
         std::string id = in.session_id;
         platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
     }
     return true;
+}
+
+// The next prompt to run: one the user steered, else the first one not
+// parked.
+static bool take_next(std::deque<PromptInput>& q, PromptInput& out) {
+    for (int pass = 0; pass < 2; pass++)
+        for (auto it = q.begin(); it != q.end(); ++it) {
+            if (it->parked || (pass == 0 && !it->steer)) continue;
+            out = *it;
+            q.erase(it);
+            return true;
+        }
+    return false;
 }
 
 void Engine::worker(const std::string& id) {
@@ -833,13 +870,12 @@ void Engine::worker(const std::string& id) {
             Lock lk(mu_);
             SessionRt* r = rt(id);
             if (!r) return;
-            if (r->queue.empty()) {
+            if (!take_next(r->queue, in)) {
                 r->worker_running = false;
                 cv_.notify_all();
                 return;
             }
-            in = r->queue.front();
-            r->queue.pop_front();
+            emit("session.queue", queue_json(id, r->queue));
         }
         std::string err;
         if (!run_turn(id, in, nullptr, &err) && !err.empty()) {
@@ -849,6 +885,70 @@ void Engine::worker(const std::string& id) {
             emit("session.error", p);
         }
     }
+}
+
+std::vector<PromptInput> Engine::queued(const std::string& id) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    std::vector<PromptInput> out;
+    if (!r) return out;
+    for (const auto& p : r->queue)
+        if (!p.synthetic) out.push_back(p);
+    return out;
+}
+
+bool Engine::queue_remove(const std::string& id, const std::string& qid, PromptInput* out) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    for (auto it = r->queue.begin(); it != r->queue.end(); ++it) {
+        if (it->queue_id != qid) continue;
+        if (out) *out = *it;
+        r->queue.erase(it);
+        emit("session.queue", queue_json(id, r->queue));
+        return true;
+    }
+    return false;
+}
+
+bool Engine::queue_send(const std::string& id, const std::string& qid) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    auto it = r->queue.begin();
+    while (it != r->queue.end() && it->queue_id != qid) ++it;
+    if (it == r->queue.end()) return false;
+    if (r->busy && !r->abort) {
+        it->steer = true;     // joins the running turn at its next step
+        it->parked = false;
+    } else {
+        // Idle: the parked queue runs again, this prompt first.
+        PromptInput p = *it;
+        r->queue.erase(it);
+        p.steer = false;
+        r->queue.push_front(p);
+        for (auto& q : r->queue) q.parked = false;
+        if (!r->worker_running) {
+            r->worker_running = true;
+            platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
+        }
+    }
+    emit("session.queue", queue_json(id, r->queue));
+    return true;
+}
+
+bool Engine::queue_order(const std::string& id, const std::vector<std::string>& ids) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    std::deque<PromptInput> out;
+    for (const auto& qid : ids)
+        for (auto it = r->queue.begin(); it != r->queue.end(); ++it)
+            if (it->queue_id == qid) { out.push_back(*it); r->queue.erase(it); break; }
+    for (auto& p : r->queue) out.push_back(p);
+    r->queue.swap(out);
+    emit("session.queue", queue_json(id, r->queue));
+    return true;
 }
 
 bool Engine::prompt_sync(const PromptInput& in, std::string* out_text, std::string* err) {
@@ -863,7 +963,9 @@ bool Engine::prompt_sync(const PromptInput& in, std::string* out_text, std::stri
     Lock lk(mu_);
     if (SessionRt* r = rt(in.session_id)) {
         r->worker_running = false;
-        if (!r->queue.empty()) {
+        bool runnable = false;
+        for (const auto& q : r->queue) runnable = runnable || !q.parked;
+        if (runnable) {
             r->worker_running = true;
             std::string id = in.session_id;
             platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
@@ -904,7 +1006,15 @@ void Engine::abort(const std::string& id) {
         Lock lk(mu_);
         SessionRt* r = rt(id);
         if (!r) return;
-        r->queue.clear();
+        // Prompts queued behind the turn wait, parked, for the user to send
+        // them again (OpenCode keeps a stopped session's queue).
+        bool any = false;
+        for (auto& q : r->queue) {
+            any = any || !q.parked;
+            q.parked = true;
+            q.steer = false;
+        }
+        if (any) emit("session.queue", queue_json(id, r->queue));
         if (r->busy) r->abort = true;
         for (auto& kv : sessions_)
             if (kv.second->info.parent_id == id && kv.second->busy && !bg_sessions_.count(kv.first)) kids.push_back(kv.first);
@@ -1149,14 +1259,23 @@ bool Engine::run_loop(const std::string& id, std::string* err) {
         // Follow-ups sent while the agent works: with "steer" they join the
         // turn here, between two steps, so the next call sees them (OpenCode's
         // follow-up setting); with "queue" they wait for the turn to end.
+        // A prompt the user steered from the queue joins the same way.
         for (;;) {
             PromptInput next;
             {
                 Lock lk(mu_);
                 SessionRt* r = rt(id);
-                if (!r || r->abort || config_.followup != "steer" || r->queue.empty()) break;
-                next = r->queue.front();
-                r->queue.pop_front();
+                if (!r || r->abort) break;
+                bool all = config_.followup == "steer", found = false;
+                for (auto it = r->queue.begin(); it != r->queue.end(); ++it) {
+                    if (it->parked || it->synthetic || !(all || it->steer)) continue;
+                    next = *it;
+                    r->queue.erase(it);
+                    found = true;
+                    break;
+                }
+                if (!found) break;
+                emit("session.queue", queue_json(id, r->queue));
             }
             push_user_message(id, next, true, nullptr);
         }

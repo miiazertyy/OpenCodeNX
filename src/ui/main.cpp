@@ -603,7 +603,7 @@ static void usage() {
         "  --size WxH          window size (default 1280x720)\n"
         "  --font-px N         base text size (default 20)\n"
         "  --session ID        open a session\n"
-        "  --prompt TEXT       send a prompt at start\n"
+        "  --prompt TEXT       send a prompt at start (again: queued behind it)\n"
         "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands|phone|\n"
         "                      phone-connect:<provider>|openrouter\n"
         "  --theme NAME        use a theme\n"
@@ -634,7 +634,8 @@ static void usage() {
 }
 
 int main(int argc, char** argv) {
-    std::string root = "sdcard", romfs = "romfs", screenshot, session, prompt, open_what, theme, drag, stick;
+    std::string root = "sdcard", romfs = "romfs", screenshot, session, open_what, theme, drag, stick;
+    std::vector<std::string> prompts;   // --prompt, in turn: the later ones wait in the queue
     std::string kb_place, kb_layouts, buttons, hold, type_text, taps, places, mini_dir, tour_dir;
     bool osk = false, kb_dual = false, soft = false;
     int w = 1280, h = 720, font_px = 20, timeout = 300;
@@ -649,7 +650,7 @@ int main(int argc, char** argv) {
             if (sscanf(s.c_str(), "%dx%d", &w, &h) != 2) { w = 1280; h = 720; }
         } else if (a == "--font-px") font_px = atoi(next().c_str());
         else if (a == "--session") session = next();
-        else if (a == "--prompt") prompt = next();
+        else if (a == "--prompt") prompts.push_back(next());
         else if (a == "--open") open_what = next();
         else if (a == "--theme") theme = next();
         else if (a == "--no-server") no_server = true;
@@ -841,7 +842,7 @@ int main(int argc, char** argv) {
         app.set_osk_allowed(true);
     }
     if (!session.empty()) app.open_session(session);
-    if (!prompt.empty()) {
+    for (const auto& prompt : prompts) {
         app.paste(prompt);
         app.key_enter(false);
     }

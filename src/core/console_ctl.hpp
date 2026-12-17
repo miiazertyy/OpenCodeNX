@@ -28,6 +28,7 @@ constexpr int kPort = 4097;
 struct Target {
     std::string base, token;
     bool local = false;
+    Engine* engine = nullptr;   // local: to say why it doesn't answer
 };
 bool target(Engine& e, Target& t, std::string& err);
 
@@ -59,6 +60,18 @@ void sync_web(Engine& e);
 // by_agent: the chat agent asks (the sysmodule stops it when the app asks).
 bool release_web(Engine& e, bool by_agent = false);
 void return_web(Engine& e);
+// The chat agent, still running while the sysmodule doesn't answer (it
+// stopped or crashed meanwhile): told to save its sessions and quit, then
+// ended. It holds the WebUI's port and system memory the sysmodule needs.
+// True if it isn't running any more.
+bool stop_agent(Engine& e);
+// Why this console's sysmodule doesn't answer, in a sentence: not
+// installed, not running (the console's error when the app started it, or
+// its crash report), or running without answering (the last line of its
+// log). "" when there is nothing to say.
+std::string diagnose(Engine& e);
+// Stops it and starts it again (installing this build's copy first).
+bool restart(Engine& e, std::string& err);
 // The sysmodule's key (console-control.json), "" with console control off:
 // the headless agent takes orders from the sysmodule with it.
 std::string control_token(Engine& e);

@@ -91,6 +91,12 @@ struct PromptInput {
     std::string variant;            // model variant for this prompt (high, max...); empty: the one picked with /effort
     std::vector<Part> files;        // extra file parts (images, attachments)
     bool synthetic = false;         // hidden in the UI
+    // In the session's queue (Engine::queued): its id there, whether it joins
+    // the running turn at the next step (steer), and whether it waits for
+    // the user to send it again (parked: the turn before it was stopped).
+    std::string queue_id;
+    bool steer = false;
+    bool parked = false;
 };
 
 class Engine {
@@ -193,7 +199,21 @@ public:
     // Same, in the calling thread; returns the last assistant text.
     bool prompt_sync(const PromptInput& in, std::string* out_text = nullptr, std::string* err = nullptr);
     bool busy(const std::string& session_id);
+    // Stops the turn. Prompts queued behind it stay, parked, until the user
+    // sends them again (queue_send) or removes them.
     void abort(const std::string& session_id);
+    // The prompts waiting in a session's queue, in the order they will run
+    // (OpenCode's queued prompts). Each change emits "session.queue".
+    std::vector<PromptInput> queued(const std::string& session_id);
+    // Takes a queued prompt out; `out` gets it (for "undo": back into the
+    // prompt box). False if it already ran or isn't there.
+    bool queue_remove(const std::string& session_id, const std::string& queue_id, PromptInput* out = nullptr);
+    // Steer: while the agent works, the prompt joins the turn at its next
+    // step; when the session is idle (a parked queue), the queue runs again,
+    // starting with this prompt.
+    bool queue_send(const std::string& session_id, const std::string& queue_id);
+    // Puts the queue in this order (ids not listed keep their place at the end).
+    bool queue_order(const std::string& session_id, const std::vector<std::string>& ids);
     void wait_idle(const std::string& session_id);
     // `!command`: runs nxsh directly and records the result in the session.
     bool run_shell(const std::string& session_id, const std::string& command, std::string* err = nullptr);

@@ -498,6 +498,26 @@ svg.i.only-m { display: none; }
 
 /* Composer */
 #composer { max-width: 800px; width: 100%; margin: 0 auto; padding: 0 24px 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); position: relative; flex: none; }
+/* Prompts queued behind the running turn: a panel the prompt box overlaps (OpenCode's queue panel) */
+#queue { position: relative; z-index: 0; margin-bottom: -12px; padding: 6px 6px 18px; border-radius: 10px; background: var(--base); box-shadow: inset 0 0 0 0.5px var(--bd); }
+#queue[hidden] { display: none; }
+#queue .qn { padding: 4px 6px 1px; font-size: 11px; font-weight: var(--w-medium); text-transform: uppercase; letter-spacing: .05px; color: var(--faint); font-variant-numeric: tabular-nums; }
+#queue .ql { display: flex; flex-direction: column; }
+#queue.many .ql { max-height: 148px; overflow-y: auto; -webkit-mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 12px), transparent); mask-image: linear-gradient(to bottom, transparent, black 8px, black calc(100% - 12px), transparent); }
+.qr { height: 32px; flex: none; margin-bottom: 1px; display: flex; align-items: center; gap: 8px; padding: 4px 4px 4px 2px; border-radius: 6px; min-width: 0; }
+.qr.drag { opacity: .6; background: var(--hover); }
+.qh { display: grid; grid-template-columns: repeat(2, 2px); gap: 2.25px 2px; padding: 4px; cursor: grab; touch-action: none; flex: none; }
+.qh i { width: 2px; height: 2px; background: var(--faint); }
+.qt { min-width: 0; flex: 0 1 auto; text-align: start; font-size: 13px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 4px; cursor: text; }
+.qt:hover { background: var(--hover); }
+.qr.pend .qt { color: var(--faint); cursor: progress; }
+.qm { font-size: 13px; color: var(--muted); white-space: nowrap; flex: none; }
+.qr .sp { flex: 1; }
+.qa { display: flex; align-items: center; gap: 4px; flex: none; opacity: 0; }
+.qr:hover .qa, .qr:focus-within .qa, .qr.act .qa, .qr.pend .qa { opacity: 1; }
+@media (hover: none) { .qa { opacity: 1; } }
+.qa .btn.sm { padding: 0 6px 0 4px; gap: 2px; }
+#box { position: relative; z-index: 1; }
 #box { background: var(--base); border-radius: 10px; box-shadow: var(--e-float); padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 6px; }
 #box:focus-within { box-shadow: var(--e-float), 0 0 0 1px var(--bs); }
 #input { resize: none; border: 0; outline: none; background: transparent; max-height: 40vh; min-height: 44px; line-height: 1.5; padding: 2px 4px; font-size: 14px; }
@@ -757,6 +777,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
         <div id="dock"></div>
         <div id="composer">
           <div id="ac"></div>
+          <div id="queue" hidden></div>
           <div id="box">
             <div id="atts"></div>
             <textarea id="input" rows="2" placeholder="Ask anything…" aria-label="Message"></textarea>
@@ -873,7 +894,7 @@ const S = {
   sid: localStorage.getItem("oc.sid") || "", sessions: [], msgs: [], busy: {}, retry: {}, perms: [], questions: [],
   config: {}, providers: [], agents: [], commands: [], agent: "build", app: {}, theme: "opencode", atts: [], turnStart: 0,
   view: localStorage.getItem("oc.view") || "session", tabs: JSON.parse(localStorage.getItem("oc.tabs") || "[]"),
-  project: "", loaded: false, open: {}, setPage: "general", activity: {},
+  project: "", loaded: false, open: {}, setPage: "general", activity: {}, queue: {},
 };
 const TASK_LABEL = { running: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped" };
 let PW = localStorage.getItem("oc.pw") || "";
@@ -1732,6 +1753,8 @@ async function openSession(id, background) {
     } catch (e) { fail(e); S.sid = ""; }
   }
   computeTurnStart();
+  renderQueue();
+  if (S.sid) { const sid = S.sid; api("GET", `/session/${sid}/queue`).then(q => { S.queue[sid] = q || []; if (sid === S.sid) renderQueue(); }).catch(() => {}); }
   resetWin = true; stickBottom = true;
   if (!background) setView("session"); else renderSessions();
   if (background) refreshPanel();
@@ -1821,9 +1844,14 @@ function onEvent(e) {
       if (p.sessionID === S.sid && was !== !idle && S.msgs.length) queueRender(S.msgs[S.msgs.length - 1].info.id);
       if (p.sessionID === S.sid && idle && was) panelSoon();
       if (idle && was) notify("done", "The agent finished", sessionTitle(p.sessionID));
+      if (p.sessionID === S.sid && was !== !idle) renderQueue();
       renderSessions(); renderStatus();
       break;
     }
+    case "session.queue":
+      S.queue[p.sessionID] = p.items || [];
+      if (p.sessionID === S.sid) renderQueue();
+      break;
     case "session.error":
       toast(p.error || "error", "error");
       break;
@@ -1967,6 +1995,9 @@ input.addEventListener("keydown", e => {
     if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickAC(ac.sel); return; }
     if (e.key === "Escape") { hideAC(); return; }
   }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !input.value.trim() && (S.queue[S.sid] || []).length) {
+    e.preventDefault(); queueAct("steer", S.queue[S.sid][0].id); return;
+  }
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); return; }
   if (e.key === "Tab" && !input.value) { e.preventDefault(); cycleAgent(e.shiftKey ? -1 : 1); return; }
   if (e.key === "t" && e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); cycleVariant(); return; }
@@ -1997,7 +2028,10 @@ async function submit() {
     if (mi && mi.connected === false) { toast("Add an API key for " + mi.provider + " first", "warning"); return openConnect(); }
     input.value = ""; autosize();
     S.atts = []; renderAtts();
-    S.busy[sid] = true; S.turnStart = Date.now(); stickBottom = true; renderStatus();
+    // While the agent works the prompt is queued (or steers the turn): the
+    // turn's timer keeps running.
+    if (!S.busy[sid]) { S.busy[sid] = true; S.turnStart = Date.now(); stickBottom = true; }
+    renderStatus();
     await api("POST", `/session/${sid}/prompt_async`, { parts, agent: S.agent });
     $("#chat").scrollTop = 1e9;
   } catch (e) { fail(e); input.value = input.value || text; autosize(); renderStatus(); }
@@ -2030,6 +2064,88 @@ async function runCommand(name, args) {
   await api("POST", `/session/${sid}/command`, { command: name, arguments: args });
 }
 function abort() { if (S.sid) api("POST", `/session/${S.sid}/abort`).catch(fail); }
+
+// ─── Queued prompts ─────────────────────────────────────────────────────────
+// Prompts sent while the agent works wait above the prompt box, as in
+// OpenCode: Steer sends one into the running turn at its next step, Undo puts
+// it back in the prompt box, × drops it, and the handle reorders them. After
+// Stop they stay, parked, until Send.
+var qDrag = null;
+function renderQueue() {
+  const el = $("#queue");
+  if (qDrag) return;   // redrawn when the drag ends
+  const items = S.queue[S.sid] || [];
+  el.hidden = !items.length;
+  el.classList.toggle("many", items.length > 4);
+  if (!items.length) { el.innerHTML = ""; return; }
+  const working = !!S.busy[S.sid];
+  const dots = "<i></i>".repeat(6);
+  el.innerHTML = (items.length > 3 ? `<div class="qn">${items.length} queued</div>` : "") + `<div class="ql">` + items.map((q, i) => {
+    const more = q.files ? `${q.files} attachment${q.files > 1 ? "s" : ""}` : "";
+    const text = (q.text || "").replace(/\s+/g, " ").trim();
+    const pend = q.steer && working;
+    const acts = pend ? `<span class="spin"></span>` :
+      `<button class="btn ghost sm" data-qa="steer" title="${working ? "Send without interrupting" : "Send"}">${icon("arrow-up")}${working ? "Steer" : "Send"}</button>` +
+      `<button class="ib sm" data-qa="undo" title="Undo" aria-label="Undo">${icon("reset")}</button>` +
+      `<button class="ib sm" data-qa="remove" title="Remove" aria-label="Remove">${icon("close")}</button>`;
+    return `<div class="qr${!working && i === 0 ? " act" : ""}${pend ? " pend" : ""}" data-q="${esc(q.id)}">` +
+      `<button class="qh" title="Reorder queued prompt" aria-label="Reorder queued prompt">${dots}</button>` +
+      `<button class="qt" data-qa="undo" dir="auto" title="Edit">${esc(text || more)}</button>` +
+      (text && more ? `<span class="qm">${esc(more)}</span>` : "") + `<span class="sp"></span><span class="qa">${acts}</span></div>`;
+  }).join("") + `</div>`;
+}
+async function queueAct(act, id) {
+  const sid = S.sid;
+  if (!sid || !id) return;
+  try {
+    if (act === "steer") return void await api("POST", `/session/${sid}/queue/${id}/steer`);
+    const q = await api("DELETE", `/session/${sid}/queue/${id}`);
+    if (act !== "undo" || !q) return;
+    // Back in the prompt box, after what is there.
+    const t = q.text || "";
+    input.value = input.value.trim() ? input.value.replace(/\s+$/, "") + "\n\n" + t : t;
+    for (const f of q.files || []) S.atts.push({ name: f.filename || "file", mime: f.mime, url: f.url });
+    renderAtts(); autosize(); renderStatus(); input.focus();
+  } catch (e) { fail(e); }
+}
+$("#queue").addEventListener("click", e => {
+  const b = e.target.closest("[data-qa]"), row = e.target.closest(".qr");
+  if (!b || !row || row.classList.contains("pend")) return;
+  queueAct(b.dataset.qa, row.dataset.q);
+});
+// Reordering with the handle (mouse, pen or finger).
+$("#queue").addEventListener("pointerdown", e => {
+  const h = e.target.closest(".qh");
+  if (!h) return;
+  const row = h.closest(".qr");
+  e.preventDefault();
+  h.setPointerCapture(e.pointerId);
+  qDrag = { row, list: row.parentNode, moved: false };
+  row.classList.add("drag");
+});
+$("#queue").addEventListener("pointermove", e => {
+  if (!qDrag) return;
+  const rows = [...qDrag.list.children];
+  const over = rows.find(r => r !== qDrag.row && e.clientY > r.getBoundingClientRect().top && e.clientY < r.getBoundingClientRect().bottom);
+  if (!over) return;
+  const before = rows.indexOf(over) < rows.indexOf(qDrag.row);
+  qDrag.list.insertBefore(qDrag.row, before ? over : over.nextSibling);
+  qDrag.moved = true;
+});
+const qDrop = () => {
+  if (!qDrag) return;
+  const d = qDrag, ids = [...d.list.children].map(r => r.dataset.q);
+  qDrag = null;
+  d.row.classList.remove("drag");
+  if (d.moved && S.sid) {
+    const sid = S.sid;
+    S.queue[sid] = ids.map(id => (S.queue[sid] || []).find(q => q.id === id)).filter(Boolean);
+    api("POST", `/session/${sid}/queue/order`, { ids }).catch(fail);
+  }
+  renderQueue();
+};
+$("#queue").addEventListener("pointerup", qDrop);
+$("#queue").addEventListener("pointercancel", qDrop);
 $("#send").onclick = () => $("#send").dataset.mode === "stop" ? abort() : submit();
 
 // Attachments: images go inline to vision models; other files are uploaded to the SD card.

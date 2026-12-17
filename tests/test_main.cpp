@@ -3017,6 +3017,88 @@ TEST(engine_followup_queue_and_steer) {
     }
 }
 
+// The queue behind a running turn, as the WebUI and the console show it:
+// ids, order, removing one (undo), Stop parking the rest, Send resuming them,
+// and the "session.queue" events.
+TEST(engine_queue_park_and_send) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm srv;
+    srv.replies = {text_reply("one"), text_reply("three"), text_reply("four"), text_reply("five")};
+    CHECK(srv.start());
+    vfs::mkdirs("/qpk/data");
+    vfs::write_file("/qpk/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/qpk/data", "/qpk");
+    e.config().auto_compact = false;
+    std::string sid = e.create_session();
+    CHECK(e.set_session_model(sid, "fake/m"));
+    std::mutex mu;
+    std::vector<size_t> sizes;   // the queue's length in each event
+    int sub = e.subscribe([&](const Event& ev) {
+        if (ev.type != "session.queue") return;
+        std::lock_guard<std::mutex> g(mu);
+        sizes.push_back(ev.properties["items"].size());
+    });
+    auto ask = [&](const std::string& t) {
+        PromptInput p;
+        p.session_id = sid;
+        p.text = t;
+        e.prompt(p);
+    };
+    std::vector<PromptInput> seen;
+    std::string removed;
+    // While the first call is answered: three more wait; the order is
+    // changed, one is taken back, and Stop parks the other two.
+    srv.hook = [&](size_t k) {
+        if (k != 0) return;
+        ask("two");
+        ask("three");
+        ask("four");
+        seen = e.queued(sid);
+        std::vector<std::string> ids = {seen[2].queue_id, seen[0].queue_id};
+        e.queue_order(sid, ids);
+        PromptInput back;
+        if (e.queue_remove(sid, seen[0].queue_id, &back)) removed = back.text;
+        e.abort(sid);
+    };
+    ask("one");
+    e.wait_idle(sid);
+    CHECK_EQ(seen.size(), (size_t)3);
+    CHECK(seen.size() == 3 && !seen[0].queue_id.empty() && seen[0].queue_id != seen[1].queue_id && seen[0].text == "two");
+    CHECK_EQ(removed, std::string("two"));
+    std::vector<PromptInput> parked = e.queued(sid);
+    CHECK_EQ(parked.size(), (size_t)2);
+    // Reordered: "four" first; both parked by Stop, nothing ran after it.
+    CHECK(parked.size() == 2 && parked[0].text == "four" && parked[1].text == "three" && parked[0].parked && parked[1].parked);
+    CHECK_EQ(srv.bodies.size(), (size_t)1);
+    // A new prompt while they're parked runs at once, ahead of them.
+    ask("five");
+    e.wait_idle(sid);
+    CHECK_EQ(e.queued(sid).size(), (size_t)2);
+    // Send on "three": the queue runs again, "three" first, then "four".
+    CHECK(e.queue_send(sid, parked[1].queue_id));
+    e.wait_idle(sid);
+    CHECK(e.queued(sid).empty());
+    std::string users;
+    SessionInfo si;
+    e.session_copy(sid, si);
+    for (const auto& m : si.messages)
+        if (m.role == "user") users += m.plain_text() + ",";
+    CHECK_EQ(users, std::string("one,five,three,four,"));
+    CHECK(!e.queue_send(sid, parked[1].queue_id));   // already ran
+    {
+        std::lock_guard<std::mutex> g(mu);
+        CHECK(!sizes.empty() && sizes.back() == 0);
+    }
+    e.unsubscribe(sub);
+    vfs::remove_tree("/qpk");
+}
+
 // A real tool call waits on its permission in its own session: the prompt
 // belongs to that session, another session keeps working meanwhile, and the
 // reply lets the first one go on.

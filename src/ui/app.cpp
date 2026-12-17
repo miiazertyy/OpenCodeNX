@@ -1080,6 +1080,10 @@ void App::render() {
     {
         int n = std::clamp((int)wrap_edit(g_, in_.text, prompt_w() - 5 * g_.char_w()).size(), 1, 5);
         input_h_ = lh + prompt_h(n);   // OpenCode's "Jump to latest" row, then the box
+        // Prompts queued behind the turn: a row above the box.
+        queued_ = sid_.empty() ? std::vector<PromptInput>() : eng_.queued(sid_);
+        queue_h_ = !home && !queued_.empty() ? 2 * lh + lh / 2 : 0;
+        input_h_ += queue_h_;
     }
     chat_y_ = top_h;
     // On the home screen the prompt sits under the logo, inside the chat area.
@@ -1444,7 +1448,82 @@ void App::draw_input() {
         g_.text(jx, y0, s, th.info);
         add_hit(jx - cw, y0, sw + 2 * cw, lh, [this] { follow_ = true; chat_sc_.to((float)max_scroll()); });
     }
-    draw_prompt(2 * cw, y0 + lh, w_ - 4 * cw, input_h_ - lh);
+    if (queue_h_) {
+        // OpenCode's queued-prompt dock: "2 queued · the next one", on the
+        // raised background with a bar in the border colour. A tap lists them.
+        int bx = 2 * cw, by = y0 + lh, bw = w_ - 4 * cw, bh = 2 * lh;
+        g_.fill(bx + cw, by, bw - cw, bh, th.element);
+        g_.fill(bx + (cw - 3) / 2, by, 3, bh, th.border);
+        std::string next = queued_.front().text;
+        for (auto& c : next)
+            if (c == '\n' || c == '\t') c = ' ';
+        int tx = bx + 3 * cw, ty = by + lh / 2;
+        int x = g_.text(tx, ty, std::to_string(queued_.size()) + " queued", th.text);
+        bool parked = queued_.front().parked;
+        if (parked) x = g_.text(x, ty, " (stopped: tap to send)", th.warning);
+        g_.text(x, ty, " · " + next, th.muted, kRegular, bx + bw - 2 * cw - x);
+        add_hit(bx, by, bw, bh, [this] { open_queue(); });
+    }
+    draw_prompt(2 * cw, y0 + lh + queue_h_, w_ - 4 * cw, input_h_ - lh - queue_h_);
+}
+
+void App::open_queue() {
+    std::vector<PromptInput> q = sid_.empty() ? std::vector<PromptInput>() : eng_.queued(sid_);
+    ListModal l;
+    l.title = "Queued prompts";
+    l.tag = "queue";
+    bool working = busy_;
+    for (size_t i = 0; i < q.size(); i++) {
+        ListItem it;
+        it.id = q[i].queue_id;
+        std::string t = q[i].text;
+        for (auto& c : t)
+            if (c == '\n' || c == '\t') c = ' ';
+        it.label = t.empty() ? std::to_string(q[i].files.size()) + " attachment(s)" : t;
+        it.detail = q[i].steer && working ? "steering…" : std::to_string(i + 1) + " of " + std::to_string(q.size());
+        l.items.push_back(it);
+    }
+    if (l.items.empty()) {
+        ListItem it;
+        it.note = true;
+        it.label = "Nothing is queued.";
+        l.items.push_back(it);
+    }
+    std::string sid = sid_;
+    l.close_on_pick = false;
+    auto close_queue = [this] {
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "queue") modals_.pop_back();
+        dirty_ = true;
+    };
+    l.a_label = working ? "Steer" : "Send";
+    l.on_pick = [this, sid](const ListItem& it) {
+        if (it.id.empty()) return;
+        eng_.queue_send(sid, it.id);
+        follow_ = true;
+        open_queue();
+    };
+    l.y_label = "Edit";
+    l.on_y = [this, sid, close_queue](const ListItem& it) {
+        PromptInput p;
+        if (it.id.empty() || !eng_.queue_remove(sid, it.id, &p)) return;
+        // Back in the prompt box, after what is there.
+        std::string cur = trim(in_.text);
+        in_.set(cur.empty() ? p.text : cur + "\n\n" + p.text);
+        close_queue();
+    };
+    l.x_label = "Remove";
+    l.on_x = [this, sid, close_queue](const ListItem& it) {
+        if (it.id.empty()) return;
+        eng_.queue_remove(sid, it.id);
+        if (eng_.queued(sid).empty()) close_queue();
+        else open_queue();
+    };
+    int n = (int)q.size();
+    l.tick = [this, sid, n] {
+        if ((int)eng_.queued(sid).size() != n && !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "queue")
+            open_queue();
+    };
+    push_list(std::move(l));
 }
 
 // Examples for the empty prompt, as OpenCode's TUI shows one.
@@ -4283,8 +4362,30 @@ void App::open_phone() {
 // ─── MCP servers ─────────────────────────────────────────────────────────────
 
 // Console control: ocnxd, the sysmodule the console tool talks to.
-void App::open_console_control() {
-    Json st = console::state(eng_);
+void App::open_console_control(bool refresh) {
+    // The state is read off the UI thread: a sysmodule that doesn't answer
+    // takes seconds to say so. The list comes back when it is read.
+    if (refresh && !console_reading_.exchange(true)) {
+        int gen = console_gen_;
+        platform::spawn_thread([this, gen] {
+            Json st = console::state(eng_);
+            {
+                std::lock_guard<std::mutex> g(console_mu_);
+                console_st_ = st;
+                console_have_ = true;
+            }
+            console_reading_ = false;
+            if (console_gen_ == gen) console_gen_++;
+            dirty_ = true;
+        });
+    }
+    Json st;
+    bool have;
+    {
+        std::lock_guard<std::mutex> g(console_mu_);
+        st = console_st_;
+        have = console_have_;
+    }
     ListModal l;
     l.title = "Console control";
     l.tag = "console";
@@ -4303,8 +4404,14 @@ void App::open_console_control() {
         return it;
     };
     bool on = st["enabled"].boolean() && st["boot"].boolean();
-    std::string state = console_busy_ ? "working…" : !on ? "off" : st["running"].boolean() ? "on, running" : "on, starting";
+    std::string problem = st["problem"].str();
+    std::string state = console_busy_ ? "working…" : !have ? "checking…" : !on ? "off" : st["running"].boolean() ? "on, running"
+                                                                           : problem.empty() ? "on, starting" : "on, not answering";
     l.items.push_back(item("on", "Console control", state));
+    if (have && on && !st["running"].boolean() && !console_busy_) {
+        if (!problem.empty()) l.items.push_back(note("The sysmodule " + problem + "."));
+        l.items.push_back(item("restart", "Restart the sysmodule", "stop it and start it again"));
+    }
     l.items.push_back(item("lan", "Also from the local network", st["lan"].boolean() ? "on" : "off"));
     if (on) {
         l.items.push_back(item("token", "Token (a PC needs it)", st["token"].str()));
@@ -4321,11 +4428,30 @@ void App::open_console_control() {
     int gen = console_gen_;
     l.tick = [this, gen] {
         if (console_gen_ != gen && !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "console")
-            open_console_control();
+            open_console_control(false);
     };
     l.on_pick = [this, on, st](const ListItem& it) {
         if (it.id == "token") {
             toast("Token: " + st["token"].str(), th_->info);
+            return;
+        }
+        if (it.id == "restart" && !console_busy_) {
+            console_busy_ = true;
+            console_gen_++;
+            platform::spawn_thread([this] {
+                std::string err;
+                if (console::restart(eng_, err)) toast("The sysmodule is running", th_->success);
+                else toast("The sysmodule " + err, th_->error);
+                Json now = console::state(eng_);
+                {
+                    std::lock_guard<std::mutex> g(console_mu_);
+                    console_st_ = now;
+                    console_have_ = true;
+                }
+                console_busy_ = false;
+                console_gen_++;
+                dirty_ = true;
+            });
             return;
         }
         if ((it.id != "on" && it.id != "lan") || console_busy_) return;
@@ -4349,6 +4475,12 @@ void App::open_console_control() {
             bool ok = enable ? console::enable(eng_, lan, err) : console::disable(eng_, err);
             if (!ok) toast(err, th_->error);
             else toast(enable ? "Console control is on" : "Console control is off", th_->success);
+            Json now = console::state(eng_);
+            {
+                std::lock_guard<std::mutex> g(console_mu_);
+                console_st_ = now;
+                console_have_ = true;
+            }
             console_busy_ = false;
             console_gen_++;
             dirty_ = true;

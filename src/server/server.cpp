@@ -671,6 +671,13 @@ bool Server::start(int port, const std::string& password, std::string* err) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             listen_fd_ = listen_on(port);
         }
+    // The chat agent may hold it with no sysmodule to stop it (the sysmodule
+    // stopped meanwhile): the app tells the agent to go itself.
+    if (listen_fd_ < 0 && !agentd_ && platform::is_switch() && console::stop_agent(engine_))
+        for (int i = 0; i < 30 && listen_fd_ < 0; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            listen_fd_ = listen_on(port);
+        }
     // Still taken (something else has it, or the sysmodule didn't let go):
     // the next free port, skipping the sysmodule's own. The sysmodule's page
     // on the usual port sends browsers to this one.
@@ -1906,6 +1913,53 @@ void Server::handle(int fd) {
         return;
     }
     if (m == "POST" && action == "abort") { e.abort(sid); json(fd, Json(true)); return; }
+    // The prompts waiting behind the running turn (OpenCode's queued prompts).
+    if (action == "queue") {
+        std::string qid = parts.size() > 3 ? parts[3] : "";
+        std::string op = parts.size() > 4 ? parts[4] : "";
+        auto list = [&] {
+            Json items = Json::array();
+            for (const auto& q : e.queued(sid)) {
+                Json it = Json::object();
+                it["id"] = q.queue_id;
+                it["text"] = q.text;
+                it["files"] = (int64_t)q.files.size();
+                it["steer"] = q.steer;
+                it["parked"] = q.parked;
+                items.push_back(it);
+            }
+            return items;
+        };
+        if (m == "GET" && qid.empty()) { json(fd, list()); return; }
+        if (m == "POST" && qid == "order") {
+            std::vector<std::string> ids;
+            const Json& a = body["ids"];
+            for (size_t i = 0; i < a.size(); i++) ids.push_back(a[i].str());
+            e.queue_order(sid, ids);
+            json(fd, list());
+            return;
+        }
+        if (m == "POST" && !qid.empty() && (op == "steer" || op == "send")) {
+            if (!e.queue_send(sid, qid)) { error(fd, 404, "that prompt already ran"); return; }
+            json(fd, list());
+            return;
+        }
+        if (m == "DELETE" && !qid.empty()) {
+            PromptInput q;
+            if (!e.queue_remove(sid, qid, &q)) { error(fd, 404, "that prompt already ran"); return; }
+            Json files = Json::array();
+            for (const auto& f : q.files) {
+                Json j = Json::object();
+                j["type"] = "file";
+                j["mime"] = f.mime;
+                j["filename"] = f.path;
+                j["url"] = "data:" + f.mime + ";base64," + f.data;
+                files.push_back(j);
+            }
+            json(fd, Json::object().set("text", q.text).set("files", files));
+            return;
+        }
+    }
     if (m == "POST" && action == "shell") {
         std::string err;
         if (!e.run_shell(sid, body["command"].str(), &err)) { error(fd, 409, err); return; }

@@ -96,6 +96,16 @@ public:
     void toast(const std::string& msg, uint32_t color = 0);
     std::atomic<int> console_gen_{0};    // bumped when console control changes (refreshes its list)
     std::atomic<bool> console_busy_{false};
+    // The prompts waiting behind the running turn, read each frame, and the
+    // height of their row above the prompt (OpenCode's queued-prompt dock).
+    std::vector<PromptInput> queued_;
+    int queue_h_ = 0;
+    // Console control's state, read in the background (the sysmodule may
+    // take seconds to not answer): the menu shows the last one read.
+    std::mutex console_mu_;
+    Json console_st_;
+    bool console_have_ = false;
+    std::atomic<bool> console_reading_{false};
     // Opens a palette by name (used by the desktop preview's shortcuts and
     // the screenshot mode): palette, sessions, models, agents, settings, help.
     void open(const std::string& what);
@@ -261,7 +271,8 @@ private:
     void show_ask();
     int running_tasks_ = 0;
     void open_tasks();                   // background tasks: their state, open one, stop one
-    void open_console_control();         // ocnxd, the console control sysmodule: on/off, local network, token
+    void open_queue();                   // the prompts queued behind the running turn: steer, edit, remove
+    void open_console_control(bool refresh = true);   // ocnxd, the console control sysmodule: on/off, local network, token
     std::atomic<int> mcp_gen_{0};   // an MCP server's state changed
     int mcp_seen_ = 0;
     std::string variants_key_;

@@ -3,7 +3,9 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <mutex>
 #include <thread>
+#include <vector>
 
 #include "engine.hpp"
 #include "http.hpp"
@@ -33,6 +35,35 @@ bool write_if_changed(const std::string& path, const std::string& data, bool& ch
     vfs::mkdirs(vfs::dirname(path));
     if (!vfs::write_file(path, data)) { err = "can't write " + path; return false; }
     return true;
+}
+
+// What went wrong the last time the app started the sysmodule ("" if it
+// started), for diagnose().
+std::mutex g_start_mu;
+std::string g_start_error;
+void set_start_error(const std::string& e) {
+    std::lock_guard<std::mutex> g(g_start_mu);
+    g_start_error = e;
+}
+
+// The newest crash report Atmosphere wrote for the sysmodule
+// (/atmosphere/crash_reports/<time>_420000000000c0de.log), or "".
+std::string newest_crash() {
+    std::vector<vfs::Entry> files;
+    if (!vfs::list_dir("/atmosphere/crash_reports", files)) return "";
+    std::string best;
+    for (const auto& f : files)
+        if (!f.is_dir && ends_with(to_lower(f.name), "_420000000000c0de.log") && f.name > best) best = f.name;
+    return best.empty() ? "" : "/atmosphere/crash_reports/" + best;
+}
+
+// The last line the sysmodule wrote to its log, or "".
+std::string last_log_line(Engine& e) {
+    std::string text;
+    if (!vfs::read_file(e.data_dir() + "/sysmodule/web.log", text, 1u << 20)) return "";
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    size_t nl = text.rfind('\n');
+    return trim(nl == std::string::npos ? text : text.substr(nl + 1));
 }
 
 // The Web UI's settings, for the sysmodule's turn on its port.
@@ -102,6 +133,7 @@ bool target(Engine& e, Target& t, std::string& err) {
     t.base = "http://127.0.0.1:" + std::to_string((int)c["port"].integer(kPort));
     t.token = c["token"].str();
     t.local = true;
+    t.engine = &e;
     return true;
 }
 
@@ -121,6 +153,10 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     if (!rs.error.empty()) {
         r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base +
                   (t.local ? " (Settings, Console control: is it on? It needs Atmosphere.)" : " (" + rs.error + ")");
+        if (t.local && t.engine) {
+            std::string why = diagnose(*t.engine);
+            if (!why.empty()) r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base + ": " + why;
+        }
         return r;
     }
     r.status = rs.status;
@@ -156,6 +192,7 @@ Json state(Engine& e) {
             s["version"] = r.json["version"].str();
         }
     }
+    if (!s["running"].boolean() && s["enabled"].boolean() && platform::is_switch()) s["problem"] = diagnose(e);
     if (platform::is_switch()) s["address"] = platform::local_ip();
     return s;
 }
@@ -200,17 +237,21 @@ bool enable(Engine& e, bool lan, std::string& err) {
         for (int i = 0; i < 20 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     if (!platform::start_program(kProgramId, &err)) {
+        set_start_error(err);
         err = "the OpenCodeNX sysmodule is installed and starts with the console; starting it now: " + err;
         return false;
     }
+    set_start_error("");
     // It looks at its settings every two seconds.
     Target t;
     std::string e2;
-    if (target(e, t, e2))
-        for (int i = 0; i < 40; i++) {
+    if (target(e, t, e2)) {
+        auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < until) {
             if (call(t, "GET", "/v1/ping", "", 2).ok()) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
+    }
     return true;
 }
 
@@ -224,12 +265,87 @@ bool disable(Engine& e, std::string& err) {
     return true;
 }
 
+bool stop_agent(Engine& e) {
+    if (!platform::is_switch() || !platform::program_running(kAgentId)) return true;
+    std::string tok = control_token(e);
+    if (!tok.empty()) {
+        Target t;
+        t.base = "http://127.0.0.1:" + std::to_string(e.config().server_port);
+        t.token = tok;
+        if (call(t, "POST", "/agentd/quit", "{\"give_back\":false}", 3).ok())
+            for (int i = 0; i < 50 && platform::program_running(kAgentId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (platform::program_running(kAgentId)) {
+        platform::stop_program(kAgentId);
+        for (int i = 0; i < 20 && platform::program_running(kAgentId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    return !platform::program_running(kAgentId);
+}
+
 void startup(Engine& e) {
     bool fresh = !vfs::is_file(conf_path(e));
     Json c = read_conf(e);
     if (!fresh && !(c["enabled"].boolean(true) && c["token"].str().size() >= 16)) return;   // turned off
+    // A chat agent left running without its sysmodule: its memory and port go.
+    {
+        Target t;
+        std::string e1;
+        if (platform::is_switch() && platform::program_running(kAgentId) && (!target(e, t, e1) || !call(t, "GET", "/v1/ping", "", 3).ok()))
+            stop_agent(e);
+    }
     std::string err;
-    enable(e, c["lan"].boolean(false), err);
+    if (!enable(e, c["lan"].boolean(false), err)) {
+        if (!err.empty()) {
+            std::lock_guard<std::mutex> g(g_start_mu);
+            if (g_start_error.empty()) g_start_error = err;
+        }
+        return;
+    }
+    // Running but not answering (stuck): started again, once.
+    Target t;
+    std::string e2;
+    if (!platform::is_switch() || !target(e, t, e2) || call(t, "GET", "/v1/ping", "", 3).ok()) return;
+    if (!platform::program_running(kProgramId)) return;
+    if (!restart(e, err)) set_start_error("it was running without answering, and after a restart: " + err);
+}
+
+std::string diagnose(Engine& e) {
+    if (!platform::is_switch()) return "";
+    std::string dir = kProgramDir;
+    if (!vfs::is_file(dir + "/exefs.nsp")) return "it isn't installed (" + dir + "/exefs.nsp is missing): turn Console control off and on";
+    std::string start;
+    {
+        std::lock_guard<std::mutex> g(g_start_mu);
+        start = g_start_error;
+    }
+    std::string crash = newest_crash();
+    if (!platform::program_running(kProgramId)) {
+        std::string why = "it isn't running";
+        if (!start.empty()) why += ": the console wouldn't start it (" + start + ")";
+        else if (!crash.empty()) why += ": it stopped with an error (Atmosphere's report: " + crash + ")";
+        if (!vfs::is_file(dir + "/flags/boot2.flag")) why += "; it isn't set to start with the console";
+        return why;
+    }
+    std::string last = last_log_line(e);
+    return "it is running but doesn't answer" + (last.empty() ? std::string(" and wrote no log") : " (its log ends with: " + last + ")") +
+           (crash.empty() ? "" : "; Atmosphere has a crash report: " + crash);
+}
+
+bool restart(Engine& e, std::string& err) {
+    if (platform::is_switch() && platform::program_running(kProgramId)) {
+        platform::stop_program(kProgramId);
+        for (int i = 0; i < 30 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    Json c = read_conf(e);
+    if (!enable(e, c["lan"].boolean(false), err)) return false;
+    Target t;
+    std::string e2;
+    if (platform::is_switch() && target(e, t, e2) && !call(t, "GET", "/v1/ping", "", 3).ok()) {
+        err = diagnose(e);
+        if (err.empty()) err = "it started but doesn't answer yet";
+        return false;
+    }
+    return true;
 }
 
 void sync_web(Engine& e) {
