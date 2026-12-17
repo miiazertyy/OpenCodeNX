@@ -1,5 +1,6 @@
 // engine.cpp — see engine.hpp.
 #include "engine.hpp"
+#include "leaked_calls.hpp"
 #include "engine_rt.hpp"
 #include "pty.hpp"
 #include "automation.hpp"
@@ -1412,7 +1413,13 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         });
     };
     llm::Callbacks cb;
-    cb.on_text = [&](const std::string& d) { append(text_part, "text", d); };
+    // A tool call the model writes as text (DeepSeek's DSML...) stays off
+    // the screen; it is run as a call once the answer is in.
+    llm::LeakFilter leak;
+    cb.on_text = [&](const std::string& d) {
+        std::string shown = leak.feed(d);
+        if (!shown.empty()) append(text_part, "text", shown);
+    };
     cb.on_reasoning = [&](const std::string& d) { append(reasoning_part, "reasoning", d); };
     cb.on_tool_start = [&](int index, const std::string& call_id, const std::string& name) {
         with_msg([&](SessionInfo& s, MessageInfo& m) {
@@ -1462,6 +1469,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         // Retry with backoff; drop what was streamed so far.
         int64_t delay = std::min<int64_t>(30000, 2000LL << attempt);
         with_msg([&](SessionInfo&, MessageInfo& m) { m.parts.clear(); });
+        leak = llm::LeakFilter();
         text_part.clear();
         reasoning_part.clear();
         tool_parts.clear();
@@ -1482,6 +1490,26 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     }
 
     bool aborted = abort_flag->load();
+    {
+        std::string held = leak.flush();
+        std::vector<llm::ToolCall> leaked;
+        std::string clean = res.text;
+        if (!aborted && res.ok() && res.tool_calls.empty() && leak.saw_markup() && !req.tools.empty() &&
+            llm::extract_leaked_calls(clean, leaked, req.tools)) {
+            res.text = clean;
+            res.tool_calls = std::move(leaked);
+            res.finish_reason = "tool_calls";
+            with_msg([&](SessionInfo& s, MessageInfo& m) {
+                Part* p = text_part.empty() ? nullptr : s.part(m.id, text_part);
+                if (!p) return;
+                p->text = clean;
+                p->version++;
+                emit_part(s, m, *p);
+            });
+        } else if (!held.empty()) {
+            append(text_part, "text", held);   // it wasn't a call after all
+        }
+    }
     std::vector<std::string> run_parts;
     {
         Lock lk(mu_);

@@ -896,7 +896,9 @@ For more, press **+**, open **Providers & API keys**, and pick a provider:
 send the key from your phone with the QR code, sign in with OpenRouter, log
 in with claude.ai (a Claude Pro/Max subscription), or type it. A free
 OpenCode key keeps the free models at $0, and a DeepSeek key is a cheap way
-to get more.
+to get more. When a model writes a tool call as text in its own markup
+instead of making it (DeepSeek's `<｜DSML｜function_calls>` now and then),
+OpenCodeNX hides the markup, runs the call and carries on.
 
 When a newer version is out, OpenCodeNX says so. **+ › Updates** shows what's
 new: **Update now** downloads and checks it, and it takes its place when you

@@ -44,6 +44,7 @@
 #include "core/diff.hpp"
 #include "core/claude_oauth.hpp"
 #include "core/engine.hpp"
+#include "core/leaked_calls.hpp"
 #include "core/http.hpp"
 #include "core/keyboard.hpp"
 #include "core/syntax.hpp"
@@ -3015,6 +3016,153 @@ TEST(engine_followup_queue_and_steer) {
         }
         vfs::remove_tree("/fup");
     }
+}
+
+// A tool call the model wrote as text (DeepSeek's DSML, its older special
+// tokens, <tool_call>): taken out of the answer and run.
+TEST(leaked_tool_calls) {
+    std::vector<llm::ToolSpec> tools(2);
+    tools[0].name = "shell";
+    tools[0].parameters = Json::object();
+    tools[0].parameters["properties"]["command"]["type"] = "string";
+    tools[0].parameters["properties"]["timeout"]["type"] = "number";
+    tools[1].name = "read";
+    const std::string B = "\xEF\xBD\x9C";   // ｜
+    // As in the screenshot: a shell call after some text.
+    std::string t = "Searching the log.\n\n<" + B + "DSML" + B + "function_calls>\n<" + B + "DSML" + B + "invoke name=\"shell\">\n<" + B +
+                    "DSML" + B + "parameter name=\"command\" string=\"true\">grep -i '4097|web\\.log' \"$T\" | head -12</" + B + "DSML" + B +
+                    "parameter>\n<" + B + "DSML" + B + "parameter name=\"timeout\" string=\"false\">30</" + B + "DSML" + B + "parameter>\n</" +
+                    B + "DSML" + B + "invoke>\n</" + B + "DSML" + B + "function_calls>";
+    std::vector<llm::ToolCall> calls;
+    std::string text = t;
+    CHECK(llm::extract_leaked_calls(text, calls, tools));
+    CHECK_EQ(text, std::string("Searching the log."));
+    CHECK_EQ(calls.size(), (size_t)1);
+    Json a;
+    CHECK(calls.size() == 1 && calls[0].name == "shell" && Json::parse(calls[0].arguments, a));
+    CHECK_EQ(a["command"].str(), std::string("grep -i '4097|web\\.log' \"$T\" | head -12"));
+    CHECK(a["timeout"].is_number() && a["timeout"].integer() == 30);
+    // ASCII bars, two calls, no string attribute (the schema decides).
+    text = "<|DSML|function_calls><|DSML|invoke name=\"shell\"><|DSML|parameter name=\"command\">42</|DSML|parameter></|DSML|invoke>"
+           "<|DSML|invoke name=\"read\"><|DSML|parameter name=\"limit\">5</|DSML|parameter></|DSML|invoke></|DSML|function_calls>";
+    calls.clear();
+    CHECK(llm::extract_leaked_calls(text, calls, tools));
+    CHECK(text.empty());
+    CHECK(calls.size() == 2 && Json::parse(calls[0].arguments, a) && a["command"].is_string() && a["command"].str() == "42");
+    CHECK(calls.size() == 2 && calls[1].name == "read" && Json::parse(calls[1].arguments, a) && a["limit"].integer() == 5);
+    // DeepSeek's older tokens, both shapes.
+    const std::string L = "\xE2\x96\x81";   // ▁
+    auto tok = [&](const std::string& w) {
+        std::string o = "<" + B;
+        for (char c : w) o += c == '_' ? L : std::string(1, c);
+        return o + B + ">";
+    };
+    text = "ok " + tok("tool_calls_begin") + tok("tool_call_begin") + "shell" + tok("tool_sep") + "{\"command\":\"ls\"}" + tok("tool_call_end") +
+           tok("tool_call_begin") + "function" + tok("tool_sep") + "read\n```json\n{\"filePath\":\"a\"}\n```" + tok("tool_call_end") +
+           tok("tool_calls_end");
+    calls.clear();
+    CHECK(llm::extract_leaked_calls(text, calls, tools));
+    CHECK_EQ(text, std::string("ok"));
+    CHECK(calls.size() == 2 && calls[0].name == "shell" && calls[0].arguments == "{\"command\":\"ls\"}");
+    CHECK(calls.size() == 2 && calls[1].name == "read" && calls[1].arguments == "{\"filePath\":\"a\"}");
+    // <tool_call>{...}</tool_call>
+    text = "<tool_call>\n{\"name\": \"shell\", \"arguments\": {\"command\": \"pwd\"}}\n</tool_call>";
+    calls.clear();
+    CHECK(llm::extract_leaked_calls(text, calls, tools));
+    CHECK(calls.size() == 1 && Json::parse(calls[0].arguments, a) && a["command"].str() == "pwd");
+    // Not calls: a tool it doesn't have, a call cut off, markup only talked about.
+    text = "<" + B + "DSML" + B + "invoke name=\"rm_everything\"></" + B + "DSML" + B + "invoke>";
+    calls.clear();
+    CHECK(!llm::extract_leaked_calls(text, calls, tools));
+    text = t.substr(0, t.size() - 60);
+    CHECK(!llm::extract_leaked_calls(text, calls, tools));
+    text = "In HTML, a < b and <div> are fine.";
+    CHECK(!llm::extract_leaked_calls(text, calls, tools));
+    // Streaming: the markup never shows, and text with '<' in it all does.
+    for (const std::string& whole : {t, std::string("a < b, <div>x</div> and <|tool"), std::string("end <")}) {
+        for (size_t step : {1u, 3u, 7u}) {
+            llm::LeakFilter f;
+            std::string shown;
+            for (size_t i = 0; i < whole.size(); i += step) shown += f.feed(whole.substr(i, step));
+            if (whole == t) {
+                CHECK_EQ(shown, std::string("Searching the log.\n\n"));
+                CHECK(f.saw_markup());
+            } else {
+                CHECK(!f.saw_markup());
+                shown += f.flush();
+                CHECK_EQ(shown, whole);
+            }
+        }
+    }
+}
+
+// A whole turn: DeepSeek streams a DSML call as text; the read runs and the
+// answer goes on, and the markup never reaches the screen.
+TEST(engine_runs_leaked_tool_calls) {
+    const std::string B = "\xEF\xBD\x9C";
+    std::string content = "Let me look.\n\n<" + B + "DSML" + B + "function_calls>\n<" + B + "DSML" + B + "invoke name=\"read\">\n<" + B + "DSML" + B +
+                          "parameter name=\"filePath\" string=\"true\">/lkc/a.txt</" + B + "DSML" + B + "parameter>\n</" + B + "DSML" + B +
+                          "invoke>\n</" + B + "DSML" + B + "function_calls>";
+    // Streamed a few characters at a time, as tokens come.
+    std::string first;
+    for (size_t i = 0; i < content.size();) {
+        size_t j = i, n = 0;
+        while (j < content.size() && n < 4) {
+            j++;
+            while (j < content.size() && ((unsigned char)content[j] & 0xC0) == 0x80) j++;
+            n++;
+        }
+        first += "data: {\"choices\":[{\"delta\":{\"content\":" + Json(content.substr(i, j - i)).dump() + "}}]}\n\n";
+        i = j;
+    }
+    first += "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    ScriptedLlm srv;
+    srv.replies = {first,
+                   "data: {\"choices\":[{\"delta\":{\"content\":\"It says hello.\"}}]}\n\n"
+                   "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+    CHECK(srv.start());
+    vfs::mkdirs("/lkc/data");
+    vfs::write_file("/lkc/a.txt", "hello\n");
+    vfs::write_file("/lkc/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/lkc/data", "/lkc");
+    e.config().auto_approve = true;
+    e.config().auto_compact = false;
+    std::string sid = e.create_session();
+    e.set_session_cwd(sid, "/lkc");
+    CHECK(e.set_session_model(sid, "fake/m"));
+    std::mutex mu;
+    std::string deltas;
+    int sub = e.subscribe([&](const Event& ev) {
+        if (ev.type != "message.part.delta") return;
+        std::lock_guard<std::mutex> g(mu);
+        deltas += ev.properties["delta"].str();
+    });
+    PromptInput in;
+    in.session_id = sid;
+    in.text = "read a.txt";
+    std::string err;
+    CHECK(e.prompt(in, &err));
+    e.wait_idle(sid);
+    e.unsubscribe(sub);
+    SessionInfo si;
+    e.session_copy(sid, si);
+    std::string roles, texts, tools;
+    for (const auto& m : si.messages) {
+        roles += m.role[0];
+        for (const auto& p : m.parts) {
+            if (p.type == "text") texts += p.text + "|";
+            if (p.type == "tool") tools += p.tool + ":" + p.state.status + "|";
+        }
+    }
+    CHECK_EQ(roles, std::string("uaa"));
+    CHECK_EQ(tools, std::string("read:completed|"));
+    CHECK_EQ(texts, std::string("read a.txt|Let me look.|It says hello.|"));
+    CHECK(!contains(deltas, "DSML"));
+    CHECK(srv.bodies.size() == 2 && contains(srv.bodies[1], "hello") && contains(srv.bodies[1], "tool_calls"));
+    vfs::remove_tree("/lkc");
 }
 
 // The queue behind a running turn, as the WebUI and the console show it:
