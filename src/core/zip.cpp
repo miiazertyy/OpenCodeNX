@@ -3,7 +3,9 @@
 #include "zip.hpp"
 
 #include <zlib.h>
+#ifndef OCNX_AGENTD
 #include <brotli/decode.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -283,6 +285,13 @@ bool gzip(std::string_view in, std::string& out) {
 }
 
 bool unbrotli(std::string_view in, std::string& out, size_t max_out) {
+#ifdef OCNX_AGENTD
+    // The chat agent reads the copies the app unpacked for it (agentd/romfs).
+    (void)in;
+    (void)out;
+    (void)max_out;
+    return false;
+#else
     BrotliDecoderState* d = BrotliDecoderCreateInstance(nullptr, nullptr, nullptr);
     if (!d) return false;
     out.clear();
@@ -299,6 +308,7 @@ bool unbrotli(std::string_view in, std::string& out, size_t max_out) {
     } while (r == BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT);
     BrotliDecoderDestroyInstance(d);
     return r == BROTLI_DECODER_RESULT_SUCCESS && ai == 0;
+#endif
 }
 
 bool read_bundled(const std::string& vpath, std::string& out, size_t max_out) {

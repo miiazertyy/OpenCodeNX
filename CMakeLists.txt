@@ -143,7 +143,7 @@ target_link_libraries(opencodenx PRIVATE occore)
 # The headless agent (chat while the app is closed), from its own short list
 # of sources: it must link without the shell's heavy parts.
 file(STRINGS agentd/sources.txt AGENTD_LIST REGEX "^src/")
-add_executable(opencodenx-agentd src/host/agentd_main.cpp src/platform/platform_host.cpp ${AGENTD_LIST} ${AWK_SOURCES} ${WEBUI_GEN} $<TARGET_OBJECTS:brotli>)
+add_executable(opencodenx-agentd src/host/agentd_main.cpp src/platform/platform_host.cpp ${AGENTD_LIST} ${AWK_SOURCES} ${WEBUI_GEN})
 target_compile_definitions(opencodenx-agentd PRIVATE OCNX_AGENTD=1 NGHTTP2_STATICLIB "MBEDTLS_USER_CONFIG_FILE=\"mbedtls_oc_user_config.h\""
   APP_VERSION="${APP_VERSION}" OC_HOST=1 OC_ROMFS_DIR="${CMAKE_SOURCE_DIR}/romfs")
 target_include_directories(opencodenx-agentd PRIVATE $<TARGET_PROPERTY:occore,INCLUDE_DIRECTORIES>)

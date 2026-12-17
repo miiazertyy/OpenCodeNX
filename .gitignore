@@ -31,3 +31,8 @@ node_modules/
 # CPython for WASI, packed into the NRO by the Makefile when present
 /python-wasi.zip
 /python-wasi/
+/agentd/build/
+/agentd/build_data/
+/agentd/*.nso
+/agentd/*.elf
+/agentd/*.map
