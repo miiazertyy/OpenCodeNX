@@ -1322,7 +1322,7 @@ void App::draw_code() {
         if (p < ln.size()) draw_piece(p, ln.size(), th.text, kRegular);
         // The cursor.
         if (is_cur) {
-            bool blink_off = typing() && (frame_ms_ / 500) % 2 == 1;
+            bool blink_off = typing() && !blink_on(frame_ms_);
             int c = col_at(ln, cur - r.first) - t.left;
             if (!blink_off && c >= 0) g_.fill(code_x_ + c * cw - 1, ly + 1, 2, lh - 2, th.primary);
         }

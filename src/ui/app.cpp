@@ -148,7 +148,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
         }
     });
     // File transfer that was on last time comes back on.
-    example_ = (size_t)(now_ms() / 1000);
+    // Screenshots (OC_CLOCK set) show the same example and tip every time.
+    example_ = getenv("OC_CLOCK") ? 0 : (size_t)(now_ms() / 1000);
     if (eng_.config().ftp_enabled) start_ftp();
     if (eng_.config().mtp_enabled && mtp::supported()) {
         std::string err;
@@ -623,7 +624,7 @@ void App::rebuild_layout() {
     lines_.clear();
     for (const auto& b : blocks_)
         for (const auto& l : *b) lines_.push_back(&l);
-    content_h_ = (int)lines_.size() * g_.line_h() + 24;
+    content_h_ = (int)lines_.size() * g_.line_h() + g_.line_h();   // and the blank row above them
     chat_sc_.set_max((float)max_scroll());
     if (follow_ && !chat_sc_.held) chat_sc_.to(chat_sc_.max);
 }
@@ -793,8 +794,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
         add_spacer();
         add_block("", [&](std::vector<Line>& out) {
             Line l = proto;
-            l.runs.push_back(run("■ ", agent_color(m.agent)));
-            l.runs.push_back(run(capitalize(m.agent), th.text));
+            l.runs.push_back(run(capitalize(m.agent), agent_color(m.agent)));
             if (!m.model.empty()) l.runs.push_back(run(" · " + model_label(m.model), th.muted));
             if (!m.variant.empty()) l.runs.push_back(run(" · " + m.variant, th.muted));
             if (m.completed > start) l.runs.push_back(run(" · " + fmt_duration(m.completed - start), th.muted));
@@ -998,12 +998,20 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
     if (running && extra.empty()) extra = "…";
     uint32_t icon_c = failed ? th.error : running ? th.warning : th.muted;
 
+    // A command, or a change with its diff, is a block as in OpenCode's TUI:
+    // a raised panel with a ┃ notch, a blank row above and below, and a
+    // blank row between the title and what follows. Other tools are one row.
+    bool block = shell_block || !body_diff.empty();
     Line head;
     head.indent = ch * 2;
-    if (shell_block) {
+    if (block) {
         head.has_bg = true;
         head.bg = th.panel;
+        head.has_bar = true;
+        head.bar = th.bg;
     }
+    Line pad = head;
+    if (block) out.push_back(pad);
     std::vector<Run> runs;
     runs.push_back(run(icon + " ", icon_c, kBold));
     if (!label.empty()) runs.push_back(run(label + (arg.empty() ? "" : " "), th.text, kBold));
@@ -1012,19 +1020,15 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
     wrap(ctx, runs, head, out);
 
     if (shell_block && !body_text.empty()) {
-        Line bp = head;
-        bp.indent = ch * 4;
-        plain(ctx, body_text, th.muted, bp, out, body_max);
-    }
-    if (shell_block) {
-        Line pad = head;
         out.push_back(pad);
+        plain(ctx, body_text, th.muted, head, out, body_max);
     }
     if (!body_diff.empty()) {
-        Line dp;
-        dp.indent = ch * 4;
-        diff(ctx, body_diff, dp, out, cfg.show_details ? 40 : 12);
-    } else if (!shell_block && !body_text.empty()) {
+        out.push_back(pad);
+        diff(ctx, body_diff, head, out, cfg.show_details ? 40 : 12);
+    }
+    if (block) out.push_back(pad);
+    if (!block && !body_text.empty()) {
         Line bp;
         bp.indent = ch * 4;
         bp.has_bar = false;
@@ -1065,7 +1069,7 @@ void App::render() {
     g_.fill(0, 0, w_, h_, th.bg);
     int lh = g_.line_h();
     int top_h = lh + 16;
-    int status_h = lh + 16;
+    int status_h = this->status_h();
 
     // The built-in keyboard takes the bottom of the screen (docked or split);
     // the prompt sits right above it and the status bar makes way.
@@ -1074,8 +1078,8 @@ void App::render() {
     // Input height depends on the wrapped prompt.
     bool home = !has_visible_;
     {
-        int n = std::clamp((int)wrap_edit(g_, in_.text, prompt_w() - 48).size(), 1, 5);
-        input_h_ = n * lh + lh + 40;   // text + the agent/model line
+        int n = std::clamp((int)wrap_edit(g_, in_.text, prompt_w() - 5 * g_.char_w()).size(), 1, 5);
+        input_h_ = lh + prompt_h(n);   // OpenCode's "Jump to latest" row, then the box
     }
     chat_y_ = top_h;
     // On the home screen the prompt sits under the logo, inside the chat area.
@@ -1226,7 +1230,12 @@ void App::close_tab(const std::string& id) {
     }
 }
 
-int App::prompt_w() const { return has_visible_ ? w_ - 32 : std::min(w_ - 96, 880); }
+// Inside the screen's 2-column margins; on the home screen at most 75
+// columns wide, as OpenCode's.
+int App::prompt_w() const {
+    int cw = g_.char_w();
+    return has_visible_ ? w_ - 4 * cw : std::min(w_ - 4 * cw, 75 * cw);
+}
 
 void App::toggle_thinking() {
     Config& c = eng_.config();
@@ -1237,9 +1246,11 @@ void App::toggle_thinking() {
 }
 
 void App::draw_line(const Line& l, int x, int y, int w) {
-    int lh = g_.line_h();
-    if (l.has_bg) g_.fill(x - 12, y, w + 24, lh, l.bg);
-    if (l.has_bar) g_.fill(x - 12, y, 3, lh, l.bar);
+    int lh = g_.line_h(), cw = g_.char_w();
+    // Panels start a column left of x, where OpenCode draws its ┃ border,
+    // and end a column right of x + w.
+    if (l.has_bg) g_.fill(x - cw, y, w + 2 * cw, lh, l.bg);
+    if (l.has_bar) g_.fill(x - cw + (cw - 3) / 2, y, 3, lh, l.bar);
     int cx = x + l.indent;
     for (const Run& r : l.runs) {
         if (r.text.empty()) continue;
@@ -1247,7 +1258,7 @@ void App::draw_line(const Line& l, int x, int y, int w) {
             int rw = g_.width(r.text, r.style);
             g_.fill(cx - 2, y + 1, rw + 4, lh - 2, r.bg);
         }
-        cx = g_.text(cx, y + 1, r.text, r.fg, r.style, x + w + 12 - cx);
+        cx = g_.text(cx, y + 1, r.text, r.fg, r.style, x + w + cw - cx);
     }
 }
 
@@ -1258,13 +1269,13 @@ void App::draw_chat() {
     if (!has_visible_) draw_home();
     else {
         int lh = g_.line_h();
-        int top_pad = 12;
+        int top_pad = lh;   // each of OpenCode's rows has a blank row above it
         int sc = (int)std::floor(chat_sc_.pos);
         int first = std::max(0, (sc - top_pad) / lh);
         int y = chat_y_ + top_pad + first * lh - sc;
         for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh) {
             draw_line(*lines_[i], chat_x(), y, chat_w());
-            if (lines_[i]->act == 1) add_hit(chat_x() - 12, y, chat_w() + 24, lh, [this] { toggle_thinking(); });
+            if (lines_[i]->act == 1) add_hit(chat_x() - g_.char_w(), y, chat_w() + 2 * g_.char_w(), lh, [this] { toggle_thinking(); });
         }
 
         // Scrollbar.
@@ -1273,22 +1284,14 @@ void App::draw_chat() {
             int thumb = std::max(24, track * chat_h_ / content_h_);
             float f = std::clamp(chat_sc_.pos / (float)std::max(1, max_scroll()), 0.0f, 1.0f);
             int ty = chat_y_ + 8 + (int)((track - thumb) * f);
-            g_.fill(w_ - 9, ty, 4, thumb, th.border);
-        }
-        if (!follow_ && busy_) {
-            std::string s = "↓ new output";
-            int sw = g_.width(s) + 24;
-            int bx = (w_ - sw) / 2, by = chat_y_ + chat_h_ - lh - 18;
-            g_.fill(bx, by, sw, lh + 8, th.element);
-            g_.text(bx + 12, by + 4, s, th.text);
-            add_hit(bx, by, sw, lh + 8, [this] { follow_ = true; chat_sc_.to((float)max_scroll()); });
+            g_.fill(w_ - g_.char_w() - 2, ty, 4, thumb, th.border);
         }
     }
     g_.unclip();
     add_scroll(0, chat_y_, w_, chat_h_, Area::Chat);
 }
 
-int App::draw_wordmark(int x, int y, int cell, bool nx) {
+int App::draw_wordmark(int x, int y, int pw, int ph, bool nx) {
     const Theme& th = *th_;
     int cols = nx ? 49 : 39;
     uint32_t shadow = blend(th.bg, th.text, 0.28f);
@@ -1305,10 +1308,10 @@ int App::draw_wordmark(int x, int y, int cell, bool nx) {
                 case 'x': col = th.primary; break;
                 default: continue;
             }
-            g_.fill(x + c * cell, y + r * cell, cell, cell, col);
+            g_.fill(x + c * pw, y + r * ph, pw, ph, col);
         }
     }
-    return x + cols * cell;
+    return x + cols * pw;
 }
 
 void App::draw_mark(int x, int y, int cell) {
@@ -1323,10 +1326,11 @@ void App::draw_mark(int x, int y, int cell) {
 
 void App::draw_home() {
     const Theme& th = *th_;
-    int lh = g_.line_h();
-    int bw = prompt_w(), bh = input_h_ - 12;
-    int cell = std::max(4, lh / 3);
-    int logo_h = 7 * cell + lh * 2;
+    int lh = g_.line_h(), cw = g_.char_w();
+    int bw = prompt_w(), bh = input_h_ - lh;
+    // OpenCode's logo is 4 rows of half blocks: a "pixel" is a column wide
+    // and half a row tall, under half a blank row.
+    int logo_h = 4 * lh;
 
     // What goes under the prompt: a warning, an update or a tip.
     bool any_key = false;
@@ -1338,7 +1342,8 @@ void App::draw_home() {
     bool no_key = !any_key && !free_ready;
     updater::State us = updater::state();
     bool update = us == updater::State::UpdateAvailable || us == updater::State::Ready || us == updater::State::Downloading;
-    int under_h = lh + 10 + lh + (no_key ? lh * 2 : lh);
+    // The hints row, a blank row, then the tip (or the warning).
+    int under_h = lh + lh + (no_key ? lh * 2 : lh);
 
     // The address and a QR code for the phone, when there's room.
     bool server = server_ && server_->running();
@@ -1348,19 +1353,23 @@ void App::draw_home() {
     int qpx = n ? (n + 8) * mp : 0;
     int qr_h = server ? std::max(qpx, 3 * lh) + lh * 2 : 0;
 
-    int avail = chat_h_ - 16;
-    int block = logo_h + bh + under_h + qr_h;
+    // OpenCode's home: the logo, a blank row, the prompt with a blank row
+    // above it, and the hints under it, in the middle of the screen below
+    // 3 rows that give way first when space runs short.
+    int avail = chat_h_;
+    int gap = 2 * lh;   // the blank row under the logo and the prompt's top padding
+    int block = logo_h + gap + bh + under_h + qr_h;
     if (block > avail && qr_h) { block -= qr_h; qr_h = 0; }
-    if (block > avail) { block -= logo_h; logo_h = 0; }
-    // A little above the middle, as in OpenCode.
-    int y = chat_y_ + std::max(8, (avail - block) * 2 / 5);
+    if (block > avail) { block -= logo_h + gap; logo_h = 0; gap = 0; }
+    int free = avail - block - 3 * lh;
+    int y = chat_y_ + (free >= 0 ? free / 2 + 3 * lh : std::max(0, avail - block));
     if (logo_h) {
-        draw_wordmark((w_ - 49 * cell) / 2, y, cell, true);
-        y += logo_h;
+        draw_wordmark((w_ - 49 * cw) / 2, y + lh / 2, cw, lh / 2, true);
+        y += logo_h + gap;
     }
     int bx = (w_ - bw) / 2;
     draw_prompt(bx, y, bw, bh);
-    y += bh + 10;
+    y += bh;
 
     // Hints under the box, on the right: what OpenCode shows as
     // "shift+tab agents  ctrl+p commands", with the console's buttons.
@@ -1397,7 +1406,7 @@ void App::draw_home() {
         y += lh;
     } else {
         size_t nt = sizeof(kTips) / sizeof(kTips[0]);
-        size_t tip = (size_t)(frame_ms_ / 8000) % nt;
+        size_t tip = getenv("OC_CLOCK") ? 0 : (size_t)(frame_ms_ / 8000) % nt;
         int tw = g_.width("■ Tip ") + g_.width(kTips[tip]);
         int tx = std::max(16, (w_ - tw) / 2);
         tx = g_.text(tx, y, "■ Tip ", th.warning);
@@ -1422,10 +1431,20 @@ void App::draw_home() {
 }
 
 void App::draw_input() {
-    int lh = g_.line_h();
-    int y0 = h_ - (osk_h_ > 0 ? osk_h_ : lh + 16) - input_h_;
-    g_.fill(0, y0, w_, input_h_, th_->bg);
-    draw_prompt(16, y0 + 6, w_ - 32, input_h_ - 12);
+    const Theme& th = *th_;
+    int lh = g_.line_h(), cw = g_.char_w();
+    int y0 = h_ - (osk_h_ > 0 ? osk_h_ : status_h()) - input_h_;
+    g_.fill(0, y0, w_, input_h_, th.bg);
+    // The row above the box: OpenCode's "Jump to latest ↓" when the chat
+    // isn't at the bottom.
+    if (!follow_ && content_h_ > chat_h_) {
+        std::string s = "Jump to latest ↓";
+        int sw = g_.width(s);
+        int jx = w_ - 2 * cw - sw;
+        g_.text(jx, y0, s, th.info);
+        add_hit(jx - cw, y0, sw + 2 * cw, lh, [this] { follow_ = true; chat_sc_.to((float)max_scroll()); });
+    }
+    draw_prompt(2 * cw, y0 + lh, w_ - 4 * cw, input_h_ - lh);
 }
 
 // Examples for the empty prompt, as OpenCode's TUI shows one.
@@ -1440,30 +1459,33 @@ static const char* kExamples[] = {
 
 void App::draw_prompt(int bx, int by, int bw, int bh) {
     const Theme& th = *th_;
-    int lh = g_.line_h();
+    int lh = g_.line_h(), cw = g_.char_w();
     uint32_t ac = agent_color(agent_);
-    g_.fill(bx, by, bw, bh, th.element);
-    g_.fill(bx, by, 3, bh, ac);
-    int tx = bx + 22, ty = by + 12;
+    // OpenCode's prompt: a ┃ in the agent's colour in the first column, the
+    // box after it, the text 2 columns in and a blank row above it.
+    g_.fill(bx + cw, by, bw - cw, bh, th.element);
+    g_.fill(bx + (cw - 3) / 2, by, 3, bh, ac);
+    int tx = bx + 3 * cw, ty = by + lh;
     bool editing = typing() && modals_.empty();
-    bool caret = editing && (frame_ms_ / 500) % 2 == 0;
+    bool caret = editing && blink_on(frame_ms_);
     if (in_.empty()) {
         size_t ne = sizeof(kExamples) / sizeof(kExamples[0]);
         std::string ph = std::string("Ask anything… \"") + kExamples[example_ % ne] + "\"";
         if (busy_) ph = "The agent is working. You can queue another prompt…";
-        g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 48);
+        g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 5 * cw);
         if (caret) g_.fill(tx - 4, ty + 3, 2, lh - 6, th.primary);
         in_lines_.clear();
     } else {
-        draw_editor(in_, tx, ty + 1, bw - 48, 5, caret, false, th.text);
+        draw_editor(in_, tx, ty + 1, bw - 5 * cw, 5, caret, false, th.text);
     }
-    add_hit(bx, by, bw, bh - lh - 12, [this] {
+    add_hit(bx, by, bw, bh - lh - lh / 2, [this] {
         if (osk_on() && modals_.empty()) tap_editor(tap_x_, tap_y_);
         else edit_prompt();
     });
 
-    // "Build · Model Provider", as in OpenCode's prompt.
-    int iy = by + bh - lh - 10;
+    // "Build · Model Provider", as in OpenCode's prompt: after a blank row,
+    // with half a row of the box under it.
+    int iy = by + bh - lh - lh / 2;
     int x = tx;
     x = g_.text(x, iy, capitalize(agent_), ac);
     add_hit(tx - 6, iy - 4, x - tx + 12, lh + 8, [this] { cycle_agent(1); });
@@ -1487,7 +1509,7 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
     }
 
     if (busy_) {
-        int rx = bx + bw - 18;
+        int rx = bx + bw - 2 * cw;
         int hw = hint_width(g_, "B", "interrupt");
         hint(rx - hw + g_.char_w() * 3, iy, "B", "interrupt", [this] {
             last_b_ = frame_ms_;
@@ -1526,14 +1548,14 @@ void App::draw_spinner(int x, int y, uint32_t color) {
 void App::draw_status() {
     const Theme& th = *th_;
     int lh = g_.line_h();
-    int sh = lh + 16;
+    int sh = status_h();
     int y0 = h_ - sh;
     g_.fill(0, y0, w_, sh, th.bg);
-    int y = y0 + 4;
+    int y = y0;   // the row under the prompt; a blank row below it
     int cw = g_.char_w();
 
     // Left: where the agent works, like OpenCode's "~/project:branch".
-    int x0 = 22;
+    int x0 = 2 * cw;
     int x = g_.text(x0, y, vfs::display(cwd_), th.muted);
     add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
     if (changed_files_ > 0) {
@@ -1556,7 +1578,7 @@ void App::draw_status() {
     // The home screen shows the version on the right, as OpenCode does.
     if (!has_visible_) {
         int vw = g_.width(kVersion);
-        if (w_ - 22 - vw > x + cw * 2) g_.text(w_ - 22 - vw, y, kVersion, th.muted);
+        if (w_ - 2 * cw - vw > x + cw * 2) g_.text(w_ - 2 * cw - vw, y, kVersion, th.muted);
         return;
     }
 
@@ -1575,7 +1597,7 @@ void App::draw_status() {
     for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
     total -= cw * 3;
     int iw = info.empty() ? 0 : g_.width(info) + cw * 3;
-    int rx = w_ - 22 - total - iw;
+    int rx = w_ - 2 * cw - total - iw;
     if (rx < x + cw * 2) return;
     if (!info.empty()) {
         g_.text(rx, y, info, th.muted);
@@ -1737,7 +1759,7 @@ void App::draw_list(ListModal& l) {
         g_.fill(x, y, inner, filter_h - 4, th.element);
         int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
         fx = g_.text(fx, y + 3, l.filter, th.text);
-        if (physical_kb() && (frame_ms_ / 500) % 2 == 0) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
+        if (physical_kb() && blink_on(frame_ms_)) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
         y += filter_h;
     }
     size_t mi = 0;
@@ -1881,7 +1903,7 @@ void App::draw_text_modal(TextModal& t) {
     int x, y;
     panel(pw, ph, t.title, x, y);
     g_.fill(x, y, pw - 48, nl * lh + 12, th.element);
-    draw_editor(t.ed, x + 10, y + 6, pw - 48 - 20, max_nl, (frame_ms_ / 500) % 2 == 0, t.secret, th.text);
+    draw_editor(t.ed, x + 10, y + 6, pw - 48 - 20, max_nl, blink_on(frame_ms_), t.secret, th.text);
     int hy = y + nl * lh + 26;
     int hx = x;
     if (osk_on()) {
@@ -1992,7 +2014,7 @@ void App::draw_permission() {
     int body_h = rows * lh;
     perm_sc_.set_max((float)((int)perm_lines_.size() * lh - body_h));
     int ph = 18 + lh + 10 + lh + 10 + rows * lh + 18 + lh + 20;
-    int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
+    int x = 32, y = h_ - status_h() - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
     scroll_areas_.clear();
     bool system = perm_.metadata["system"].boolean(false);
@@ -2044,7 +2066,7 @@ void App::draw_question() {
     int n_opts = (int)opts.size() + 1;
     int row_h = lh + 8;
     int ph = 18 + lh + 10 + (int)qlines.size() * lh + 12 + n_opts * row_h + 14 + lh + 20;
-    int x = 32, y = h_ - (lh + 16) - input_h_ - ph + 4;
+    int x = 32, y = h_ - status_h() - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
     scroll_areas_.clear();
     g_.fill(x, y, pw, ph, th.panel);
@@ -2089,7 +2111,7 @@ void App::draw_toasts() {
     const Theme& th = *th_;
     std::lock_guard<std::mutex> lk(toast_mu_);
     int lh = g_.line_h();
-    int y = h_ - (lh + 16) - input_h_ - 12;
+    int y = h_ - status_h() - input_h_ - 12;
     for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
         int tw = std::min(g_.width(it->msg), w_ / 2);
         int bw = tw + 36, bh = lh + 16;

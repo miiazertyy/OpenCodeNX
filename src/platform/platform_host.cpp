@@ -120,6 +120,8 @@ int battery_percent(bool* charging) {
 }
 
 std::string local_ip() {
+    // Screenshots for the README show a documentation address.
+    if (const char* fixed = getenv("OC_LOCAL_IP")) return fixed;
     struct ifaddrs* ifs = nullptr;
     std::string ip;
     if (getifaddrs(&ifs) != 0) return "127.0.0.1";

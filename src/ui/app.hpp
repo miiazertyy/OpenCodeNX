@@ -2,6 +2,7 @@
 // Runs on the main thread; the engine works on worker threads and the app
 // redraws from its state every frame.
 #pragma once
+#include <cstdlib>
 #include <atomic>
 #include <deque>
 #include <functional>
@@ -170,8 +171,20 @@ private:
     void add_spacer();
     LayoutCtx layout_ctx(int width);
     void refresh_status(const SessionInfo& s);
-    int chat_x() const { return 28; }
-    int chat_w() const { return w_ - 56; }
+    // OpenCode's TUI in the console's cells: 2 columns of margin on each
+    // side, panels from there, text 3 columns further in.
+    int chat_x() const { return 3 * g_.char_w(); }
+    int chat_w() const { return w_ - 6 * g_.char_w(); }
+    // The status row under the prompt and the blank row below it.
+    int status_h() const { return 2 * g_.line_h(); }
+    // The caret's blink; screenshots (OC_CLOCK set) always show it.
+    static bool blink_on(int64_t ms) {
+        static const bool fixed = getenv("OC_CLOCK") != nullptr;
+        return fixed || (ms / 500) % 2 == 0;
+    }
+    // The prompt box for n rows of text: a blank row above and below them,
+    // the agent and model, and half a row at the bottom, as in OpenCode.
+    int prompt_h(int n) const { return n * g_.line_h() + 3 * g_.line_h() + g_.line_h() / 2; }
     int max_scroll() const;
 
     // Drawing.
@@ -204,7 +217,9 @@ private:
     int draw_editor(const kb::Editor& ed, int x, int y, int w, int max_lines, bool caret, bool secret, uint32_t fg);
     uint64_t visual_key() const;
     void draw_spinner(int x, int y, uint32_t color);
-    int draw_wordmark(int x, int y, int cell, bool nx);   // returns the right edge
+    // A logo "pixel" is pw by ph (a column by half a row, as OpenCode's
+    // half-block logo); returns the right edge.
+    int draw_wordmark(int x, int y, int pw, int ph, bool nx);
     void draw_mark(int x, int y, int cell);
     // A centred panel; returns the content rect through x/y/w.
     void panel(int w, int h, const std::string& title, int& x, int& y);
