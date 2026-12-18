@@ -2,6 +2,7 @@
 #include "console_ctl.hpp"
 
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -302,6 +303,77 @@ bool target(Engine& e, Target& t, std::string& err) {
     t.local = true;
     t.engine = &e;
     return true;
+}
+
+int open_websocket(const Target& t, const std::string& path, const std::string& ws_key, std::string& err) {
+    std::string host = t.host;
+    int port = t.port;
+    if (host.empty()) {
+        // A console on the network: http://ADDRESS:PORT
+        std::string b = t.base;
+        if (b.compare(0, 7, "http://") != 0) { err = "the live view needs an http:// address for the console"; return -1; }
+        b = b.substr(7);
+        b = b.substr(0, b.find('/'));
+        size_t colon = b.rfind(':');
+        host = b.substr(0, colon);
+        port = colon == std::string::npos ? 80 : atoi(b.c_str() + colon + 1);
+    }
+    std::vector<std::string> hosts{host};
+    if (t.local && t.lan && platform::is_switch()) {
+        std::string ip = platform::local_ip();
+        if (!ip.empty() && ip != host && ip != "0.0.0.0") hosts.push_back(ip);
+    }
+    for (const auto& h : hosts) {
+        addrinfo hints{}, *res = nullptr;
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        if (getaddrinfo(h.c_str(), std::to_string(port).c_str(), &hints, &res) != 0 || !res) {
+            err = "the console's address " + h + " can't be found";
+            continue;
+        }
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (fd < 0) {
+            freeaddrinfo(res);
+            err = std::string("the app got no socket (") + strerror(errno) + ")";
+            return -1;
+        }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+        bool ok = connect(fd, res->ai_addr, res->ai_addrlen) == 0;
+        freeaddrinfo(res);
+        if (!ok && (errno == EINPROGRESS || errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            int soerr = 0;
+            socklen_t sl = sizeof soerr;
+            ok = wait_fd(fd, POLLOUT, mono_ms() + 3000) > 0 && getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) == 0 && !soerr;
+        }
+        if (!ok) {
+            close(fd);
+            err = "connecting to " + h + ":" + std::to_string(port) + " failed";
+            continue;
+        }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK);
+        std::string req = "GET " + path + (path.find('?') == std::string::npos ? "?" : "&") + "token=" + t.token +
+                          " HTTP/1.1\r\nHost: " + h + ":" + std::to_string(port) +
+                          "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + ws_key +
+                          "\r\n\r\n";
+#ifdef MSG_NOSIGNAL
+        const int flags = MSG_NOSIGNAL;
+#else
+        const int flags = 0;
+#endif
+        size_t off = 0;
+        while (off < req.size()) {
+            ssize_t n = send(fd, req.data() + off, req.size() - off, flags);
+            if (n <= 0 && errno != EINTR) break;
+            if (n > 0) off += (size_t)n;
+        }
+        if (off < req.size()) {
+            close(fd);
+            err = "the request to the sysmodule couldn't be sent";
+            continue;
+        }
+        return fd;
+    }
+    return -1;
 }
 
 Reply call(const Target& t, const std::string& method, const std::string& path, const std::string& body, long timeout) {

@@ -47,6 +47,11 @@ struct Reply {
 };
 Reply call(const Target& t, const std::string& method, const std::string& path,
            const std::string& body = "", long timeout_sec = 30);
+// A connection to ocnxd for a WebSocket (the live controller and picture):
+// sends the upgrade request for path with the token and ws_key, and returns
+// the socket (blocking) with ocnxd's answer still unread; -1 and err when
+// it can't connect.
+int open_websocket(const Target& t, const std::string& path, const std::string& ws_key, std::string& err);
 
 // {installed, boot, enabled, lan, port, running, version, token, remote, url}
 Json state(Engine& e);

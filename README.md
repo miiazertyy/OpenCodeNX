@@ -826,9 +826,26 @@ working when the app is closed, and updates it with the app.
   **+ › Console control › Restart the sysmodule** turns it back on.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
-  **Console** tab has a live view: a tap, a long press or a drag on the
-  picture touches the screen there (a drag is a swipe), and the buttons
-  below it press the controller's.
+  **Console** tab shows it live: a tap, a long press or a drag on the
+  picture touches the screen there, and the buttons below it press the
+  controller's. Buttons and sticks stay down for as long as you hold them,
+  with the mouse, a finger or the keyboard (WASD and TFGH for the sticks,
+  the arrows for the D-pad, the rest as the tab lists), and a controller
+  plugged into the computer plays as one more. **Keys type on the
+  console** sends what you type as a USB keyboard instead, for text
+  fields. If the browser goes quiet for 3 seconds while it holds something
+  (a dropped connection), everything is let go.
+* **Game video (beta):** ticked in the **Console** tab, the picture is
+  the game's own video instead of screenshots. With
+  [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap)
+  installed and its **Connection** set to **Network** (in its app, then
+  restart the console), it comes from there: up to 1080p at 60 frames a
+  second, as smooth as the game. Without it, it's the console's recorder:
+  720p at 30, in games that allow recording. The HOME menu, and anything
+  else with no game video, stays as pictures, and the tab says why.
+  Switch Frame Tap has one viewer at a time, so its PC viewer and the
+  WebUI take turns. The console's recorder takes one program per boot: while
+  SysDVR or Switch Frame Tap runs, OpenCodeNX leaves it to them.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
   real controller and the touch screen can be recorded and played back
@@ -1033,6 +1050,7 @@ screenshot) in DIR.
 
 | | |
 |---|---|
+| [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap) | When it's installed, the Console tab's game video comes from its stream (1080p60, by Tomas Uribe). OpenCodeNX reads that stream and includes none of its code (GPL-2.0) |
 | [OpenCode](https://opencode.ai) | The design, tools, agents and look this port follows. The WebUI uses its web app's colours, sizes, wording and icons (MIT License, see `romfs/web/opencode-license.txt`) |
 | [TomoToolNX](https://github.com/miiazertyy/TomoToolNX) | The app structure, the embedded server and WebUI approach, Phone & PC and the updater |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |

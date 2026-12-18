@@ -100,7 +100,8 @@ void usage() {
            "                         folders under ~/OpenCodeNX (--workspace DIR, --name NAME, --forget)\n"
            "  console-sim            a pretend console: the OpenCodeNX sysmodule's API\n"
            "                         over a simulated game, on --port (default 4097), set up\n"
-           "                         as this --root's console control\n"
+           "                         as this --root's console control (and its page for when the app\n"
+           "                         is closed, with \"web\": {\"on\": true, \"port\": N} in console-control.json)\n"
            "  auth set <provider> <key> | auth rm <provider>\n\n"
            "Options:\n"
            "  --root DIR             folder used as the SD card (default ./sdcard)\n"
@@ -613,6 +614,29 @@ int main(int argc, char** argv) {
         c["port"] = cfg.port;
         c["enabled"] = true;
         vfs::write_file(data + "/console-control.json", c.dump(2) + "\n");
+        // "web": {"on": true, "port": N} there: the console's own page on N
+        // too, as while the app is closed.
+        ocnxd::Config file;
+        if (ocnxd::config_load(vfs::real(data + "/console-control.json"), file)) {
+            cfg.web_port = file.web_port;
+            cfg.web_open = file.web_open;
+        }
+        // OCNX_FAKE_H264=FILE.h264: the game's video (the live picture's video=h264).
+        if (const char* h = getenv("OCNX_FAKE_H264")) {
+            std::string v;
+            if (FILE* f = fopen(h, "rb")) {
+                char tmp[65536];
+                for (size_t n; (n = fread(tmp, 1, sizeof tmp, f)) > 0;) v.append(tmp, n);
+                fclose(f);
+            }
+            if (!v.empty()) be.set_video(ocnxd::FakeBackend::split_access_units(v));
+            else fprintf(stderr, "console-sim: can't read %s\n", h);
+        }
+        // OCNX_FAKE_FRAMETAP=HOST:PORT: Switch Frame Tap "runs", its stream there.
+        if (const char* t = getenv("OCNX_FAKE_FRAMETAP")) {
+            cfg.frame_tap = t;
+            be.is_running = [](uint64_t id) { return id == ocnxd::kFrameTapProgram; };
+        }
         std::string err;
         if (!srv.listen(cfg, err)) { fprintf(stderr, "console-sim: %s\n", err.c_str()); return 1; }
         printf("A pretend console (OpenCodeNX sysmodule %s) at http://127.0.0.1:%d\ntoken %s\n", ocnxd::kVersion, srv.port(), cfg.token.c_str());

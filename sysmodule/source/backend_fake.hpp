@@ -60,6 +60,14 @@ public:
     // The player's finger over time (empty: lifted), from the same start as set_player.
     void set_player_touch(std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> script);
     void set_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); screen_ = std::move(jpg); }
+    // The game's video: these pieces of H.264 in turn, one every ms of real
+    // time; none (the default): no game video. split_access_units cuts an
+    // Annex B stream (a .h264 file) into pictures.
+    void set_video(std::vector<std::string> pieces, int ms = 33);
+    static std::vector<std::string> split_access_units(const std::string& annexb);
+    std::atomic<int> video_opens{0};
+    bool video_open(const std::string& begun_path, std::string& err) override;
+    bool video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, std::string& err) override;
     // The user picker: open until A is pressed; it answers once it has been
     // up for a moment, as the console's does.
     void open_picker(bool open) { std::lock_guard<std::mutex> g(mu_); picker_ = open; picker_since_ = clock_; }
@@ -97,6 +105,10 @@ public:
 private:
     void log(const std::string& s);
     std::mutex mu_;
+    std::vector<std::string> video_;
+    size_t video_at_ = 0;
+    int video_ms_ = 33;
+    uint64_t video_ts_ = 0;
     uint64_t clock_ = 1000000;
     bool attached_ = false, running_ = true, paused_ = false;
     std::vector<uint8_t> main_, heap_;

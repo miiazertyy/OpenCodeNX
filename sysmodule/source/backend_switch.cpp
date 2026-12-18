@@ -524,6 +524,62 @@ public:
         return R_SUCCEEDED(pmdmntGetProcessId(&pid, program_id)) && pid;
     }
 
+    // The game's video: grc:d's stream, begun at most once per boot (a
+    // second Begin, from any process, makes grc stop the console). The
+    // process id grc had when it was begun is kept in begun_path: after a
+    // reboot grc has another one.
+    bool video_open(const std::string& begun_path, std::string& err) override {
+        if (!hosversionAtLeast(6, 0, 0)) { err = "the game's video needs firmware 6.0.0 or later"; return false; }
+        if (program_running(0x00FF0000A53BB665ull)) { err = "SysDVR is using the game's video"; return false; }
+        // Switch Frame Tap takes the game's sound from grc:d: a second user
+        // crashes it (ctl_live.cpp takes Frame Tap's own stream instead).
+        if (program_running(kFrameTapProgram)) { err = "Switch Frame Tap is using the console's recorder"; return false; }
+        std::lock_guard<std::mutex> g(grc_mu_);
+        if (grc_) return true;
+        u64 grc_pid = 0;
+        {
+            std::lock_guard<std::mutex> g2(pm_mu_);
+            if (!pm_ || R_FAILED(pmdmntGetProcessId(&grc_pid, 0x0100000000000035ull)) || !grc_pid) {
+                err = "the system's recording service (grc) isn't running";
+                return false;
+            }
+        }
+        Result rc = grcdInitialize();
+        if (R_FAILED(rc)) { err = rc_text("grc:d", rc); return false; }
+        char mark[32] = {0};
+        if (FILE* f = fopen(begun_path.c_str(), "rb")) {
+            fread(mark, 1, sizeof mark - 1, f);
+            fclose(f);
+        }
+        std::string pid = std::to_string(grc_pid);
+        if (pid != mark) {
+            // Written first: should anything stop between here and Begin,
+            // the next try doesn't Begin a second time.
+            if (FILE* f = fopen(begun_path.c_str(), "wb")) {
+                fwrite(pid.data(), 1, pid.size(), f);
+                fclose(f);
+            }
+            rc = grcdBegin();
+            if (R_FAILED(rc)) {
+                grcdExit();
+                err = rc_text("starting the game's video", rc);
+                return false;
+            }
+        }
+        grc_ = true;
+        return true;
+    }
+
+    bool video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, std::string& err) override {
+        u32 frames = 0, data = 0;
+        u64 start = 0;
+        Result rc = grcdTransfer(GrcStream_Video, buf, cap, &frames, &data, &start);
+        if (R_FAILED(rc)) { err = rc_text("the game's video", rc); return false; }
+        size = data > cap ? cap : data;
+        ts = start;
+        return true;
+    }
+
     bool program_start(uint64_t program_id, std::string& err) override {
         if (program_running(program_id)) return true;
         Result rc = pmshellInitialize();
@@ -585,7 +641,8 @@ private:
 
     std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_, acc_mu_;
     bool caps_ = false, hiddbg_ = false, hdls_ = false, attached_ = false, hid_ = false;
-    bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false, acc_ = false;
+    bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false, acc_ = false, grc_ = false;
+    std::mutex grc_mu_;
     HiddbgHdlsSessionId session_ = {};
     HiddbgHdlsHandle handle_ = {};
     void* work_ = nullptr;

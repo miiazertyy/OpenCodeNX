@@ -426,6 +426,65 @@ bool Input::play(const std::function<bool(const std::function<bool(const Json&, 
     return ok;
 }
 
+std::unique_lock<std::mutex> Input::take() {
+    std::unique_lock<std::mutex> g(run_mu_, std::try_to_lock);
+    if (!g.owns_lock()) {
+        // Steps are running (the agent's): the person at the live
+        // controller comes first, so they stop.
+        cancel_ = true;
+        g.lock();
+        cancel_ = false;
+    }
+    last_ = be_.now_ms();
+    return g;
+}
+
+bool Input::live_pad(const PadState& p, std::string& err) {
+    auto g = take();
+    if (p == pad_ && be_.pad_attached()) return true;
+    pad_ = p;
+    return apply(err);
+}
+
+bool Input::live_touch(bool down, TouchPoint t, std::string& err) {
+    auto g = take();
+    if (!down) {
+        if (!touching_) return true;
+        touching_ = false;
+        return be_.touch_set({}, err);
+    }
+    touching_ = true;
+    return be_.touch_set({t}, err);
+}
+
+bool Input::live_keys(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err) {
+    auto g = take();
+    keys_down_ = modifiers || !keys.empty();
+    return be_.keys_set(modifiers, keys, err);
+}
+
+bool Input::live_held() {
+    std::unique_lock<std::mutex> g(run_mu_, std::try_to_lock);
+    return g.owns_lock() && (pad_ != PadState() || touching_ || keys_down_);
+}
+
+void Input::live_up() {
+    auto g = take();
+    std::string err;
+    if (pad_ != PadState()) {
+        pad_ = PadState();
+        if (be_.pad_attached()) be_.pad_set(pad_, err);
+    }
+    if (touching_) {
+        touching_ = false;
+        be_.touch_set({}, err);
+    }
+    if (keys_down_) {
+        keys_down_ = false;
+        be_.keys_set(0, {}, err);
+    }
+}
+
 void Input::release() {
     cancel_ = true;
     std::lock_guard<std::mutex> g(run_mu_);

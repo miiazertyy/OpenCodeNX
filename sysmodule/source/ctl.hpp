@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "../../src/core/json.hpp"
+#include "frame_tap.hpp"
 
 namespace ocnxd {
 
@@ -161,7 +162,27 @@ public:
     virtual bool system_limits(Limits& left) { (void)left; return false; }
     // How long the console has been on (on the Switch, its clock).
     virtual uint64_t uptime_ms() { return now_ms(); }
+
+    // The running game's video as the console records it (grc:d): H.264 in
+    // Annex B form. video_open starts the stream; begun_path is where to
+    // remember having started it (the system allows that once per boot).
+    // video_read waits for the next piece, without end while no game
+    // records video, so only the video thread calls it.
+    virtual bool video_open(const std::string& begun_path, std::string& err) {
+        (void)begun_path;
+        err = "this console has no game video stream";
+        return false;
+    }
+    virtual bool video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, std::string& err) {
+        (void)buf; (void)cap; (void)size; (void)ts;
+        err = "this console has no game video stream";
+        return false;
+    }
 };
+
+// The NAL units of H.264 in Annex B form: each(type, start, end), the unit
+// without its start code.
+void nal_units(const char* p, size_t n, const std::function<void(int, size_t, size_t)>& each);
 
 // The system memory the sysmodule leaves (Server::memory_step): under
 // kChatStopBelow free, the chat agent is stopped. The sysmodule doesn't
@@ -214,8 +235,17 @@ public:
     // Records the player's controller for ms milliseconds, as "set"/"wait"
     // steps, appended to out as the text of a JSON list.
     bool record(int ms, std::string& out, std::string& err);
+    // The live controller: a browser's buttons, sticks, finger and keys as
+    // they change. It takes over from steps that are running (they stop).
+    bool live_pad(const PadState& p, std::string& err);
+    bool live_touch(bool down, TouchPoint t, std::string& err);
+    bool live_keys(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err);
+    void live_up();   // everything the live controller holds is let go
+    bool live_held();  // something is down
 
 private:
+    std::unique_lock<std::mutex> take();   // run_mu_, stopping running steps
+    bool keys_down_ = false;
     bool check_one(const Json& s, size_t i, std::string& err, int depth);
     bool play(const std::function<bool(const std::function<bool(const Json&, size_t)>&)>& items, Json& report,
               std::string& err);
@@ -284,6 +314,7 @@ struct Config {
     int web_port = 0;
     bool web_open = false;   // the app signs no one in (no password, no pairing)
     bool web_agent = true;   // the chat agent answers there while the app is closed
+    std::string frame_tap = kFrameTapAddress;   // Switch Frame Tap's stream (frame_tap.hpp)
 };
 bool config_load(const std::string& path, Config& out);
 
@@ -315,6 +346,32 @@ public:
 
 private:
     void connection(int fd, bool web);
+    // The live controller and picture (ctl_live.cpp): a WebSocket each,
+    // /v1/live (buttons, sticks, touches and keys as they change) and
+    // /v1/live/video (the screen as it changes). One of each at a time: a
+    // new one takes over and the old one is closed.
+    void live(int fd, const std::string& ws_key, bool video, const std::string& query);
+    void live_input(int fd);
+    void live_video(int fd, const std::string& query);
+    struct LiveOut;   // what live_video sends (ctl_live.cpp)
+    void video_from_recorder(LiveOut& o, uint32_t gen, bool h264);
+    void video_from_tap(LiveOut& o, uint32_t gen);
+    std::atomic<uint32_t> live_gen_{0}, video_gen_{0};
+    // The game's video (grc:d), read by a thread of its own while someone
+    // watches it: frames wait in vid_q_ for the live picture to send them.
+    struct VFrame { std::string data; uint64_t ts = 0; bool key = false, params = false; };
+    void video_reader();
+    bool video_watch(bool on);   // false: the thread couldn't start
+    std::mutex vid_mu_;
+    std::condition_variable vid_cv_;
+    pthread_t vid_thread_{};
+    bool vid_started_ = false, vid_quit_ = false, vid_live_ = false, vid_need_key_ = true;
+    std::atomic<bool> vid_exited_{false};
+    int vid_watchers_ = 0;
+    std::deque<VFrame> vid_q_;
+    size_t vid_q_bytes_ = 0;
+    uint64_t vid_last_ms_ = 0;
+    std::string vid_err_, vid_params_;   // the last error; SPS and PPS, in Annex B form
     void note_heap(bool start);   // logs the heap's high-water mark when it rises
     std::atomic<size_t> heap_logged_{0};
     // A request on the Web UI's port, while the app is closed.
@@ -427,6 +484,10 @@ private:
 
 // ctl_web.cpp
 std::string sha256_hex(const std::string& s);
+// ctl_live.cpp: a WebSocket's Sec-WebSocket-Accept for its key (RFC 6455).
+std::string ws_accept(const std::string& key);
+// ctl_server.cpp: a query string's value for key ("" when it has none).
+std::string query_param(const std::string& query, const std::string& key);
 const char* web_page();
 std::string moved_page(int port);   // sends the browser to OpenCodeNX on that port
 

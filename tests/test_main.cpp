@@ -10371,6 +10371,357 @@ TEST(console_call_says_where_it_stopped) {
     CHECK_EQ(r.cause, "connecting to " + where + " failed: Connection refused");
 }
 
+// A WebSocket client for the live controller's tests: the answer's head,
+// then masked text frames out and whole frames in.
+struct WsClient {
+    int fd = -1;
+    std::string head, buf;
+    bool dial(int port, const std::string& path, const std::string& key = "dGhlIHNhbXBsZSBub25jZQ==") {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(fd, (sockaddr*)&a, sizeof a) != 0) return false;
+        std::string req = "GET " + path + " HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: " + key + "\r\n\r\n";
+        send(fd, req.data(), req.size(), 0);
+        char tmp[4096];
+        while (buf.find("\r\n\r\n") == std::string::npos) {
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, 3000) <= 0) return false;
+            ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+            if (n <= 0) break;
+            buf.append(tmp, (size_t)n);
+        }
+        size_t h = buf.find("\r\n\r\n");
+        if (h == std::string::npos) { head = buf; return false; }
+        head = buf.substr(0, h);
+        buf.erase(0, h + 4);
+        return head.compare(0, 12, "HTTP/1.1 101") == 0;
+    }
+    void text(const std::string& s) {
+        std::string f(1, (char)0x81);
+        f += (char)(0x80 | s.size());   // short messages only
+        const char mask[4] = {0x11, 0x22, 0x33, 0x44};
+        f.append(mask, 4);
+        for (size_t i = 0; i < s.size(); i++) f += (char)(s[i] ^ mask[i & 3]);
+        send(fd, f.data(), f.size(), 0);
+    }
+    // The next frame: its opcode and payload; op -1 after timeout_ms.
+    std::string next(int& op, int timeout_ms = 3000) {
+        char tmp[65536];
+        for (;;) {
+            if (buf.size() >= 2) {
+                uint64_t n = (unsigned char)buf[1] & 0x7f;
+                size_t at = 2;
+                if (n == 126 && buf.size() >= 4) { n = ((unsigned char)buf[2] << 8) | (unsigned char)buf[3]; at = 4; }
+                else if (n == 127 && buf.size() >= 10) { n = 0; for (int i = 0; i < 8; i++) n = (n << 8) | (unsigned char)buf[2 + i]; at = 10; }
+                if (n < 126 || at > 2) {
+                    if (buf.size() >= at + n) {
+                        op = buf[0] & 0x0f;
+                        std::string payload = buf.substr(at, (size_t)n);
+                        buf.erase(0, at + (size_t)n);
+                        return payload;
+                    }
+                }
+            }
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, timeout_ms) <= 0) { op = -1; return ""; }
+            ssize_t n = recv(fd, tmp, sizeof tmp, 0);
+            if (n <= 0) { op = -1; return ""; }
+            buf.append(tmp, (size_t)n);
+        }
+    }
+    void hang_up() { if (fd >= 0) close(fd); fd = -1; }
+    ~WsClient() { hang_up(); }
+};
+
+// A pretend Switch Frame Tap: its stream port on 127.0.0.1, one viewer at a
+// time, the packets a test gives it, and what the viewer sent it.
+struct FakeTap {
+    int ls = -1, c = -1, port = 0;
+    std::string got;
+    FakeTap() {
+        ls = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t al = sizeof a;
+        if (bind(ls, (sockaddr*)&a, sizeof a) == 0 && listen(ls, 1) == 0 && getsockname(ls, (sockaddr*)&a, &al) == 0)
+            port = ntohs(a.sin_port);
+    }
+    ~FakeTap() { drop(); if (ls >= 0) close(ls); }
+    bool viewer(int ms = 5000) {
+        drop();
+        pollfd p{ls, POLLIN, 0};
+        if (poll(&p, 1, ms) != 1) return false;
+        c = accept(ls, nullptr, nullptr);
+        got.clear();
+        return c >= 0;
+    }
+    // Waits until the viewer has sent `what` (times over all), then forgets it.
+    bool heard(const std::string& what, int times = 1, int ms = 5000) {
+        auto count = [&] { size_t n = 0; for (size_t at = got.find(what); at != std::string::npos; at = got.find(what, at + 1)) n++; return n; };
+        for (auto t0 = std::chrono::steady_clock::now(); count() < (size_t)times;) {
+            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(ms)) return false;
+            pollfd p{c, POLLIN, 0};
+            if (poll(&p, 1, 50) == 1) {
+                char tmp[256];
+                ssize_t n = recv(c, tmp, sizeof tmp, 0);
+                if (n <= 0) return false;
+                got.append(tmp, (size_t)n);
+            }
+        }
+        got.clear();
+        return true;
+    }
+    bool packet(uint16_t flags, uint32_t w, uint32_t h, const std::string& payload, uint32_t number = 0) {
+        uint32_t v[8] = {0x52544653, (uint32_t)(2 | flags << 16), w, h, 1500, (uint32_t)payload.size(), 0, number};
+        std::string d((const char*)v, sizeof v);   // little-endian, as on the console
+        d += payload;
+        return send(c, d.data(), d.size(), MSG_NOSIGNAL) == (ssize_t)d.size();
+    }
+    void drop() { if (c >= 0) close(c); c = -1; }
+};
+
+// The live controller and picture: WebSockets to the sysmodule, held
+// buttons until they are let go, and the app's tunnel to them.
+TEST(console_live) {
+    using namespace ocnxd;
+    CHECK_EQ(ocnxd::ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), std::string("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));   // RFC 6455's example
+    vfs::mkdirs("/oclive/data");
+    FakeBackend be;
+    ocnxd::Server srv(be, vfs::real("/oclive/data"), vfs::real("/oclive"));
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123";
+    cfg.port = 0;
+    FakeTap tap;
+    CHECK(tap.port > 0);
+    cfg.frame_tap = "127.0.0.1:" + std::to_string(tap.port);
+    std::string err;
+    CHECK(srv.listen(cfg, err));
+    int port = srv.port();
+    std::thread th([&] { srv.serve(); });
+    auto has_event = [&](const std::string& what) {
+        for (int i = 0; i < 200; i++) {
+            for (const auto& ev : be.events())
+                if (ev.what == what) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        return false;
+    };
+    {
+        WsClient no;
+        CHECK(!no.dial(port, "/v1/live") && no.head.find("401") != std::string::npos);
+    }
+    {
+        WsClient ws;
+        CHECK(ws.dial(port, "/v1/live?token=" + cfg.token));
+        CHECK(ws.head.find("Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") != std::string::npos);
+        int op = 0;
+        CHECK(ws.next(op) == "{\"ok\":true}" && op == 1);
+        ws.text("{\"pad\":[1,0,32767,0,0]}");
+        CHECK(has_event("pad A 0 32767 0 0"));
+        ws.text("{\"pad\":[3,0,0,-40000,0]}");
+        CHECK(has_event("pad A+B 0 0 -32767 0"));
+        ws.text("{\"touch\":[100,2000]}");
+        CHECK(has_event("touch 100,719"));
+        ws.text("{\"touch\":null}");
+        CHECK(has_event("touch -"));
+        ws.text("{\"keys\":[2,4,5]}");
+        CHECK(has_event("keys 2 4,5"));
+        ws.text("not json");
+        CHECK(ws.next(op).find("a message is a small JSON object") != std::string::npos);
+        be.clear_events();
+        ws.hang_up();   // gone without closing: nothing stays down
+        CHECK(has_event("pad - 0 0 0 0") && has_event("keys 0"));
+    }
+    {
+        // Held, then silence (a connection that dropped without a word).
+        WsClient ws;
+        CHECK(ws.dial(port, "/v1/live?token=" + cfg.token));
+        int op = 0;
+        ws.next(op);
+        ws.text("{\"pad\":[16,0,0,0,0]}");
+        CHECK(has_event("pad LSTICK 0 0 0 0"));
+        be.clear_events();
+        std::string m = ws.next(op, 5000);
+        CHECK(m.find("released") != std::string::npos && has_event("pad - 0 0 0 0"));
+        // A second browser takes the controller; the first is told.
+        WsClient two;
+        CHECK(two.dial(port, "/v1/live?token=" + cfg.token));
+        std::string close_msg;
+        for (int i = 0; i < 5 && op != 8; i++) close_msg = ws.next(op);
+        CHECK(op == 8 && close_msg.size() > 2 && (unsigned char)close_msg[0] == 0x0f && (unsigned char)close_msg[1] == 0xa0);
+        CHECK(close_msg.find("another browser took the live controller") != std::string::npos);
+    }
+    {
+        // The live picture: the screen as JPEG pictures, one after another.
+        WsClient v;
+        CHECK(v.dial(port, "/v1/live/video?fps=30&token=" + cfg.token));
+        int op = 0;
+        CHECK(v.next(op).find("\"video\":\"jpeg\"") != std::string::npos && op == 1);
+        std::string shot;
+        be.screen_jpeg(shot, false, err);
+        for (int i = 0; i < 3; i++) {
+            std::string f = v.next(op);
+            CHECK(op == 2 && f.size() == shot.size() + 1 && f[0] == 1 && f.substr(1) == shot);
+        }
+    }
+    {
+        // The game's video (?video=h264): H.264 as the console records it,
+        // SPS and PPS added to key frames that come without them, and JPEG
+        // pictures while there is no video.
+        const std::string sc("\0\0\0\1", 4);
+        std::string sps = sc + "\x67\x64\x00\x1f\xac", pps = sc + "\x68\xee\x3c\xb0";
+        std::string idr = sc + "\x65\x88\x84\x00", p1 = sc + "\x41\x9a\x02";
+        be.set_video({sps + pps + idr, p1, idr, p1}, 20);
+        WsClient v;
+        CHECK(v.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
+        int op = 0;
+        std::string first = v.next(op);
+        CHECK(first.find("\"video\":\"h264\"") != std::string::npos);
+        std::vector<std::string> got;
+        for (int i = 0; i < 4; i++) {
+            std::string f = v.next(op);
+            CHECK(op == 2 && f.size() > 9 && f[0] == 2);
+            got.push_back(f.substr(9));
+        }
+        CHECK(got.size() == 4 && got[0] == sps + pps + idr && got[1] == p1 && got[2] == sps + pps + idr && got[3] == p1);
+        std::string params;
+        vfs::read_file("/oclive/data/sysmodule/video-params.bin", params);
+        CHECK_EQ(params, sps + pps);
+        // The game stops recording (the HOME menu): pictures instead.
+        be.set_video({}, 20);
+        std::string m;
+        for (int i = 0; i < 200 && m.find("\"video\":\"jpeg\"") == std::string::npos; i++) m = v.next(op);
+        CHECK(m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("no game is recording video") != std::string::npos);
+        std::string f = v.next(op);
+        CHECK(op == 2 && f.size() > 3 && f[0] == 1 && (unsigned char)f[1] == 0xff);
+        // And back to the video, from a key frame.
+        be.set_video({idr, p1}, 20);
+        for (int i = 0; i < 400 && m.find("\"video\":\"h264\"") == std::string::npos; i++) m = v.next(op);
+        CHECK(m.find("\"video\":\"h264\"") != std::string::npos);
+        f = v.next(op);
+        CHECK(op == 2 && f[0] == 2 && f.substr(9) == sps + pps + idr);
+        // A stream cut into pictures (console-sim's OCNXD video file).
+        auto aus = FakeBackend::split_access_units(sps + pps + idr + p1 + sc + "\x06\x05\x01" + idr);
+        CHECK(aus.size() == 3 && aus[0] == sps + pps + idr && aus[1] == p1 && aus[2] == sc + "\x06\x05\x01" + idr);
+        be.set_video({}, 20);
+    }
+    {
+        // Switch Frame Tap's stream, when it runs: its pictures as they come
+        // (from a key frame), its sound dropped, its status as the reason
+        // for JPEG pictures, and the console's recorder left alone.
+        TapPacket pk;
+        unsigned char raw[32] = {'S', 'F', 'T', 'R', 2, 0, 6, 0, 0x80, 7, 0, 0, 0x38, 4, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0};
+        CHECK(tap_header(raw, pk) && pk.video() && pk.key() && pk.width == 1920 && pk.height == 1080 && pk.length == 10);
+        raw[0] = 'X';
+        CHECK(!tap_header(raw, pk));
+        std::string st(8 + 64 + 120, '\0');
+        CHECK_EQ(tap_status(st), std::string(""));
+        st[4] = 1;
+        st.replace(8, 7, "No game");
+        st.replace(72, 9, "the HOME\nmenu");
+        CHECK_EQ(tap_status(st), std::string("No game: the HOME menu"));
+
+        const std::string sc("\0\0\0\1", 4);
+        std::string key = sc + "\x67\x64\x00\x2a\xac" + sc + "\x68\xee\x3c\xb0" + sc + "\x65\x88" + std::string(100000, 'k');
+        std::string p1 = sc + "\x41\x9a" + std::string(3000, 'p'), p2 = sc + "\x41\x9b";
+        be.set_video({key}, 20);
+        int opens = be.video_opens;
+        be.is_running = [](uint64_t id) { return id == kFrameTapProgram; };
+        WsClient v;
+        CHECK(v.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
+        CHECK(tap.viewer());
+        CHECK(tap.heard("SFTK"));
+        CHECK(tap.packet(2, 1920, 1080, p2));                       // before the key frame: dropped
+        CHECK(tap.packet(8, 48000, 2, std::string(3200, 's')));     // its sound: dropped
+        CHECK(tap.packet(2 | 4, 1920, 1080, key, 1));
+        CHECK(tap.packet(2, 1920, 1080, p1, 2));
+        int op = 0;
+        std::string m = v.next(op);
+        CHECK(op == 1 && m.find("\"video\":\"h264\"") != std::string::npos && m.find("\"source\":\"Switch Frame Tap\"") != std::string::npos);
+        std::string f = v.next(op);
+        CHECK(op == 2 && f.size() == 9 + key.size() && f[0] == 2 && f.substr(9) == key);
+        uint64_t ts = 0;
+        for (int i = 0; i < 8; i++) ts |= (uint64_t)(unsigned char)f[1 + i] << (8 * i);
+        f = v.next(op);
+        CHECK(op == 2 && f[0] == 2 && f.substr(9) == p1);
+        uint64_t ts2 = 0;
+        for (int i = 0; i < 8; i++) ts2 |= (uint64_t)(unsigned char)f[1 + i] << (8 * i);
+        CHECK(ts > 0 && ts2 >= ts);
+        // The browser's player starts over: a key frame now, P frames dropped till then.
+        v.text("{\"key\":true}");
+        CHECK(tap.heard("SFTK"));
+        CHECK(tap.packet(2, 1920, 1080, p2, 3));
+        CHECK(tap.packet(2 | 4, 1920, 1080, key, 4));
+        f = v.next(op);
+        CHECK(op == 2 && f.substr(9) == key);
+        // No game on the screen: its reason, and pictures meanwhile.
+        CHECK(tap.packet(8 | 16, 0, 0, st));
+        m = v.next(op, 4000);
+        CHECK(op == 1 && m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("Switch Frame Tap: No game: the HOME menu") != std::string::npos);
+        f = v.next(op);
+        CHECK(op == 2 && f[0] == 1 && (unsigned char)f[1] == 0xff);
+        // It goes away: the stream is opened again.
+        tap.drop();
+        CHECK(tap.viewer());
+        CHECK(tap.heard("SFTK"));
+        CHECK(tap.packet(2 | 4, 1280, 720, key, 1));
+        for (int i = 0; i < 40 && !(op == 2 && f[0] == 2); i++) f = v.next(op);
+        CHECK(op == 2 && f[0] == 2 && f.substr(9) == key);
+        v.hang_up();
+        tap.drop();
+        CHECK_EQ(be.video_opens.load(), opens);   // grc:d never begun beside it
+        // Installed, but its Connection isn't Network: the way to turn it on.
+        close(tap.ls);
+        tap.ls = -1;
+        WsClient v2;
+        CHECK(v2.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
+        m = v2.next(op, 4000);
+        CHECK(op == 1 && m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("set its Connection to Network") != std::string::npos);
+        v2.hang_up();
+        be.is_running = nullptr;
+        be.set_video({}, 20);
+    }
+    {
+        // Through the app: /console/v1/live goes through to the sysmodule.
+        Engine e;
+        e.init("/oclive/data", "/oclive");
+        e.config().server_pairing = false;
+        Json conf = Json::object();
+        conf["token"] = cfg.token;
+        conf["port"] = port;
+        conf["enabled"] = true;
+        vfs::write_file("/oclive/data/console-control.json", conf.dump());
+        oc::Server app(e);
+        int ap = 0;
+        for (int p = 47781; p < 47801 && !ap; p++)
+            if (app.start(p, "")) ap = p;
+        CHECK(ap != 0);
+        WsClient ws;
+        CHECK(ws.dial(ap, "/console/v1/live", "x3JJHMbDL1EzLkh9GBhXDw=="));
+        CHECK(ws.head.find("Sec-WebSocket-Accept: HSmrc0sMlYUkAGmm5OPpG2HaGWk=") != std::string::npos);
+        int op = 0;
+        CHECK(ws.next(op) == "{\"ok\":true}");
+        be.clear_events();
+        ws.text("{\"pad\":[8192,0,0,0,0]}");
+        CHECK(has_event("pad UP 0 0 0 0"));
+        WsClient v;
+        CHECK(v.dial(ap, "/console/v1/live/video"));
+        CHECK(v.next(op).find("\"video\":\"jpeg\"") != std::string::npos);
+        std::string f = v.next(op);
+        CHECK(op == 2 && f.size() > 3 && f[0] == 1 && (unsigned char)f[1] == 0xff && (unsigned char)f[2] == 0xd8);
+        ws.hang_up();
+        v.hang_up();
+        app.stop();
+    }
+    srv.stop();
+    th.join();
+}
+
 TEST(console_tool) {
     using namespace ocnxd;
     vfs::mkdirs("/occ/data");

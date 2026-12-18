@@ -111,7 +111,7 @@ input{background:var(--panel);color:var(--text);border:1px solid var(--bd);paddi
 <div class="note" id="signin" hidden><b>This browser isn't allowed yet.</b> Open OpenCodeNX on the console and reload this page: the console asks whether to allow it.</div>
 <div id="live" hidden>
 <img id="scr" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false">
-<p class="cap">Tap, hold or drag on the picture to touch the console's screen. Games may ignore touches while the console is docked.</p>
+<p class="cap">Tap, hold or drag on the picture to touch the console's screen. Games may ignore touches while the console is docked. <span id="lv"></span></p>
 <p id="err"></p>
 <div class="pad">
 <div class="grp"><p class="cap">D-pad</p><div class="row"><button data-b="UP">&uarr;</button></div><div class="row"><button data-b="LEFT">&larr;</button><button data-b="DOWN">&darr;</button><button data-b="RIGHT">&rarr;</button></div></div>
@@ -148,6 +148,7 @@ async function steps(s) {
   frame();
 }
 async function frame() {
+  if (vok) return;
   try {
     const r = await fetch("/console/v1/screen.jpg", { headers: H });
     if (r.status === 401) { $("#signin").hidden = false; $("#live").hidden = true; return; }
@@ -166,7 +167,48 @@ async function status() {
     $("#app").textContent = s.app && s.app.name ? "Running: " + s.app.name : "Console: HOME menu or no game";
   } catch (e) { $("#dot").classList.remove("on"); }
 }
-document.querySelectorAll("[data-b]").forEach(b => b.onclick = () => steps([{ press: b.dataset.b }]));
+// The live controller (/console/v1/live): buttons stay down while held, the
+// finger follows the pointer. The live picture (/console/v1/live/video).
+const BTN = { A: 1, B: 2, X: 4, Y: 8, LSTICK: 16, RSTICK: 32, L: 64, R: 128, ZL: 256, ZR: 512, PLUS: 1024, MINUS: 2048, LEFT: 4096, UP: 8192, RIGHT: 16384, DOWN: 32768, HOME: 262144, CAPTURE: 524288 };
+const wsUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
+let ws = null, ok = false, vws = null, vok = false, held = new Map(), keys = new Set(), sent = "", ping = 0, touching = false;
+const send = o => { if (ok) ws.send(JSON.stringify(o)); };
+function live() {
+  if (!ws) {
+    ws = new WebSocket(wsUrl("live"));
+    ws.onopen = () => { ok = true; sent = ""; $("#lv").textContent = "Live: buttons stay down while you hold them."; };
+    ws.onclose = () => { ws = null; ok = false; $("#lv").textContent = ""; };
+  }
+  if (!vws) {
+    vws = new WebSocket(wsUrl("live/video?fps=15"));
+    vws.binaryType = "arraybuffer";
+    vws.onmessage = e => {
+      if (typeof e.data === "string") { vok = true; return; }
+      const u8 = new Uint8Array(e.data);
+      if (u8[0] !== 1 || busy2) return;
+      const u = URL.createObjectURL(new Blob([u8.subarray(1)], { type: "image/jpeg" })), old = shot;
+      busy2 = true;
+      $("#scr").onload = $("#scr").onerror = () => { busy2 = false; if (old) URL.revokeObjectURL(old); };
+      $("#scr").src = shot = u;
+      $("#live").hidden = false;
+    };
+    vws.onclose = () => { vws = null; vok = false; };
+  }
+  let b = 0;
+  for (const n of held.values()) b |= BTN[n];
+  for (const k of keys) b |= BTN[KEYS[k]] || 0;
+  const j = JSON.stringify([b, 0, 0, 0, 0]);
+  if (ok && (j !== sent || Date.now() - ping > 1000)) { send(j !== sent ? { pad: JSON.parse(j) } : { ping: 1 }); sent = j; ping = Date.now(); }
+}
+let busy2 = false;
+setInterval(() => { if (!document.hidden) live(); }, 20);
+document.querySelectorAll("[data-b]").forEach(b => {
+  b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held.set(e.pointerId, b.dataset.b); b.t = Date.now(); };
+  b.onpointerup = b.onpointercancel = e => {
+    held.delete(e.pointerId);
+    if (!ok && e.type === "pointerup") steps([{ press: b.dataset.b, ms: Math.min(5000, Math.max(60, Date.now() - b.t)) }]);
+  };
+});
 // A tap is a touch, a long press a held touch, a drag a swipe along the path.
 let finger = null;
 const spot = e => {
@@ -174,10 +216,17 @@ const spot = e => {
   return [Math.min(1279, Math.max(0, Math.round((e.clientX - r.left) / r.width * 1280))), Math.min(719, Math.max(0, Math.round((e.clientY - r.top) / r.height * 720)))];
 };
 const far = (a, b, d) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= d;
-$("#scr").addEventListener("pointerdown", e => { e.preventDefault(); $("#scr").setPointerCapture(e.pointerId); finger = { t: Date.now(), pts: [spot(e)] }; });
-$("#scr").addEventListener("pointermove", e => { if (finger && finger.pts.length < 40 && far(spot(e), finger.pts[finger.pts.length - 1], 12)) finger.pts.push(spot(e)); });
-$("#scr").addEventListener("pointercancel", () => { finger = null; });
+$("#scr").addEventListener("pointerdown", e => {
+  e.preventDefault(); $("#scr").setPointerCapture(e.pointerId); finger = { t: Date.now(), pts: [spot(e)] };
+  if (ok) { touching = true; send({ touch: spot(e) }); }
+});
+$("#scr").addEventListener("pointermove", e => {
+  if (touching) return send({ touch: spot(e) });
+  if (finger && finger.pts.length < 40 && far(spot(e), finger.pts[finger.pts.length - 1], 12)) finger.pts.push(spot(e));
+});
+$("#scr").addEventListener("pointercancel", () => { finger = null; if (touching) { touching = false; send({ touch: null }); } });
 $("#scr").addEventListener("pointerup", e => {
+  if (touching) { touching = false; finger = null; return send({ touch: null }); }
   if (!finger) return;
   const f = finger, p = spot(e), ms = Math.min(5000, Math.max(80, Date.now() - f.t));
   finger = null;
@@ -188,7 +237,13 @@ $("#send").onclick = () => { const t = $("#txt").value; if (t) { $("#txt").value
 $("#txt").onkeydown = e => { if (e.key === "Enter") $("#send").onclick(); };
 $("#close").onclick = async () => { if (!confirm("Close the running game or app?")) return; try { await api("POST", "apps/close", {}); err(); } catch (e) { err(e); } status(); };
 const KEYS = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", Enter: "A", Backspace: "B", Escape: "B" };
-document.onkeydown = e => { if (e.target.tagName !== "INPUT" && KEYS[e.key]) { e.preventDefault(); steps([{ press: KEYS[e.key] }]); } };
+document.onkeydown = e => {
+  if (e.target.tagName === "INPUT" || !KEYS[e.key]) return;
+  e.preventDefault();
+  if (ok) keys.add(e.key); else if (!e.repeat) steps([{ press: KEYS[e.key] }]);
+};
+document.onkeyup = e => { keys.delete(e.key); };
+window.onblur = () => { keys.clear(); held.clear(); };
 // The chat (the app, or its chat agent while the app is closed) takes this
 // address again: its Web UI comes back. The chat agent starts only from the
 // button: it takes memory games need, so it never runs unasked.
@@ -223,6 +278,7 @@ function chat() {
 setInterval(chat, 3000);
 chat();
 setInterval(() => { if (!document.hidden && !busy) frame(); }, 1000);
+document.addEventListener("visibilitychange", () => { if (document.hidden) { held.clear(); keys.clear(); if (ws) ws.close(); if (vws) vws.close(); } });
 setInterval(status, 5000);
 status(); frame();
 </script></body></html>

@@ -1154,6 +1154,33 @@ void Server::handle(int fd) {
         console::Target t;
         std::string err;
         if (!console::target(e, t, err)) { error(fd, 409, err); return; }
+        if (m == "GET" && (req.path == "/console/v1/live" || req.path == "/console/v1/live/video") &&
+            to_lower(req.header("Upgrade")) == "websocket" && !req.header("Sec-WebSocket-Key").empty()) {
+            // The live controller and picture: the browser's WebSocket goes
+            // through to ocnxd as it is (its answer included), both ways,
+            // until either side closes.
+            std::string q;
+            for (const auto& kv : split(req.query, '&'))
+                if (!starts_with(kv, "password=") && !starts_with(kv, "token=") && !kv.empty()) q += (q.empty() ? "?" : "&") + kv;
+            int up = console::open_websocket(t, req.path.substr(8) + q, req.header("Sec-WebSocket-Key"), err);
+            if (up < 0) { error(fd, 502, err); return; }
+            char buf[16384];
+            while (running_) {
+                struct pollfd p[2] = {{fd, POLLIN, 0}, {up, POLLIN, 0}};
+                int r = poll(p, 2, 200);
+                if (r < 0) break;
+                if (r == 0) continue;
+                bool done = false;
+                for (int k = 0; k < 2 && !done; k++) {
+                    if (!(p[k].revents & (POLLIN | POLLHUP | POLLERR))) continue;
+                    ssize_t n = recv(p[k].fd, buf, sizeof buf, 0);
+                    done = n <= 0 || !send_all(p[1 - k].fd, buf, (size_t)n);
+                }
+                if (done) break;
+            }
+            close(up);
+            return;
+        }
         std::string path = req.path.substr(8) + (req.query.empty() ? "" : "?" + req.query);
         console::Reply r = console::call(t, m, path, req.body, 180);
         if (!r.error.empty()) { error(fd, 502, r.error); return; }

@@ -263,7 +263,14 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .cpb { min-width: 34px; height: 30px; padding: 0 6px; border-radius: 6px; background: var(--btn); box-shadow: var(--e-btn); color: var(--text); font-size: 12px; font-weight: var(--w-medium); }
 .conpad .grp .cpb { height: 34px; }
 .cpb:hover { background: linear-gradient(var(--hover), var(--hover)), var(--btn); }
-.cpb:active { background: var(--pressed); }
+.cpb:active, .cpb.on { background: var(--pressed); }
+.cstk { width: 72px; height: 72px; flex: none; border-radius: 50%; background: var(--btn); box-shadow: var(--e-btn); position: relative; touch-action: none; cursor: grab; }
+.cstk span { position: absolute; left: 21px; top: 21px; width: 30px; height: 30px; border-radius: 50%; background: var(--text); opacity: .5; pointer-events: none; }
+.conpad .mid { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; flex-wrap: wrap; }
+.conlive .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--icon-faint); display: inline-block; margin-right: 4px; }
+.conlive .dot.on { background: #12c905; }
+.conview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; display: none; }
+.conview.h264 video { display: block; }
 .conmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; color: var(--muted); }
 .conmeta .sp { flex: 1; }
 .conon { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 24px 24px; font-size: 13px; color: var(--muted); }
@@ -2515,9 +2522,10 @@ async function conRefresh() {
 function conPad() {
   const b = (n, l) => `<button class="cpb" data-cpress="${n}" title="${n}" aria-label="Press ${n}">${l || n}</button>`;
   const grid = cells => `<div class="grp">${cells.map(c => c ? b(c[0], c[1]) : "<span></span>").join("")}</div>`;
+  const stick = k => `<div class="cstk" data-stick="${k}" title="The ${k === "l" ? "left" : "right"} stick: drag it"><span></span></div>`;
   return `<div class="conpad"><div class="row">${b("ZL")}${b("L")}${b("MINUS", "−")}${b("CAPTURE", "◉")}${b("HOME", "⌂")}${b("PLUS", "+")}${b("R")}${b("ZR")}</div>` +
-    grid([null, ["UP", "▲"], null, ["LEFT", "◀"], null, ["RIGHT", "▶"], null, ["DOWN", "▼"], null]) +
-    grid([null, ["X"], null, ["Y"], null, ["A"], null, ["B"], null]) + "</div>";
+    `<div class="mid">${stick("l")}` + grid([null, ["UP", "▲"], null, ["LEFT", "◀"], null, ["RIGHT", "▶"], null, ["DOWN", "▼"], null]) +
+    grid([null, ["X"], null, ["Y"], null, ["A"], null, ["B"], null]) + `${stick("r")}</div><div class="row">${b("LSTICK", "LS")}${b("RSTICK", "RS")}</div></div>`;
 }
 function consoleHTML() {
   const c = R.con;
@@ -2531,12 +2539,14 @@ function consoleHTML() {
   const st = R.conStatus || {};
   const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : "HOME menu";
   let h = `<div class="rsum"><span>${app}</span><span class="sp"></span><span>${st.firmware ? "Firmware " + esc(st.firmware) + (st.simulated ? " · simulated" : "") : ""}</span></div>`;
-  h += `<div class="conview"><img id="conimg" alt="The console's screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
-  h += conPad();
+  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="The console's screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
+  h += conPad() + `<div class="conmeta conlive" id="conlive">${liveHTML()}</div>`;
   if (c.here) h += `<div class="conmeta"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Also from the local network${c.lan && c.address ? " (" + esc(c.address) + ":" + c.port + ")" : ""}</label><span class="sp"></span>` +
     `<button class="btn" data-con="token" title="Copy the token a PC needs">Copy token</button><button class="btn" data-con="disable">Turn off</button></div>`;
   if (c.here) h += `<div class="pnote">${c.overlay_loader ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, its prompts and tasks, cheats and macros." : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand."}</div>`;
-  return h + `<div class="pnote">Tap, hold or drag on the picture to touch the console's screen there; games may ignore touches while it's docked. ${warn}</div>`;
+  return h + `<div class="pnote">Tap, hold or drag on the picture to touch the console's screen there; games may ignore touches while it's docked. ` +
+    `Keys (by where they are on a US keyboard): WASD left stick, TFGH right stick, arrows D-pad, L A, K B, I X, J Y, Q L, E R, U ZL, O ZR, Enter +, Backspace −, Home HOME, C LS, N RS. ` +
+    `A controller plugged into this computer works too (buttons by position). ${warn}</div>`;
 }
 let conBusy = false, conTick = 0;
 async function conFrame() {
@@ -2544,6 +2554,7 @@ async function conFrame() {
   conBusy = true;
   try {
     if (++conTick % 8 === 0) { R.conStatus = await api("GET", "/console/v1/status"); }
+    if (LV.vok) { conBusy = false; return; }
     const r = await fetch("/console/v1/screen.jpg", { headers: PW ? { Authorization: "Bearer " + PW } : {} });
     if (r.ok) {
       const u = URL.createObjectURL(await r.blob());
@@ -2576,6 +2587,343 @@ async function conAction(what) {
   } catch (e) { fail(e); }
   renderPanel();
 }
+// ─── The live controller and picture: WebSockets to the sysmodule ────────────
+// /console/v1/live takes the buttons, sticks, finger and keys as they change,
+// so a button stays down while it's held; /console/v1/live/video sends the
+// screen as it changes. Without them (an older sysmodule) the pad taps.
+const BTN = { A: 1, B: 2, X: 4, Y: 8, LSTICK: 16, RSTICK: 32, L: 64, R: 128, ZL: 256, ZR: 512, PLUS: 1024, MINUS: 2048, LEFT: 4096, UP: 8192, RIGHT: 16384, DOWN: 32768, HOME: 262144, CAPTURE: 524288 };
+const KEYB = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", KeyL: "A", KeyK: "B", KeyI: "X", KeyJ: "Y", KeyQ: "L", KeyE: "R", KeyU: "ZL", KeyO: "ZR", Enter: "PLUS", Backspace: "MINUS", Home: "HOME", KeyC: "LSTICK", KeyN: "RSTICK" };
+const KEYSTK = { l: ["KeyW", "KeyA", "KeyS", "KeyD"], r: ["KeyT", "KeyF", "KeyG", "KeyH"] };
+const GPB = ["B", "A", "Y", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LSTICK", "RSTICK", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "CAPTURE"];
+const LV = { h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0,
+  vws: null, vok: false, vtried: 0, video: "", vsrc: "", vwhy: "", busy: false, touch: null };
+const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
+const lvSend = o => { if (LV.ok) LV.ws.send(JSON.stringify(o)); };
+function liveHTML() {
+  const st = LV.ok ? `<span class="dot on"></span>Live: buttons stay down while you hold them` : LV.ws ? `<span class="dot"></span>Connecting…` :
+    `<span class="dot"></span>Taps only: the live controller didn't connect (an older sysmodule? Restart it in Settings › Console control)`;
+  const pic = LV.video === "h264" ? "game video" + (LV.vsrc ? " from " + esc(LV.vsrc) : "") : "live picture" + (LV.h264 && LV.vwhy ? " (" + esc(LV.vwhy) + ")" : "");
+  return `<span>${st}${LV.vok ? " · " + pic : ""}${LV.gp ? " · " + esc(LV.gp.slice(0, 40)) : ""}</span><span class="sp"></span>` +
+    `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Keys type on the console</label>` +
+    (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "");
+}
+function renderLive() { const el = $("#conlive"); if (el) el.innerHTML = liveHTML(); }
+function lvConnect() {
+  if (!LV.ws && Date.now() - LV.tried > 5000) {
+    LV.tried = Date.now();
+    const ws = LV.ws = new WebSocket(lvUrl("live"));
+    ws.onopen = () => { LV.ok = true; LV.sent = ""; renderLive(); };
+    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.error) toast(d.error, "error"); } catch (_) {} };
+    ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; } if (e.code === 4000) toast(e.reason || "Another browser took the controller"); renderLive(); };
+  }
+  if (!LV.vws && Date.now() - LV.vtried > 5000) {
+    LV.vtried = Date.now();
+    const v = LV.vws = new WebSocket(lvUrl("live/video?fps=20" + (LV.h264 && MSE ? "&video=h264" : "")));
+    v.binaryType = "arraybuffer";
+    v.onmessage = e => {
+      if (typeof e.data === "string") {
+        let d = {};
+        try { d = JSON.parse(e.data); } catch (_) {}
+        if (d.video) { LV.vok = true; LV.vsrc = d.source || ""; LV.vwhy = d.why || ""; if (d.video !== LV.video) mvReset(); lvVideoMode(d.video); renderLive(); }
+        if (d.error !== undefined) conShowErr(d.error);
+        return;
+      }
+      const u8 = new Uint8Array(e.data);
+      if (u8[0] === 1) lvJpeg(u8.subarray(1));
+      else if (u8[0] === 2) { const dv = new DataView(e.data); lvH264(u8.subarray(9), dv.getUint32(1, true) + dv.getUint32(5, true) * 2 ** 32); }
+    };
+    v.onclose = () => { if (LV.vws === v) { LV.vws = null; LV.vok = false; lvVideoMode(""); renderLive(); } };
+  }
+}
+function lvClose() {
+  lvRelease();
+  for (const k of ["ws", "vws"]) if (LV[k]) { const w = LV[k]; LV[k] = null; try { w.close(); } catch (_) {} }
+  LV.ok = LV.vok = false;
+  LV.tried = LV.vtried = 0;
+  lvVideoMode("");
+}
+function lvRelease() {
+  LV.held.clear(); LV.keys.clear(); LV.stk = { l: [0, 0], r: [0, 0] };
+  if (LV.touch) { LV.touch = null; lvSend({ touch: null }); }
+  if (LV.kbSent && LV.kbSent !== "[0]") { lvSend({ keys: [0] }); LV.kbSent = "[0]"; }
+}
+function conShowErr(m) {
+  if (R.conErr === m) return;
+  R.conErr = m;
+  const v = document.querySelector(".conview");
+  if (!v) return;
+  let el = v.querySelector(".conerr");
+  if (!m) { if (el) el.remove(); return; }
+  if (!el) { el = document.createElement("div"); el.className = "conerr"; v.appendChild(el); }
+  el.textContent = m;
+}
+function lvJpeg(bytes) {
+  const img = $("#conimg");
+  if (LV.busy && img) return;   // still showing the last one: this one is skipped
+  const u = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })), old = R.conUrl;
+  R.conUrl = u;
+  if (R.conErr) conShowErr("");
+  if (!img) { if (old) URL.revokeObjectURL(old); return; }
+  LV.busy = true;
+  img.onload = img.onerror = () => { LV.busy = false; if (old) URL.revokeObjectURL(old); };
+  img.src = u;
+}
+function lvVideoMode(m) {
+  LV.video = m;
+  if (m !== "h264") mvReset();
+  const v = document.querySelector(".conview");
+  if (v) v.classList.toggle("h264", m === "h264");
+}
+// ─── The game's video: H.264 into fragmented MP4 for the page's player ──────
+const MSE = window.ManagedMediaSource || window.MediaSource;
+const MV = { el: null, ms: null, sb: null, q: [], seq: 0, t: 0, ts: 0, init: null, sps: null, pps: null };
+function mvReset() {
+  if (MV.ms && MV.el) { MV.el.removeAttribute("src"); MV.el.load(); }
+  Object.assign(MV, { ms: null, sb: null, q: [], seq: 0, t: 0, ts: 0, init: null });
+}
+// The player starts over: a key frame now, instead of at the next one.
+function mvRestart() {
+  mvReset();
+  if (LV.vws && LV.vws.readyState === 1) LV.vws.send('{"key":true}');
+}
+function nalsOf(u8) {
+  const out = [], n = u8.length;
+  let i = 0, s = -1;
+  while (i + 3 <= n) {
+    let c = 0;
+    if (u8[i] === 0 && u8[i + 1] === 0) c = u8[i + 2] === 1 ? 3 : i + 4 <= n && u8[i + 2] === 0 && u8[i + 3] === 1 ? 4 : 0;
+    if (!c) { i++; continue; }
+    if (s >= 0 && i > s) out.push(u8.subarray(s, i));
+    s = i += c;
+  }
+  if (s >= 0 && s < n) out.push(u8.subarray(s));
+  return out;
+}
+const mp4box = (type, ...parts) => {
+  const len = parts.reduce((a, p) => a + p.length, 8), b = new Uint8Array(len);
+  new DataView(b.buffer).setUint32(0, len);
+  for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
+  let o = 8;
+  for (const p of parts) { b.set(p, o); o += p.length; }
+  return b;
+};
+const u8of = (...a) => new Uint8Array(a.flatMap(v => Array.isArray(v) ? v : [v]));
+const be32 = v => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255], be16 = v => [v >> 8 & 255, v & 255];
+const zeros = n => new Array(n).fill(0);
+const MATRIX = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0];
+// The picture's size from its SPS.
+function spsSize(sps) {
+  const b = [];
+  for (let i = 1; i < sps.length; i++) { if (sps[i] === 3 && b.length >= 2 && b[b.length - 1] === 0 && b[b.length - 2] === 0) continue; b.push(sps[i]); }
+  let p = 0;
+  const bit = () => (b[p >> 3] >> (7 - (p++ & 7))) & 1, bits = n => { let v = 0; while (n--) v = v * 2 + bit(); return v; };
+  const ue = () => { let z = 0; while (!bit() && z < 31) z++; return 2 ** z - 1 + bits(z); }, se = () => { const v = ue(); return v & 1 ? (v + 1) / 2 : -v / 2; };
+  const prof = bits(8);
+  bits(16); ue();
+  let cf = 1;
+  if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(prof)) {
+    cf = ue();
+    if (cf === 3) bit();
+    ue(); ue(); bit();
+    if (bit()) for (let i = 0; i < (cf !== 3 ? 8 : 12); i++) if (bit()) { let last = 8, next = 8; for (let j = 0; j < (i < 6 ? 16 : 64); j++) { if (next) next = (last + se() + 256) % 256; last = next || last; } }
+  }
+  ue();
+  const poc = ue();
+  if (poc === 0) ue(); else if (poc === 1) { bit(); se(); se(); for (let n = ue(); n > 0; n--) se(); }
+  ue(); bit();
+  const w = ue() + 1, h = ue() + 1, fm = bit();
+  if (!fm) bit();
+  bit();
+  let c = [0, 0, 0, 0];
+  if (bit()) c = [ue(), ue(), ue(), ue()];
+  const cx = cf === 0 ? 1 : 2, cy = (cf === 1 ? 2 : 1) * (2 - fm);
+  return [w * 16 - (c[0] + c[1]) * cx, (2 - fm) * h * 16 - (c[2] + c[3]) * cy];
+}
+function mp4Init(sps, pps) {
+  const [w, h] = spsSize(sps);
+  const avcC = mp4box("avcC", u8of(1, sps[1], sps[2], sps[3], 0xff, 0xe1, be16(sps.length)), sps, u8of(1, be16(pps.length)), pps);
+  const avc1 = mp4box("avc1", u8of(zeros(6), 0, 1, zeros(16), be16(w), be16(h), 0, 0x48, 0, 0, 0, 0x48, 0, 0, zeros(4), 0, 1, zeros(32), 0, 0x18, 0xff, 0xff), avcC);
+  const full = (t, v, ...p) => mp4box(t, u8of(v, 0, 0, 0), ...p);
+  const stbl = mp4box("stbl", full("stsd", 0, u8of(be32(1)), avc1), full("stts", 0, u8of(be32(0))), full("stsc", 0, u8of(be32(0))),
+    full("stsz", 0, u8of(be32(0), be32(0))), full("stco", 0, u8of(be32(0))));
+  const minf = mp4box("minf", mp4box("vmhd", u8of(0, 0, 0, 1, zeros(8))), mp4box("dinf", full("dref", 0, u8of(be32(1)), mp4box("url ", u8of(0, 0, 0, 1)))), stbl);
+  const mdia = mp4box("mdia", full("mdhd", 0, u8of(zeros(8), be32(90000), be32(0), 0x55, 0xc4, 0, 0)),
+    full("hdlr", 0, u8of(zeros(4), [118, 105, 100, 101], zeros(12), [86, 105, 100, 101, 111, 0])), minf);
+  const tkhd = mp4box("tkhd", u8of(0, 0, 0, 3, zeros(8), be32(1), zeros(4), be32(0), zeros(8), zeros(8), MATRIX, be16(w), 0, 0, be16(h), 0, 0));
+  const mvhd = full("mvhd", 0, u8of(zeros(8), be32(1000), be32(0), 0, 1, 0, 0, 1, 0, zeros(10), MATRIX, zeros(24), be32(2)));
+  const mvex = mp4box("mvex", full("trex", 0, u8of(be32(1), be32(1), be32(0), be32(0), be32(0))));
+  return [mp4box("ftyp", u8of([105, 115, 111, 109], 0, 0, 2, 0, [105, 115, 111, 109], [105, 115, 111, 50], [97, 118, 99, 49], [109, 112, 52, 49])),
+    mp4box("moov", mvhd, mp4box("trak", tkhd, mdia), mvex)];
+}
+function mp4Frame(nals, key, dur) {
+  const size = nals.reduce((a, n) => a + 4 + n.length, 0), mdat = new Uint8Array(8 + size), dv = new DataView(mdat.buffer);
+  dv.setUint32(0, 8 + size);
+  mdat.set([109, 100, 97, 116], 4);
+  let o = 8;
+  for (const n of nals) { dv.setUint32(o, n.length); mdat.set(n, o + 4); o += 4 + n.length; }
+  const t = MV.t;
+  MV.t += dur;
+  const full = (tp, v, f, ...p) => mp4box(tp, u8of(v, f >> 16 & 255, f >> 8 & 255, f & 255), ...p);
+  const traf = len => mp4box("traf", full("tfhd", 0, 0x020000, u8of(be32(1))),
+    full("tfdt", 1, 0, u8of(be32(Math.floor(t / 2 ** 32)), be32(t >>> 0))),
+    full("trun", 0, 0x0701, u8of(be32(1), be32(len), be32(dur), be32(size), be32(key ? 0x02000000 : 0x01010000))));
+  const mfhd = full("mfhd", 0, 0, u8of(be32(++MV.seq)));
+  let moof = mp4box("moof", mfhd, traf(0));
+  moof = mp4box("moof", mfhd, traf(moof.length + 8));
+  const out = new Uint8Array(moof.length + mdat.length);
+  out.set(moof);
+  out.set(mdat, moof.length);
+  return out;
+}
+function mvPump() {
+  const sb = MV.sb, v = MV.el;
+  if (!sb || sb.updating) return;
+  if (MV.q.length) {
+    try { sb.appendBuffer(MV.q.shift()); } catch (e) { mvRestart(); }
+    return;
+  }
+  const b = v.buffered;
+  if (!b.length) return;
+  const end = b.end(b.length - 1);
+  // Live: never more than a moment behind the console.
+  if (end - v.currentTime > 0.3 || v.currentTime < b.start(0)) v.currentTime = Math.max(b.start(0), end - 0.04);
+  if (v.paused) v.play().catch(() => {});
+  if (v.currentTime - b.start(0) > 20) try { sb.remove(0, v.currentTime - 10); } catch (_) {}
+}
+// One message of the game's video: H.264 and its time in microseconds.
+function lvH264(data, ts) {
+  if (!MV.el) {
+    MV.el = document.createElement("video");
+    Object.assign(MV.el, { muted: true, playsInline: true, autoplay: true, disableRemotePlayback: true });
+  }
+  const box = document.querySelector(".conview");
+  if (box && MV.el.parentNode !== box) box.insertBefore(MV.el, box.children[1] || null);
+  // Pictures, each from a VCL unit that starts one (first_mb_in_slice 0).
+  const aus = [];
+  let cur = null, sps = null;
+  for (const n of nalsOf(data)) {
+    const t = n[0] & 31, slice = t === 1 || t === 5;
+    if (t === 7) MV.sps = sps = n; else if (t === 8) MV.pps = n;
+    if (!cur || (cur.vcl && (t === 9 || t === 6 || t === 7 || t === 8 || (slice && n[1] & 0x80)))) aus.push(cur = { nals: [], key: false, vcl: false });
+    if (slice) { cur.vcl = true; cur.key = cur.key || t === 5; }
+    if (t !== 7 && t !== 8 && t !== 9) cur.nals.push(n);
+  }
+  // Each picture lasts until the next: 60 a second from Switch Frame Tap, 30 from the recorder.
+  const dur = MV.ts && ts > MV.ts ? Math.min(9000, Math.max(750, Math.round((ts - MV.ts) * 0.09))) : 3000;
+  MV.ts = ts;
+  // A new size (docked, handheld): the player starts again with it.
+  if (sps && MV.init && (sps.length !== MV.init.length || sps.some((x, i) => x !== MV.init[i]))) mvReset();
+  for (const a of aus) {
+    if (!a.vcl) continue;
+    if (!MV.ms) {
+      if (!a.key || !MV.sps || !MV.pps) continue;
+      MV.init = MV.sps;
+      const codec = "avc1." + [...MV.sps.subarray(1, 4)].map(x => x.toString(16).padStart(2, "0")).join("");
+      if (!MSE.isTypeSupported(`video/mp4; codecs="${codec}"`)) { conShowErr("This browser can't play the game's video (" + codec + ")"); return; }
+      const ms = MV.ms = new MSE();
+      MV.el.src = URL.createObjectURL(ms);
+      MV.q = mp4Init(MV.sps, MV.pps);
+      ms.addEventListener("sourceopen", () => {
+        if (MV.ms !== ms) return;
+        MV.sb = ms.addSourceBuffer(`video/mp4; codecs="${codec}"`);
+        MV.sb.addEventListener("updateend", mvPump);
+        mvPump();
+      });
+    }
+    MV.q.push(mp4Frame(a.nals, a.key, dur));
+    if (MV.q.length > 90) { mvRestart(); return; }   // the player isn't keeping up: start again at a key frame
+  }
+  mvPump();
+}
+function lvGamepad() {
+  let pads = [];
+  try { pads = navigator.getGamepads ? [...navigator.getGamepads()] : []; } catch (_) {}
+  const g = pads.find(p => p && p.connected && p.mapping === "standard") || pads.find(p => p && p.connected);
+  if ((g ? g.id : "") !== LV.gp) { LV.gp = g ? g.id : ""; renderLive(); }
+  if (!g) return null;
+  let b = 0;
+  g.buttons.forEach((x, i) => { if (GPB[i] && (x.pressed || x.value > 0.5)) b |= BTN[GPB[i]]; });
+  const dz = v => Math.abs(v || 0) < 0.12 ? 0 : v, a = g.axes;
+  return { b, l: [dz(a[0]), -dz(a[1])], r: [dz(a[2]), -dz(a[3])] };
+}
+function lvState() {
+  let b = 0;
+  for (const n of LV.held.values()) b |= BTN[n] || 0;
+  const st = { l: LV.stk.l.slice(), r: LV.stk.r.slice() };
+  if (!LV.kb) {
+    for (const c of LV.keys) if (KEYB[c]) b |= BTN[KEYB[c]];
+    for (const k of ["l", "r"]) {
+      const [u, l, d, r] = KEYSTK[k].map(c => LV.keys.has(c) ? 1 : 0), x = r - l, y = u - d;
+      if (x || y) { const m = Math.hypot(x, y); st[k] = [x / m, y / m]; }
+    }
+  }
+  const g = lvGamepad();
+  if (g) {
+    b |= g.b;
+    for (const k of ["l", "r"]) if (g[k][0] || g[k][1]) st[k] = g[k];
+  }
+  const ax = v => Math.round(Math.max(-1, Math.min(1, v)) * 32767);
+  return [b, ax(st.l[0]), ax(st.l[1]), ax(st.r[0]), ax(st.r[1])];
+}
+function lvTick() {
+  LV.raf = 0;
+  if (!conOpen() || document.hidden) { lvClose(); return; }
+  lvConnect();
+  const s = lvState(), j = JSON.stringify(s);
+  if (LV.ok && (j !== LV.sent || Date.now() - LV.ping > 1000)) {
+    lvSend(j !== LV.sent ? { pad: s } : { ping: 1 });
+    if (j !== LV.sent) document.querySelectorAll("[data-cpress]").forEach(el => el.classList.toggle("on", !!(s[0] & BTN[el.dataset.cpress])));
+    LV.sent = j;
+    LV.ping = Date.now();
+  }
+  LV.raf = requestAnimationFrame(lvTick);
+}
+setInterval(() => { if (!LV.raf && conOpen() && !document.hidden) LV.raf = requestAnimationFrame(lvTick); }, 500);
+document.addEventListener("visibilitychange", () => { if (document.hidden) lvClose(); });
+window.addEventListener("blur", () => { LV.keys.clear(); LV.held.clear(); });
+// Keys: buttons and sticks, or (with "Keys type on the console") a USB keyboard.
+function hidOf(c) {
+  let m;
+  if ((m = /^Key([A-Z])$/.exec(c))) return 4 + m[1].charCodeAt(0) - 65;
+  if ((m = /^Digit([0-9])$/.exec(c))) return m[1] === "0" ? 39 : 29 + +m[1];
+  if ((m = /^F([0-9]+)$/.exec(c)) && +m[1] <= 12) return 57 + +m[1];
+  return { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53,
+    Comma: 54, Period: 55, Slash: 56, CapsLock: 57, Insert: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, IntlBackslash: 100 }[c] || 0;
+}
+function lvKeys(e) {
+  if (!conOpen() || e.ctrlKey || e.metaKey) return;
+  const t = e.target;
+  if (t && (t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable || (t.tagName === "INPUT" && t.type !== "checkbox"))) return;
+  const down = e.type === "keydown";
+  if (LV.kb) {
+    const code = hidOf(e.code);
+    if (!code && !/^(Shift|Alt)/.test(e.code)) return;
+    e.preventDefault();
+    if (code) down ? LV.keys.add(code) : LV.keys.delete(code);
+    const mods = (e.shiftKey ? 2 : 0) | (e.altKey ? (e.code === "AltRight" || e.getModifierState("AltGraph") ? 8 : 4) : 0);
+    const k = [mods, ...[...LV.keys].slice(0, 6)], j = JSON.stringify(k);
+    if (j !== LV.kbSent) { lvSend({ keys: k }); LV.kbSent = j; }
+    return;
+  }
+  if (!KEYB[e.code] && !KEYSTK.l.includes(e.code) && !KEYSTK.r.includes(e.code)) return;
+  e.preventDefault();
+  down ? LV.keys.add(e.code) : LV.keys.delete(e.code);
+}
+document.addEventListener("keydown", lvKeys);
+document.addEventListener("keyup", lvKeys);
+$("#rbody").addEventListener("change", e => {
+  if (e.target.matches("[data-lvh264]")) {
+    LV.h264 = e.target.checked;
+    localStorage.setItem("oc.h264", LV.h264 ? "1" : "0");
+    if (LV.vws) { const w = LV.vws; LV.vws = null; LV.vok = false; w.close(); }
+    LV.vtried = 0;
+    return;
+  }
+  if (!e.target.matches("[data-lvkb]")) return;
+  lvRelease();
+  LV.kb = e.target.checked;
+  e.target.blur();
+});
 function todosHTML() {
   const list = R.todosFor === S.sid && R.todos ? R.todos : null;
   if (!S.sid || (list && !list.length)) return pempty("checklist", "No to-dos", "When the agent plans a longer job, its to-do list shows up here and updates as it works.");
@@ -3242,19 +3590,57 @@ const conSpot = e => {
   return [Math.min(1279, Math.max(0, Math.round((e.clientX - r.left) / r.width * 1280))), Math.min(719, Math.max(0, Math.round((e.clientY - r.top) / r.height * 720)))];
 };
 const conFar = (a, b, d) => Math.hypot(a[0] - b[0], a[1] - b[1]) >= d;
-let conFinger = null;
+let conFinger = null, conHold = null;
+const stickAt = (el, e) => {
+  const r = el.getBoundingClientRect(), rad = r.width / 2;
+  let x = (e.clientX - r.left - rad) / (rad - 15), y = (e.clientY - r.top - rad) / (rad - 15);
+  const m = Math.hypot(x, y);
+  if (m > 1) { x /= m; y /= m; }
+  el.firstChild.style.transform = `translate(${x * (rad - 15)}px, ${y * (rad - 15)}px)`;
+  return [x, -y];
+};
 $("#rbody").addEventListener("pointerdown", e => {
+  const cp = e.target.closest("[data-cpress]"), sk = e.target.closest("[data-stick]");
+  if (cp || sk) {
+    // Held while the finger or button stays down (live), or tapped.
+    e.preventDefault();
+    (cp || sk).setPointerCapture(e.pointerId);
+    conHold = { id: e.pointerId, el: cp || sk, t: Date.now(), v: [0, 0] };
+    if (cp) LV.held.set(e.pointerId, cp.dataset.cpress);
+    else LV.stk[sk.dataset.stick] = conHold.v = stickAt(sk, e);
+    return;
+  }
   if (e.target.id !== "conimg") return;
   e.preventDefault();
   e.target.setPointerCapture(e.pointerId);
   conFinger = { t: Date.now(), pts: [conSpot(e)] };
+  if (LV.ok) { LV.touch = conSpot(e); lvSend({ touch: LV.touch }); }
 });
 $("#rbody").addEventListener("pointermove", e => {
-  if (conFinger && conFinger.pts.length < 40 && conFar(conSpot(e), conFinger.pts[conFinger.pts.length - 1], 12)) conFinger.pts.push(conSpot(e));
+  if (conHold && conHold.id === e.pointerId && conHold.el.dataset.stick) { LV.stk[conHold.el.dataset.stick] = conHold.v = stickAt(conHold.el, e); return; }
+  if (!conFinger) return;
+  const p = conSpot(e);
+  if (LV.ok && LV.touch) { if (conFar(p, LV.touch, 2)) { LV.touch = p; lvSend({ touch: p }); } return; }
+  if (conFinger.pts.length < 40 && conFar(p, conFinger.pts[conFinger.pts.length - 1], 12)) conFinger.pts.push(p);
 });
-$("#rbody").addEventListener("pointercancel", () => { conFinger = null; });
+const conLetGo = e => {
+  if (conHold && conHold.id === e.pointerId) {
+    const h = conHold, ms = Math.min(5000, Math.max(60, Date.now() - h.t));
+    conHold = null;
+    LV.held.delete(e.pointerId);
+    if (h.el.dataset.stick) { LV.stk[h.el.dataset.stick] = [0, 0]; h.el.firstChild.style.transform = ""; }
+    if (!LV.ok && e.type === "pointerup") {
+      if (h.el.dataset.cpress) conInput([{ press: h.el.dataset.cpress, ms }]);
+      else if (h.v[0] || h.v[1]) conInput([{ stick: h.el.dataset.stick === "l" ? "left" : "right", x: h.v[0], y: h.v[1], ms }]);
+    }
+    return true;
+  }
+  if (LV.touch) { LV.touch = null; conFinger = null; lvSend({ touch: null }); return true; }
+  return false;
+};
+$("#rbody").addEventListener("pointercancel", e => { conLetGo(e); conFinger = null; });
 $("#rbody").addEventListener("pointerup", e => {
-  if (!conFinger || !$("#conimg")) return;
+  if (conLetGo(e) || !conFinger || !$("#conimg")) return;
   const f = conFinger, p = conSpot(e), ms = Math.min(5000, Math.max(80, Date.now() - f.t));
   conFinger = null;
   if (conFar(p, f.pts[f.pts.length - 1], 4)) f.pts.push(p);
@@ -3262,7 +3648,7 @@ $("#rbody").addEventListener("pointerup", e => {
 });
 $("#rbody").onclick = async e => {
   const cp = e.target.closest("[data-cpress]");
-  if (cp) { e.preventDefault(); return conInput([{ press: cp.dataset.cpress }]); }
+  if (cp) { e.preventDefault(); return; }   // pointerdown and pointerup press it
   const cn = e.target.closest("[data-con]");
   if (cn && !(cn.tagName === "INPUT" && cn.id === "conlan")) { if (cn.tagName !== "INPUT") e.preventDefault(); return conAction(cn.dataset.con); }
   const ts = e.target.closest("[data-tstop]");

@@ -136,6 +136,8 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
 | `POST /v1/input` `{"steps":[...]}` | runs input steps (below) |
 | `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |
+| `GET /v1/live` (WebSocket) | the live controller: buttons, sticks, touch and keys held for as long as the browser holds them (below) |
+| `GET /v1/live/video[?video=h264&fps=N&overlays=1]` (WebSocket) | the live picture: JPEG pictures, or the game's video (below) |
 | `POST /v1/input/record` `{"seconds":5}` | records the player's controller as steps |
 | `GET /v1/process/info` | the game's program id, build id and memory areas |
 | `POST /v1/process/pause`, `/resume` | pauses or resumes the game |
@@ -163,6 +165,41 @@ Input steps: `{"press": "A"}` (or `["ZL","R"]`, `"A+B"`, with `ms` and `gap`),
 `{"wait": ms}`, `{"touch": [x, y], "ms"?}`, `{"swipe": [[x, y], ...], "ms"?}`,
 `{"type": "text"}`, `{"key": "Enter"}`, `{"repeat": n, "steps": [...]}`.
 Buttons: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE`.
+
+### Live control
+
+`/v1/live` and `/v1/live/video` are WebSockets (the token as `?token=` or
+a Bearer header), for one browser each: a second one takes over, and the
+first is closed with code 4000. On the WebUI's port, while the app is
+closed, they are `/console/v1/live` and `/console/v1/live/video`; the app
+passes the same paths through to the sysmodule while it's open.
+
+`/v1/live` answers `{"ok":true}` and takes text messages as things change:
+`{"pad": [buttons, lx, ly, rx, ry]}` (button bits: A 1, B 2, X 4, Y 8,
+LSTICK 16, RSTICK 32, L 64, R 128, ZL 256, ZR 512, PLUS 1024, MINUS 2048,
+LEFT 4096, UP 8192, RIGHT 16384, DOWN 32768, HOME 262144, CAPTURE 524288;
+sticks -32767..32767), `{"touch": [x, y]}` and `{"touch": null}` (1280x720),
+`{"keys": [modifiers, usage...]}` (a USB keyboard's, up to six keys), and
+`{"ping": 1}`. What it holds stays down until the browser lets go, leaves,
+or sends nothing for 3 seconds (`{"released": ...}` says so). The agent's
+input steps stop when the browser takes the controller.
+
+`/v1/live/video` sends binary messages whose first byte says what follows:
+1, a JPEG picture; 2, the time in microseconds (8 bytes, little-endian)
+and then one H.264 picture in Annex B form (SPS and PPS before each key
+frame). A text message comes first and whenever that changes:
+`{"video": "jpeg" | "h264", "fps": N, "why": "...", "source": "..."}`.
+`fps` (1-30, 15 by default) paces the pictures. With `video=h264` it sends
+the running game's video: from
+[Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap) when it
+runs (program `0100000000000C20`, its Connection set to Network: the
+sysmodule is its viewer, on `127.0.0.1:9950`, or `"frame_tap": "IP:PORT"`
+in `console-control.json`), up to 1080p60; else the console's recorder
+(grc:d), 720p30. While there is none (the HOME menu) it sends pictures,
+and `why` says why. The browser may send `{"fps": N}`, `{"overlays": true}`
+and `{"key": true}` (a key frame now, after its player started over). The
+recorder is never begun while SysDVR or Switch Frame Tap runs: a second
+user makes it stop the console.
 
 ## Building
 

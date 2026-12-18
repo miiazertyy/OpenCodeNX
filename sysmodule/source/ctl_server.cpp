@@ -137,6 +137,8 @@ void nap(int ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 
 }  // namespace
 
+std::string query_param(const std::string& query, const std::string& key) { return query_get(query, key); }
+
 bool config_load(const std::string& path, Config& out) {
     FILE* f = fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -157,6 +159,7 @@ bool config_load(const std::string& path, Config& out) {
     if (out.web_port < 0 || out.web_port > 65535 || out.web_port == out.port) out.web_port = 0;
     out.web_open = w["open"].boolean(false);
     out.web_agent = w["agent"].boolean(true);
+    if (j["frame_tap"].is_string()) out.frame_tap = j["frame_tap"].str();
     return out.token.size() >= 16;
 }
 
@@ -178,6 +181,17 @@ Server::~Server() {
     q_cv_.notify_all();
     for (pthread_t t : workers_) pthread_join(t, nullptr);
     while (conns_ > 0) nap(10);
+    if (vid_started_) {
+        {
+            std::lock_guard<std::mutex> g(vid_mu_);
+            vid_quit_ = true;
+        }
+        vid_cv_.notify_all();
+        // On the console a read from grc:d may wait for a game without end:
+        // then the thread is left to the end of the process.
+        for (int i = 0; i < 200 && !vid_exited_; i++) nap(10);
+        if (vid_exited_) pthread_join(vid_thread_, nullptr);
+    }
     for (auto& h : held_) close(h.fd);
     held_.clear();
     std::lock_guard<std::mutex> g(closing_mu_);
@@ -465,6 +479,7 @@ bool Server::reload_config() {
     cfg_.web_port = c.web_port;
     cfg_.web_open = c.web_open;
     cfg_.web_agent = c.web_agent;
+    cfg_.frame_tap = c.frame_tap;
     if (moved) { cfg_.port = c.port; cfg_.lan = c.lan; }
     return moved;
 }
@@ -815,7 +830,7 @@ void Server::connection(int fd, bool web_port) {
         std::string target = sp1 == std::string::npos ? "" : head.substr(sp1 + 1, sp2 - sp1 - 1);
         path = target.substr(0, target.find('?'));
         std::string query = target.find('?') == std::string::npos ? "" : target.substr(target.find('?') + 1);
-        std::string auth;
+        std::string auth, upgrade, ws_key;
         size_t clen = 0;
         size_t i = head.find("\r\n");
         while (i != std::string::npos && i < head.size()) {
@@ -828,8 +843,37 @@ void Server::connection(int fd, bool web_port) {
                 for (auto& c : k) c = (char)tolower((unsigned char)c);
                 if (k == "content-length") clen = (size_t)strtoull(v.c_str(), nullptr, 10);
                 else if (k == "authorization") auth = v;
+                else if (k == "upgrade") upgrade = v;
+                else if (k == "sec-websocket-key") ws_key = v;
             }
             i = e;
+        }
+        // The live controller and picture (ctl_live.cpp): WebSockets that
+        // keep this thread until the browser leaves.
+        std::string live_path = web_port ? (path.compare(0, 12, "/console/v1/") == 0 ? "/v1/" + path.substr(12) : "") : path;
+        bool live_route = live_path == "/v1/live" || live_path == "/v1/live/video";
+        std::string lower_up = upgrade;
+        for (auto& c : lower_up) c = (char)tolower((unsigned char)c);
+        if (live_route && method == "GET" && lower_up == "websocket" && !ws_key.empty()) {
+            bool allowed;
+            if (web_port) {
+                bool open;
+                {
+                    std::lock_guard<std::mutex> g(cfg_mu_);
+                    open = cfg_.web_open;
+                }
+                std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
+                allowed = open || device_allowed(token);
+            } else {
+                allowed = authorized(auth, query);
+            }
+            if (allowed) {
+                live(fd, ws_key, live_path == "/v1/live/video", query);
+                done_with(fd);
+                conns_--;
+                note_heap(false);
+                return;
+            }
         }
         size_t hsize = 0, hfree = 0, hpeak = 0;
         bool known = be_.heap(hsize, hfree, hpeak);
