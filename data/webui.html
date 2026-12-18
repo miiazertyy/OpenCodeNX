@@ -187,7 +187,7 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .ahd p { margin: 4px 0 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; font-size: 13px; line-height: 20px; color: var(--muted); }
 .ast { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
 .ast.ok { color: var(--ok); } .ast.bad { color: var(--bad); }
-.ast .spin { width: 12px; height: 12px; }
+.ast .spin { width: 14px; height: 14px; }
 .dim { color: var(--faint); }
 .aact { display: flex; align-items: center; gap: 8px; flex: none; }
 .aerr { display: flex; gap: 16px; padding: 14px 16px; border-radius: 8px; background: var(--l1); box-shadow: inset 0 0 0 0.5px var(--bm); font-size: 13px; line-height: 20px; }
@@ -433,8 +433,22 @@ summary:hover .chev { color: var(--icon); }
 .tool.err .ti { color: var(--bad); }
 .tool .er { color: var(--bad); white-space: pre-wrap; font-size: 13px; margin: 2px 0 4px 24px; word-break: break-word; }
 .tool .tb { margin: 4px 0 6px 24px; }
-.spin { width: 12px; height: 12px; margin: 2px; border-radius: 2px; border: 1.5px solid var(--icon-faint); border-top-color: var(--icon); animation: rot .8s linear infinite; flex: none; }
-@keyframes rot { to { transform: rotate(360deg) } }
+/* OpenCode's activity spinner, Soft Radar: 5x5 dots, the lit one sweeping
+   clockwise around each ring with a fading trail, the centre steady. The
+   dots and their curves are OpenCode's (spinner-radar.ts, MIT); see spin(). */
+.spin { width: 16px; height: 16px; flex: none; color: var(--icon-muted); }
+.spin rect { fill: currentColor; opacity: .2; animation: 1.8s linear infinite; }
+.spin .rs { opacity: .64; animation: none; }
+.spin .r0 { animation-name: rd0; }
+.spin .r1 { animation-name: rd1; }
+.spin .r2 { animation-name: rd2; }
+.spin .r3 { animation-name: rd3; }
+.spin .r4 { animation-name: rd4; }
+@keyframes rd0{0%{opacity:1} 2.55%{opacity:1} 4.05%{opacity:0.634} 8%{opacity:0.611} 12%{opacity:0.558} 16%{opacity:0.463} 20%{opacity:0.369} 24%{opacity:0.305} 28%{opacity:0.263} 32%{opacity:0.236} 36%{opacity:0.218} 40%{opacity:0.207} 44%{opacity:0.202} 48%{opacity:0.2} 95.95%{opacity:0.2} 97.45%{opacity:1} 100%{opacity:1}}
+@keyframes rd1{0%{opacity:1} 3.7%{opacity:1} 5.2%{opacity:0.627} 8%{opacity:0.611} 12%{opacity:0.558} 16%{opacity:0.463} 20%{opacity:0.369} 24%{opacity:0.305} 28%{opacity:0.263} 32%{opacity:0.236} 36%{opacity:0.218} 40%{opacity:0.207} 44%{opacity:0.202} 48%{opacity:0.2} 95.95%{opacity:0.2} 97.45%{opacity:1} 100%{opacity:1}}
+@keyframes rd2{0%{opacity:1} 3.7%{opacity:1} 5.2%{opacity:0.627} 8%{opacity:0.611} 12%{opacity:0.558} 16%{opacity:0.463} 20%{opacity:0.369} 24%{opacity:0.305} 28%{opacity:0.263} 32%{opacity:0.236} 36%{opacity:0.218} 40%{opacity:0.207} 44%{opacity:0.202} 48%{opacity:0.2} 94.8%{opacity:0.2} 96.3%{opacity:1} 100%{opacity:1}}
+@keyframes rd3{0%{opacity:1} 2.55%{opacity:1} 4.05%{opacity:0.634} 8%{opacity:0.611} 12%{opacity:0.558} 16%{opacity:0.463} 20%{opacity:0.369} 24%{opacity:0.305} 28%{opacity:0.263} 32%{opacity:0.236} 36%{opacity:0.218} 40%{opacity:0.207} 44%{opacity:0.202} 48%{opacity:0.2} 94.8%{opacity:0.2} 96.3%{opacity:1} 100%{opacity:1}}
+@keyframes rd4{0%{opacity:1} 6.25%{opacity:1} 7.75%{opacity:0.613} 8%{opacity:0.611} 12%{opacity:0.558} 16%{opacity:0.463} 20%{opacity:0.369} 24%{opacity:0.305} 28%{opacity:0.263} 32%{opacity:0.236} 36%{opacity:0.218} 40%{opacity:0.207} 44%{opacity:0.202} 48%{opacity:0.2} 92.25%{opacity:0.2} 93.75%{opacity:1} 100%{opacity:1}}
 .shell { background: var(--l1); box-shadow: 0 0 0 0.5px var(--bd); border-radius: 6px; padding: 8px 12px; font: 12.5px/1.55 var(--mono); }
 .shell .cmd { color: var(--text); white-space: pre-wrap; word-break: break-all; }
 .shell .cmd b { color: var(--faint); font-weight: 400; }
@@ -458,6 +472,7 @@ pre.diff .c { color: var(--muted); }
 .divider { display: flex; align-items: center; gap: 12px; color: var(--faint); font-size: 12px; margin: 20px 0; }
 .divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--bm); }
 #wk { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 13px; padding-bottom: 16px; }
+#wks { display: flex; }
 .shim { background: linear-gradient(90deg, var(--faint) 0%, var(--text) 50%, var(--faint) 100%); background-size: 200% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shim 1.6s linear infinite; }
 @keyframes shim { from { background-position: 100% 0 } to { background-position: -100% 0 } }
 
@@ -772,7 +787,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <div id="empty"></div>
           <div id="older" hidden><button class="btn ghost" id="olderbtn"></button></div>
           <div id="msgs"></div>
-          <div id="wk" hidden><span class="spin"></span><span class="shim">Working</span><span id="wkt"></span></div>
+          <div id="wk" hidden><span id="wks"></span><span class="shim">Working</span><span id="wkt"></span></div>
         </div>
         <div id="dock"></div>
         <div id="composer">
@@ -882,6 +897,16 @@ const ICONS = {
   "expand": ["0 0 16 16", "<path d=\"M10.5 4.5L8 2L5.5 4.5M10.5 11.5L8 14L5.5 11.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M2.5 8H13.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "outline-rotate-clockwise": ["0 0 16 16", "<path d=\"M14.1992 8C14.1992 9.18669 13.8473 10.3467 13.188 11.3334C12.5288 12.3201 11.5917 13.0892 10.4953 13.5433C9.39897 13.9974 8.19257 14.1162 7.02868 13.8847C5.86479 13.6532 4.7957 13.0818 3.95658 12.2426C3.11747 11.4035 2.54602 10.3344 2.31451 9.17054C2.083 8.00666 2.20182 6.80026 2.65594 5.7039C3.11007 4.60754 3.87911 3.67047 4.8658 3.01118C5.85249 2.35189 7.01253 2 8.19922 2C9.87922 2 11.4859 2.66667 12.6926 3.82667L14.1992 5.33333M10.866 5.33333L14.1992 5.33333L14.1993 2\" stroke=\"currentColor\" stroke-linecap=\"square\" stroke-linejoin=\"round\"/>"],
 };
+// OpenCode's Soft Radar spinner: each dot [x, y, curve (-1: the steady
+// centre), delay]. Every spinner shares one clock, so they all stay in phase
+// and a redraw doesn't start one over.
+const RADAR = [[1,1,0,-1.575],[4,1,1,-1.667],[7,1,2,0],[10,1,3,-0.133],[13,1,0,-0.225],[1,4,3,-1.483],[4,4,4,-1.575],[7,4,4,0],[10,4,4,-0.225],[13,4,1,-0.317],[1,7,2,-1.35],[4,7,4,-1.35],[7,7,-1,0],[10,7,4,-0.45],[13,7,2,-0.45],[1,10,1,-1.217],[4,10,4,-1.125],[7,10,4,-0.9],[10,10,4,-0.675],[13,10,3,-0.583],[1,13,0,-1.125],[4,13,3,-1.033],[7,13,2,-0.9],[10,13,1,-0.767],[13,13,0,-0.675]];
+function spin() {
+  const t = (performance.now() / 1000) % 1.8;
+  return '<svg class="spin" viewBox="0 0 16 16" aria-hidden="true">' + RADAR.map(([x, y, c, d]) =>
+    `<rect x="${x}" y="${y}" width="2" height="2" rx=".48"` + (c < 0 ? ' class="rs"/>' : ` class="r${c}" style="animation-delay:${(d - t).toFixed(3)}s"/>`)).join("") + "</svg>";
+}
+
 function icon(name, cls) {
   const ic = ICONS[name] || ICONS["code"];
   const vb = Array.isArray(ic) ? ic[0] : "0 0 20 20", body = Array.isArray(ic) ? ic[1] : ic;
@@ -1363,7 +1388,7 @@ function toolHTML(p) {
     case "github_install": ic = "download"; label = "GitHub"; arg = inp.repo || arg; if (running && st.title) extra = esc(st.title); break;
     case "power": ic = "monitor"; label = "Power"; arg = inp.action || ""; break;
   }
-  const head = (running ? `<span class="spin"></span>` : icon(failed ? "warning" : ic, "ti")) +
+  const head = (running ? spin() : icon(failed ? "warning" : ic, "ti")) +
     `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}">${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
   const err = failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "";
   const cls = `part tool${running ? " run" : ""}${failed ? " err" : ""}`;
@@ -1649,7 +1674,9 @@ function renderStatus() {
   }
   send.disabled = !stop && !input.value.trim() && !S.atts.length;
   const timer = S.retry[S.sid] || (S.turnStart ? fmtDur(Date.now() - S.turnStart) : "");
-  $("#wk").hidden = !busy || !S.sid;
+  const wk = $("#wk"), wkOn = busy && !!S.sid;
+  if (wkOn && wk.hidden) $("#wks").innerHTML = spin();   // in phase with the others
+  wk.hidden = !wkOn;
   $("#wkt").textContent = timer;
   $("#busytext").textContent = busy && S.retry[S.sid] ? S.retry[S.sid] : "";
   document.title = (unseen ? `(${unseen}) ` : "") + (s ? (s.title || "Untitled") + " · OpenCodeNX" : "OpenCodeNX");
@@ -2084,7 +2111,7 @@ function renderQueue() {
     const more = q.files ? `${q.files} attachment${q.files > 1 ? "s" : ""}` : "";
     const text = (q.text || "").replace(/\s+/g, " ").trim();
     const pend = q.steer && working;
-    const acts = pend ? `<span class="spin"></span>` :
+    const acts = pend ? spin() :
       `<button class="btn ghost sm" data-qa="steer" title="${working ? "Send without interrupting" : "Send"}">${icon("arrow-up")}${working ? "Steer" : "Send"}</button>` +
       `<button class="ib sm" data-qa="undo" title="Undo" aria-label="Undo">${icon("reset")}</button>` +
       `<button class="ib sm" data-qa="remove" title="Remove" aria-label="Remove">${icon("close")}</button>`;
@@ -3008,7 +3035,7 @@ function autoDetail(a) {
   const mi = modelInfo(a.model);
   const link = (id, t) => `<button class="alink2" data-asess="${esc(id)}">${esc(t)}</button>`;
   return `<article class="adet"><header class="ahd"><div class="ahl"><h2>${esc(a.name)}</h2><p>` +
-    `<span class="ast ${tone}">${tone && tone !== "run" ? `<i class="adot ${tone}"></i>` : ""}${running ? '<span class="spin"></span>Running' : esc(AUTO_STATUS[a.status] || a.status)}</span>` +
+    `<span class="ast ${tone}">${tone && tone !== "run" ? `<i class="adot ${tone}"></i>` : ""}${running ? spin() + 'Running' : esc(AUTO_STATUS[a.status] || a.status)}</span>` +
     `<span class="dim">·</span><bdi>${esc(a.describe)}</bdi>` + (a.runs ? `<span class="dim">·</span><span>${a.runs} run${a.runs === 1 ? "" : "s"}</span>` : "") + `</p></div>` +
     `<div class="aact">` + (a.status === "completed" ? "" : `<button class="btn" data-atoggle>${a.status === "active" ? "Pause" : "Resume"}</button>`) +
     `<button class="btn" data-arun${running ? " disabled" : ""}>${running ? "Running…" : "Run now"}</button>` +
