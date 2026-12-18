@@ -1262,10 +1262,11 @@ void App::toggle_thinking() {
 
 void App::draw_line(const Line& l, int x, int y, int w) {
     int lh = g_.line_h(), cw = g_.char_w();
-    // Panels start a column left of x, where OpenCode draws its ┃ border,
-    // and end a column right of x + w.
-    if (l.has_bg) g_.fill(x - cw, y, w + 2 * cw, lh, l.bg);
-    if (l.has_bar) g_.fill(x - cw + (cw - bar_w()) / 2, y, bar_w(), lh, l.bar);
+    // Panels start a column left of x, where OpenCode draws its ┃ border
+    // (flush against the panel), and end a column right of x + w.
+    int bar = l.has_bar ? bar_w() : 0;
+    if (l.has_bg) g_.fill(x - cw + bar, y, w + 2 * cw - bar, lh, l.bg);
+    if (l.has_bar) g_.fill(x - cw, y, bar, lh, l.bar);
     int cx = x + l.indent;
     for (const Run& r : l.runs) {
         if (r.text.empty()) continue;
@@ -1464,7 +1465,7 @@ void App::draw_input() {
         // raised background with a bar in the border colour. A tap lists them.
         int bx = 2 * cw, by = y0 + lh, bw = w_ - 4 * cw, bh = 2 * lh;
         g_.fill(bx + cw, by, bw - cw, bh, th.element);
-        g_.fill(bx + (cw - bar_w()) / 2, by, bar_w(), bh, th.border);
+        g_.fill(bx + cw - bar_w(), by, bar_w(), bh, th.border);
         std::string next = queued_.front().text;
         for (auto& c : next)
             if (c == '\n' || c == '\t') c = ' ';
@@ -1554,7 +1555,7 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
     // OpenCode's prompt: a ┃ in the agent's colour in the first column, the
     // box after it, the text 2 columns in with padding above it.
     g_.fill(bx + cw, by, bw - cw, bh, th.element);
-    g_.fill(bx + (cw - bar_w()) / 2, by, bar_w(), bh, ac);
+    g_.fill(bx + cw - bar_w(), by, bar_w(), bh, ac);   // flush against the box
     int tx = bx + 3 * cw, ty = by + prompt_pad();
     bool editing = typing() && modals_.empty();
     bool caret = editing && blink_on(frame_ms_);
