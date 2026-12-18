@@ -287,6 +287,19 @@ bool program_running(uint64_t program_id) {
     return ok;
 }
 
+bool system_threads_left(int64_t& left) {
+    if (appletGetAppletType() != AppletType_None) return false;   // the app has a limit of its own
+    u64 h = 0;
+    if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, CUR_PROCESS_HANDLE, 0)) || !h) return false;
+    s64 lim = 0, cur = 0;
+    bool ok = R_SUCCEEDED(svcGetResourceLimitLimitValue(&lim, (Handle)h, LimitableResource_Threads)) &&
+              R_SUCCEEDED(svcGetResourceLimitCurrentValue(&cur, (Handle)h, LimitableResource_Threads));
+    svcCloseHandle((Handle)h);
+    if (!ok) return false;
+    left = lim > cur ? lim - cur : 0;
+    return true;
+}
+
 bool system_memory(uint64_t& free, uint64_t& total) {
     // The System pool (2), as Status Monitor reads it; a system program also
     // has its resource limit, which can be the tighter of the two.

@@ -111,6 +111,22 @@ public:
         return true;
     }
 
+    bool system_limits(Limits& left) override {
+        u64 h = 0;
+        if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, CUR_PROCESS_HANDLE, 0)) || !h) return false;
+        Handle rl = (Handle)h;
+        auto one = [&](LimitableResource r) -> int64_t {
+            s64 lim = 0, cur = 0;
+            if (R_FAILED(svcGetResourceLimitLimitValue(&lim, rl, r)) || R_FAILED(svcGetResourceLimitCurrentValue(&cur, rl, r))) return -1;
+            return lim > cur ? lim - cur : 0;
+        };
+        left.threads = one(LimitableResource_Threads);
+        left.events = one(LimitableResource_Events);
+        left.sessions = one(LimitableResource_Sessions);
+        svcCloseHandle(rl);
+        return true;
+    }
+
     bool pad_set(const PadState& s, std::string& err) override {
         std::lock_guard<std::mutex> g(hid_mu_);
         if (!hdls_ready(err)) return false;

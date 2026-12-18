@@ -94,6 +94,14 @@ int run(const Options& o, const std::atomic<bool>* stop) {
                 vfs::write_file(o.data_dir + "/agentd/error.txt", "stopped: " + why);
                 break;
             }
+            // Threads too: Atmosphere's fatal handler needs a few of the ones
+            // every system program shares, or the console crashes.
+            int64_t threads = -1;
+            if (platform::system_threads_left(threads) && threads < kThreadsQuitBelow) {
+                why = "the console was short of threads for its own services (" + std::to_string(threads) + " left)";
+                vfs::write_file(o.data_dir + "/agentd/error.txt", "stopped: " + why);
+                break;
+            }
         }
         int q = srv.quit_requested();
         if (q) {

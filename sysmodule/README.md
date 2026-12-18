@@ -76,6 +76,16 @@ The chat agent starts only with 20 MB free (the console loads 3.5 MB of
 it before it can check), takes 6 to 8 MB, leaves 10 MB, and quits by
 itself under 5 MB.
 
+Memory isn't the only limit system programs share: threads, events and
+IPC sessions have one too. When the threads run out, Atmosphère's fatal
+handler can't start its own and the console crashes ("limit reached").
+The chat agent starts only with 64 of each left, the sysmodule stops it
+under 32, and it quits by itself under 24 threads. `web.log` has a
+`limits:` line every 10 minutes and whenever one runs short, and an
+`app:` line each time the game or app on the screen changes; the virtual
+controller is unplugged then, so it doesn't stay from one game to the
+next.
+
 If the console crashes as it starts, a sysmodule starting at boot would
 make it crash at every start until it's deleted. So when the console has
 been on for under 2 minutes as it starts, it counts the start in

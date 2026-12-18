@@ -10226,6 +10226,26 @@ TEST(ocnxd_memory_guard) {
         sys.handle("GET", "/v1/agent", "", "", st, type, out);
         CHECK(contains(Json::parse_or(out)["chat"].str(), "the console needed its memory back (5.0 MB free)"));
     }
+    // Plenty of memory but few threads left for the system: the agent is
+    // stopped too, and it isn't started again while that lasts.
+    be.sys_free = 64 << 20;
+    agent_on = true;
+    be.threads_left = 20;
+    {
+        ocnxd::Server sys(be, data, sd);
+        CHECK(sys.memory_step(true));
+        CHECK(!agent_on.load());
+        CHECK_EQ(stops.load(), 2);
+        int st = 0;
+        std::string type, out;
+        sys.handle("GET", "/v1/agent", "", "", st, type, out);
+        CHECK(contains(Json::parse_or(out)["chat"].str(), "short of threads"));
+        std::string log;
+        CHECK(vfs::read_file(root + "/data/sysmodule/web.log", log));
+        CHECK(contains(log, "limits: 20 threads, 500 events and 500 IPC sessions left"));
+    }
+    be.threads_left = -1;
+    be.sys_free = 5 << 20;
     // With 5 MB and nothing to stop, the sysmodule stays. Once running, it
     // stays at 2.5 MB too (its own memory never grows), and ends only under
     // 1 MB for 5 checks in a row.

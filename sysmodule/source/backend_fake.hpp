@@ -82,6 +82,15 @@ public:
         return true;
     }
     uint64_t uptime_ms() override { return uptime.load() ? uptime.load() : now_ms(); }
+    // The shared limits left (threads -1: unknown), for the guard's tests.
+    std::atomic<int64_t> threads_left{-1};
+    bool system_limits(Limits& left) override {
+        if (threads_left.load() < 0) return false;
+        left.threads = threads_left.load();
+        left.events = 500;
+        left.sessions = 500;
+        return true;
+    }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 

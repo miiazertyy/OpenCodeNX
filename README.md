@@ -817,7 +817,8 @@ working when the app is closed, and updates it with the app.
   app picks the task up the next time it opens (within 30 minutes).
 * **The console's memory comes first:** the sysmodule and the chat agent
   never take the system memory the console needs. When it runs low, the
-  chat agent stops (under 6 MB free). The sysmodule doesn't start under
+  chat agent stops (under 6 MB free, or when the system's shared threads,
+  events or IPC sessions run short). The sysmodule doesn't start under
   3 MB free; once running its memory never grows, so it ends only in an
   emergency (under 1 MB for 5 seconds), saying why in **+ › Console
   control** and in the overlay; the app starts it again when there's room. If the console crashes as it starts several times in

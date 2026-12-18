@@ -45,6 +45,9 @@ bool program_running(uint64_t program_id);
 // The system's memory pool, which every sysmodule shares: what it has free
 // and its size (false: unknown, as on a PC). At 0 the console crashes.
 bool system_memory(uint64_t& free, uint64_t& total);
+// For a system program (the chat agent): how many threads are left of the
+// limit every system program shares. False where it isn't known.
+bool system_threads_left(int64_t& left);
 // Power: reboot / shutdown. Takes effect immediately on the Switch.
 bool power_action(const std::string& action, std::string* err);
 

@@ -269,6 +269,63 @@ bool Server::memory_step(bool force) {
     if (!be_.system_memory(free)) return true;
     bool agent = be_.program_running(kChatAgent);
     low_memory_ = free < kChatStopBelow;
+    // Threads, events and sessions: shared too, and as fatal to run out of.
+    Backend::Limits lim;
+    std::string short_of;
+    if (be_.system_limits(lim)) {
+        if (lim.threads >= 0 && lim.threads < kStopLeft) short_of = "threads";
+        else if (lim.events >= 0 && lim.events < kStopLeft) short_of = "events";
+        else if (lim.sessions >= 0 && lim.sessions < kStopLeft) short_of = "IPC sessions";
+        if (!limits_logged_ || t - limits_logged_ >= 600000 || short_of != limits_short_) {
+            limits_logged_ = t;
+            note("limits: " + limits_text(lim) + ", " + mb1(free) + " of memory free" +
+                 (agent ? " (the chat agent is running)" : ""));
+        }
+    }
+    limits_short_ = short_of;
+    // The game or app on the screen changed: the virtual controller is let
+    // go, so it doesn't stay plugged in from one to the next (unless the
+    // user picker is being answered for a game the agent started).
+    {
+        uint64_t prog = 0, pid = 0;
+        std::string e;
+        if (be_.running(prog, pid, e) && (!app_seen_ || pid != app_pid_)) {
+            if (app_seen_) {
+                char b[40];
+                snprintf(b, sizeof b, "%016llx", (unsigned long long)prog);
+                note(std::string("app: ") + (prog ? b : "none (the HOME menu)"));
+                bool picking;
+                {
+                    std::lock_guard<std::mutex> g(pick_mu_);
+                    picking = pick_.until != 0;
+                }
+                if (!picking && be_.pad_attached()) {
+                    input_.idle(0);
+                    if (!be_.pad_attached()) note("virtual controller: let go (the app on the screen changed)");
+                }
+            }
+            app_pid_ = pid;
+            app_seen_ = true;
+        }
+    }
+    if (!short_of.empty() && agent) {
+        note("limits: the system is short of " + short_of + " (" + limits_text(lim) + "); the chat agent ends to give its own back");
+        std::string token;
+        int web;
+        {
+            std::lock_guard<std::mutex> c(cfg_mu_);
+            token = cfg_.token;
+            web = cfg_.web_port;
+        }
+        if (web > 0) local_post(web, "/agentd/quit", "{\"give_back\":false}", token);
+        for (int i = 0; i < 30 && be_.program_running(kChatAgent); i++) nap(50);
+        if (be_.program_running(kChatAgent)) be_.program_stop(kChatAgent);
+        std::lock_guard<std::mutex> g(agent_mu_);
+        agent_started_ = 0;
+        agent_error_ = "stopped: the console was short of " + short_of + " for its own services";
+        agent_retry_ = t + 60000;
+        return true;
+    }
     if (free < kChatStopBelow && agent) {
         note("memory: the system had " + mb1(free) + " free; the chat agent ends to give its memory back");
         std::string token;
@@ -306,6 +363,11 @@ bool Server::memory_step(bool force) {
         return false;
     }
     return true;
+}
+
+std::string Server::limits_text(const Backend::Limits& l) {
+    auto one = [](int64_t v) { return v < 0 ? std::string("?") : std::to_string(v); };
+    return one(l.threads) + " threads, " + one(l.events) + " events and " + one(l.sessions) + " IPC sessions left";
 }
 
 void Server::note(const std::string& line) {
@@ -952,6 +1014,16 @@ void Server::wake_agent() {
     if (be_.system_memory(sys_free) && sys_free < need) {
         agent_error_ = "not enough system memory for the chat: " + std::to_string(sys_free >> 20) + " MB free, and it needs " +
                        std::to_string(need >> 20) + " MB (about 10 MB for itself, 10 MB left for games and the system)";
+        agent_retry_ = t + 30000;
+        note("chat agent: " + agent_error_);
+        return;
+    }
+    // Its threads, events and IPC sessions come out of what every system
+    // program shares; the console's own services keep their share.
+    Backend::Limits lim;
+    if (be_.system_limits(lim) && ((lim.threads >= 0 && lim.threads < kStartLeft) || (lim.events >= 0 && lim.events < kStartLeft) ||
+                                   (lim.sessions >= 0 && lim.sessions < kStartLeft))) {
+        agent_error_ = "the console's system services are near their limits (" + limits_text(lim) + "), so the chat doesn't start";
         agent_retry_ = t + 30000;
         note("chat agent: " + agent_error_);
         return;

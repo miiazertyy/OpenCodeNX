@@ -154,6 +154,11 @@ public:
     // (false: unknown). At 0, system services and Atmosphere's own fatal
     // handler fail, and the console crashes.
     virtual bool system_memory(uint64_t& free) { (void)free; return false; }
+    // What is left of the limits every system program shares besides memory
+    // (-1: unknown). When threads run out, Atmosphere's fatal handler can't
+    // start its own and the console crashes ("limit reached").
+    struct Limits { int64_t threads = -1, events = -1, sessions = -1; };
+    virtual bool system_limits(Limits& left) { (void)left; return false; }
     // How long the console has been on (on the Switch, its clock).
     virtual uint64_t uptime_ms() { return now_ms(); }
 };
@@ -166,6 +171,9 @@ public:
 // back. Only the chat agent grows.
 constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20, kEmergencyBelow = 1ull << 20;
 constexpr int kEmergencyChecks = 5;
+// The other shared limits: the chat agent starts only with kStartLeft of
+// each left (threads, events, IPC sessions), and is stopped under kStopLeft.
+constexpr int64_t kStartLeft = 64, kStopLeft = 32;
 // Started at boot (the console on for under kBootMs) kBootTries times in a
 // row without then running kHealthyMs: it turns itself off (no boot2.flag),
 // so a console that crashes as it starts doesn't crash at every start.
@@ -406,6 +414,11 @@ private:
     uint64_t mem_checked_ = 0, guard_since_ = 0;
     bool guard_armed_ = false, mem_started_ = false;
     int mem_low_checks_ = 0;
+    uint64_t limits_logged_ = 0;
+    uint64_t app_pid_ = 0;
+    bool app_seen_ = false;
+    std::string limits_short_;   // which limit is short, or empty
+    std::string limits_text(const Backend::Limits& l);
     std::atomic<bool> low_memory_{false};
     std::atomic<int> conns_{0};
     std::atomic<int> ctl_logged_{0}, ctl_answered_{0};   // the control port's connections logged so far
