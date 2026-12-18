@@ -75,6 +75,7 @@
 #include "ui/scroll.hpp"
 #include "../sysmodule/source/backend_fake.hpp"
 #include "../overlay/source/ovl.hpp"
+#include "../devbuild/source/devbuild.hpp"
 
 using namespace oc;
 
@@ -11417,6 +11418,370 @@ TEST(overlay_log) {
     std::string t = logged();
     CHECK(contains(t, "  same\n          (2 more times)\n") && contains(t, "closed\n"));
     vfs::remove_tree("/ovl_log");
+}
+
+// OpenCodeNX Dev Build (devbuild/): finding the newest build of main in
+// GitHub's artifact list, downloading its zip, unpacking OpenCodeNX.nro from
+// it and putting it in the app's place.
+namespace {
+
+// An NRO with a NACP whose display version is `version`.
+std::string devb_nro(const std::string& version, size_t pad) {
+    std::string n(0x1000, '\0');
+    memcpy(&n[0x10], "NRO0", 4);
+    uint32_t size = 0x1000;
+    memcpy(&n[0x18], &size, 4);
+    std::string aset(0x38, '\0');
+    memcpy(&aset[0], "ASET", 4);
+    uint64_t nacp_at = 0x38, nacp_size = 0x4000;
+    memcpy(&aset[0x18], &nacp_at, 8);
+    memcpy(&aset[0x20], &nacp_size, 8);
+    std::string nacp(0x4000, '\0');
+    memcpy(&nacp[0x3060], version.data(), std::min<size_t>(version.size(), 0x10));
+    n += aset + nacp;
+    for (size_t i = 0; i < pad; i++) n += (char)("OpenCodeNX dev build "[i % 21] ^ (i / 997 % 7));
+    return n;
+}
+
+void devb_put16(std::string& s, uint16_t v) { s += (char)(v & 0xFF); s += (char)(v >> 8); }
+void devb_put32(std::string& s, uint32_t v) { for (int i = 0; i < 4; i++) s += (char)(v >> (8 * i)); }
+void devb_put64(std::string& s, uint64_t v) { for (int i = 0; i < 8; i++) s += (char)(v >> (8 * i)); }
+
+struct DevbEntry {
+    std::string name, data;
+    bool deflate = true, descriptor = true, zip64 = false;
+    int crc_off = 0, size_off = 0;   // made wrong on purpose
+};
+
+// A zip the way GitHub's artifacts are: deflated, with the CRC and sizes in a
+// data descriptor after the data (and, with zip64, in the central record's
+// extra field).
+std::string devb_zip(const std::vector<DevbEntry>& entries) {
+    std::string out, cd;
+    for (const DevbEntry& e : entries) {
+        std::string packed = e.data;
+        if (e.deflate) {
+            z_stream z{};
+            deflateInit2(&z, 6, Z_DEFLATED, -MAX_WBITS, 8, Z_DEFAULT_STRATEGY);
+            packed.assign(deflateBound(&z, e.data.size()) + 64, '\0');
+            z.next_in = (Bytef*)e.data.data();
+            z.avail_in = (uInt)e.data.size();
+            z.next_out = (Bytef*)&packed[0];
+            z.avail_out = (uInt)packed.size();
+            deflate(&z, Z_FINISH);
+            packed.resize(z.total_out);
+            deflateEnd(&z);
+        }
+        uint32_t crc = (uint32_t)crc32(0, (const Bytef*)e.data.data(), (uInt)e.data.size()) + e.crc_off;
+        uint32_t size = (uint32_t)e.data.size() + e.size_off;
+        uint16_t flags = e.descriptor ? 8 : 0, method = e.deflate ? 8 : 0;
+        uint32_t at = (uint32_t)out.size();
+        devb_put32(out, 0x04034b50);
+        devb_put16(out, 20); devb_put16(out, flags); devb_put16(out, method);
+        devb_put16(out, 0); devb_put16(out, 0);
+        devb_put32(out, e.descriptor ? 0 : crc);
+        devb_put32(out, e.descriptor ? 0 : (uint32_t)packed.size());
+        devb_put32(out, e.descriptor ? 0 : size);
+        devb_put16(out, (uint16_t)e.name.size()); devb_put16(out, 0);
+        out += e.name + packed;
+        if (e.descriptor) {
+            devb_put32(out, 0x08074b50);
+            devb_put32(out, crc); devb_put32(out, (uint32_t)packed.size()); devb_put32(out, size);
+        }
+        std::string extra;
+        if (e.zip64) {
+            devb_put16(extra, 0x0001); devb_put16(extra, 24);
+            devb_put64(extra, size); devb_put64(extra, packed.size()); devb_put64(extra, at);
+        }
+        devb_put32(cd, 0x02014b50);
+        devb_put16(cd, 45); devb_put16(cd, 20); devb_put16(cd, flags); devb_put16(cd, method);
+        devb_put16(cd, 0); devb_put16(cd, 0);
+        devb_put32(cd, crc);
+        devb_put32(cd, e.zip64 ? 0xFFFFFFFF : (uint32_t)packed.size());
+        devb_put32(cd, e.zip64 ? 0xFFFFFFFF : size);
+        devb_put16(cd, (uint16_t)e.name.size()); devb_put16(cd, (uint16_t)extra.size()); devb_put16(cd, 0);
+        devb_put16(cd, 0); devb_put16(cd, 0); devb_put32(cd, 0);
+        devb_put32(cd, e.zip64 ? 0xFFFFFFFF : at);
+        cd += e.name + extra;
+    }
+    uint32_t cd_at = (uint32_t)out.size();
+    out += cd;
+    devb_put32(out, 0x06054b50);
+    devb_put16(out, 0); devb_put16(out, 0);
+    devb_put16(out, (uint16_t)entries.size()); devb_put16(out, (uint16_t)entries.size());
+    devb_put32(out, (uint32_t)cd.size()); devb_put32(out, cd_at);
+    devb_put16(out, 0);
+    return out;
+}
+
+bool devb_write(const std::string& path, const std::string& data) {
+    FILE* f = fopen(path.c_str(), "wb");
+    if (!f) return false;
+    bool ok = fwrite(data.data(), 1, data.size(), f) == data.size();
+    return fclose(f) == 0 && ok;
+}
+
+std::string devb_read(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+bool devb_exists(const std::string& path) {
+    struct stat st;
+    return stat(path.c_str(), &st) == 0;
+}
+
+}  // namespace
+
+TEST(dev_build_nro) {
+    // ---- the newest build of main, from GitHub's artifact list ----
+    auto art = [](uint64_t id, const std::string& name, const std::string& made, const std::string& branch,
+                  bool expired = false, const std::string& digest = "") {
+        Json a = Json::object();
+        a["id"] = id;
+        a["name"] = name;
+        a["size_in_bytes"] = 1000 + id;
+        a["expired"] = expired;
+        a["created_at"] = made;
+        if (!digest.empty()) a["digest"] = digest;
+        a["workflow_run"]["id"] = id * 10;
+        a["workflow_run"]["head_branch"] = branch;
+        a["workflow_run"]["head_sha"] = name.substr(name.size() - 7) + "0000000000000000000000000000000000";
+        return a;
+    };
+    std::string hex64 = "c2df8f0e" + std::string(56, 'a');
+    Json list = Json::object();
+    list["artifacts"] = Json::array();
+    list["artifacts"].push_back(art(1, "OpenCodeNX-dev-1111111", "2026-12-17T10:00:00Z", "main", false, "sha256:" + hex64));
+    list["artifacts"].push_back(art(2, "OpenCodeNX-elf-dev-2222222", "2026-12-18T10:00:00Z", "main"));
+    list["artifacts"].push_back(art(3, "python-wasi", "2026-12-18T11:00:00Z", "main"));
+    list["artifacts"].push_back(art(4, "OpenCodeNX-dev-4444444", "2026-12-18T12:00:00Z", "a-pull-request"));
+    list["artifacts"].push_back(art(5, "OpenCodeNX-dev-5555555", "2026-12-18T13:00:00Z", "main", true));
+    list["artifacts"].push_back(art(6, "OpenCodeNX-0.2.0", "2026-12-18T14:00:00Z", "0.2.0"));
+    list["artifacts"].push_back(art(7, "OpenCodeNX-DevBuild", "2026-12-18T15:00:00Z", "main"));
+    list["artifacts"].push_back(art(8, "OpenCodeNX-dev-88888zz", "2026-12-18T16:00:00Z", "main"));
+    list["artifacts"].push_back(art(9, "OpenCodeNX-dev-9e701dc", "2026-12-18T09:00:00Z", "main", false, "sha256:" + hex64));
+    devbuild::Build b;
+    std::string err;
+    CHECK(devbuild::newest_build(list, b, err));
+    CHECK_EQ(b.artifact, (uint64_t)9);
+    CHECK_EQ(b.run, (uint64_t)90);
+    CHECK_EQ(b.size, (uint64_t)1009);
+    CHECK_EQ(b.name, std::string("OpenCodeNX-dev-9e701dc"));
+    CHECK_EQ(b.version, std::string("dev-9e701dc"));
+    CHECK_EQ(b.sha256, hex64);
+    CHECK(starts_with(b.commit, "9e701dc"));
+    list["artifacts"].push_back(art(10, "OpenCodeNX-dev-abcdef0", "2026-12-18T09:30:00Z", "main", false, "md5:00"));
+    CHECK(devbuild::newest_build(list, b, err) && b.artifact == 10 && b.sha256.empty());
+    Json none = Json::parse_or("{\"total_count\":0,\"artifacts\":[]}");
+    CHECK(!devbuild::newest_build(none, b, err) && contains(err, "no build of main"));
+    CHECK(!devbuild::newest_build(Json::parse_or("{\"message\":\"Not Found\"}"), b, err));
+
+    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"success\"}")), std::string("passed"));
+    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"failure\"}")), std::string("failed"));
+    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"in_progress\",\"conclusion\":null}")), std::string("still running"));
+    CHECK_EQ(devbuild::run_state(Json::parse_or("{}")), std::string("unknown"));
+
+    devbuild::Source src;
+    devbuild::Build b9;
+    b9.artifact = 17247236805;
+    CHECK_EQ(devbuild::zip_url(src, b9), std::string("https://nightly.link/miiazertyy/OpenCodeNX/actions/artifacts/17247236805.zip"));
+    src.token = "t";
+    CHECK_EQ(devbuild::zip_url(src, b9), std::string("https://api.github.com/repos/miiazertyy/OpenCodeNX/actions/artifacts/17247236805/zip"));
+
+    // ---- unpacking OpenCodeNX.nro from the artifact's zip ----
+    vfs::mkdirs("/devb");
+    std::string dir = vfs::real("/devb");
+    std::string nro = devb_nro("dev-9e701dc", 300000);
+    std::string zip = dir + "/a.zip", out = dir + "/OpenCodeNX.nro.devbuild";
+    auto unpack = [&](const std::vector<DevbEntry>& es) {
+        devb_write(zip, devb_zip(es));
+        err.clear();
+        return devbuild::unpack_nro(zip, out, err);
+    };
+    DevbEntry e{"OpenCodeNX.nro", nro};
+    CHECK(unpack({e}));
+    CHECK(devb_read(out) == nro);
+    CHECK(devbuild::is_nro(out));
+    CHECK_EQ(devbuild::nro_version(out), std::string("dev-9e701dc"));
+    CHECK(!devb_exists(out + ".part"));
+    // Stored, without a descriptor, with zip64 sizes, after another file.
+    DevbEntry stored = e, z64 = e, readme{"README.txt", "hello"};
+    stored.deflate = false;
+    stored.descriptor = false;
+    z64.zip64 = true;
+    CHECK(unpack({stored}) && devb_read(out) == nro);
+    CHECK(unpack({readme, z64}) && devb_read(out) == nro);
+    // What goes wrong.
+    DevbEntry bad_crc = e, bad_size = e, not_nro{"OpenCodeNX.nro", std::string(70000, 'x')};
+    bad_crc.crc_off = 1;
+    bad_size.size_off = 5;
+    CHECK(!unpack({bad_crc}) && contains(err, "CRC-32"));
+    CHECK(!devb_exists(out) || devb_read(out) == nro);
+    CHECK(!devb_exists(out + ".part"));
+    CHECK(!unpack({bad_size}) && contains(err, "unpacked to"));
+    CHECK(!unpack({not_nro}) && contains(err, "no NRO header"));
+    CHECK(!devb_exists(out + ".part"));
+    CHECK(!unpack({readme}) && err == "the build has no OpenCodeNX.nro in it (it has README.txt)");
+    devb_write(zip, nro);
+    CHECK(!devbuild::unpack_nro(zip, out, err) && contains(err, "isn't a zip"));
+    std::string cut = devb_zip({e});
+    devb_write(zip, cut.substr(0, cut.size() / 2) + cut.substr(cut.size() - 22));
+    CHECK(!devbuild::unpack_nro(zip, out, err));
+    CHECK_EQ(devbuild::nro_version(zip), std::string(""));
+    // A real artifact zip from GitHub, when one is given.
+    if (const char* real = getenv("OCNX_DEVBUILD_ZIP")) {
+        CHECK(devbuild::unpack_nro(real, out, err));
+        CHECK(devbuild::is_nro(out) && starts_with(devbuild::nro_version(out), "dev-"));
+        printf("    %s: OpenCodeNX.nro %s, SHA-256 %s%s\n", real, devbuild::nro_version(out).c_str(),
+               sha256_hex(devb_read(out)).c_str(), err.empty() ? "" : (", " + err).c_str());
+    }
+
+    // ---- installing it in the app's place ----
+    std::string target = dir + "/OpenCodeNX.nro";
+    devb_write(target, "the copy before");
+    devb_write(out, nro);
+    CHECK(devbuild::install(out, target, err));
+    CHECK(devb_read(target) == nro && !devb_exists(out) && !devb_exists(target + ".old"));
+    devb_write(out, "not an nro");
+    CHECK(!devbuild::install(out, target, err) && contains(err, "isn't a Switch app"));
+    CHECK(devb_read(target) == nro);
+    std::string fresh = dir + "/fresh/OpenCodeNX.nro";
+    vfs::mkdirs("/devb/fresh");
+    devb_write(out, nro);
+    CHECK(devbuild::install(out, fresh, err) && devb_read(fresh) == nro);
+
+    // ---- GitHub and nightly.link, pretended ----
+    http::global_init();
+    std::string the_zip = devb_zip({e});
+    std::string zip_sha = sha256_hex(the_zip);
+    struct Pretend {
+        int fd = -1, port = 0;
+        std::atomic<bool> quit{false};
+        std::mutex mu;
+        std::vector<std::string> requests;
+        std::function<std::string(const std::string&)> answer;
+        std::thread th;
+        bool start() {
+            fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t al = sizeof a;
+            if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || listen(fd, 8) != 0 || getsockname(fd, (sockaddr*)&a, &al) != 0) return false;
+            port = ntohs(a.sin_port);
+            th = std::thread([this] {
+                while (!quit) {
+                    pollfd p{fd, POLLIN, 0};
+                    if (poll(&p, 1, 50) <= 0) continue;
+                    int c = accept(fd, nullptr, nullptr);
+                    if (c < 0) continue;
+                    std::string req;
+                    char buf[4096];
+                    while (req.find("\r\n\r\n") == std::string::npos) {
+                        ssize_t n = recv(c, buf, sizeof buf, 0);
+                        if (n <= 0) break;
+                        req.append(buf, (size_t)n);
+                    }
+                    {
+                        std::lock_guard<std::mutex> g(mu);
+                        requests.push_back(req);
+                    }
+                    std::string res = answer(req);
+                    for (size_t off = 0; off < res.size();) {
+                        ssize_t n = send(c, res.data() + off, res.size() - off, MSG_NOSIGNAL);
+                        if (n <= 0) break;
+                        off += (size_t)n;
+                    }
+                    close(c);
+                }
+            });
+            return true;
+        }
+        std::string last() { std::lock_guard<std::mutex> g(mu); return requests.empty() ? "" : requests.back(); }
+        ~Pretend() {
+            quit = true;
+            if (th.joinable()) th.join();
+            if (fd >= 0) close(fd);
+        }
+    };
+    std::atomic<int> mode{0};   // 0 fine; 1 GitHub's rate limit; 2 the zip is gone
+    Json listed = Json::object();
+    listed["artifacts"] = Json::array();
+    listed["artifacts"].push_back(art(77, "OpenCodeNX-dev-9e701dc", "2026-12-18T09:00:00Z", "main", false, "sha256:" + zip_sha));
+    listed["artifacts"][0]["size_in_bytes"] = (uint64_t)the_zip.size();
+    std::string listed_text = listed.dump();
+    Pretend gh;
+    gh.answer = [&](const std::string& req) -> std::string {
+        auto reply = [](const std::string& status, const std::string& body, const std::string& more = "") {
+            return "HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n" + more + "\r\n" + body;
+        };
+        std::string line = req.substr(0, req.find("\r\n"));
+        if (mode == 1 && contains(line, "/repos/"))
+            return reply("403 Forbidden", "{\"message\":\"API rate limit exceeded for 1.2.3.4.\"}");
+        if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/artifacts?"))
+            return reply("200 OK", listed_text);
+        if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/runs/770 "))
+            return reply("200 OK", "{\"status\":\"completed\",\"conclusion\":\"success\"}");
+        // GitHub sends the zip on from its storage; nightly.link the same.
+        if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/artifacts/77/zip ") ||
+            contains(line, "GET /proxy/miiazertyy/OpenCodeNX/actions/artifacts/77.zip "))
+            return reply("302 Found", "", "Location: /blob/77.zip\r\n");
+        if (contains(line, "GET /blob/77.zip ")) {
+            if (mode == 2) return reply("404 Not Found", "gone");
+            return reply("200 OK", the_zip);
+        }
+        return reply("404 Not Found", "{\"message\":\"Not Found\"}");
+    };
+    CHECK(gh.start());
+    devbuild::Source pre;
+    pre.api = "http://127.0.0.1:" + std::to_string(gh.port);
+    pre.proxy = pre.api + "/proxy";
+    Json got;
+    CHECK(devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
+    CHECK(contains(gh.last(), "Accept: application/vnd.github+json") && !contains(gh.last(), "Authorization"));
+    CHECK(contains(gh.last(), "User-Agent: OpenCodeNX-DevBuild/"));
+    devbuild::Build nb;
+    CHECK(devbuild::newest_build(got, nb, err) && nb.artifact == 77 && nb.sha256 == zip_sha);
+    Json run;
+    CHECK(devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/runs/770", run, err) && devbuild::run_state(run) == "passed");
+    CHECK(!devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/nothing", run, err) && err == "GitHub answered 404: Not Found");
+    mode = 1;
+    CHECK(!devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
+    CHECK(starts_with(err, "GitHub answered 403: API rate limit exceeded") && contains(err, "within the hour"));
+    mode = 0;
+
+    std::string dl = dir + "/dl.zip";
+    uint64_t last_done = 0, calls = 0;
+    auto progress = [&](uint64_t done, uint64_t) { last_done = done; calls++; return true; };
+    CHECK(devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(devb_read(dl) == the_zip && !devb_exists(dl + ".part"));
+    CHECK(calls > 0 && last_done == the_zip.size());
+    CHECK(contains(gh.last(), "GET /blob/77.zip"));
+    CHECK(devbuild::unpack_nro(dl, out, err) && devb_read(out) == nro);
+    // With a token it comes from GitHub's API, signed in.
+    pre.token = "ghp_pretend";
+    CHECK(devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    {
+        std::lock_guard<std::mutex> g(gh.mu);
+        bool signed_in = false;
+        for (const auto& r : gh.requests)
+            if (contains(r, "/actions/artifacts/77/zip ") && contains(r, "Authorization: Bearer ghp_pretend")) signed_in = true;
+        CHECK(signed_in);
+    }
+    pre.token.clear();
+    // A zip that isn't the one GitHub made, the wrong size, gone, stopped.
+    std::string other = std::string(64, 'f');
+    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, other, progress, err) && contains(err, "SHA-256 differs"));
+    CHECK(!devb_exists(dl + ".part"));
+    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size + 10, "", progress, err) && contains(err, "stopped at"));
+    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size - 10, "", progress, err) && contains(err, "bigger than GitHub said"));
+    mode = 2;
+    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(err == "the download answered 404 (the build may have expired; try again)");
+    mode = 0;
+    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, [](uint64_t, uint64_t) { return false; }, err) && err == "stopped");
+    CHECK(!devb_exists(dl + ".part"));
 }
 
 // The icons of homebrew .nro files are JPEGs.

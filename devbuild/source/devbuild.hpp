@@ -1,0 +1,72 @@
+// devbuild.hpp: OpenCodeNX Dev Build, a small homebrew that puts the newest
+// build of `main` from GitHub Actions on the SD card, between releases.
+//
+// GitHub keeps each build's OpenCodeNX.nro as an artifact, a zip named
+// OpenCodeNX-dev-<commit>. This finds the newest one made by a push to main
+// (GET /repos/miiazertyy/OpenCodeNX/actions/artifacts, which needs no
+// sign-in), downloads its zip, checks the zip's SHA-256 against the digest
+// GitHub's API gives for it, unpacks OpenCodeNX.nro from it onto the SD card
+// (checking its CRC-32, its size and its NRO header) and puts it in the
+// app's place. GitHub serves artifact zips only to someone signed in, so the
+// zip comes through nightly.link (a free service that serves public repos'
+// artifacts) unless a GitHub token is on the SD card; the SHA-256 check
+// means whoever passes it on can't change it.
+//
+// Everything here is portable C++ on libcurl and zlib, so the host tests run
+// it against a pretend GitHub; main.cpp is the console's screen.
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <string>
+
+#include "../../src/core/json.hpp"
+
+namespace devbuild {
+
+constexpr const char* kRepo = "miiazertyy/OpenCodeNX";
+constexpr const char* kNro = "OpenCodeNX.nro";
+
+// Where the requests go (tests point them at a pretend server).
+struct Source {
+    std::string api = "https://api.github.com";
+    std::string proxy = "https://nightly.link";
+    std::string token;   // a GitHub token: the zip comes straight from GitHub
+};
+
+struct Build {
+    uint64_t artifact = 0, run = 0, size = 0;   // size: the zip's
+    std::string name;      // "OpenCodeNX-dev-9e701dc"
+    std::string version;   // "dev-9e701dc", as the app shows it
+    std::string commit;    // the full commit id
+    std::string sha256;    // the zip's, hex, from GitHub ("" when it gave none)
+    std::string made;      // when, "2026-12-18T16:51:46Z"
+};
+
+// The newest build of main in GitHub's artifact list: named
+// OpenCodeNX-dev-<7 hex digits>, not expired, made by a push to main.
+bool newest_build(const oc::Json& list, Build& out, std::string& err);
+// Its run as the screen says it: "passed", "failed", "still running", ...
+std::string run_state(const oc::Json& run);
+// Where its zip comes from: GitHub with a token, else the proxy.
+std::string zip_url(const Source& src, const Build& b);
+
+// GitHub's API: a JSON answer, or why not ("GitHub answered 403: API rate
+// limit exceeded ...").
+bool get_json(const Source& src, const std::string& path, oc::Json& out, std::string& err);
+// Downloads url to path (through path + ".part"), checking the size and, when
+// given, the SHA-256 (hex). progress(done, total) returns false to stop.
+bool download(const Source& src, const std::string& url, const std::string& path, uint64_t size,
+              const std::string& sha256, const std::function<bool(uint64_t, uint64_t)>& progress, std::string& err);
+
+// Unpacks OpenCodeNX.nro from the artifact's zip to out_path (through
+// out_path + ".part"), checking its CRC-32 and size, and that it's an NRO.
+bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err);
+bool is_nro(const std::string& path);
+// The version an NRO's NACP gives ("dev-9e701dc", "0.2.0"); "" when unknown.
+std::string nro_version(const std::string& path);
+// new_path takes target's place: target becomes target.old, new_path is
+// renamed to target, and the old copy is removed. A failure puts it back.
+bool install(const std::string& new_path, const std::string& target, std::string& err);
+
+}  // namespace devbuild

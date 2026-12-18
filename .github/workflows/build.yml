@@ -4,7 +4,8 @@ name: build
 # artifact. A release runs it by itself: publish a release on GitHub with a
 # tag like 0.2.0 (named 0.2.0 too), or push such a tag, and this builds that
 # version and attaches OpenCodeNX.nro to the release; the app's updater finds
-# it there. The tag is the only place the version is written: the app, the
+# it there. A release holds that one file, unpacked: the release job checks.
+# OpenCodeNX Dev Build (devbuild/) is an artifact of the other builds only. The tag is the only place the version is written: the app, the
 # Homebrew Menu and the WebUI all show it, and there is no number to bump in
 # the code.
 
@@ -127,6 +128,24 @@ jobs:
           path: OpenCodeNX.elf
           retention-days: 30
           if-no-files-found: warn
+      # OpenCodeNX Dev Build (devbuild/): the small app that downloads the
+      # newest build of main onto the SD card and starts it. It is its own
+      # artifact, for builds between releases, and never in a release (the
+      # release job checks), so a version tag doesn't build it.
+      - name: Build OpenCodeNX Dev Build
+        if: github.ref_type != 'tag'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          make -C devbuild -j"$(nproc)" APP_VERSION="$VERSION"
+          head -c 20 devbuild/OpenCodeNX-DevBuild.nro | tail -c 4 | grep -q NRO0
+          echo "### OpenCodeNX Dev Build: $(numfmt --to=si --suffix=B "$(stat -c %s devbuild/OpenCodeNX-DevBuild.nro)")" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: OpenCodeNX-DevBuild
+          path: devbuild/OpenCodeNX-DevBuild.nro
+          if-no-files-found: error
 
   host:
     name: Host CLI, UI preview and tests
@@ -258,9 +277,22 @@ jobs:
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.switch.outputs.version }}
     steps:
+      # Only tools/release_check.py, next to (not in) the folder the release
+      # takes its file from.
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          path: repo
+          sparse-checkout: tools/release_check.py
+          sparse-checkout-cone-mode: false
+      # download-artifact unpacks the artifact's zip into release/: the NRO
+      # itself, which is all a release gets (never a zip, never the Dev Build).
       - uses: actions/download-artifact@v4
         with:
           name: OpenCodeNX-${{ needs.switch.outputs.version }}
+          path: release
+      - name: Check that the release gets only OpenCodeNX.nro, unpacked
+        run: python3 repo/tools/release_check.py release "$VERSION"
       # A release made on GitHub gets the NRO attached. For a pushed tag the
       # release is made here, named like the tag (0.2.0), and published
       # straight away (the updater only sees published releases). GitHub adds
@@ -268,6 +300,7 @@ jobs:
       # message (git tag -a 0.2.0 -m "..."), shown in the app under "What's
       # new", or GitHub writes them.
       - name: Publish the release
+        working-directory: release
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" OpenCodeNX.nro --clobber
@@ -275,19 +308,41 @@ jobs:
           fi
           ref=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '"\(.object.type) \(.object.sha)"' || true)
           if [ "${ref%% *}" = "tag" ]; then
-            gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > notes.md || true
+            gh api "repos/$GH_REPO/git/tags/${ref#* }" --jq .message | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----/,$d' > "$RUNNER_TEMP/notes.md" || true
           fi
-          if [ -s notes.md ] && grep -q '[^[:space:]]' notes.md; then
-            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --notes-file notes.md
+          if [ -s "$RUNNER_TEMP/notes.md" ] && grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
           else
             gh release create "$TAG" OpenCodeNX.nro --title "$VERSION" --generate-notes
           fi
+      # A release holds OpenCodeNX.nro and nothing else: any other file on it
+      # (one attached by hand to a release made on GitHub) is taken off.
+      # GitHub's own "Source code" archives aren't files on the release and
+      # stay. Then the copy GitHub serves is downloaded back and checked.
+      - name: Check that the release holds only OpenCodeNX.nro, unpacked
+        run: |
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name != "OpenCodeNX.nro") | .name' > others.txt
+          while IFS= read -r name; do
+            [ -n "$name" ] || continue
+            echo "::warning::Taking $name off the release: it holds only OpenCodeNX.nro."
+            gh release delete-asset "$TAG" "$name" --yes
+          done < others.txt
+          assets=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '[.assets[].name] | join(",")')
+          if [ "$assets" != "OpenCodeNX.nro" ]; then
+            echo "::error::The release holds \"$assets\", not only OpenCodeNX.nro."
+            exit 1
+          fi
+          mkdir -p back
+          gh release download "$TAG" --pattern OpenCodeNX.nro --dir back --clobber
+          python3 repo/tools/release_check.py --file back/OpenCodeNX.nro "$VERSION"
+          cmp back/OpenCodeNX.nro release/OpenCodeNX.nro
+          echo "The release holds one file: OpenCodeNX.nro, unpacked, $VERSION"
       # What the app reads when it checks: the newest release, its tag, and
       # OpenCodeNX.nro with its size and SHA-256.
       - name: Check what the updater sees
         run: |
-          size=$(stat -c %s OpenCodeNX.nro)
-          sum="sha256:$(sha256sum OpenCodeNX.nro | cut -d' ' -f1)"
+          size=$(stat -c %s release/OpenCodeNX.nro)
+          sum="sha256:$(sha256sum release/OpenCodeNX.nro | cut -d' ' -f1)"
           asset=$(gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.assets[] | select(.name == "OpenCodeNX.nro") | "\(.size) \(.digest)"')
           if [ "$asset" = "$size null" ]; then
             echo "::warning::GitHub gave no SHA-256 for OpenCodeNX.nro: the app checks only its size."

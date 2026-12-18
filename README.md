@@ -931,7 +931,8 @@ version and icon in the homebrew menu. Its sources sit next to it in
    [latest release](https://github.com/miiazertyy/OpenCodeNX/releases/latest).
    (Development builds are in the
    [build workflow](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)'s
-   artifacts.)
+   artifacts. [OpenCodeNX Dev Build](devbuild/README.md), a small app of its
+   own, downloads the newest one onto the SD card and starts it.)
 2. Put it in `/switch/OpenCodeNX/` on your SD card.
 3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
    starting a game) gives it the most memory; applet mode works too.
@@ -1013,7 +1014,11 @@ To release, publish a release on GitHub with a new tag like `0.2.0` (named
 `0.2.0` too). The build workflow starts by itself, builds that version (the
 app, the Homebrew Menu and the WebUI all show it) and attaches
 `OpenCodeNX.nro`, which the app's updater then finds. It is the only file a
-release needs: CPython and the console-control sysmodule are inside it. Pushing a tag
+release needs: CPython and the console-control sysmodule are inside it. The
+workflow checks that a release gets that one file, unpacked (an NRO, not a
+zip, and not the Dev Build), takes any other file off the release, and checks
+the copy GitHub then serves. (GitHub's own "Source code" archives show on
+every release; they aren't files on it.) Pushing a tag
 (`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`) does the same
 and makes the release itself, with the tag's message as its notes.
 

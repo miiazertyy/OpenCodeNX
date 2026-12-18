@@ -1,0 +1,448 @@
+// devbuild.cpp: finding, downloading, checking and unpacking the newest build
+// of main (see devbuild.hpp).
+#include "devbuild.hpp"
+
+#include <curl/curl.h>
+#include <zlib.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <vector>
+
+#include "../../src/core/util.hpp"
+
+namespace devbuild {
+namespace {
+
+#ifndef OCNX_BUILD
+#define OCNX_BUILD "host"
+#endif
+
+const char* kAgent = "OpenCodeNX-DevBuild/" OCNX_BUILD;
+
+bool is_hex(const std::string& s) {
+    for (char c : s)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return !s.empty();
+}
+
+struct File {
+    FILE* f = nullptr;
+    explicit File(FILE* f) : f(f) {}
+    ~File() { if (f) fclose(f); }
+    File(const File&) = delete;
+    File& operator=(const File&) = delete;
+    bool close() { bool ok = f && fclose(f) == 0; f = nullptr; return ok; }
+};
+
+struct Curl {
+    CURL* c = curl_easy_init();
+    curl_slist* headers = nullptr;
+    ~Curl() {
+        if (headers) curl_slist_free_all(headers);
+        if (c) curl_easy_cleanup(c);
+    }
+};
+
+// Options both requests share.
+void setup(Curl& h, const Source& src, const std::string& url, bool github) {
+    curl_easy_setopt(h.c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(h.c, CURLOPT_USERAGENT, kAgent);
+    curl_easy_setopt(h.c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(h.c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(h.c, CURLOPT_MAXREDIRS, 8L);
+    curl_easy_setopt(h.c, CURLOPT_CONNECTTIMEOUT, 20L);
+    // A stalled download ends after 60 s with less than a byte a second.
+    curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(h.c, CURLOPT_LOW_SPEED_TIME, 60L);
+    if (const char* ca = getenv("SSL_CERT_FILE")) curl_easy_setopt(h.c, CURLOPT_CAINFO, ca);
+    if (github) {
+        h.headers = curl_slist_append(h.headers, "Accept: application/vnd.github+json");
+        h.headers = curl_slist_append(h.headers, "X-GitHub-Api-Version: 2022-11-28");
+        // curl drops this header when GitHub sends it on to its storage,
+        // which is on another host.
+        if (!src.token.empty())
+            h.headers = curl_slist_append(h.headers, ("Authorization: Bearer " + src.token).c_str());
+    }
+    if (h.headers) curl_easy_setopt(h.c, CURLOPT_HTTPHEADER, h.headers);
+}
+
+size_t to_string(char* p, size_t sz, size_t n, void* ud) {
+    std::string* s = (std::string*)ud;
+    if (s->size() > (8u << 20)) return 0;   // no list is this long
+    s->append(p, sz * n);
+    return sz * n;
+}
+
+// What GitHub says went wrong, from its error answer's "message".
+std::string github_says(long status, const std::string& body) {
+    std::string out = "GitHub answered " + std::to_string(status);
+    oc::Json j;
+    if (oc::Json::parse(body, j, nullptr, false) && !j["message"].str().empty()) out += ": " + j["message"].str();
+    if (status == 403 || status == 429) out += " (it limits how often it's asked without a token; try again within the hour)";
+    return out;
+}
+
+struct Download {
+    File* out;
+    oc::Sha256 sha;
+    uint64_t got = 0, size = 0;
+    const std::function<bool(uint64_t, uint64_t)>* progress;
+    bool stopped = false, too_big = false;
+    long status = 0;
+    std::string error_body;   // the start of an error answer
+};
+
+size_t on_data(char* p, size_t sz, size_t n, void* ud) {
+    Download* d = (Download*)ud;
+    size_t len = sz * n;
+    if (d->status >= 400) {
+        if (d->error_body.size() < 4096) d->error_body.append(p, len);
+        return len;
+    }
+    if (d->size && d->got + len > d->size) { d->too_big = true; return 0; }
+    if (fwrite(p, 1, len, d->out->f) != len) return 0;
+    d->sha.update(p, len);
+    d->got += len;
+    return len;
+}
+
+int on_progress(void* ud, curl_off_t, curl_off_t, curl_off_t, curl_off_t) {
+    Download* d = (Download*)ud;
+    if (*d->progress && !(*d->progress)(d->got, d->size)) { d->stopped = true; return 1; }
+    return 0;
+}
+
+// The last status line's code, as curl's write callback can't ask for it.
+size_t on_header(char* p, size_t sz, size_t n, void* ud) {
+    Download* d = (Download*)ud;
+    size_t len = sz * n;
+    if (len > 5 && memcmp(p, "HTTP/", 5) == 0) {
+        const char* sp = (const char*)memchr(p, ' ', len);
+        d->status = sp ? strtol(sp + 1, nullptr, 10) : 0;
+        d->error_body.clear();
+    }
+    return len;
+}
+
+// ---- zip -------------------------------------------------------------------
+
+uint16_t le16(const uint8_t* p) { return (uint16_t)(p[0] | p[1] << 8); }
+uint32_t le32(const uint8_t* p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+uint64_t le64(const uint8_t* p) { return (uint64_t)le32(p) | (uint64_t)le32(p + 4) << 32; }
+
+bool read_at(FILE* f, uint64_t at, void* buf, size_t n) {
+    return fseeko(f, (off_t)at, SEEK_SET) == 0 && fread(buf, 1, n, f) == n;
+}
+
+struct Entry {
+    std::string name;
+    uint16_t method = 0, flags = 0;
+    uint32_t crc = 0;
+    uint64_t packed = 0, size = 0, header = 0;
+};
+
+// The zip's entries, from its central directory at the end (which has the
+// sizes when the entry itself has them after its data).
+bool entries(FILE* f, std::vector<Entry>& out, std::string& err) {
+    if (fseeko(f, 0, SEEK_END) != 0) { err = "the zip can't be read"; return false; }
+    uint64_t len = (uint64_t)ftello(f);
+    if (len < 22) { err = "the download isn't a zip (" + std::to_string(len) + " bytes)"; return false; }
+    // The end record is in the last 22 + 65535 bytes (after it: a comment).
+    size_t tail = (size_t)std::min<uint64_t>(len, 22 + 65535);
+    std::vector<uint8_t> t(tail);
+    if (!read_at(f, len - tail, t.data(), tail)) { err = "the zip can't be read"; return false; }
+    long eocd = -1;
+    for (long i = (long)tail - 22; i >= 0; i--)
+        if (le32(&t[i]) == 0x06054b50) { eocd = i; break; }
+    if (eocd < 0) { err = "the download isn't a zip (no central directory)"; return false; }
+    uint64_t count = le16(&t[eocd + 10]), cd_size = le32(&t[eocd + 12]), cd_at = le32(&t[eocd + 16]);
+    if (count == 0xFFFF || cd_size == 0xFFFFFFFF || cd_at == 0xFFFFFFFF) {
+        // zip64: its locator is just before the end record.
+        uint64_t loc_at = len - tail + (uint64_t)eocd - 20;
+        uint8_t loc[20], z[56];
+        if ((uint64_t)eocd < 20 || !read_at(f, loc_at, loc, 20) || le32(loc) != 0x07064b50 ||
+            !read_at(f, le64(loc + 8), z, 56) || le32(z) != 0x06064b50) {
+            err = "the zip's zip64 end record is missing";
+            return false;
+        }
+        count = le64(z + 32);
+        cd_size = le64(z + 40);
+        cd_at = le64(z + 48);
+    }
+    if (cd_at + cd_size > len || cd_size > (64u << 20)) { err = "the zip's central directory is out of place"; return false; }
+    std::vector<uint8_t> cd((size_t)cd_size);
+    if (cd_size && !read_at(f, cd_at, cd.data(), cd.size())) { err = "the zip can't be read"; return false; }
+    size_t p = 0;
+    for (uint64_t i = 0; i < count; i++) {
+        if (p + 46 > cd.size() || le32(&cd[p]) != 0x02014b50) { err = "the zip's central directory is damaged"; return false; }
+        Entry e;
+        e.flags = le16(&cd[p + 8]);
+        e.method = le16(&cd[p + 10]);
+        e.crc = le32(&cd[p + 16]);
+        e.packed = le32(&cd[p + 20]);
+        e.size = le32(&cd[p + 24]);
+        size_t name_len = le16(&cd[p + 28]), extra_len = le16(&cd[p + 30]), comment_len = le16(&cd[p + 32]);
+        e.header = le32(&cd[p + 42]);
+        if (p + 46 + name_len + extra_len + comment_len > cd.size()) { err = "the zip's central directory is damaged"; return false; }
+        e.name.assign((const char*)&cd[p + 46], name_len);
+        // zip64 sizes, in the order of the fields that are 0xFFFFFFFF.
+        for (size_t x = p + 46 + name_len, end = x + extra_len; x + 4 <= end;) {
+            uint16_t id = le16(&cd[x]), n = le16(&cd[x + 2]);
+            if (x + 4 + n > end) break;
+            if (id == 0x0001) {
+                size_t q = x + 4, qe = q + n;
+                if (e.size == 0xFFFFFFFF && q + 8 <= qe) { e.size = le64(&cd[q]); q += 8; }
+                if (e.packed == 0xFFFFFFFF && q + 8 <= qe) { e.packed = le64(&cd[q]); q += 8; }
+                if (e.header == 0xFFFFFFFF && q + 8 <= qe) { e.header = le64(&cd[q]); q += 8; }
+            }
+            x += 4 + n;
+        }
+        out.push_back(std::move(e));
+        p += 46 + name_len + extra_len + comment_len;
+    }
+    return true;
+}
+
+std::string mb(uint64_t n) {
+    char b[32];
+    snprintf(b, sizeof b, "%.1f MB", n / 1048576.0);
+    return b;
+}
+
+}  // namespace
+
+bool newest_build(const oc::Json& list, Build& out, std::string& err) {
+    const oc::Json& arts = list["artifacts"];
+    if (!arts.is_array()) { err = "GitHub's list of builds is missing"; return false; }
+    bool found = false;
+    for (const oc::Json& a : arts.elements()) {
+        std::string name = a["name"].str();
+        const std::string prefix = "OpenCodeNX-dev-";
+        if (name.size() != prefix.size() + 7 || name.compare(0, prefix.size(), prefix) != 0) continue;
+        if (!is_hex(name.substr(prefix.size()))) continue;
+        if (a["expired"].boolean(false)) continue;
+        const oc::Json& run = a["workflow_run"];
+        if (run["head_branch"].str() != "main") continue;
+        std::string made = a["created_at"].str();
+        // ISO 8601 times in UTC sort as text.
+        if (found && made <= out.made) continue;
+        Build b;
+        b.artifact = (uint64_t)a["id"].integer();
+        b.run = (uint64_t)run["id"].integer();
+        b.size = (uint64_t)a["size_in_bytes"].integer();
+        b.name = name;
+        b.version = name.substr(std::string("OpenCodeNX-").size());
+        b.commit = run["head_sha"].str();
+        b.made = made;
+        std::string digest = a["digest"].str();
+        if (digest.compare(0, 7, "sha256:") == 0 && digest.size() == 7 + 64 && is_hex(digest.substr(7)))
+            b.sha256 = digest.substr(7);
+        if (!b.artifact) continue;
+        out = b;
+        found = true;
+    }
+    if (!found) err = "GitHub has no build of main right now (they're kept for 90 days)";
+    return found;
+}
+
+std::string run_state(const oc::Json& run) {
+    std::string status = run["status"].str(), done = run["conclusion"].str();
+    if (status != "completed") return status.empty() ? "unknown" : "still running";
+    if (done == "success") return "passed";
+    if (done == "failure") return "failed";
+    if (done == "cancelled") return "cancelled";
+    return done.empty() ? "unknown" : done;
+}
+
+std::string zip_url(const Source& src, const Build& b) {
+    if (!src.token.empty())
+        return src.api + "/repos/" + kRepo + "/actions/artifacts/" + std::to_string(b.artifact) + "/zip";
+    return src.proxy + "/" + kRepo + "/actions/artifacts/" + std::to_string(b.artifact) + ".zip";
+}
+
+bool get_json(const Source& src, const std::string& path, oc::Json& out, std::string& err) {
+    Curl h;
+    if (!h.c) { err = "curl didn't start"; return false; }
+    std::string body;
+    setup(h, src, src.api + path, true);
+    curl_easy_setopt(h.c, CURLOPT_TIMEOUT, 60L);
+    curl_easy_setopt(h.c, CURLOPT_ACCEPT_ENCODING, "");
+    curl_easy_setopt(h.c, CURLOPT_WRITEFUNCTION, to_string);
+    curl_easy_setopt(h.c, CURLOPT_WRITEDATA, &body);
+    CURLcode rc = curl_easy_perform(h.c);
+    if (rc != CURLE_OK) { err = std::string("GitHub didn't answer: ") + curl_easy_strerror(rc); return false; }
+    long status = 0;
+    curl_easy_getinfo(h.c, CURLINFO_RESPONSE_CODE, &status);
+    if (status != 200) { err = github_says(status, body); return false; }
+    std::string perr;
+    if (!oc::Json::parse(body, out, &perr, false)) { err = "GitHub's answer isn't JSON: " + perr; return false; }
+    return true;
+}
+
+bool download(const Source& src, const std::string& url, const std::string& path, uint64_t size,
+              const std::string& sha256, const std::function<bool(uint64_t, uint64_t)>& progress, std::string& err) {
+    std::string part = path + ".part";
+    Download d;
+    err.clear();
+    {
+        File out(fopen(part.c_str(), "wb"));
+        if (!out.f) { err = "can't write " + part; return false; }
+        Curl h;
+        if (!h.c) { err = "curl didn't start"; return false; }
+        std::string api = src.api + "/repos/";
+        bool github = url.compare(0, api.size(), api) == 0;
+        setup(h, src, url, github);
+        d.out = &out;
+        d.size = size;
+        d.progress = &progress;
+        curl_easy_setopt(h.c, CURLOPT_WRITEFUNCTION, on_data);
+        curl_easy_setopt(h.c, CURLOPT_WRITEDATA, &d);
+        curl_easy_setopt(h.c, CURLOPT_HEADERFUNCTION, on_header);
+        curl_easy_setopt(h.c, CURLOPT_HEADERDATA, &d);
+        curl_easy_setopt(h.c, CURLOPT_NOPROGRESS, 0L);
+        curl_easy_setopt(h.c, CURLOPT_XFERINFOFUNCTION, on_progress);
+        curl_easy_setopt(h.c, CURLOPT_XFERINFODATA, &d);
+        CURLcode rc = curl_easy_perform(h.c);
+        long status = 0;
+        curl_easy_getinfo(h.c, CURLINFO_RESPONSE_CODE, &status);
+        bool closed = out.close();
+        if (d.stopped) err = "stopped";
+        else if (d.too_big) err = "the download is bigger than GitHub said (" + mb(size) + ")";
+        else if (status >= 400) {
+            err = github ? github_says(status, d.error_body) : "the download answered " + std::to_string(status);
+            if (!github && status == 404) err += " (the build may have expired; try again)";
+        } else if (rc != CURLE_OK) err = std::string("the download broke: ") + curl_easy_strerror(rc);
+        else if (!closed) err = "the SD card didn't take all of " + part;
+        else if (size && d.got != size)
+            err = "the download stopped at " + mb(d.got) + " of " + mb(size);
+        else if (!sha256.empty() && d.sha.hex() != sha256)
+            err = "the download doesn't match the build GitHub made (its SHA-256 differs)";
+    }
+    if (!err.empty()) { remove(part.c_str()); return false; }
+    remove(path.c_str());
+    if (rename(part.c_str(), path.c_str()) != 0) { err = "can't rename " + part; remove(part.c_str()); return false; }
+    return true;
+}
+
+bool is_nro(const std::string& path) {
+    File f(fopen(path.c_str(), "rb"));
+    uint8_t h[0x20];
+    return f.f && fread(h, 1, sizeof h, f.f) == sizeof h && memcmp(h + 0x10, "NRO0", 4) == 0;
+}
+
+bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err) {
+    err.clear();
+    File zf(fopen(zip_path.c_str(), "rb"));
+    if (!zf.f) { err = "can't open " + zip_path; return false; }
+    std::vector<Entry> list;
+    if (!entries(zf.f, list, err)) return false;
+    const Entry* e = nullptr;
+    for (const Entry& x : list)
+        if (x.name == kNro) e = &x;
+    if (!e) {
+        err = "the build has no OpenCodeNX.nro in it";
+        if (!list.empty()) err += " (it has " + list[0].name + (list.size() > 1 ? ", ..." : "") + ")";
+        return false;
+    }
+    if (e->flags & 1) { err = "OpenCodeNX.nro is encrypted in the zip"; return false; }
+    if (e->method != 0 && e->method != 8) { err = "OpenCodeNX.nro is packed in a way this can't unpack (" + std::to_string(e->method) + ")"; return false; }
+    uint8_t lh[30];
+    if (!read_at(zf.f, e->header, lh, 30) || le32(lh) != 0x04034b50) { err = "the zip's entry for OpenCodeNX.nro is damaged"; return false; }
+    uint64_t data_at = e->header + 30 + le16(lh + 26) + le16(lh + 28);
+    if (fseeko(zf.f, (off_t)data_at, SEEK_SET) != 0) { err = "the zip can't be read"; return false; }
+
+    std::string part = out_path + ".part";
+    File out(fopen(part.c_str(), "wb"));
+    if (!out.f) { err = "can't write " + part; return false; }
+    std::vector<uint8_t> in(64 * 1024), buf(256 * 1024);
+    uint64_t left = e->packed, wrote = 0;
+    uLong crc = crc32(0, nullptr, 0);
+    auto put = [&](const uint8_t* p, size_t n) {
+        if (wrote + n > e->size) { err = "OpenCodeNX.nro unpacks bigger than the zip says"; return false; }
+        if (fwrite(p, 1, n, out.f) != n) { err = "the SD card didn't take all of " + part; return false; }
+        crc = crc32(crc, p, (uInt)n);
+        wrote += n;
+        return true;
+    };
+    bool ok = true;
+    if (e->method == 0) {
+        while (ok && left) {
+            size_t n = (size_t)std::min<uint64_t>(left, in.size());
+            if (fread(in.data(), 1, n, zf.f) != n) { err = "the zip ends early"; ok = false; break; }
+            left -= n;
+            ok = put(in.data(), n);
+        }
+    } else {
+        z_stream z{};
+        if (inflateInit2(&z, -MAX_WBITS) != Z_OK) { err = "zlib didn't start"; ok = false; }
+        int zr = Z_OK;
+        while (ok && zr != Z_STREAM_END) {
+            if (z.avail_in == 0) {
+                if (!left) { err = "the zip ends early"; ok = false; break; }
+                size_t n = (size_t)std::min<uint64_t>(left, in.size());
+                if (fread(in.data(), 1, n, zf.f) != n) { err = "the zip ends early"; ok = false; break; }
+                left -= n;
+                z.next_in = in.data();
+                z.avail_in = (uInt)n;
+            }
+            z.next_out = buf.data();
+            z.avail_out = (uInt)buf.size();
+            zr = inflate(&z, Z_NO_FLUSH);
+            if (zr != Z_OK && zr != Z_STREAM_END) {
+                err = std::string("OpenCodeNX.nro won't unpack: ") + (z.msg ? z.msg : "zlib error " + std::to_string(zr));
+                ok = false;
+                break;
+            }
+            ok = put(buf.data(), buf.size() - z.avail_out);
+        }
+        inflateEnd(&z);
+    }
+    bool closed = out.close();
+    if (ok && !closed) { err = "the SD card didn't take all of " + part; ok = false; }
+    if (ok && wrote != e->size) { err = "OpenCodeNX.nro unpacked to " + std::to_string(wrote) + " bytes, not " + std::to_string(e->size); ok = false; }
+    if (ok && (uint32_t)crc != e->crc) { err = "OpenCodeNX.nro doesn't unpack to what was packed (its CRC-32 differs)"; ok = false; }
+    if (ok && !is_nro(part)) { err = "what unpacked isn't a Switch app (no NRO header)"; ok = false; }
+    if (!ok) { remove(part.c_str()); return false; }
+    remove(out_path.c_str());
+    if (rename(part.c_str(), out_path.c_str()) != 0) { err = "can't rename " + part; remove(part.c_str()); return false; }
+    return true;
+}
+
+std::string nro_version(const std::string& path) {
+    File f(fopen(path.c_str(), "rb"));
+    uint8_t h[0x80];
+    if (!f.f || fread(h, 1, sizeof h, f.f) != sizeof h || memcmp(h + 0x10, "NRO0", 4) != 0) return "";
+    // After the NRO (its size at 0x18) come its assets: "ASET", then the
+    // icon's offset and size, then the NACP's, from the start of the assets.
+    uint64_t aset = le32(h + 0x18);
+    uint8_t a[0x38];
+    if (!read_at(f.f, aset, a, sizeof a) || memcmp(a, "ASET", 4) != 0) return "";
+    uint64_t nacp = le64(a + 0x18), nacp_size = le64(a + 0x20);
+    if (nacp_size < 0x4000) return "";
+    char v[0x11] = {};
+    // The NACP's display version: 16 bytes at 0x3060.
+    if (!read_at(f.f, aset + nacp + 0x3060, v, 0x10)) return "";
+    return v;
+}
+
+bool install(const std::string& new_path, const std::string& target, std::string& err) {
+    if (!is_nro(new_path)) { err = new_path + " isn't a Switch app"; return false; }
+    std::string old = target + ".old";
+    remove(old.c_str());
+    FILE* had = fopen(target.c_str(), "rb");
+    bool exists = had != nullptr;
+    if (had) fclose(had);
+    if (exists && rename(target.c_str(), old.c_str()) != 0) { err = "can't move " + target + " aside"; return false; }
+    if (rename(new_path.c_str(), target.c_str()) != 0) {
+        err = "can't put the new OpenCodeNX.nro in place";
+        if (exists) rename(old.c_str(), target.c_str());
+        return false;
+    }
+    if (exists) remove(old.c_str());
+    return true;
+}
+
+}  // namespace devbuild
