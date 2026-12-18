@@ -133,7 +133,13 @@ async function api(method, path, body) {
   if (!r.ok) throw new Error(d.error || r.statusText);
   return d;
 }
-function err(e) { $("#err").textContent = e ? e.message || String(e) : ""; }
+function err(e) {
+  // fetch() fails with a TypeError ("NetworkError…", "Failed to fetch") when nothing answers.
+  const gone = e instanceof TypeError;
+  if (gone) $("#dot").classList.remove("on");
+  $("#err").textContent = !e ? "" : gone ? "The console stopped answering: the sysmodule ended or the console is asleep or off the network. " +
+    "Opening the OpenCodeNX app starts it again (+ \u203a Console control says why it ended)." : e.message || String(e);
+}
 async function steps(s) {
   if (busy) return;
   busy = true;

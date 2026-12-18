@@ -65,9 +65,12 @@ console crashes. So, once a second, the sysmodule checks what is free
 
 * under 6 MB, it stops the chat agent at once (it is the one that grows;
   the sysmodule's own memory is fixed);
-* under 3 MB, it ends, giving its own 2 MB back, and writes why in
-  `/switch/OpenCodeNX/sysmodule/stopped.txt` (also when it starts that
-  way). The app starts it again only with 9 MB free.
+* it doesn't start under 3 MB free. Once running, its memory never grows,
+  so ending would only lose console control: it ends, giving its own 2 MB
+  back, only under 1 MB free for 5 checks in a row. Either way it writes
+  why in `/switch/OpenCodeNX/sysmodule/stopped.txt`, which the app's
+  **+ › Console control** and the overlay show. The app starts it again
+  only with 9 MB free.
 
 The chat agent starts only with 20 MB free (the console loads 3.5 MB of
 it before it can check), takes 6 to 8 MB, leaves 10 MB, and quits by

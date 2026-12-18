@@ -238,7 +238,17 @@ void App::refresh(uint64_t now) {
     });
     if (!shown_) return;
     request("GET", env_.ocnxd + "/v1/status", "", env_.ocnxd_token, [this](Reply& r) {
-        if (r.ok()) status_ = r.json;
+        if (r.ok()) {
+            status_ = r.json;
+            sys_off_.clear();
+            return;
+        }
+        // Not answering: it may have ended and said why on the SD card.
+        status_ = Json();
+        std::string dir = env_.sd + "/switch/OpenCodeNX/sysmodule/";
+        sys_off_ = read_file(dir + "disabled.txt");
+        if (sys_off_.empty()) sys_off_ = read_file(dir + "stopped.txt");
+        while (!sys_off_.empty() && (sys_off_.back() == '\n' || sys_off_.back() == '\r')) sys_off_.pop_back();
     });
     if (screen_ == S_HOME && tab_ == T_CHEATS)
         request("GET", env_.ocnxd + "/v1/cheats", "", env_.ocnxd_token, [this](Reply& r) {
@@ -782,7 +792,7 @@ void App::draw(Canvas& c) {
     if (st["app"].is_object())
         game = st["app"]["name"].str(st["app"]["program_id"].str()) +
                (st["app"]["version"].str().empty() ? "" : " v" + st["app"]["version"].str());
-    else if (!st.is_object()) game = "the sysmodule isn't answering";
+    else if (!st.is_object()) game = sys_off_.empty() ? "the sysmodule isn't answering" : "the sysmodule ended";
     font_.draw(c, kPad, 40, font_.fit(game, 14, kWidth - 2 * kPad), 14, C_DIM);
     if (screen_ == S_HOME) draw_home(c);
     else if (screen_ == S_SESSION) draw_session(c);
@@ -841,7 +851,9 @@ void App::draw_home(Canvas& c) {
     };
     std::string hints;
     if (tab_ == T_AGENT) {
-        if (!agents_known_) note("Looking for the agent\xE2\x80\xA6");
+        if (!status_.is_object() && !sys_off_.empty())
+            note("The OpenCodeNX sysmodule ended: " + sys_off_ + ". Open the OpenCodeNX app to start it again.");
+        else if (!agents_known_) note("Looking for the agent\xE2\x80\xA6");
         else if (!agent() && chat_ == "starting")
             note("Starting the chat\xE2\x80\xA6 It shows up here in a few seconds.");
         else if (!agent() && chat_ == "stopped")

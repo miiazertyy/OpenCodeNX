@@ -252,15 +252,18 @@ bool Server::boot_guard() {
 
 // Once a second: the system memory every sysmodule shares must never run
 // out (system services and Atmosphere's fatal handler then fail, and the
-// console crashes). Under kChatStopBelow the chat agent ends at once;
-// under kQuitBelow the sysmodule ends too. false: it ends.
-bool Server::memory_step() {
+// console crashes). Under kChatStopBelow the chat agent ends at once. At
+// start, under kQuitBelow the sysmodule doesn't run; once running, it ends
+// only under kEmergencyBelow for kEmergencyChecks checks in a row (its own
+// memory never grows, so ending sooner would only lose console control).
+// false: it ends.
+bool Server::memory_step(bool force) {
     uint64_t t = real_ms();
     if (guard_armed_ && be_.now_ms() - guard_since_ >= kHealthyMs) {
         guard_armed_ = false;
         reason_file("boot-guard", "0");   // it ran fine: the count starts again
     }
-    if (mem_checked_ && t - mem_checked_ < 1000) return true;
+    if (!force && mem_checked_ && t - mem_checked_ < 1000) return true;
     mem_checked_ = t;
     uint64_t free = 0;
     if (!be_.system_memory(free)) return true;
@@ -285,10 +288,18 @@ bool Server::memory_step() {
         agent_retry_ = t + 60000;
         return true;
     }
-    if (free < kQuitBelow && !agent) {
-        std::string why = "the console had only " + mb1(free) +
-                          " of system memory free, so the OpenCodeNX sysmodule ended to give its own back. OpenCodeNX starts it again "
-                          "when there is room";
+    bool first = !mem_started_;
+    mem_started_ = true;
+    if (agent) return true;
+    mem_low_checks_ = free < kEmergencyBelow ? mem_low_checks_ + 1 : 0;
+    if (first ? free < kQuitBelow : mem_low_checks_ >= kEmergencyChecks) {
+        std::string why = first ? "the console had only " + mb1(free) +
+                                      " of system memory free, so the OpenCodeNX sysmodule didn't start (it needs about 2 MB and leaves 1 MB). "
+                                      "OpenCodeNX starts it again when there is room"
+                                : "the console had under " + mb1(kEmergencyBelow) + " of system memory free for " +
+                                      std::to_string(kEmergencyChecks) +
+                                      " seconds, so the OpenCodeNX sysmodule ended to give its own back. OpenCodeNX starts it again "
+                                      "when there is room";
         note("memory: " + why);
         reason_file("stopped.txt", why);
         stop_ = true;

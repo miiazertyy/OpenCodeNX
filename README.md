@@ -809,9 +809,10 @@ working when the app is closed, and updates it with the app.
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 * **The console's memory comes first:** the sysmodule and the chat agent
   never take the system memory the console needs. When it runs low, the
-  chat agent stops (under 6 MB free) and then the sysmodule itself (under
-  3 MB), saying why in **+ › Console control**; the app starts it again
-  when there's room. If the console crashes as it starts several times in
+  chat agent stops (under 6 MB free). The sysmodule doesn't start under
+  3 MB free; once running its memory never grows, so it ends only in an
+  emergency (under 1 MB for 5 seconds), saying why in **+ › Console
+  control** and in the overlay; the app starts it again when there's room. If the console crashes as it starts several times in
   a row, the sysmodule turns itself off instead of starting with it again:
   **+ › Console control › Restart the sysmodule** turns it back on.
 

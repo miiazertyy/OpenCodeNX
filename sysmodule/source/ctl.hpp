@@ -159,10 +159,13 @@ public:
 };
 
 // The system memory the sysmodule leaves (Server::memory_step): under
-// kChatStopBelow free, the chat agent is stopped; under kQuitBelow, the
-// sysmodule itself ends, giving its ~2.3 MB back. Its own memory is fixed
-// (a static heap), so only the chat agent grows.
-constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20;
+// kChatStopBelow free, the chat agent is stopped. The sysmodule doesn't
+// start under kQuitBelow. Once running, its own memory is fixed (a static
+// heap), so it never takes more: it ends only in an emergency, under
+// kEmergencyBelow for kEmergencyChecks checks in a row, giving its ~2 MB
+// back. Only the chat agent grows.
+constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20, kEmergencyBelow = 1ull << 20;
+constexpr int kEmergencyChecks = 5;
 // Started at boot (the console on for under kBootMs) kBootTries times in a
 // row without then running kHealthyMs: it turns itself off (no boot2.flag),
 // so a console that crashes as it starts doesn't crash at every start.
@@ -396,12 +399,13 @@ private:
     std::string start_note_;
     // The memory guard (see kChatStopBelow).
 public:
-    bool memory_step();   // false: the sysmodule ends; serve() calls it, public for tests
+    bool memory_step(bool force = false);   // false: the sysmodule ends; serve() calls it once a second (force: now, for tests)
 private:
     bool boot_guard();    // false: it turned itself off
     void reason_file(const std::string& name, const std::string& text);
     uint64_t mem_checked_ = 0, guard_since_ = 0;
-    bool guard_armed_ = false;
+    bool guard_armed_ = false, mem_started_ = false;
+    int mem_low_checks_ = 0;
     std::atomic<bool> low_memory_{false};
     std::atomic<int> conns_{0};
     std::atomic<int> ctl_logged_{0}, ctl_answered_{0};   // the control port's connections logged so far

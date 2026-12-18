@@ -10073,15 +10073,30 @@ TEST(ocnxd_memory_guard) {
         sys.handle("GET", "/v1/agent", "", "", st, type, out);
         CHECK(contains(Json::parse_or(out)["chat"].str(), "the console needed its memory back (5.0 MB free)"));
     }
-    // With 5 MB and nothing to stop, the sysmodule stays; under 3 MB it ends.
+    // With 5 MB and nothing to stop, the sysmodule stays. Once running, it
+    // stays at 2.5 MB too (its own memory never grows), and ends only under
+    // 1 MB for 5 checks in a row.
     {
         ocnxd::Server sys(be, data, sd);
-        CHECK(sys.memory_step());
+        CHECK(sys.memory_step(true));
+        be.sys_free = (2 << 20) + 512 * 1024;
+        for (int i = 0; i < 10; i++) CHECK(sys.memory_step(true));
+        be.sys_free = 512 * 1024;
+        for (int i = 0; i < 4; i++) CHECK(sys.memory_step(true));
+        be.sys_free = 2 << 20;   // a moment with more starts the count again
+        CHECK(sys.memory_step(true));
+        be.sys_free = 512 * 1024;
+        for (int i = 0; i < 4; i++) CHECK(sys.memory_step(true));
+        CHECK(!sys.memory_step(true));
+        std::string why;
+        CHECK(vfs::read_file(root + "/data/sysmodule/stopped.txt", why));
+        CHECK(contains(why, "under 1.0 MB of system memory free for 5 seconds"));
     }
+    // Starting with 2.5 MB free, it doesn't run.
     be.sys_free = (2 << 20) + 512 * 1024;
     {
         ocnxd::Server sys(be, data, sd);
-        CHECK(!sys.memory_step());
+        CHECK(!sys.memory_step(true));
     }
     be.sys_free = -1;
     vfs::remove_tree(root);

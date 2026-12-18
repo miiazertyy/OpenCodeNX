@@ -165,6 +165,7 @@ private:
     Json status_, cheats_, frozen_, sessions_, perms_, questions_, tasks_;
     std::string sessions_err_;   // why the session list didn't load
     std::string cheats_err_, frozen_err_, agent_err_;
+    std::string sys_off_;   // why the sysmodule ended (its stopped.txt or disabled.txt), when it doesn't answer
     std::string chat_;   // the sysmodule's chat agent: "stopped", "starting", "running", "off" or why not
     std::vector<std::string> macros_;
     std::vector<Row> rows_;
