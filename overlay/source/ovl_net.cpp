@@ -55,8 +55,10 @@ int connect_to(const std::string& host, int port, int timeout_ms, std::string& e
         a.sin_addr = ((struct sockaddr_in*)res->ai_addr)->sin_addr;
         freeaddrinfo(res);
     }
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { err = "no socket"; return -1; }
+    // A socket still closing holds its buffers for a moment: wait for one.
+    int fd = -1;
+    for (int i = 0; i < 10 && (fd = socket(AF_INET, SOCK_STREAM, 0)) < 0; i++) usleep(100 * 1000);
+    if (fd < 0) { err = "no socket free (the overlay's network buffers are in use)"; return -1; }
     int fl = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     int r = connect(fd, (struct sockaddr*)&a, sizeof a);

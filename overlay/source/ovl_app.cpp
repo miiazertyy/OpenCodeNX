@@ -241,9 +241,13 @@ void App::refresh(uint64_t now) {
         if (r.ok()) {
             status_ = r.json;
             sys_off_.clear();
+            status_fails_ = 0;
             return;
         }
-        // Not answering: it may have ended and said why on the SD card.
+        // One poll lost (busy, or the network buffers in use) keeps the last
+        // status; three in a row: not answering. It may have ended and said
+        // why on the SD card.
+        if (++status_fails_ < 3) return;
         status_ = Json();
         std::string dir = env_.sd + "/switch/OpenCodeNX/sysmodule/";
         sys_off_ = read_file(dir + "disabled.txt");

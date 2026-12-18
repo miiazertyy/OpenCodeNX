@@ -38,14 +38,17 @@ void __appInit(void) {
     hidsysInitialize();
     plInitialize(PlServiceType_User);
     pmdmntInitialize();
+    // Room for 4 connections' buffers (sb_efficiency): with 1, a socket
+    // still closing (the agent, then the sysmodule, polled in turn) left no
+    // room for the next one, and requests failed with "no socket".
     static const SocketInitConfig sock = {
-        .tcp_tx_buf_size = 0x4000,
-        .tcp_rx_buf_size = 0x8000,
+        .tcp_tx_buf_size = 0x2000,
+        .tcp_rx_buf_size = 0x4000,
         .tcp_tx_buf_max_size = 0,
         .tcp_rx_buf_max_size = 0,
-        .udp_tx_buf_size = 0x800,
-        .udp_rx_buf_size = 0x800,
-        .sb_efficiency = 1,
+        .udp_tx_buf_size = 0x400,
+        .udp_rx_buf_size = 0x400,
+        .sb_efficiency = 4,
         .num_bsd_sessions = 2,
         .bsd_service_type = BsdServiceType_Auto,
     };
