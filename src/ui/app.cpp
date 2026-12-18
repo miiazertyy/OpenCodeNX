@@ -1387,18 +1387,27 @@ void App::draw_home() {
     draw_prompt(bx, y, bw, bh);
     y += bh;
 
-    // Hints under the box, on the right: what OpenCode shows as
-    // "shift+tab agents  ctrl+p commands", with the console's buttons.
-    struct H { const char* b; const char* l; Btn btn; };
-    const H hs[] = {{"A", "type", Btn::A}, {"R", "agents", Btn::R}, {"X", "commands", Btn::X}, {"Y", "sessions", Btn::Y},
-                    {"+", "menu", Btn::Plus}};
-    int total = 0;
-    for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
-    total -= g_.char_w() * 3;
-    int x = std::max(bx, bx + bw - total);
-    for (const auto& h : hs) {
-        Btn b = h.btn;
-        x = hint(x, y, h.b, h.l, [this, b] { press(b); });
+    // The row under the box, as OpenCode's: the folder on the left (muted),
+    // and "shift+tab agents  ctrl+p commands" on the right, two columns
+    // apart, with the console's buttons.
+    {
+        int fx = bx;
+        int fe = g_.text(fx, y, vfs::display(cwd_), th.muted);
+        add_hit(fx - 6, y - 4, fe - fx + 12, lh + 8, [this] { open_folder_picker(); });
+        struct H { const char* b; const char* l; Btn btn; };
+        const H hs[] = {{"R", "agents", Btn::R}, {"X", "commands", Btn::X}};
+        int total = 0;
+        for (const auto& h : hs) total += g_.width(h.b, kBold) + cw + g_.width(h.l) + 2 * cw;
+        total -= 2 * cw;
+        int x = std::max(fe + 2 * cw, bx + bw - total);
+        for (const auto& h : hs) {
+            Btn b = h.btn;
+            int x0 = x;
+            x = g_.text(x, y, h.b, th.text, kBold);
+            x = g_.text(x + cw, y, h.l, th.muted);
+            add_hit(x0 - 6, y - 4, x - x0 + 12, lh + 8, [this, b] { press(b); });
+            x += 2 * cw;
+        }
     }
     y += lh * 2;
 
