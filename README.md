@@ -866,7 +866,9 @@ working when the app is closed, and updates it with the app.
   sessions (ask it something from its keyboard, answer its permission
   prompts and questions), its tasks, the game's cheats (on or off), frozen
   values, and macros to record and play. While it's hidden, a banner says
-  when the agent asks something.
+  when the agent asks something. When its session list doesn't load,
+  send `/switch/OpenCodeNX/overlay.log` (and `sysmodule/web.log`) with
+  the report: it says which request failed and how, and holds no keys.
 * **From a PC:** with "Also from the local network" on, a PC running
   OpenCodeNX can control the console: put the address and the token from
   the settings in `opencodenx.json` as

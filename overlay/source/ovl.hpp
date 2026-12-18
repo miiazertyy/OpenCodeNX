@@ -80,6 +80,9 @@ struct Input {
 struct Reply {
     int status = 0;
     std::string body, error;
+    std::string detail;   // how it failed, for the overlay's log ("connecting: refused", "got 512 bytes, then nothing")
+    int ms = 0;           // how long it took
+    size_t bytes = 0;     // the answer's body, as it came
     Json json;
     bool ok() const { return status >= 200 && status < 300; }
 };
@@ -116,6 +119,11 @@ public:
     bool hiding_for_macro() const { return macro_pending_; }
     // Tests: what the panel shows, as text.
     std::string describe();
+    // A line in the overlay's log (/switch/OpenCodeNX/overlay.log), after
+    // the seconds the console has been on. Requests that fail, what the
+    // overlay shows because of them, and what it talks to go there, for
+    // reports; never a token. The same line again only counts.
+    void log(const std::string& line, const std::string& extra = "");
 
     enum Tab { T_AGENT, T_TASKS, T_CHEATS, T_VALUES, T_MACROS, T_COUNT };
     enum Screen { S_HOME, S_SESSION, S_KEYBOARD };
@@ -194,6 +202,21 @@ private:
     std::deque<std::pair<Reply, std::function<void(Reply&)>>> finished_;
     int in_flight_ = 0;
     friend struct Worker;
+
+    // The log (log()): its file, the line written last and how many times
+    // since; each request's failures in a row; what was logged last of the
+    // agents, the chat agent, the session list and the sysmodule.
+    void log_reply(const std::string& method, const std::string& url, const Reply& r);
+    void log_flush();   // the "(N more times)" of the last line
+    std::string where(const std::string& url) const;
+    std::string log_path_;
+    std::mutex log_mu_, fails_mu_;
+    std::string log_last_;
+    int log_repeats_ = 0;
+    struct Fails { int n = 0; std::string last; };
+    std::map<std::string, Fails> fails_;
+    std::string logged_agents_ = "?", logged_chat_ = "?", logged_list_err_;
+    bool logged_status_ = false;
 };
 
 }  // namespace ovl

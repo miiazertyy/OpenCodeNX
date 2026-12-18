@@ -7,15 +7,22 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <thread>
 
+#ifndef OCNX_BUILD
+#define OCNX_BUILD "host"
+#endif
+
 namespace ovl {
 
 namespace {
+
+constexpr long kLogMax = 64 * 1024;   // then overlay.log becomes overlay.log.1
 
 // OpenCode's dark theme.
 constexpr uint32_t C_BG = 0xEB0A0A0A, C_LINE = 0xFF2A2A2A, C_TEXT = 0xFFEDEDED, C_DIM = 0xFF8F8F8F,
@@ -116,6 +123,7 @@ struct App::Worker {
             }
             int timeout = j.url.find("/v1/input") != std::string::npos ? 130000 : 8000;
             Reply r = http(j.method, j.url, j.body, j.bearer, timeout);
+            w->app->log_reply(j.method, j.url, r);
             std::lock_guard<std::mutex> g(w->app->done_mu_);
             w->app->finished_.emplace_back(std::move(r), std::move(j.done));
         }
@@ -123,7 +131,10 @@ struct App::Worker {
 };
 
 App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
+    log_path_ = env_.sd + "/switch/OpenCodeNX/overlay.log";
     load_config();
+    log(std::string("started, build ") + OCNX_BUILD + "; the sysmodule at " + env_.ocnxd +
+        (env_.ocnxd_token.empty() ? ", without its token (console-control.json has none)" : ""));
     if (!env_.sync) {
         worker_.reset(new Worker());
         worker_->app = this;
@@ -144,6 +155,82 @@ App::~App() {
         worker_->cv.notify_all();
         pthread_join(worker_->th, nullptr);
     }
+    log("closed");
+    log_flush();
+}
+
+// ── The log ──
+
+void App::log(const std::string& line, const std::string& extra) {
+    std::lock_guard<std::mutex> g(log_mu_);
+    if (line == log_last_) {
+        log_repeats_++;
+        return;
+    }
+    struct stat st;
+    if (stat(log_path_.c_str(), &st) == 0 && st.st_size > kLogMax) {
+        remove((log_path_ + ".1").c_str());   // the SD card won't rename onto a file
+        rename(log_path_.c_str(), (log_path_ + ".1").c_str());
+    }
+    FILE* f = fopen(log_path_.c_str(), "ab");
+    if (!f) {
+        write_file(log_path_, "");   // makes the folders
+        f = fopen(log_path_.c_str(), "ab");
+        if (!f) return;
+    }
+    if (log_repeats_) fprintf(f, "          (%d more times)\n", log_repeats_);
+    // The console's clock since it was turned on (steady_clock on the
+    // console), so lines line up with the sysmodule's web.log.
+    double up = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
+    fprintf(f, "%8.1f  %s%s\n", up, line.c_str(), extra.c_str());
+    fclose(f);
+    log_last_ = line;
+    log_repeats_ = 0;
+}
+
+void App::log_flush() {
+    std::lock_guard<std::mutex> g(log_mu_);
+    if (!log_repeats_) return;
+    if (FILE* f = fopen(log_path_.c_str(), "ab")) {
+        fprintf(f, "          (%d more times)\n", log_repeats_);
+        fclose(f);
+    }
+    log_repeats_ = 0;
+    log_last_.clear();
+}
+
+std::string App::where(const std::string& url) const {
+    if (!env_.ocnxd.empty() && url.compare(0, env_.ocnxd.size(), env_.ocnxd) == 0) return "sysmodule " + url.substr(env_.ocnxd.size());
+    return url;
+}
+
+// A request's failure is logged when it starts and when its reason
+// changes, then after 10, 100 and 1000 in a row; it working again ends the
+// run. Slow answers (3 s or more) are logged too.
+void App::log_reply(const std::string& method, const std::string& url, const Reply& r) {
+    std::string what = method + " " + where(url);
+    std::string key = method + " " + url.substr(0, url.find('?'));
+    std::string took = " (" + std::to_string(r.ms) + " ms)";
+    std::string line;
+    {
+        std::lock_guard<std::mutex> g(fails_mu_);
+        Fails& f = fails_[key];
+        if (!r.ok()) {
+            std::string why = (r.status ? "answered " + std::to_string(r.status) + ": " : "") + r.error +
+                              (r.detail.empty() ? "" : " [" + r.detail + "]");
+            f.n++;
+            if (why != f.last) line = what + ": " + why;
+            else if (f.n == 10 || f.n == 100 || f.n == 1000) line = what + ": still failing, " + std::to_string(f.n) + " times in a row";
+            f.last = why;
+        } else {
+            if (f.n) line = what + ": works again after " + std::to_string(f.n) + (f.n == 1 ? " failure" : " failures");
+            else if (r.ms >= 3000) line = what + ": slow";
+            if (!line.empty()) took = " (" + std::to_string(r.ms) + " ms, " + std::to_string(r.bytes) + " bytes)";
+            f = Fails();
+        }
+    }
+    if (!line.empty()) log(line, took);
 }
 
 void App::load_config() {
@@ -159,6 +246,7 @@ void App::request(const std::string& method, const std::string& url, const std::
                   const std::string& bearer, std::function<void(Reply&)> done) {
     if (env_.sync || !worker_) {
         Reply r = http(method, url, body, bearer, 8000);
+        log_reply(method, url, r);
         done(r);
         return;
     }
@@ -197,9 +285,11 @@ std::string App::agent_url(const std::string& path) const {
 void App::toast(const std::string& s, uint64_t ms) {
     toast_ = s;
     toast_until_ = now_ + ms;
+    log("said: " + s);
 }
 
 void App::show(bool s) {
+    if (s != shown_) log(s ? "shown" : "hidden");
     shown_ = s;
     if (s) next_poll_ = 0;
 }
@@ -220,6 +310,7 @@ void App::refresh(uint64_t now) {
     request("GET", env_.ocnxd + "/v1/agent", "", env_.ocnxd_token, [this](Reply& r) {
         agents_known_ = true;
         std::vector<Agent> list;
+        std::string seen, seen_key;   // for the log: every agent, and whether it was left out
         for (const auto& a : r.json["agents"].elements()) {
             Agent g;
             g.url = a["url"].str();
@@ -227,9 +318,20 @@ void App::refresh(uint64_t now) {
             g.name = a["name"].str("OpenCodeNX");
             g.age = (int)a["age_s"].integer();
             if (g.age < 300) list.push_back(g);   // it says so every minute
+            std::string one = g.name + " at " + g.url + (g.token.empty() ? " without a token" : "");
+            seen_key += one + (g.age < 300 ? "; " : " (old); ");
+            seen += one + (g.age < 300 ? ", heard " : ", left out: last heard ") + std::to_string(g.age) + " s ago; ";
         }
         agent_err_ = r.ok() ? "" : r.error;
         chat_ = r.json["chat"].str();
+        if (r.ok() && seen_key != logged_agents_) {
+            log(seen.empty() ? "agents: none (no OpenCodeNX said where it is)" : "agents: " + seen.substr(0, seen.size() - 2));
+            logged_agents_ = seen_key;
+        }
+        if (r.ok() && chat_ != logged_chat_) {
+            log("the chat without the app: " + (chat_.empty() ? std::string("(not said)") : chat_));
+            logged_chat_ = chat_;
+        }
         bool had = agent() != nullptr;
         agents_ = list;
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
@@ -242,6 +344,12 @@ void App::refresh(uint64_t now) {
             status_ = r.json;
             sys_off_.clear();
             status_fails_ = 0;
+            if (!logged_status_) {
+                const Json& app = r.json["app"];
+                log("the sysmodule: build " + r.json["build"].str("?") + ", up " + std::to_string(r.json["uptime_s"].integer()) +
+                    " s, on screen: " + (app.is_object() ? app["name"].str(app["program_id"].str()) : std::string("the HOME menu")));
+                logged_status_ = true;
+            }
             return;
         }
         // One poll lost (busy, or the network buffers in use) keeps the last
@@ -253,6 +361,9 @@ void App::refresh(uint64_t now) {
         sys_off_ = read_file(dir + "disabled.txt");
         if (sys_off_.empty()) sys_off_ = read_file(dir + "stopped.txt");
         while (!sys_off_.empty() && (sys_off_.back() == '\n' || sys_off_.back() == '\r')) sys_off_.pop_back();
+        if (logged_status_ || status_fails_ == 3)
+            log("the sysmodule isn't answering" + (sys_off_.empty() ? std::string() : ": it ended: " + sys_off_));
+        logged_status_ = false;
     });
     if (screen_ == S_HOME && tab_ == T_CHEATS)
         request("GET", env_.ocnxd + "/v1/cheats", "", env_.ocnxd_token, [this](Reply& r) {
@@ -298,6 +409,12 @@ void App::refresh_agent_lists() {
             const Agent* a = agent();
             if (r.error == "no answer in time" && a && a->url.compare(0, 17, "http://127.0.0.1:") == 0)
                 sessions_err_ = "OpenCodeNX doesn't answer: is it paused behind the HOME menu? Open it, or close it so the chat agent can take over";
+            if (sessions_err_ != logged_list_err_) {
+                log(sessions_err_.empty() ? "the session list loaded: " + std::to_string(sessions_.size()) + " sessions"
+                    : std::string("the session list didn't load") + (sessions_.size() ? " (the last one stays)" : " (it says so)") +
+                          ": " + sessions_err_);
+                logged_list_err_ = sessions_err_;
+            }
         });
     else if (tab_ == T_TASKS)
         request("GET", agent_url("/task"), "", tok, [this](Reply& r) { tasks_ = r.ok() ? r.json : Json(); });

@@ -41,6 +41,34 @@ screens. The host build runs the same code in the `overlay_app` test
 against a pretend console and a real OpenCodeNX server;
 `OCNX_OVERLAY_PNG=<dir>` saves what it draws.
 
+## Its log
+
+`/switch/OpenCodeNX/overlay.log`, for reports. Each line starts with the
+seconds the console has been on, so it lines up with the sysmodule's
+`web.log` (the sysmodule's own uptime is logged when it first answers).
+It has:
+
+* each request that fails, once when it starts failing and when its
+  reason changes (then after 10, 100 and 1000 in a row), with how: refused
+  (nothing listens on that port), no answer while connecting, connected
+  and sent but nothing came, an answer cut short (bytes of how many), the
+  connection closing without an answer, or what the server answered;
+  then "works again after N failures". Answers that took 3 s or more.
+* the agents the sysmodule names (address, and how long ago each said
+  where it is; older than 5 minutes is left out), the chat agent's
+  state, the sysmodule's build, and what the session list says when it
+  doesn't load;
+* what the overlay said (its toasts), shown and hidden, and the start
+  (with the overlay's build) and close.
+
+No token goes in it. The same line again is counted ("(3 more times)").
+Past 64 KB it becomes `overlay.log.1` and a new one starts.
+
+The HTTP client reads an answer until its `Content-Length` (or last
+chunk) is in, not only until the server closes, and an answer shorter
+than its `Content-Length` is an error ("the answer was cut short")
+instead of an empty list.
+
 The overlay process has a few MB of memory: the two framebuffers and the
 linear copy take about 2 MB, and the overlay asks the agent for short
 replies (`?brief=1`, the last 12 messages in short).

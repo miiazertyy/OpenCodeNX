@@ -11119,6 +11119,187 @@ TEST(overlay_app) {
     vfs::remove_tree("/ovt");
 }
 
+// The overlay's HTTP client says how a request failed, stops reading once
+// the whole answer is in, and the overlay keeps a log of what failed
+// (overlay.log) without its tokens.
+TEST(overlay_log) {
+    // A server that answers in one of several ways.
+    struct Raw {
+        int fd = -1, port = 0;
+        std::atomic<int> mode{0};   // 0 whole, kept open; 1 nothing; 2 cut short; 3 closes; 4 chunked, kept open; 5 a 500
+        std::atomic<bool> quit{false};
+        std::mutex mu;
+        std::string body = "{\"agents\":[],\"chat\":\"stopped\"}";
+        std::vector<int> held;
+        std::thread th;
+        bool start() {
+            fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            socklen_t al = sizeof a;
+            if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || listen(fd, 8) != 0 || getsockname(fd, (sockaddr*)&a, &al) != 0) return false;
+            port = ntohs(a.sin_port);
+            th = std::thread([this] {
+                while (!quit) {
+                    pollfd p{fd, POLLIN, 0};
+                    if (poll(&p, 1, 50) <= 0) continue;
+                    int c = accept(fd, nullptr, nullptr);
+                    if (c < 0) continue;
+                    std::string req;
+                    char buf[4096];
+                    while (req.find("\r\n\r\n") == std::string::npos) {
+                        ssize_t n = recv(c, buf, sizeof buf, 0);
+                        if (n <= 0) break;
+                        req.append(buf, (size_t)n);
+                    }
+                    std::string b;
+                    {
+                        std::lock_guard<std::mutex> g(mu);
+                        b = body;
+                    }
+                    std::string out;
+                    int m = mode;
+                    if (m == 0) out = "HTTP/1.1 200 OK\r\nContent-Length: " + std::to_string(b.size()) + "\r\n\r\n" + b;
+                    if (m == 2) out = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n0123456789";
+                    if (m == 4) out = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\n{\"a\":\r\n2\r\n1}\r\n0\r\n\r\n";
+                    if (m == 5) out = "HTTP/1.1 500 Oops\r\nContent-Length: 16\r\n\r\n{\"error\":\"boom\"}";
+                    if (!out.empty() && send(c, out.data(), out.size(), 0) < 0) {}
+                    if (m == 0 || m == 1 || m == 4) {
+                        std::lock_guard<std::mutex> g(mu);
+                        held.push_back(c);   // kept open: the client stops by itself
+                    } else close(c);
+                }
+            });
+            return true;
+        }
+        void set_body(const std::string& b) { std::lock_guard<std::mutex> g(mu); body = b; }
+        ~Raw() {
+            quit = true;
+            if (th.joinable()) th.join();
+            for (int c : held) close(c);
+            if (fd >= 0) close(fd);
+        }
+    };
+    Raw raw;
+    CHECK(raw.start());
+    std::string base = "http://127.0.0.1:" + std::to_string(raw.port);
+    // A port nothing listens on.
+    int closed_port = 0;
+    {
+        int t = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t al = sizeof a;
+        bind(t, (sockaddr*)&a, sizeof a);
+        getsockname(t, (sockaddr*)&a, &al);
+        closed_port = ntohs(a.sin_port);
+        close(t);
+    }
+    std::string nowhere = "http://127.0.0.1:" + std::to_string(closed_port);
+
+    ovl::Reply r = ovl::http("GET", nowhere + "/x", "", "", 2000);
+    CHECK(!r.ok() && starts_with(r.error, "nothing answers at 127.0.0.1:") && contains(r.detail, "refused"));
+    raw.mode = 0;
+    r = ovl::http("GET", base + "/v1/agent", "", "", 3000);
+    CHECK(r.ok() && r.json["chat"].str() == "stopped" && r.ms < 1500 && r.bytes == r.body.size());
+    raw.mode = 4;
+    r = ovl::http("GET", base + "/c", "", "", 3000);
+    CHECK(r.ok() && r.body == "{\"a\":1}" && r.json["a"].integer() == 1 && r.ms < 1500);
+    raw.mode = 1;
+    r = ovl::http("GET", base + "/x", "", "", 300);
+    CHECK(!r.ok() && r.error == "no answer in time" && r.detail == "connected and sent the request; nothing came");
+    raw.mode = 2;
+    r = ovl::http("GET", base + "/x", "", "", 3000);
+    CHECK(!r.ok() && r.status == 0 && r.error == "the answer was cut short" && r.detail == "10 of 100 bytes, then it closed");
+    raw.mode = 3;
+    r = ovl::http("GET", base + "/x", "", "", 3000);
+    CHECK(!r.ok() && r.error == "the connection closed without an answer");
+    raw.mode = 5;
+    r = ovl::http("GET", base + "/x", "", "", 3000);
+    CHECK(r.status == 500 && r.error == "boom");
+
+    // The overlay's log.
+    vfs::remove_tree("/ovl_log");
+    vfs::mkdirs("/ovl_log/sd/switch/OpenCodeNX");
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    const std::string sys_token = "sysmodule-token-0123", agent_token = "agent-token-4567";
+    std::string logp = "/ovl_log/sd/switch/OpenCodeNX/overlay.log";
+    auto logged = [&] {
+        std::string t;
+        vfs::read_file(logp, t);
+        return t;
+    };
+    {
+        ovl::Env env;
+        env.sd = vfs::real("/ovl_log/sd");
+        env.ocnxd = base;
+        env.ocnxd_token = sys_token;
+        env.sync = true;
+        ovl::App app(env, font);
+        uint64_t now = 1000;
+        auto tick = [&] {
+            app.tick(ovl::Input(), now);
+            now += 2000;
+        };
+        CHECK(contains(logged(), "started, build host; the sysmodule at " + base));
+        // The sysmodule closes without answering, three times: logged once.
+        raw.mode = 3;
+        for (int i = 0; i < 3; i++) tick();
+        std::string t = logged();
+        CHECK(contains(t, "GET sysmodule /v1/agent: the connection closed without an answer [connected and sent the request; it closed]"));
+        CHECK(contains(t, "GET sysmodule /v1/status: the connection closed without an answer"));
+        CHECK(contains(t, "the sysmodule isn't answering"));
+        size_t lines = std::count(t.begin(), t.end(), '\n');
+        tick();
+        t = logged();
+        CHECK_EQ((size_t)std::count(t.begin(), t.end(), '\n'), lines);   // still failing: nothing new
+        // It answers again.
+        raw.mode = 0;
+        tick();
+        t = logged();
+        CHECK(contains(t, "GET sysmodule /v1/agent: works again after 4 failures ("));
+        CHECK(contains(t, "agents: none (no OpenCodeNX said where it is)"));
+        CHECK(contains(t, "the chat without the app: stopped"));
+        CHECK(contains(t, "the sysmodule: build ?, up 0 s, on screen: the HOME menu"));
+        // An agent that isn't there (the app paused or gone), and an old one left out.
+        raw.set_body("{\"agents\":[{\"name\":\"OpenCodeNX\",\"url\":\"" + nowhere + "/\",\"token\":\"" + agent_token +
+                     "\",\"age_s\":5},{\"name\":\"PC\",\"url\":\"http://10.0.0.9:4096/\",\"token\":\"x\",\"age_s\":400}],\"chat\":\"off\"}");
+        tick();
+        t = logged();
+        CHECK(contains(t, "agents: OpenCodeNX at " + nowhere + "/, heard 5 s ago; PC at http://10.0.0.9:4096/, left out: last heard 400 s ago"));
+        CHECK(contains(t, "the chat without the app: off"));
+        CHECK(contains(t, "GET " + nowhere + "/session?limit=15: nothing answers at 127.0.0.1:" + std::to_string(closed_port) +
+                              " [connecting: refused (nothing listens on that port)]"));
+        CHECK(contains(t, "the session list didn't load (it says so): nothing answers at 127.0.0.1:" + std::to_string(closed_port)));
+        CHECK(contains(app.describe(), "The sessions didn't load"));
+        // The agent's ages change every minute: not a change for the log.
+        raw.set_body("{\"agents\":[{\"name\":\"OpenCodeNX\",\"url\":\"" + nowhere + "/\",\"token\":\"" + agent_token +
+                     "\",\"age_s\":65},{\"name\":\"PC\",\"url\":\"http://10.0.0.9:4096/\",\"token\":\"x\",\"age_s\":460}],\"chat\":\"off\"}");
+        tick();
+        CHECK(!contains(logged(), "heard 65 s ago"));
+        app.show(false);
+        CHECK(contains(logged(), "hidden"));
+        // No token goes in the log.
+        t = logged();
+        CHECK(!contains(t, sys_token) && !contains(t, agent_token));
+        // 64 KB at most: then the older part goes to overlay.log.1.
+        for (int i = 0; i < 1500; i++) app.log("line " + std::to_string(i) + std::string(40, '.'));
+        CHECK(vfs::exists(logp + ".1"));
+        CHECK(logged().size() < 64 * 1024);
+        app.log("same");
+        app.log("same");
+        app.log("same");
+    }
+    std::string t = logged();
+    CHECK(contains(t, "  same\n          (2 more times)\n") && contains(t, "closed\n"));
+    vfs::remove_tree("/ovl_log");
+}
+
 // The icons of homebrew .nro files are JPEGs.
 TEST(jpeg_decode) {
     auto pattern = [](int x, int y) {

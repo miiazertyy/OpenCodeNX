@@ -25,6 +25,8 @@ void __appInit(void);
 void __appExit(void);
 }
 
+static Result g_sock_rc = 0;   // socketInitialize's, for the log
+
 void __appInit(void) {
     if (R_FAILED(smInitialize())) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_SM));
     if (R_SUCCEEDED(setsysInitialize())) {
@@ -52,7 +54,7 @@ void __appInit(void) {
         .num_bsd_sessions = 2,
         .bsd_service_type = BsdServiceType_Auto,
     };
-    socketInitialize(&sock);
+    g_sock_rc = socketInitialize(&sock);
 }
 
 void __appExit(void) {
@@ -200,6 +202,11 @@ int main(int argc, char** argv) {
     env.combo = read_combo();
     u64 combo = combo_mask(env.combo);
     ovl::App app(env, font);
+    if (R_FAILED(g_sock_rc)) {
+        char rc[64];
+        snprintf(rc, sizeof rc, "the network didn't start (socketInitialize: 0x%X)", (unsigned)g_sock_rc);
+        app.log(rc);
+    }
 
     padConfigureInput(8, HidNpadStyleSet_NpadStandard);
     PadState pad;
