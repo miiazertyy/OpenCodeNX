@@ -10731,6 +10731,125 @@ TEST(console_live) {
     th.join();
 }
 
+// The dot on the console's screen: orange while something controls the
+// console, green while something only watches it, off 3 s after, its layer
+// let go of after a minute off, and tried again 10 s after it failed.
+TEST(ocnxd_dot) {
+    using namespace ocnxd;
+    // Its picture.
+    std::vector<uint16_t> px;
+    dot_picture(Dot::controlled, kDotPx, px);
+    CHECK_EQ(px.size(), (size_t)kDotPx * kDotPx);
+    uint16_t mid = px[(size_t)(kDotPx / 2) * kDotPx + kDotPx / 2];
+    CHECK_EQ(mid, (uint16_t)(0xF000 | 0x0F | 0x09 << 4));   // opaque orange: red F, green 9, blue 0
+    CHECK_EQ(px[0], (uint16_t)0);                          // the corners are clear
+    uint16_t ring = px[(size_t)(kDotPx / 2) * kDotPx + 2];   // left of the disc: the dark ring
+    CHECK((ring >> 12) > 0 && (ring >> 12) < 15 && (ring & 0xFFF) == 0);
+    dot_picture(Dot::watched, kDotPx, px);
+    CHECK_EQ(px[(size_t)(kDotPx / 2) * kDotPx + kDotPx / 2], (uint16_t)(0xF000 | 0x3 | 0xC << 4 | 0x5 << 8));
+    dot_picture(Dot::off, kDotPx, px);
+    CHECK(std::all_of(px.begin(), px.end(), [](uint16_t v) { return v == 0; }));
+    CHECK_EQ(std::string(dot_name(Dot::controlled)), std::string("controlled"));
+
+    vfs::mkdirs("/ocdot/data");
+    FakeBackend be;
+    int closes = 0;
+    {
+        ocnxd::Server srv(be, vfs::real("/ocdot/data"), vfs::real("/ocdot"));
+        ocnxd::Config cfg;
+        cfg.token = "0123456789abcdef0123";
+        cfg.port = 0;
+        std::string err;
+        CHECK(srv.listen(cfg, err));
+        int port = srv.port();
+        std::thread th([&] { srv.serve(); });
+        auto status = [&] {
+            int st = 0;
+            return Json::parse_or(http_call(port, "GET", "/v1/status", "", cfg.token, &st));
+        };
+        auto dot_is = [&](const std::string& want) {
+            for (int i = 0; i < 150; i++) {
+                if (status()["dot"].str() == want) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+            return false;
+        };
+        auto press = [&] {
+            int st = 0;
+            http_call(port, "POST", "/v1/input", R"({"steps":[{"press":"A"}]})", cfg.token, &st);
+            return st;
+        };
+        CHECK(dot_is("off") && be.dot_draws == 0);
+        // The agent presses A: orange at once, for 3 s after.
+        CHECK_EQ(press(), 200);
+        CHECK(dot_is("controlled") && be.dot_shown == (int)Dot::controlled);
+        be.sleep_ms(2000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(status()["dot"].str() == "controlled");
+        be.sleep_ms(1500);
+        CHECK(dot_is("off") && be.dot_shown == 0 && be.dot_closes == 0);   // cleared, the layer kept
+        // A screenshot: green; the agent pressing something: orange over it.
+        int st = 0;
+        http_call(port, "GET", "/v1/screen.jpg", "", cfg.token, &st);
+        CHECK(st == 200 && dot_is("watched") && be.dot_shown == (int)Dot::watched);
+        CHECK_EQ(press(), 200);
+        CHECK(dot_is("controlled"));
+        be.sleep_ms(3500);
+        CHECK(dot_is("off"));
+        // Off for a minute: its layer goes back.
+        be.sleep_ms(61000);
+        for (int i = 0; i < 100 && be.dot_closes == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK_EQ(be.dot_closes.load(), 1);
+        // A browser holding the live controller: orange for as long as it's open.
+        {
+            WsClient ws;
+            CHECK(ws.dial(port, "/v1/live?token=" + cfg.token));
+            int op = 0;
+            ws.next(op);
+            CHECK(dot_is("controlled"));
+            be.sleep_ms(10000);
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            CHECK(status()["dot"].str() == "controlled");
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(status()["dot"].str() == "controlled");   // 3 s after it ends
+        be.sleep_ms(3500);
+        CHECK(dot_is("off"));
+        // The live picture: green while it's open.
+        {
+            WsClient ws;
+            CHECK(ws.dial(port, "/v1/live/video?token=" + cfg.token + "&fps=5"));
+            CHECK(dot_is("watched"));
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the server sees it closed
+        be.sleep_ms(3500);
+        CHECK(dot_is("off"));
+        // It can't show: off, the reason in /v1/status, tried again 10 s later.
+        be.set_dot_fail("opening the display failed (2114-0006, 0xc72)");
+        closes = be.dot_closes;
+        CHECK_EQ(press(), 200);
+        Json s;
+        for (int i = 0; i < 150 && !s.has("dot_error"); i++) {
+            s = status();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK(s["dot"].str() == "off" && s["dot_error"].str() == "opening the display failed (2114-0006, 0xc72)");
+        CHECK(be.dot_shown == 0 && be.dot_closes > closes);
+        be.set_dot_fail("");
+        CHECK_EQ(press(), 200);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(status()["dot"].str() == "off");   // not yet
+        be.sleep_ms(10500);
+        CHECK_EQ(press(), 200);
+        CHECK(dot_is("controlled") && !status().has("dot_error"));
+        srv.stop();
+        th.join();
+        closes = be.dot_closes;
+    }
+    CHECK_EQ(be.dot_closes.load(), closes + 1);   // the server going away lets go of it
+    vfs::remove_tree("/ocdot");
+}
+
 TEST(console_tool) {
     using namespace ocnxd;
     vfs::mkdirs("/occ/data");

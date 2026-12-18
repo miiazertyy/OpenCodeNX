@@ -47,10 +47,12 @@ take it, the page loads and every answer other than 200.
 
 ### Memory
 
-The sysmodule takes about 2 MB of the system's memory while it runs: its
-code (about 300 KB), a 128 KB main stack and a 1.5 MB heap, which holds
-the socket pool (384 KB), four request threads with 64 KB stacks and, for
-the moment it's taken, a screenshot (512 KB). A request body is 512 KB at
+The sysmodule takes about 2.2 MB of the system's memory while it runs: its
+code (about 300 KB), a 128 KB main stack and a 1.78 MB heap, which holds
+the socket pool (384 KB), four request threads with 64 KB stacks, for
+the moment it's taken, a screenshot (512 KB) and, while the console is
+controlled or watched, the dot on its screen (about 290 KB: the GPU's
+transfer memory and its layer's buffers, let go of after a minute off). A request body is 512 KB at
 most and nests lists and objects 32 deep at most; input steps are built
 one at a time from the body's text, and a recording is written as text,
 so a minute of stick moves stays a few hundred KB. A request that would
@@ -132,7 +134,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | Route | What it does |
 | --- | --- |
 | `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
-| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search |
+| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
 | `POST /v1/input` `{"steps":[...]}` | runs input steps (below) |
 | `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |
@@ -165,6 +167,20 @@ Input steps: `{"press": "A"}` (or `["ZL","R"]`, `"A+B"`, with `ms` and `gap`),
 `{"wait": ms}`, `{"touch": [x, y], "ms"?}`, `{"swipe": [[x, y], ...], "ms"?}`,
 `{"type": "text"}`, `{"key": "Enter"}`, `{"repeat": n, "steps": [...]}`.
 Buttons: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE`.
+
+### The dot
+
+While something controls the console (a browser holding `/v1/live`, input
+steps from `/v1/input`, the user picker's presses) the sysmodule shows an
+orange dot at the top right of the screen, and a green one while
+something only watches it (`/v1/live/video`, `/v1/screen.jpg`), as an
+iPhone does for its camera and microphone. It shows at once and goes 3
+seconds after the last of it. It is a 24x24 layer of its own (a managed vi
+layer, as the overlay's panel is) over everything, only on the TV's and
+the handheld screen's layer stacks, so it isn't in screenshots, the
+console's videos or the game video; its memory goes back after a minute
+off. When it can't show, `/v1/status` says why in `"dot_error"`, web.log
+has the same line, and it's tried again 10 seconds later.
 
 ### Live control
 

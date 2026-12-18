@@ -3,11 +3,13 @@
 
 #include "ctl.hpp"
 
-// The heap is always taken in full, so it is the sysmodule's RAM. 1.5 MB
-// covers the socket pool (384 KB), four request threads (64 KB stacks) and a
-// screenshot (512 KB while it's captured); "memory:" lines in web.log show
-// how much is used, and a request that would run it out is answered 503.
-#define INNER_HEAP_SIZE 0x180000
+// The heap is always taken in full, so it is the sysmodule's RAM. 1.78 MB
+// covers the socket pool (384 KB), four request threads (64 KB stacks), a
+// screenshot (512 KB while it's captured) and, while something controls the
+// console, the dot on the screen (about 290 KB: the GPU's transfer memory
+// and its layer's buffers); "memory:" lines in web.log show how much is
+// used, and a request that would run it out is answered 503.
+#define INNER_HEAP_SIZE 0x1C8000
 
 namespace ocnxd { Backend* switch_backend(); }
 
@@ -25,6 +27,9 @@ extern "C" {
 
 u32 __nx_applet_type = AppletType_None;
 u32 __nx_fs_num_sessions = 1;
+// The GPU's transfer memory, for the dot's small layer (libnx's default is
+// 8 MB); taken from the heap only while the dot's layer is open.
+u32 __nx_nv_transfermem_size = 0x40000;
 
 void __libnx_initheap(void) {
     static u8 inner_heap[INNER_HEAP_SIZE];

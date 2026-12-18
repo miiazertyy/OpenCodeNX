@@ -848,6 +848,12 @@ working when the app is closed, and updates it with the app.
   Switch Frame Tap has one viewer at a time, so its PC viewer and the
   WebUI take turns. The console's recorder takes one program per boot: while
   SysDVR or Switch Frame Tap runs, OpenCodeNX leaves it to them.
+* **The dot:** as an iPhone does for its camera and microphone, a dot at
+  the top right of the console's screen says it's being used from
+  elsewhere: orange while it's controlled (the **Console** tab holding the
+  controller, or the agent pressing buttons), green while it's only
+  watched (the live picture, or the agent's screenshots). It goes 3
+  seconds after, and isn't in screenshots or the game video.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
   real controller and the touch screen can be recorded and played back

@@ -14,6 +14,8 @@
 extern "C" {
 extern void* fake_heap_start;
 extern void* fake_heap_end;
+// libnx opens the layer with this id in viCreateLayer (the dot's).
+extern u64 __nx_vi_layer_id;
 }
 #include "dmntcht.h"
 
@@ -26,6 +28,25 @@ std::string rc_text(const char* what, Result rc) {
     snprintf(b, sizeof b, "%s failed (%04d-%04d, 0x%x)", what, 2000 + R_MODULE(rc), R_DESCRIPTION(rc), rc);
     return b;
 }
+
+// IManagerDisplayService (vi:m) commands libnx doesn't wrap: AddToLayerStack
+// (6000: a layer is shown only on the stacks it's in) and DestroyManagedLayer
+// (2011) for a layer that was made but couldn't be opened.
+Result layer_to_stack(u64 layer_id, u32 stack) {
+    const struct {
+        u32 stack;
+        u32 pad;
+        u64 layer_id;
+    } in = {stack, 0, layer_id};
+    return serviceDispatchIn(viGetSession_IManagerDisplayService(), 6000, in);
+}
+Result destroy_managed_layer(u64 layer_id) { return serviceDispatchIn(viGetSession_IManagerDisplayService(), 2011, layer_id); }
+
+// What showing the dot takes from the heap: the GPU's transfer memory
+// (__nx_nv_transfermem_size in main.cpp), the layer's two buffers and a
+// linear copy, and 64 KB to spare. INNER_HEAP_SIZE grew by as much, so a
+// screenshot still fits while it shows.
+constexpr size_t kDotHeapNeeds = 0x40000 + 0x8000 + 0x10000;
 
 class SwitchBackend : public Backend {
 public:
@@ -609,6 +630,48 @@ public:
         return ok;
     }
 
+    // The dot on the screen (Server::dot_step): a 24x24 layer of its own at
+    // the top right, over everything, made as the overlay makes its panel
+    // (a managed layer: the sysmodule isn't an applet). It's only on the
+    // TV's and the handheld screen's layer stacks, so it isn't in
+    // screenshots, the console's videos or the game video. Off clears it;
+    // dot_close lets go of the layer and its memory (about 290 KB of the
+    // heap) once it has been off for a minute.
+    bool dot(Dot d, std::string& err) override {
+        std::lock_guard<std::mutex> g(dot_mu_);
+        if (!dot_open_) {
+            if (d == Dot::off) return true;
+            size_t hs = 0, hf = 0, hp = 0;
+            if (heap(hs, hf, hp) && hf < kDotHeapNeeds) {
+                err = "the sysmodule is short of memory for it right now (" + std::to_string(hf / 1024) + " KB free, " +
+                      std::to_string(kDotHeapNeeds / 1024) + " KB needed)";
+                return false;
+            }
+            if (!dot_open(err)) {
+                dot_shut();
+                return false;
+            }
+        }
+        std::vector<uint16_t> px;
+        dot_picture(d, kDotPx, px);
+        for (int i = 0; i < 2; i++) {   // both buffers: either may be the one on the screen
+            u32 stride = 0;
+            char* buf = (char*)framebufferBegin(&dot_fb_, &stride);
+            if (!buf) {
+                err = "drawing the dot";
+                return false;
+            }
+            for (int y = 0; y < kDotPx; y++) memcpy(buf + (size_t)y * stride, &px[(size_t)y * kDotPx], kDotPx * sizeof(uint16_t));
+            framebufferEnd(&dot_fb_);
+        }
+        return true;
+    }
+
+    void dot_close() override {
+        std::lock_guard<std::mutex> g(dot_mu_);
+        dot_shut();
+    }
+
     static std::string result_code(Result rc) {
         char b[24];
         snprintf(b, sizeof b, "%04u-%04u", 2000 + R_MODULE(rc), R_DESCRIPTION(rc));
@@ -616,6 +679,51 @@ public:
     }
 
 private:
+    bool dot_open(std::string& err) {
+        Result rc = viInitialize(ViServiceType_Manager);
+        if (R_FAILED(rc)) { err = rc_text("the display service (vi:m)", rc); return false; }
+        dot_vi_ = true;
+        rc = viOpenDefaultDisplay(&dot_display_);
+        if (R_FAILED(rc)) { err = rc_text("opening the display", rc); return false; }
+        dot_display_open_ = true;
+        u64 id = 0;
+        rc = viCreateManagedLayer(&dot_display_, (ViLayerFlags)0, 0, &id);
+        if (R_FAILED(rc)) { err = rc_text("making the dot's layer", rc); return false; }
+        dot_layer_id_ = id;
+        __nx_vi_layer_id = id;
+        rc = viCreateLayer(&dot_display_, &dot_layer_);
+        __nx_vi_layer_id = 0;
+        if (R_FAILED(rc)) { err = rc_text("opening the dot's layer", rc); return false; }
+        dot_layer_open_ = true;
+        viSetLayerScalingMode(&dot_layer_, ViScalingMode_FitToLayer);
+        s32 z = 0;
+        viSetLayerZ(&dot_layer_, R_SUCCEEDED(viGetZOrderCountMax(&dot_display_, &z)) && z > 0 ? z : 255);
+        for (u32 st : {(u32)ViLayerStack_Default, (u32)ViLayerStack_Lcd}) layer_to_stack(id, st);
+        // In the display's 1920x1080 units, whatever the screen.
+        viSetLayerSize(&dot_layer_, kDotPx, kDotPx);
+        viSetLayerPosition(&dot_layer_, (float)(1920 - kDotPx - kDotMargin), (float)kDotMargin);
+        rc = nwindowCreateFromLayer(&dot_win_, &dot_layer_);
+        if (R_FAILED(rc)) { err = rc_text("the dot's window", rc); return false; }
+        dot_win_open_ = true;
+        rc = framebufferCreate(&dot_fb_, &dot_win_, kDotPx, kDotPx, PIXEL_FORMAT_RGBA_4444, 2);
+        if (R_FAILED(rc)) { err = rc_text("the dot's buffers", rc); return false; }
+        dot_fb_open_ = true;
+        rc = framebufferMakeLinear(&dot_fb_);
+        if (R_FAILED(rc)) { err = rc_text("the dot's buffers", rc); return false; }
+        dot_open_ = true;
+        return true;
+    }
+    // Lets go of whatever dot_open got, in the reverse order.
+    void dot_shut() {
+        if (dot_fb_open_) framebufferClose(&dot_fb_);
+        if (dot_win_open_) nwindowClose(&dot_win_);
+        if (dot_layer_open_) viDestroyManagedLayer(&dot_layer_);
+        else if (dot_layer_id_) destroy_managed_layer(dot_layer_id_);
+        if (dot_display_open_) viCloseDisplay(&dot_display_);
+        if (dot_vi_) viExit();
+        dot_open_ = dot_fb_open_ = dot_win_open_ = dot_layer_open_ = dot_display_open_ = dot_vi_ = false;
+        dot_layer_id_ = 0;
+    }
     bool cht_open() {
         if (!cht_) cht_ = R_SUCCEEDED(dmntchtInitialize());
         return cht_;
@@ -648,6 +756,15 @@ private:
     void* work_ = nullptr;
     ::PadState player_ = {};
     std::map<uint64_t, AppInfo> names_;
+    // The dot's layer (dot_open).
+    std::mutex dot_mu_;
+    bool dot_open_ = false, dot_vi_ = false, dot_display_open_ = false, dot_layer_open_ = false, dot_win_open_ = false,
+         dot_fb_open_ = false;
+    u64 dot_layer_id_ = 0;
+    ViDisplay dot_display_ = {};
+    ViLayer dot_layer_ = {};
+    NWindow dot_win_ = {};
+    Framebuffer dot_fb_ = {};
 };
 
 }  // namespace
