@@ -2,6 +2,7 @@
 // Runs on the main thread; the engine works on worker threads and the app
 // redraws from its state every frame.
 #pragma once
+#include <algorithm>
 #include <cstdlib>
 #include <atomic>
 #include <deque>
@@ -202,7 +203,13 @@ private:
     }
     // The prompt box for n rows of text: a blank row above and below them,
     // the agent and model, and half a row at the bottom, as in OpenCode.
-    int prompt_h(int n) const { return n * g_.line_h() + 3 * g_.line_h() + g_.line_h() / 2; }
+    // OpenCode's prompt box: a row of padding above the text (a little less
+    // here, since a row of ours is taller than a terminal's), the text, a
+    // blank row, the agent and model, and half a row under them.
+    int prompt_pad() const { return g_.line_h() - g_.line_h() / 4; }
+    int prompt_h(int n) const { return prompt_pad() + n * g_.line_h() + 2 * g_.line_h() + g_.line_h() / 2; }
+    // The width of OpenCode's "┃": about a sixth of a column.
+    int bar_w() const { return std::max(2, (g_.char_w() + 3) / 6); }
     int max_scroll() const;
 
     // Drawing.

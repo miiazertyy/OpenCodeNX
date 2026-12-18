@@ -452,8 +452,9 @@ uint32_t App::agent_color(const std::string& name) const {
         if (c == "error") return th.error;
         if (c == "info") return th.info;
     }
-    // OpenCode's TUI order: Build blue, Plan purple, then green, yellow, peach, red.
-    const uint32_t palette[] = {th.secondary, th.accent, th.success, th.warning, th.primary, th.error};
+    // OpenCode's TUI order: Build blue, Plan orange, then purple, green,
+    // yellow, red.
+    const uint32_t palette[] = {th.secondary, 0xf5a742, th.accent, th.success, th.warning, th.error};
     auto prim = eng_.agents().primaries();
     for (size_t i = 0; i < prim.size(); i++)
         if (prim[i]->name == name) return palette[i % 6];
@@ -1264,7 +1265,7 @@ void App::draw_line(const Line& l, int x, int y, int w) {
     // Panels start a column left of x, where OpenCode draws its ┃ border,
     // and end a column right of x + w.
     if (l.has_bg) g_.fill(x - cw, y, w + 2 * cw, lh, l.bg);
-    if (l.has_bar) g_.fill(x - cw + (cw - 3) / 2, y, 3, lh, l.bar);
+    if (l.has_bar) g_.fill(x - cw + (cw - bar_w()) / 2, y, bar_w(), lh, l.bar);
     int cx = x + l.indent;
     for (const Run& r : l.runs) {
         if (r.text.empty()) continue;
@@ -1463,7 +1464,7 @@ void App::draw_input() {
         // raised background with a bar in the border colour. A tap lists them.
         int bx = 2 * cw, by = y0 + lh, bw = w_ - 4 * cw, bh = 2 * lh;
         g_.fill(bx + cw, by, bw - cw, bh, th.element);
-        g_.fill(bx + (cw - 3) / 2, by, 3, bh, th.border);
+        g_.fill(bx + (cw - bar_w()) / 2, by, bar_w(), bh, th.border);
         std::string next = queued_.front().text;
         for (auto& c : next)
             if (c == '\n' || c == '\t') c = ' ';
@@ -1551,10 +1552,10 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
     int lh = g_.line_h(), cw = g_.char_w();
     uint32_t ac = agent_color(agent_);
     // OpenCode's prompt: a ┃ in the agent's colour in the first column, the
-    // box after it, the text 2 columns in and a blank row above it.
+    // box after it, the text 2 columns in with padding above it.
     g_.fill(bx + cw, by, bw - cw, bh, th.element);
-    g_.fill(bx + (cw - 3) / 2, by, 3, bh, ac);
-    int tx = bx + 3 * cw, ty = by + lh;
+    g_.fill(bx + (cw - bar_w()) / 2, by, bar_w(), bh, ac);
+    int tx = bx + 3 * cw, ty = by + prompt_pad();
     bool editing = typing() && modals_.empty();
     bool caret = editing && blink_on(frame_ms_);
     if (in_.empty()) {
