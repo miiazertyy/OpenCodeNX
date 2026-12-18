@@ -208,8 +208,8 @@ private:
     // blank row, the agent and model, and half a row under them.
     int prompt_pad() const { return g_.line_h() - g_.line_h() / 4; }
     int prompt_h(int n) const { return prompt_pad() + n * g_.line_h() + 2 * g_.line_h() + g_.line_h() / 2; }
-    // The width of OpenCode's "┃": about a sixth of a column.
-    int bar_w() const { return std::max(2, (g_.char_w() + 3) / 6); }
+    // The width of OpenCode's "┃" in its terminal font: about 4/9 of a column.
+    int bar_w() const { return std::max(3, (g_.char_w() * 4 + 4) / 9); }
     int max_scroll() const;
 
     // Drawing.
