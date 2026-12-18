@@ -280,6 +280,7 @@ private:
     int64_t tasks_drawn_ = 0;            // the Tasks list's times, redrawn each second
     std::atomic<bool> buzz_{false};      // rumble for a notification (on the UI thread)
     bool working_ = false;               // any session or background task at work
+    bool serving_ = false;               // the Web UI server is up (it answers behind the HOME menu)
     int64_t work_checked_ = 0;
     int64_t asks_checked_ = 0;   // browsers asking to be allowed (Server::next_ask)
     void show_ask();

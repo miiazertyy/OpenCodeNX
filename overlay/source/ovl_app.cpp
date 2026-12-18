@@ -293,6 +293,11 @@ void App::refresh_agent_lists() {
         request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) {
             if (r.ok()) sessions_ = r.json;
             sessions_err_ = r.ok() ? "" : r.error.empty() ? "the agent answered " + std::to_string(r.status) : r.error;
+            // OpenCodeNX on this console, paused behind the HOME menu (it
+            // runs there only as an application, not from the album).
+            const Agent* a = agent();
+            if (r.error == "no answer in time" && a && a->url.compare(0, 17, "http://127.0.0.1:") == 0)
+                sessions_err_ = "OpenCodeNX doesn't answer: is it paused behind the HOME menu? Open it, or close it so the chat agent can take over";
         });
     else if (tab_ == T_TASKS)
         request("GET", agent_url("/task"), "", tok, [this](Reply& r) { tasks_ = r.ok() ? r.json : Json(); });

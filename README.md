@@ -676,7 +676,10 @@ what each one is doing ("thinking", "shell: make", "waiting for permission").
   side panel's **Tasks** tab.
 * A toast and a short rumble say when a task ends, or when a session needs
   you. The console stays awake while anything works, and in title override
-  the HOME menu leaves OpenCodeNX running until the work is done.
+  the HOME menu leaves OpenCodeNX running until the work is done. With the
+  WebUI on, it keeps running behind the HOME menu even when idle, so the
+  WebUI and the overlay keep working. Started from the album, the system
+  pauses it there: close it instead, and the chat agent takes over.
 
 ### MCP servers
 

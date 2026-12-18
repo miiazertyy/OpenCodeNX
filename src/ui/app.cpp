@@ -217,12 +217,17 @@ void App::update() {
     }
     if (frame_ms_ - work_checked_ >= 250) {
         // Awake, and running behind the HOME menu, while anything works.
+        // With the Web UI server up, the app keeps running behind the HOME
+        // menu too: suspended, it would keep its port and answer nothing, so
+        // the browser's connections are reset and the overlay's time out.
         work_checked_ = frame_ms_;
         bool w = eng_.working();
-        if (w != working_) {
+        bool serving = server_ && server_->running();
+        if (w != working_ || serving != serving_) {
+            if (w != working_) platform::set_busy(w);
             working_ = w;
-            platform::set_busy(w);
-            platform::set_background_work(w);
+            serving_ = serving;
+            platform::set_background_work(w || serving);
         }
     }
     {
