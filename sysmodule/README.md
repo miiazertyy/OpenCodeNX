@@ -187,8 +187,11 @@ input steps stop when the browser takes the controller.
 `/v1/live/video` sends binary messages whose first byte says what follows:
 1, a JPEG picture; 2, the time in microseconds (8 bytes, little-endian)
 and then one H.264 picture in Annex B form (SPS and PPS before each key
-frame). A text message comes first and whenever that changes:
-`{"video": "jpeg" | "h264", "fps": N, "why": "...", "source": "..."}`.
+frame); 3, a byte of channels and 4 of rate (little-endian), then the
+game's sound as 16-bit little-endian PCM, interleaved (48 kHz stereo,
+about 16 ms a message). A text message comes first and whenever that
+changes: `{"video": "jpeg" | "h264", "fps": N, "why": "...", "source":
+"...", "sound": true}` (`sound` when there is sound to have).
 `fps` (1-30, 15 by default) paces the pictures. With `video=h264` it sends
 the running game's video: from
 [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap) when it
@@ -196,7 +199,8 @@ runs (program `0100000000000C20`, its Connection set to Network: the
 sysmodule is its viewer, on `127.0.0.1:9950`, or `"frame_tap": "IP:PORT"`
 in `console-control.json`), up to 1080p60; else the console's recorder
 (grc:d), 720p30. While there is none (the HOME menu) it sends pictures,
-and `why` says why. The browser may send `{"fps": N}`, `{"overlays": true}`
+and `why` says why. Sound comes from Switch Frame Tap, with `sound=1` or `{"sound": true}`.
+The browser may send `{"fps": N}`, `{"overlays": true}`, `{"sound": bool}`
 and `{"key": true}` (a key frame now, after its player started over). The
 recorder is never begun while SysDVR or Switch Frame Tap runs: a second
 user makes it stop the console.

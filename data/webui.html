@@ -2596,7 +2596,8 @@ const KEYB = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: 
 const KEYSTK = { l: ["KeyW", "KeyA", "KeyS", "KeyD"], r: ["KeyT", "KeyF", "KeyG", "KeyH"] };
 const GPB = ["B", "A", "Y", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LSTICK", "RSTICK", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "CAPTURE"];
 const LV = { h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0,
-  vws: null, vok: false, vtried: 0, video: "", vsrc: "", vwhy: "", busy: false, touch: null };
+  vws: null, vok: false, vtried: 0, video: "", vsrc: "", vwhy: "", busy: false, touch: null,
+  sound: localStorage.getItem("oc.sound") === "1", canSound: false };
 const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
 const lvSend = o => { if (LV.ok) LV.ws.send(JSON.stringify(o)); };
 function liveHTML() {
@@ -2605,7 +2606,8 @@ function liveHTML() {
   const pic = LV.video === "h264" ? "game video" + (LV.vsrc ? " from " + esc(LV.vsrc) : "") : "live picture" + (LV.h264 && LV.vwhy ? " (" + esc(LV.vwhy) + ")" : "");
   return `<span>${st}${LV.vok ? " · " + pic : ""}${LV.gp ? " · " + esc(LV.gp.slice(0, 40)) : ""}</span><span class="sp"></span>` +
     `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Keys type on the console</label>` +
-    (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "");
+    (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "") +
+    (LV.canSound && LV.h264 ? `<label title="The game's sound, from Switch Frame Tap (with its Game audio on)"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> Game sound</label>` : "");
 }
 function renderLive() { const el = $("#conlive"); if (el) el.innerHTML = liveHTML(); }
 function lvConnect() {
@@ -2618,19 +2620,20 @@ function lvConnect() {
   }
   if (!LV.vws && Date.now() - LV.vtried > 5000) {
     LV.vtried = Date.now();
-    const v = LV.vws = new WebSocket(lvUrl("live/video?fps=20" + (LV.h264 && MSE ? "&video=h264" : "")));
+    const v = LV.vws = new WebSocket(lvUrl("live/video?fps=20" + (LV.h264 && MSE ? "&video=h264" + (LV.sound ? "&sound=1" : "") : "")));
     v.binaryType = "arraybuffer";
     v.onmessage = e => {
       if (typeof e.data === "string") {
         let d = {};
         try { d = JSON.parse(e.data); } catch (_) {}
-        if (d.video) { LV.vok = true; LV.vsrc = d.source || ""; LV.vwhy = d.why || ""; if (d.video !== LV.video) mvReset(); lvVideoMode(d.video); renderLive(); }
+        if (d.video) { LV.vok = true; LV.vsrc = d.source || ""; LV.vwhy = d.why || ""; LV.canSound = !!d.sound; if (d.video !== LV.video) mvReset(); lvVideoMode(d.video); renderLive(); }
         if (d.error !== undefined) conShowErr(d.error);
         return;
       }
       const u8 = new Uint8Array(e.data);
       if (u8[0] === 1) lvJpeg(u8.subarray(1));
       else if (u8[0] === 2) { const dv = new DataView(e.data); lvH264(u8.subarray(9), dv.getUint32(1, true) + dv.getUint32(5, true) * 2 ** 32); }
+      else if (u8[0] === 3) lvSound(e.data);
     };
     v.onclose = () => { if (LV.vws === v) { LV.vws = null; LV.vok = false; lvVideoMode(""); renderLive(); } };
   }
@@ -2640,6 +2643,7 @@ function lvClose() {
   for (const k of ["ws", "vws"]) if (LV[k]) { const w = LV[k]; LV[k] = null; try { w.close(); } catch (_) {} }
   LV.ok = LV.vok = false;
   LV.tried = LV.vtried = 0;
+  SND.t = 0;
   lvVideoMode("");
 }
 function lvRelease() {
@@ -2667,6 +2671,46 @@ function lvJpeg(bytes) {
   LV.busy = true;
   img.onload = img.onerror = () => { LV.busy = false; if (old) URL.revokeObjectURL(old); };
   img.src = u;
+}
+// ─── The game's sound (from Switch Frame Tap): 16-bit PCM into Web Audio ───
+const SND = { ac: null, t: 0, cushion: 0.06, dry: 0 };
+function sndStart() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  if (!SND.ac) SND.ac = new AC({ latencyHint: "interactive" });
+  if (SND.ac.state === "suspended") SND.ac.resume().catch(() => {});
+  return SND.ac;
+}
+// A browser plays sound only after a click or a key on the page: the first one starts it.
+for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => { if (LV.sound && LV.canSound) sndStart(); }, true);
+function lvSound(buf) {
+  const ac = LV.sound ? sndStart() : null;
+  if (!ac || ac.state !== "running") return;
+  const ch = new Uint8Array(buf, 1, 1)[0], rate = new DataView(buf).getUint32(2, true);
+  const pcm = new Int16Array(buf, 6, (buf.byteLength - 6) >> 1), frames = Math.floor(pcm.length / (ch || 1));
+  if (!ch || !frames) return;
+  const b = ac.createBuffer(ch, frames, rate);
+  for (let c = 0; c < ch; c++) {
+    const out = b.getChannelData(c);
+    for (let i = 0; i < frames; i++) out[i] = pcm[i * ch + c] / 32768;
+  }
+  // Played a moment ahead: a longer moment each time the sound runs dry (it
+  // comes in bursts when the console is busy), back down after a quiet minute.
+  const now = ac.currentTime;
+  if (SND.t < now) {
+    if (SND.t) { SND.cushion = Math.min(0.2, SND.cushion + 0.02); SND.dry = now; }
+    SND.t = now + SND.cushion;
+  } else if (SND.t > now + SND.cushion + 0.25) {
+    return;   // far ahead of the picture: this piece is dropped
+  } else if (SND.cushion > 0.06 && now - SND.dry > 60) {
+    SND.cushion -= 0.01;
+    SND.dry = now;
+  }
+  const src = ac.createBufferSource();
+  src.buffer = b;
+  src.connect(ac.destination);
+  src.start(SND.t);
+  SND.t += b.duration;
 }
 function lvVideoMode(m) {
   LV.video = m;
@@ -2912,6 +2956,14 @@ function lvKeys(e) {
 document.addEventListener("keydown", lvKeys);
 document.addEventListener("keyup", lvKeys);
 $("#rbody").addEventListener("change", e => {
+  if (e.target.matches("[data-lvsound]")) {
+    LV.sound = e.target.checked;
+    localStorage.setItem("oc.sound", LV.sound ? "1" : "0");
+    SND.t = 0;
+    if (LV.sound) sndStart();
+    if (LV.vws && LV.vws.readyState === 1) LV.vws.send(JSON.stringify({ sound: LV.sound }));
+    return;
+  }
   if (e.target.matches("[data-lvh264]")) {
     LV.h264 = e.target.checked;
     localStorage.setItem("oc.h264", LV.h264 ? "1" : "0");

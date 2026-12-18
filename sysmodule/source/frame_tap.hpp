@@ -13,8 +13,10 @@
 // bytes. Header: u32 "SFTR", u16 version, u16 flags, u32 width, u32 height,
 // u32 microseconds since the game presented the frame, u32 length, u32
 // crop, u32 frame number. Flags: 2 H.264 (one picture, Annex B; SPS and PPS
-// come with key frames), 4 a key frame, 8 sound (16-bit PCM; width is the
-// rate, height the channels), 8 + 16 a status (why there is no picture).
+// come with key frames), 4 a key frame, 8 sound (16-bit little-endian PCM,
+// interleaved, about 16 ms before each picture; width is the rate, height
+// the channels: 48 kHz stereo), 8 + 16 a status (why there is no picture),
+// 8 + 256 a report (for its own viewer).
 // The viewer sends "SFTK" for a key frame now (one comes every 4 seconds
 // otherwise).
 #pragma once
@@ -34,6 +36,9 @@ struct TapPacket {
     bool video() const { return flags & 2; }
     bool key() const { return flags & 4; }
     bool status() const { return (flags & 8) && (flags & 16); }
+    bool sound() const {
+        return (flags & 8) && !(flags & (16 | 256)) && width >= 8000 && width <= 192000 && height >= 1 && height <= 8;
+    }
 };
 
 // A packet's header from its 32 bytes; false when they aren't one.

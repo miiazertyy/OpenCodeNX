@@ -9,12 +9,15 @@
 //
 // /v1/live/video sends the screen as it changes: binary messages whose
 // first byte says what follows (1: a JPEG picture; 2: 8 bytes of time in
-// microseconds, little-endian, then one H.264 picture in Annex B form),
-// each kind after a text message {"video": "jpeg" or "h264", "fps": N,
-// "why": ..., "source": ...}. With ?video=h264 it sends the running game's
-// video: from Switch Frame Tap when it runs (frame_tap.hpp; 1080p60
-// docked), else as the console records it (grc:d; 720p30); JPEG pictures
-// while there is none (the HOME menu). The browser may send {"fps": N},
+// microseconds, little-endian, then one H.264 picture in Annex B form; 3:
+// a byte of channels, 4 bytes of rate, little-endian, then the game's
+// sound as 16-bit little-endian PCM, interleaved), each kind after a text
+// message {"video": "jpeg" or "h264", "fps": N, "why": ..., "source": ...,
+// "sound": true when there is sound to have}. With ?video=h264 it sends the
+// running game's video: from Switch Frame Tap when it runs (frame_tap.hpp;
+// 1080p60 docked), else as the console records it (grc:d; 720p30); JPEG
+// pictures while there is none (the HOME menu). Sound comes from Frame Tap,
+// with ?sound=1 or {"sound": true}. The browser may also send {"fps": N},
 // {"overlays": true} and {"key": true} (a key frame now).
 #include "ctl.hpp"
 
@@ -463,6 +466,8 @@ struct Server::LiveOut {
     WsIn w;
     int fps = kDefaultFps;
     bool overlays = false, ok = true, key_asked = false;
+    bool sound = false;       // the browser wants the game's sound
+    bool can_sound = false;   // there is some to have (Switch Frame Tap)
     std::string mode, why, jpg, last_err;
     uint64_t pictures = 0, video_frames = 0;
 
@@ -474,16 +479,18 @@ struct Server::LiveOut {
         std::string t = "{\"video\":\"" + m + "\",\"fps\":" + std::to_string(fps);
         if (!reason.empty()) t += ",\"why\":" + Json(reason).dump();
         if (source) t += ",\"source\":" + Json(source).dump();
+        if (can_sound) t += ",\"sound\":true";
         ok = ok && ws_send(fd, 1, t + "}");
     }
     // The browser's messages for up to ms: {"fps": N}, {"overlays": bool},
-    // {"key": true} (a key frame, now: its player starts over).
+    // {"sound": bool}, {"key": true} (a key frame, now: its player starts over).
     bool pump(int ms) {
         ok = ok && ws_pump(fd, w, ms, [this](const std::string& m) {
             Json j;
             if (json_depth(m) > 4 || !Json::parse(m, j, nullptr, false) || !j.is_object()) return;
             if (j["fps"].is_number()) fps = (int)j["fps"].number();
             if (j.has("overlays")) overlays = j["overlays"].boolean(false);
+            if (j.has("sound")) sound = j["sound"].boolean(false);
             if (j["key"].boolean(false)) key_asked = true;
         });
         if (fps < 1) fps = 1;
@@ -517,6 +524,13 @@ struct Server::LiveOut {
         video_frames++;
         return ok;
     }
+    // The start of a sound message of n bytes: [3][channels][rate][...].
+    bool sound_head(uint32_t rate, uint32_t channels, size_t n) {
+        char h[6] = {3, (char)channels, (char)rate, (char)(rate >> 8), (char)(rate >> 16), (char)(rate >> 24)};
+        std::string head = ws_head(2, n + 6) + std::string(h, 6);
+        ok = ok && send_all(fd, head.data(), head.size());
+        return ok;
+    }
 };
 
 void Server::live_video(int fd, const std::string& query) {
@@ -525,6 +539,7 @@ void Server::live_video(int fd, const std::string& query) {
     int fps = atoi(query_param(query, "fps").c_str());
     if (fps > 0) o.fps = fps < 30 ? fps : 30;
     o.overlays = query_param(query, "overlays") == "1";
+    o.sound = query_param(query, "sound") == "1";
     // video=h264: the game's video when there is one, JPEG pictures
     // otherwise. From Switch Frame Tap when it runs, else from the
     // console's recorder; never both, as Frame Tap takes the game's sound
@@ -533,6 +548,7 @@ void Server::live_video(int fd, const std::string& query) {
     bool tap = want && be_.program_running(kFrameTapProgram);
     note(std::string("live picture: a browser is watching") +
          (tap ? " (the game's video from Switch Frame Tap)" : want ? " (the game's video when there is one)" : ""));
+    o.can_sound = tap;
     if (tap) video_from_tap(o, gen);
     else video_from_recorder(o, gen, want && video_watch(true));
     o.jpg = std::string();
@@ -688,13 +704,20 @@ void Server::video_from_tap(LiveOut& o, uint32_t gen) {
             }
             need_key = false;
             last_video = now_ms();
+        } else if (pk.sound() && o.sound && pk.length > 0) {
+            // The game's sound, as it comes, whatever the picture is doing.
+            if (!o.sound_head(pk.width, pk.height, pk.length)) break;
+            if (!tap.payload([&](const char* d, size_t k) { return send_all(o.fd, d, k); }, err)) {
+                o.ok = false;
+                break;
+            }
         } else if (pk.status()) {
             std::string s;
             if (!tap.payload([&](const char* d, size_t k) { s.append(d, std::min(k, 1024 - s.size())); return true; }, err)) continue;
             std::string t = tap_status(s);
             why = t.empty() ? idle : "Switch Frame Tap: " + t;
         }
-        // Sound, and pictures before the key frame asked for: dropped by next().
+        // Unwanted sound, and pictures before the key frame asked for: dropped by next().
     }
 }
 

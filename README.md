@@ -840,7 +840,9 @@ working when the app is closed, and updates it with the app.
   [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap)
   installed and its **Connection** set to **Network** (in its app, then
   restart the console), it comes from there: up to 1080p at 60 frames a
-  second, as smooth as the game. Without it, it's the console's recorder:
+  second, as smooth as the game, and **Game sound** plays the game's sound
+  in the browser (with Frame Tap's Game audio on; sound starts after a
+  click or a key on the page). Without it, it's the console's recorder:
   720p at 30, in games that allow recording. The HOME menu, and anything
   else with no game video, stays as pictures, and the tab says why.
   Switch Frame Tap has one viewer at a time, so its PC viewer and the

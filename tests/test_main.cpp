@@ -10581,7 +10581,7 @@ TEST(console_live) {
         CHECK(v.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
         int op = 0;
         std::string first = v.next(op);
-        CHECK(first.find("\"video\":\"h264\"") != std::string::npos);
+        CHECK(first.find("\"video\":\"h264\"") != std::string::npos && first.find("sound") == std::string::npos);
         std::vector<std::string> got;
         for (int i = 0; i < 4; i++) {
             std::string f = v.next(op);
@@ -10642,7 +10642,8 @@ TEST(console_live) {
         CHECK(tap.packet(2, 1920, 1080, p1, 2));
         int op = 0;
         std::string m = v.next(op);
-        CHECK(op == 1 && m.find("\"video\":\"h264\"") != std::string::npos && m.find("\"source\":\"Switch Frame Tap\"") != std::string::npos);
+        CHECK(op == 1 && m.find("\"video\":\"h264\"") != std::string::npos && m.find("\"source\":\"Switch Frame Tap\"") != std::string::npos &&
+              m.find("\"sound\":true") != std::string::npos);
         std::string f = v.next(op);
         CHECK(op == 2 && f.size() == 9 + key.size() && f[0] == 2 && f.substr(9) == key);
         uint64_t ts = 0;
@@ -10672,6 +10673,14 @@ TEST(console_live) {
         CHECK(tap.packet(2 | 4, 1280, 720, key, 1));
         for (int i = 0; i < 40 && !(op == 2 && f[0] == 2); i++) f = v.next(op);
         CHECK(op == 2 && f[0] == 2 && f.substr(9) == key);
+        // Its sound once the browser asks: [3][channels][rate][PCM]. A report isn't sound.
+        v.text("{\"sound\":true}");
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::string pcm(3200, '\x01');
+        CHECK(tap.packet(8 | 256, 0, 0, "a report"));
+        CHECK(tap.packet(8, 48000, 2, pcm));
+        for (int i = 0; i < 40 && !(op == 2 && f[0] == 3); i++) f = v.next(op);
+        CHECK(op == 2 && f.size() == 6 + pcm.size() && f[0] == 3 && f[1] == 2 && f.substr(2, 4) == std::string("\x80\xbb\0\0", 4) && f.substr(6) == pcm);
         v.hang_up();
         tap.drop();
         CHECK_EQ(be.video_opens.load(), opens);   // grc:d never begun beside it
