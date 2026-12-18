@@ -198,6 +198,105 @@ void Server::reject(int fd, int status) {
     done_with(fd);
 }
 
+namespace {
+bool local_post(int port, const std::string& path, const std::string& body, const std::string& token);
+std::string mb1(uint64_t b) {
+    char t[32];
+    snprintf(t, sizeof t, "%.1f MB", (double)b / 1048576.0);
+    return t;
+}
+}  // namespace
+
+void Server::reason_file(const std::string& name, const std::string& text) {
+    std::string dir = data_dir_ + "/sysmodule";
+    mkdir(dir.c_str(), 0777);
+    std::string path = dir + "/" + name;
+    if (text.empty()) {
+        remove(path.c_str());
+        return;
+    }
+    remove(path.c_str());   // the SD card's FAT replaces nothing in place
+    if (FILE* f = fopen(path.c_str(), "wb")) {
+        fwrite(text.data(), 1, text.size(), f);
+        fclose(f);
+    }
+}
+
+// Started at boot (the console on for under kBootMs) kBootTries times in a
+// row without running kHealthyMs after: the console likely crashed each time
+// it started (with too little system memory, say), so it turns itself off
+// rather than crash it at every start until someone deletes it.
+bool Server::boot_guard() {
+    if (be_.uptime_ms() >= kBootMs) return true;   // started by the app, not at boot
+    std::string path = data_dir_ + "/sysmodule/boot-guard";
+    int n = 0;
+    if (FILE* f = fopen(path.c_str(), "rb")) {
+        if (fscanf(f, "%d", &n) != 1) n = 0;
+        fclose(f);
+    }
+    if (n >= kBootTries) {
+        remove((sd_root_ + "/atmosphere/contents/420000000000C0DE/flags/boot2.flag").c_str());
+        std::string why = "the console restarted " + std::to_string(n) + " times in a row within " + std::to_string(kHealthyMs / 60000) +
+                          " minutes of starting the OpenCodeNX sysmodule, so it turned itself off and no longer starts with the console. "
+                          "Restart the sysmodule in OpenCodeNX's + \xE2\x80\xBA Console control to turn it on again";
+        reason_file("disabled.txt", why);
+        reason_file("boot-guard", "0");
+        note("turned off: " + why);
+        return false;
+    }
+    reason_file("boot-guard", std::to_string(n + 1));
+    guard_armed_ = true;
+    guard_since_ = be_.now_ms();
+    return true;
+}
+
+// Once a second: the system memory every sysmodule shares must never run
+// out (system services and Atmosphere's fatal handler then fail, and the
+// console crashes). Under kChatStopBelow the chat agent ends at once;
+// under kQuitBelow the sysmodule ends too. false: it ends.
+bool Server::memory_step() {
+    uint64_t t = real_ms();
+    if (guard_armed_ && be_.now_ms() - guard_since_ >= kHealthyMs) {
+        guard_armed_ = false;
+        reason_file("boot-guard", "0");   // it ran fine: the count starts again
+    }
+    if (mem_checked_ && t - mem_checked_ < 1000) return true;
+    mem_checked_ = t;
+    uint64_t free = 0;
+    if (!be_.system_memory(free)) return true;
+    bool agent = be_.program_running(kChatAgent);
+    low_memory_ = free < kChatStopBelow;
+    if (free < kChatStopBelow && agent) {
+        note("memory: the system had " + mb1(free) + " free; the chat agent ends to give its memory back");
+        std::string token;
+        int web;
+        {
+            std::lock_guard<std::mutex> c(cfg_mu_);
+            token = cfg_.token;
+            web = cfg_.web_port;
+        }
+        // At once: it saves what it can in a moment, then it is stopped.
+        if (web > 0) local_post(web, "/agentd/quit", "{\"give_back\":false}", token);
+        for (int i = 0; i < 30 && be_.program_running(kChatAgent); i++) nap(50);
+        if (be_.program_running(kChatAgent)) be_.program_stop(kChatAgent);
+        std::lock_guard<std::mutex> g(agent_mu_);
+        agent_started_ = 0;
+        agent_error_ = "stopped: the console needed its memory back (" + mb1(free) + " free)";
+        agent_retry_ = t + 60000;
+        return true;
+    }
+    if (free < kQuitBelow && !agent) {
+        std::string why = "the console had only " + mb1(free) +
+                          " of system memory free, so the OpenCodeNX sysmodule ended to give its own back. OpenCodeNX starts it again "
+                          "when there is room";
+        note("memory: " + why);
+        reason_file("stopped.txt", why);
+        stop_ = true;
+        return false;
+    }
+    return true;
+}
+
 void Server::note(const std::string& line) {
     std::lock_guard<std::mutex> g(note_mu_);
     if (line == note_last_) {
@@ -455,6 +554,9 @@ void Server::serve() {
         pick_step();
         timed("answering the user picker", t);
         t = real_ms();
+        if (!memory_step()) break;
+        timed("checking the system's memory", t);
+        t = real_ms();
         input_.idle(kPadIdleMs);
         timed("letting go of the virtual controller", t);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
@@ -551,7 +653,10 @@ void Server::run(const std::string& config_path) {
     config_path_ = config_path;
     note(std::string("started, version ") + kVersion + ", build " + kBuild);
     if (!start_note_.empty()) note(start_note_);
+    if (!boot_guard() || !memory_step()) return;   // its memory goes back to the system
+    reason_file("stopped.txt", "");
     while (!stop_) {
+        if (!memory_step()) return;   // also while it waits for its settings
         relisten_ = false;
         config_mtime_ = -1;
         reload_config();
@@ -803,8 +908,7 @@ void Server::wake_agent() {
     if (web <= 0 || t < web_held_until_) return;   // off, or the app is opening
     std::lock_guard<std::mutex> g(agent_mu_);
     if (t < agent_retry_) return;
-    if (agent_started_ && t - agent_started_ < 20000) return;   // it takes the port in a moment
-    if (be_.program_running(kChatAgent)) return;
+    if (be_.program_running(kChatAgent)) return;   // running, or taking the port in a moment
     // It ran and stopped without the port, saying why (not enough memory).
     std::string why;
     if (agent_started_) {
@@ -820,6 +924,18 @@ void Server::wake_agent() {
         agent_error_ = why;
         agent_retry_ = t + 60000;
         note("chat agent: " + why);
+        return;
+    }
+    // Loading it takes about 3.5 MB of system memory before it can check for
+    // itself, so the room is checked here first: its heap (6 MB at least)
+    // and 10 MB left for games and the system.
+    uint64_t sys_free = 0;
+    const uint64_t need = 20ull << 20;
+    if (be_.system_memory(sys_free) && sys_free < need) {
+        agent_error_ = "not enough system memory for the chat: " + std::to_string(sys_free >> 20) + " MB free, and it needs " +
+                       std::to_string(need >> 20) + " MB (about 10 MB for itself, 10 MB left for games and the system)";
+        agent_retry_ = t + 30000;
+        note("chat agent: " + agent_error_);
         return;
     }
     struct stat st;

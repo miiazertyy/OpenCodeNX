@@ -42,6 +42,9 @@ bool launch_application(uint64_t app_id, std::string* err);
 bool start_program(uint64_t program_id, std::string* err);
 bool stop_program(uint64_t program_id);
 bool program_running(uint64_t program_id);
+// The system's memory pool, which every sysmodule shares: what it has free
+// and its size (false: unknown, as on a PC). At 0 the console crashes.
+bool system_memory(uint64_t& free, uint64_t& total);
 // Power: reboot / shutdown. Takes effect immediately on the Switch.
 bool power_action(const std::string& action, std::string* err);
 

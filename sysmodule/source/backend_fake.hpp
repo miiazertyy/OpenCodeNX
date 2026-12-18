@@ -6,6 +6,7 @@
 
 #include "ctl.hpp"
 
+#include <atomic>
 #include <functional>
 #include <map>
 
@@ -71,6 +72,16 @@ public:
         peak = heap_size_ - heap_free_;
         return true;
     }
+    // The system's free memory (-1: unknown) and the console's uptime (0:
+    // the virtual clock), for the memory guard's tests.
+    std::atomic<int64_t> sys_free{-1};
+    std::atomic<uint64_t> uptime{0};
+    bool system_memory(uint64_t& free) override {
+        if (sys_free.load() < 0) return false;
+        free = (uint64_t)sys_free.load();
+        return true;
+    }
+    uint64_t uptime_ms() override { return uptime.load() ? uptime.load() : now_ms(); }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 

@@ -19,8 +19,9 @@ constexpr const char* kData = "/switch/OpenCodeNX";
 // overlay and the games; under kHeapMin it doesn't start. Its code takes
 // about 3 MB more. Leaving only 2 MB wasn't enough: a game starting needs the
 // system's modules to grow (in 2 MB steps), one failed, and Atmosphere's
-// fatal error screen couldn't start either.
-constexpr u64 kHeapMax = 8ull << 20, kHeapMin = 6ull << 20, kLeave = 8ull << 20;
+// fatal error screen couldn't start either. While it runs, it quits under
+// 5 MB free (agentd.cpp), and the sysmodule stops it under 6 MB.
+constexpr u64 kHeapMax = 8ull << 20, kHeapMin = 6ull << 20, kLeave = 10ull << 20;
 u64 g_heap = 0, g_free = 0;
 }  // namespace
 

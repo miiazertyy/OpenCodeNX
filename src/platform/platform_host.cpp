@@ -101,6 +101,8 @@ bool start_program(uint64_t, std::string* err) {
 bool stop_program(uint64_t) { return false; }
 bool program_running(uint64_t) { return false; }
 
+bool system_memory(uint64_t&, uint64_t&) { return false; }
+
 WebPageResult show_web_page(const WebPage&) {
     WebPageResult r;
     r.ended = "error";

@@ -803,10 +803,17 @@ working when the app is closed, and updates it with the app.
   files, the web, `bash` with nxsh's own commands, and the console;
   `git`, `node`, `python3`, `lua`, `tcc` and `ssh` run in the app. It
   takes 6 to 8 MB of the console's system memory, which other sysmodules
-  share, and starts only when 8 MB more stay free for games: when there
+  share, and starts only when 10 MB more stay free for games: when there
   isn't enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `agentd.log`).
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
+* **The console's memory comes first:** the sysmodule and the chat agent
+  never take the system memory the console needs. When it runs low, the
+  chat agent stops (under 6 MB free) and then the sysmodule itself (under
+  3 MB), saying why in **+ › Console control**; the app starts it again
+  when there's room. If the console crashes as it starts several times in
+  a row, the sysmodule turns itself off instead of starting with it again:
+  **+ › Console control › Restart the sysmodule** turns it back on.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
   **Console** tab has a live view: a tap, a long press or a drag on the

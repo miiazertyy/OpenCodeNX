@@ -13,6 +13,7 @@
 #include "core/engine.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
+#include "platform/platform.hpp"
 #include "server.hpp"
 
 namespace oc::agentd {
@@ -75,9 +76,22 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     int64_t started = now_ms();
     bool give_back = true;
     std::string why;
-    for (;;) {
+    for (int tick = 1;; tick++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         if (stop && stop->load()) { why = "stopped"; break; }
+        // The memory every sysmodule shares: at 0 the console crashes, so it
+        // goes before that (the sysmodule stops it a little earlier still).
+        if (tick % 4 == 0) {
+            uint64_t sys_free = 0, sys_total = 0;
+            bool known = o.system_free ? o.system_free(sys_free) : platform::system_memory(sys_free, sys_total);
+            if (known && sys_free < kMemoryQuitBelow) {
+                char mb[32];
+                snprintf(mb, sizeof mb, "%.1f MB", (double)sys_free / 1048576.0);
+                why = std::string("the console needed its memory back (") + mb + " free)";
+                vfs::write_file(o.data_dir + "/agentd/error.txt", "stopped: " + why);
+                break;
+            }
+        }
         int q = srv.quit_requested();
         if (q) {
             give_back = q == 1;

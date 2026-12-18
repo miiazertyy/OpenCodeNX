@@ -253,7 +253,7 @@ struct Expr {
 }  // namespace
 
 bool address_eval(Backend& be, const ProcInfo& p, const std::string& text, uint64_t& out, std::string& err) {
-    Expr e{be, p, text};
+    Expr e{be, p, text, 0, std::string(), 0};
     if (!e.expr(out)) { err = e.err; return false; }
     e.ws();
     if (e.i != text.size()) { err = "unexpected \"" + text.substr(e.i) + "\" in the address"; return false; }

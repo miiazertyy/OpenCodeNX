@@ -434,6 +434,15 @@ Json state(Engine& e) {
     return s;
 }
 
+namespace {
+const uint64_t kStartNeeds = 9ull << 20;
+std::string mb1(uint64_t b) {
+    char t[32];
+    snprintf(t, sizeof t, "%.1f MB", (double)b / 1048576.0);
+    return t;
+}
+}  // namespace
+
 bool enable(Engine& e, bool lan, std::string& err) {
     std::string dir = kProgramDir;
     bool updated = false;
@@ -456,6 +465,11 @@ bool enable(Engine& e, bool lan, std::string& err) {
         std::string e2;
         write_if_changed(std::string(kOverlayDir) + "/opencodenx.ovl", ovl, ch, e2);
     }
+    // Turned on again (or restarted): what it wrote when it turned itself off
+    // or ended goes.
+    vfs::remove_file(e.data_dir() + "/sysmodule/disabled.txt");
+    vfs::remove_file(e.data_dir() + "/sysmodule/stopped.txt");
+    vfs::write_file(e.data_dir() + "/sysmodule/boot-guard", "0");
     vfs::mkdirs(dir + "/flags");
     if (!vfs::is_file(dir + "/flags/boot2.flag") && !vfs::write_file(dir + "/flags/boot2.flag", "")) {
         err = "can't write " + dir + "/flags/boot2.flag";
@@ -482,6 +496,16 @@ bool enable(Engine& e, bool lan, std::string& err) {
     if (updated && platform::program_running(kProgramId)) {
         platform::stop_program(kProgramId);
         for (int i = 0; i < 30 && platform::program_running(kProgramId); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    // It takes about 2.5 MB of the memory every sysmodule shares, and leaves
+    // 6 MB: at 0 the console crashes.
+    uint64_t sys_free = 0, sys_total = 0;
+    if (!platform::program_running(kProgramId) && platform::system_memory(sys_free, sys_total) && sys_free < kStartNeeds) {
+        err = "the console has " + mb1(sys_free) + " of system memory free (other sysmodules use the rest), and the OpenCodeNX "
+              "sysmodule starts only with " + mb1(kStartNeeds) + " free: about 2.5 MB for itself and 6 MB left for games and the "
+              "system. Remove a sysmodule you don't use, or restart the console";
+        set_start_error(err);
+        return false;
     }
     if (!platform::start_program(kProgramId, &err)) {
         set_start_error(err);
@@ -533,6 +557,13 @@ void startup(Engine& e) {
     bool fresh = !vfs::is_file(conf_path(e));
     Json c = read_conf(e);
     if (!fresh && !(c["enabled"].boolean(true) && c["token"].str().size() >= 16)) return;   // turned off
+    // It turned itself off after the console crashed as it started: only
+    // Restart the sysmodule (or turning it off and on) starts it again.
+    std::string off;
+    if (vfs::read_file(e.data_dir() + "/sysmodule/disabled.txt", off) && !off.empty()) {
+        set_start_error("it turned itself off: " + off);
+        return;
+    }
     // A chat agent left running without its sysmodule: its memory and port go.
     {
         Target t;
@@ -568,7 +599,11 @@ std::string diagnose(Engine& e) {
     std::string crash = newest_crash();
     if (!platform::program_running(kProgramId)) {
         std::string why = "it isn't running";
-        if (!start.empty()) why += ": the console wouldn't start it (" + start + ")";
+        std::string own;   // it ended for lack of memory, and wrote why
+        vfs::read_file(e.data_dir() + "/sysmodule/stopped.txt", own);
+        if (!start.empty() && (start.rfind("it turned itself off", 0) == 0 || start.rfind("the console has", 0) == 0)) why += ": " + start;
+        else if (!start.empty()) why += ": the console wouldn't start it (" + start + ")";
+        else if (!own.empty()) why += ": " + own;
         else if (!crash.empty()) why += ": it stopped with an error (Atmosphere's report: " + crash + ")";
         if (!vfs::is_file(dir + "/flags/boot2.flag")) why += "; it isn't set to start with the console";
         return why;

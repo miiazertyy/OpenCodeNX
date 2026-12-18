@@ -95,6 +95,22 @@ public:
         return true;
     }
 
+    // The system's free memory: what its resource limit has left (what this
+    // process could still take) and what the System pool has left, whichever
+    // is less.
+    bool system_memory(uint64_t& free) override {
+        u64 total = 0, used = 0;
+        if (R_FAILED(svcGetInfo(&total, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) ||
+            R_FAILED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)))
+            return false;
+        free = total > used ? total - used : 0;
+        u64 pt = 0, pu = 0;
+        if (R_SUCCEEDED(svcGetSystemInfo(&pt, 0, INVALID_HANDLE, 2)) && R_SUCCEEDED(svcGetSystemInfo(&pu, 1, INVALID_HANDLE, 2)) && pt >= pu &&
+            pt - pu < free)
+            free = pt - pu;
+        return true;
+    }
+
     bool pad_set(const PadState& s, std::string& err) override {
         std::lock_guard<std::mutex> g(hid_mu_);
         if (!hdls_ready(err)) return false;

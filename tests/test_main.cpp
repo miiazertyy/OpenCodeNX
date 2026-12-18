@@ -9951,6 +9951,14 @@ TEST(chat_agent_handover) {
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
 
+    // Without 20 MB of system memory free, the button doesn't start it (the
+    // console would load 3.5 MB of it before it could check for itself).
+    be.sys_free = 15 << 20;
+    body = http_call(webp, "POST", "/console/chat", "", "", &st);
+    CHECK(contains(Json::parse_or(body)["agent"].str(), "not enough system memory for the chat: 15 MB free, and it needs 20 MB"));
+    CHECK_EQ(starts.load(), 2);
+    be.sys_free = -1;
+
     // Turned off in the app: the console page stays, nothing starts.
     e.config().chat_when_closed = false;
     console::sync_web(e);
@@ -9969,6 +9977,148 @@ TEST(chat_agent_handover) {
     th.join();
     for (auto& t : agents) t.join();
     vfs::remove_tree("/och");
+}
+
+// The memory every sysmodule shares never runs out because of OpenCodeNX:
+// at 0, system services and Atmosphere's fatal handler fail and the console
+// crashes, and with a sysmodule starting at boot, it crashes at every start.
+TEST(ocnxd_memory_guard) {
+    using namespace ocnxd;
+    const std::string root = "/omg";
+    vfs::remove_tree(root);
+    vfs::mkdirs(root + "/data/sysmodule");
+    const std::string flag = root + "/atmosphere/contents/420000000000C0DE/flags/boot2.flag";
+    vfs::mkdirs(vfs::dirname(flag));
+    vfs::write_file(flag, "");
+    const std::string data = vfs::real(root + "/data"), sd = vfs::real(root);
+    auto guard = [&] {
+        std::string t;
+        vfs::read_file(root + "/data/sysmodule/boot-guard", t);
+        return t;
+    };
+    FakeBackend be;
+    // Started at boot three times in a row, never running long: the fourth
+    // time it turns itself off.
+    be.uptime = 30000;
+    for (int i = 1; i <= 3; i++) {
+        ocnxd::Server sys(be, data, sd);
+        std::thread th([&] { sys.run(data + "/console-control.json"); });
+        for (int k = 0; k < 100 && guard() != std::to_string(i); k++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK_EQ(guard(), std::to_string(i));
+        sys.stop();
+        th.join();
+    }
+    {
+        ocnxd::Server sys(be, data, sd);
+        sys.run(data + "/console-control.json");   // returns at once
+    }
+    CHECK(!vfs::exists(flag));
+    std::string off;
+    CHECK(vfs::read_file(root + "/data/sysmodule/disabled.txt", off));
+    CHECK(contains(off, "restarted 3 times") && contains(off, "Restart the sysmodule"));
+    CHECK_EQ(guard(), std::string("0"));
+    // Started by the app later (the console on for an hour): not counted;
+    // started at boot and then running 3 minutes: the count starts again.
+    be.uptime = 3600000;
+    {
+        ocnxd::Server sys(be, data, sd);
+        std::thread th([&] { sys.run(data + "/console-control.json"); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        sys.stop();
+        th.join();
+    }
+    CHECK_EQ(guard(), std::string("0"));
+    be.uptime = 30000;
+    {
+        ocnxd::Server sys(be, data, sd);
+        std::thread th([&] { sys.run(data + "/console-control.json"); });
+        for (int k = 0; k < 100 && guard() != "1"; k++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CHECK_EQ(guard(), std::string("1"));
+        be.sleep_ms((int)kHealthyMs + 1000);
+        sys.memory_step();
+        CHECK_EQ(guard(), std::string("0"));
+        sys.stop();
+        th.join();
+    }
+    be.uptime = 3600000;
+
+    // Under 3 MB free as it starts: it ends at once, saying why.
+    be.sys_free = 2 << 20;
+    {
+        ocnxd::Server sys(be, data, sd);
+        sys.run(data + "/console-control.json");
+    }
+    std::string why;
+    CHECK(vfs::read_file(root + "/data/sysmodule/stopped.txt", why));
+    CHECK(contains(why, "only 2.0 MB of system memory free"));
+
+    // Under 6 MB with the chat agent running: the agent is stopped.
+    std::atomic<bool> agent_on{true};
+    std::atomic<int> stops{0};
+    be.is_running = [&](uint64_t id) { return id == kChatAgent && agent_on.load(); };
+    be.on_stop = [&](uint64_t id) {
+        if (id == kChatAgent) {
+            agent_on = false;
+            stops++;
+        }
+    };
+    be.sys_free = 5 << 20;
+    {
+        ocnxd::Server sys(be, data, sd);
+        CHECK(sys.memory_step());
+        CHECK(!agent_on.load());
+        CHECK_EQ(stops.load(), 1);
+        int st = 0;
+        std::string type, out;
+        sys.handle("GET", "/v1/agent", "", "", st, type, out);
+        CHECK(contains(Json::parse_or(out)["chat"].str(), "the console needed its memory back (5.0 MB free)"));
+    }
+    // With 5 MB and nothing to stop, the sysmodule stays; under 3 MB it ends.
+    {
+        ocnxd::Server sys(be, data, sd);
+        CHECK(sys.memory_step());
+    }
+    be.sys_free = (2 << 20) + 512 * 1024;
+    {
+        ocnxd::Server sys(be, data, sd);
+        CHECK(!sys.memory_step());
+    }
+    be.sys_free = -1;
+    vfs::remove_tree(root);
+}
+
+// The chat agent quits by itself when the system's memory runs low.
+TEST(chat_agent_low_memory) {
+    vfs::remove_tree("/ocl");
+    vfs::mkdirs("/ocl/data/agentd");
+    int port = 0;
+    {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        bind(fd, (sockaddr*)&a, sizeof a);
+        socklen_t al = sizeof a;
+        getsockname(fd, (sockaddr*)&a, &al);
+        port = ntohs(a.sin_port);
+        close(fd);
+    }
+    agentd::Options o;
+    o.data_dir = "/ocl/data";
+    o.root = "/ocl";
+    o.port = port;
+    o.system_free = [](uint64_t& f) {
+        f = 4ull << 20;
+        return true;
+    };
+    auto t0 = std::chrono::steady_clock::now();
+    CHECK_EQ(agentd::run(o), 0);
+    CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
+    std::string log, err;
+    vfs::read_file("/ocl/data/agentd/agentd.log", log);
+    CHECK(contains(log, "quit: the console needed its memory back (4.0 MB free)"));
+    CHECK(vfs::read_file("/ocl/data/agentd/error.txt", err) && contains(err, "stopped: the console needed its memory back"));
+    vfs::remove_tree("/ocl");
 }
 
 // The console tool and console control, against ocnxd on a pretend console.

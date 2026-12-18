@@ -6,6 +6,7 @@
 #pragma once
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 
 namespace oc::agentd {
@@ -18,7 +19,11 @@ struct Options {
     // prompt answered...) once no turn runs; open pages don't keep it.
     int64_t idle_ms = 5 * 60 * 1000;
     std::string log_path;                 // "": <data_dir>/agentd/agentd.log
+    // The system's free memory (tests; else platform::system_memory). Under
+    // kMemoryQuitBelow it quits: the console needs it back.
+    std::function<bool(uint64_t&)> system_free;
 };
+constexpr uint64_t kMemoryQuitBelow = 5ull << 20;
 
 // Runs until idle, told to quit, or *stop is set. 0 when it ran.
 int run(const Options& o, const std::atomic<bool>* stop = nullptr);

@@ -150,7 +150,24 @@ public:
     // peak is the most of it ever taken from the system (what INNER_HEAP_SIZE
     // has to cover).
     virtual bool heap(size_t& size, size_t& free, size_t& peak) { (void)size; (void)free; (void)peak; return false; }
+    // What the system's memory pool has free, which every sysmodule shares
+    // (false: unknown). At 0, system services and Atmosphere's own fatal
+    // handler fail, and the console crashes.
+    virtual bool system_memory(uint64_t& free) { (void)free; return false; }
+    // How long the console has been on (on the Switch, its clock).
+    virtual uint64_t uptime_ms() { return now_ms(); }
 };
+
+// The system memory the sysmodule leaves (Server::memory_step): under
+// kChatStopBelow free, the chat agent is stopped; under kQuitBelow, the
+// sysmodule itself ends, giving its ~2.3 MB back. Its own memory is fixed
+// (a static heap), so only the chat agent grows.
+constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20;
+// Started at boot (the console on for under kBootMs) kBootTries times in a
+// row without then running kHealthyMs: it turns itself off (no boot2.flag),
+// so a console that crashes as it starts doesn't crash at every start.
+constexpr uint64_t kBootMs = 120000, kHealthyMs = 180000;
+constexpr int kBootTries = 3;
 
 // ---- input sequences (ctl_input.cpp) ----
 
@@ -377,6 +394,15 @@ private:
     uint64_t moved_at_ = 0;
     int moved_ = 0;
     std::string start_note_;
+    // The memory guard (see kChatStopBelow).
+public:
+    bool memory_step();   // false: the sysmodule ends; serve() calls it, public for tests
+private:
+    bool boot_guard();    // false: it turned itself off
+    void reason_file(const std::string& name, const std::string& text);
+    uint64_t mem_checked_ = 0, guard_since_ = 0;
+    bool guard_armed_ = false;
+    std::atomic<bool> low_memory_{false};
     std::atomic<int> conns_{0};
     std::atomic<int> ctl_logged_{0}, ctl_answered_{0};   // the control port's connections logged so far
     uint64_t started_ = 0;

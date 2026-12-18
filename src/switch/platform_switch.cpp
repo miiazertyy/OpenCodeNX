@@ -287,6 +287,23 @@ bool program_running(uint64_t program_id) {
     return ok;
 }
 
+bool system_memory(uint64_t& free, uint64_t& total) {
+    // The System pool (2), as Status Monitor reads it; a system program also
+    // has its resource limit, which can be the tighter of the two.
+    if (!envIsSyscallHinted(0x6F)) return false;
+    u64 t = 0, u = 0;
+    if (R_FAILED(svcGetSystemInfo(&t, 0, INVALID_HANDLE, 2)) || R_FAILED(svcGetSystemInfo(&u, 1, INVALID_HANDLE, 2)) || t < u) return false;
+    total = t;
+    free = t - u;
+    if (appletGetAppletType() == AppletType_None) {
+        u64 lt = 0, lu = 0;
+        if (R_SUCCEEDED(svcGetInfo(&lt, InfoType_TotalMemorySize, CUR_PROCESS_HANDLE, 0)) &&
+            R_SUCCEEDED(svcGetInfo(&lu, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0)) && lt >= lu && lt - lu < free)
+            free = lt - lu;
+    }
+    return true;
+}
+
 bool power_action(const std::string& action, std::string* err) {
     if (R_FAILED(bpcInitialize())) { if (err) *err = "bpc service unavailable"; return false; }
     Result rc = action == "shutdown" ? bpcShutdownSystem() : bpcRebootSystem();

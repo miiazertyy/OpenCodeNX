@@ -58,6 +58,30 @@ run the heap out is answered `503` ("short of memory") instead. web.log
 has `memory:` lines: the heap in use at the start, then each time its
 high-water mark grows by 64 KB.
 
+The system's memory, which every sysmodule shares, must never run out:
+at 0 system services and Atmosphère's own fatal handler fail, and the
+console crashes. So, once a second, the sysmodule checks what is free
+(the System resource limit and the System pool, whichever is less):
+
+* under 6 MB, it stops the chat agent at once (it is the one that grows;
+  the sysmodule's own memory is fixed);
+* under 3 MB, it ends, giving its own 2 MB back, and writes why in
+  `/switch/OpenCodeNX/sysmodule/stopped.txt` (also when it starts that
+  way). The app starts it again only with 9 MB free.
+
+The chat agent starts only with 20 MB free (the console loads 3.5 MB of
+it before it can check), takes 6 to 8 MB, leaves 10 MB, and quits by
+itself under 5 MB.
+
+If the console crashes as it starts, a sysmodule starting at boot would
+make it crash at every start until it's deleted. So when the console has
+been on for under 2 minutes as it starts, it counts the start in
+`sysmodule/boot-guard`, and resets the count after running 3 minutes;
+at the fourth start in a row that didn't, it removes its `boot2.flag`,
+writes why in `sysmodule/disabled.txt` and ends. The app then leaves it
+off and says so in **+ › Console control**; **Restart the sysmodule**
+turns it on again.
+
 ### The chat agent (OpenCodeNX-chat)
 
 While the app is closed, the app's routes (`/app`, `/session`...) answer
@@ -70,8 +94,9 @@ starts it by itself, since a page left open used to keep it running and
 its memory then kept games from starting. It is the app's engine and
 WebUI server built without the UI, git, node, Python, Lua, TinyCC or SSH
 (about 3 MB of code). Its heap is 6 to 8 MB of the system pool, and it
-starts only when 14 MB are free, so 8 MB stay for games and the system
-(otherwise the reason is in `/switch/OpenCodeNX/agentd/error.txt`).
+starts only with 20 MB free, so 10 MB stay for games and the system
+(otherwise the reason is in `/switch/OpenCodeNX/agentd/error.txt`); see
+"Memory" for when it is stopped.
 It takes the port like the app (`POST /v1/web/release` with
 `{"by": "agent"}`), quits 5 minutes after the last message or action
 once no turn is running (open pages don't keep it), and stops when the
