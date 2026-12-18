@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <ctime>
 #include <set>
 #include <thread>
 
@@ -1015,6 +1016,49 @@ bool Engine::busy(const std::string& id) {
     Lock lk(mu_);
     SessionRt* r = rt(id);
     return r && (r->busy || r->worker_running);
+}
+
+bool Engine::save_resume() {
+    Json ids = Json::array();
+    {
+        Lock lk(mu_);
+        std::set<std::string> seen;
+        for (auto& kv : sessions_) {
+            if (!kv.second->busy && !kv.second->worker_running) continue;
+            // A subagent works for its parent's turn: the parent carries on.
+            std::string cur = kv.first;
+            for (int depth = 0; depth < 32; depth++) {
+                SessionRt* r = rt(cur);
+                if (!r || r->info.parent_id.empty()) break;
+                cur = r->info.parent_id;
+            }
+            if (seen.insert(cur).second) ids.push_back(cur);
+        }
+    }
+    std::string path = data_dir_ + "/resume.json";
+    if (ids.empty()) return false;
+    return vfs::write_file(path, Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids).dump());
+}
+
+int Engine::resume_saved(int64_t max_age_s) {
+    std::string path = data_dir_ + "/resume.json", text;
+    if (!vfs::read_file(path, text)) return 0;
+    vfs::remove_file(path);
+    Json j = Json::parse_or(text);
+    int64_t age = (int64_t)time(nullptr) - j["time"].integer(0);
+    if (age < 0 || age > max_age_s) return 0;
+    int n = 0;
+    for (const auto& id : j["sessions"].elements()) {
+        PromptInput in;
+        in.session_id = id.str();
+        in.synthetic = true;
+        in.text =
+            "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
+            "from where you stopped; if you were driving the console, look at its screen first, since it may have "
+            "moved on.";
+        if (!in.session_id.empty() && !busy(in.session_id) && prompt(in)) n++;
+    }
+    return n;
 }
 
 void Engine::abort(const std::string& id) {

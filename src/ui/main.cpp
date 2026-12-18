@@ -374,6 +374,9 @@ int main(int argc, char** argv) {
 
         Server srv(eng);
         if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
+        // A task cut off when OpenCodeNX (or the chat agent, which let go of
+        // the port just now) closed carries on.
+        eng.resume_saved();
 
         App app(eng, &srv, gfx, 1280, 720);
         app.set_base_font_px(base_px);
@@ -491,6 +494,9 @@ int main(int argc, char** argv) {
             else SDL_RenderPresent(ren);
         }
 
+        // A task still running carries on: the sysmodule starts the chat
+        // agent for it when it takes the port back, or the app does next time.
+        if (eng.save_resume()) exit_log("a task was running: saved to carry on");
         // Stop every thread while all the services are still up: the Web UI
         // server, the agent's turns, the update check, the saver.
         srv.stop();

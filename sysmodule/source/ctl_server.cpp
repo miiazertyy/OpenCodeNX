@@ -462,6 +462,13 @@ void Server::web_step() {
         std::lock_guard<std::mutex> g(agents_mu_);
         agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [&](const Agent& ag) { return ag.url == here; }), agents_.end());
     }
+    // OpenCodeNX closed in the middle of a task (it wrote resume.json): the
+    // chat agent carries it on, if it's on and there's room for it.
+    struct stat st;
+    if (stat((data_dir_ + "/resume.json").c_str(), &st) == 0) {
+        note("a task was running when OpenCodeNX closed: starting the chat agent to carry it on");
+        wake_agent();
+    }
 }
 
 // The picker lists the users left to right and keeps the cursor where it

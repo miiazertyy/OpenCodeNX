@@ -3406,6 +3406,70 @@ TEST(engine_queue_park_and_send) {
     vfs::remove_tree("/qpk");
 }
 
+// A turn cut off by OpenCodeNX closing carries on in whoever runs next (the
+// chat agent, or the app opening again): save_resume() notes the sessions
+// at work, resume_saved() tells them to carry on, once.
+TEST(engine_resume_cut_off_turns) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm srv;
+    srv.replies = {text_reply("working"), text_reply("carried on")};
+    CHECK(srv.start());
+    vfs::remove_tree("/rsm");
+    vfs::mkdirs("/rsm/data");
+    vfs::write_file("/rsm/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    std::string sid;
+    bool saved = false;
+    {
+        Engine e;
+        e.init("/rsm/data", "/rsm");
+        e.config().auto_compact = false;
+        sid = e.create_session();
+        CHECK(e.set_session_model(sid, "fake/m"));
+        CHECK(!e.save_resume());   // nothing at work
+        srv.hook = [&](size_t k) {
+            if (k == 0) saved = e.save_resume();   // closing while the model answers
+        };
+        PromptInput p;
+        p.session_id = sid;
+        p.text = "do the task";
+        e.prompt(p);
+        e.wait_idle(sid);
+        e.shutdown();
+    }
+    CHECK(saved);
+    std::string text;
+    CHECK(vfs::read_file("/rsm/data/resume.json", text));
+    CHECK(contains(text, sid));
+    {
+        Engine e;
+        e.init("/rsm/data", "/rsm");
+        e.config().auto_compact = false;
+        CHECK_EQ(e.resume_saved(), 1);
+        e.wait_idle(sid);
+        CHECK(!vfs::exists("/rsm/data/resume.json"));   // once
+        CHECK_EQ(e.resume_saved(), 0);
+        CHECK_EQ(srv.bodies.size(), (size_t)2);
+        if (srv.bodies.size() == 2) {
+            CHECK(contains(srv.bodies[1], "do the task"));
+            CHECK(contains(srv.bodies[1], "Carry on with the task"));
+        }
+        SessionInfo si;
+        CHECK(e.session_copy(sid, si));
+        CHECK(!si.messages.empty() && si.messages.back().plain_text() == "carried on");
+        // An old note is dropped.
+        vfs::write_file("/rsm/data/resume.json", "{\"time\": 1000, \"sessions\": [\"" + sid + "\"]}");
+        CHECK_EQ(e.resume_saved(), 0);
+        CHECK(!vfs::exists("/rsm/data/resume.json"));
+        e.shutdown();
+    }
+    vfs::remove_tree("/rsm");
+}
+
 // A real tool call waits on its permission in its own session: the prompt
 // belongs to that session, another session keeps working meanwhile, and the
 // reply lets the first one go on.
@@ -9951,12 +10015,34 @@ TEST(chat_agent_handover) {
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
 
+    // The app closes in the middle of a task (it wrote resume.json): once the
+    // sysmodule has the port back, it starts the chat agent to carry it on,
+    // and the agent takes the note.
+    {
+        std::string err;
+        oc::Server app(e);
+        CHECK(app.start(webp, "", &err));
+        vfs::write_file("/och/data/resume.json",
+                        "{\"time\": " + std::to_string((long long)time(nullptr)) + ", \"sessions\": [\"ses_gone\"]}");
+        app.stop();
+    }
+    for (int i = 0; i < 150 && starts.load() < 3; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK_EQ(starts.load(), 3);
+    for (int i = 0; i < 100 && vfs::exists("/och/data/resume.json"); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!vfs::exists("/och/data/resume.json"));
+    vfs::read_file("/och/data/sysmodule/web.log", wlog);
+    CHECK(contains(wlog, "a task was running when OpenCodeNX closed: starting the chat agent to carry it on"));
+    for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!agent_on.load());   // nothing it could carry on: it goes when unused
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.web_listening());
+
     // Without 20 MB of system memory free, the button doesn't start it (the
     // console would load 3.5 MB of it before it could check for itself).
     be.sys_free = 15 << 20;
     body = http_call(webp, "POST", "/console/chat", "", "", &st);
     CHECK(contains(Json::parse_or(body)["agent"].str(), "not enough system memory for the chat: 15 MB free, and it needs 20 MB"));
-    CHECK_EQ(starts.load(), 2);
+    CHECK_EQ(starts.load(), 3);
     be.sys_free = -1;
 
     // Turned off in the app: the console page stays, nothing starts.
@@ -9970,7 +10056,7 @@ TEST(chat_agent_handover) {
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
     body = http_call(webp, "POST", "/console/chat", "", "", &st);
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
-    CHECK_EQ(starts.load(), 2);
+    CHECK_EQ(starts.load(), 3);
 
     agent_stop = true;
     sys.stop();

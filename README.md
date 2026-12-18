@@ -807,6 +807,11 @@ working when the app is closed, and updates it with the app.
   isn't enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `agentd.log`).
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
+* **A task keeps going when OpenCodeNX closes:** if the agent is working
+  when you close the app, the sysmodule starts the chat agent and it
+  carries the task on (when there's memory for it); when the app opens
+  again, it carries on whatever the chat agent was doing. Otherwise the
+  app picks the task up the next time it opens (within 30 minutes).
 * **The console's memory comes first:** the sysmodule and the chat agent
   never take the system memory the console needs. When it runs low, the
   chat agent stops (under 6 MB free). The sysmodule doesn't start under

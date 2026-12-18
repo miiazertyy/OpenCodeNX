@@ -73,6 +73,9 @@ int run(const Options& o, const std::atomic<bool>* stop) {
         return 1;
     }
     log_line(log, "chat on port " + std::to_string(port) + " while OpenCodeNX is closed");
+    // A task OpenCodeNX was doing when it closed carries on here.
+    if (int n = eng.resume_saved())
+        log_line(log, "carrying on " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " cut off when OpenCodeNX closed");
     int64_t started = now_ms();
     bool give_back = true;
     std::string why;
@@ -108,6 +111,9 @@ int run(const Options& o, const std::atomic<bool>* stop) {
             break;
         }
     }
+    // A turn still running is cut off: whoever runs next (OpenCodeNX
+    // opening, or this agent started again) carries it on.
+    if (eng.save_resume()) log_line(log, "a task was running: OpenCodeNX carries it on when it opens");
     srv.stop(give_back);
     // A turn still running ends here: its session is saved as it stands.
     eng.shutdown();

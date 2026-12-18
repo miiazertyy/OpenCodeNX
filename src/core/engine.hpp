@@ -199,6 +199,13 @@ public:
     // Same, in the calling thread; returns the last assistant text.
     bool prompt_sync(const PromptInput& in, std::string* out_text = nullptr, std::string* err = nullptr);
     bool busy(const std::string& session_id);
+    // OpenCodeNX closing (or opening, for the chat agent) cuts the running
+    // turns off. save_resume() writes the sessions working right now to
+    // <data>/resume.json (false: none); whoever runs next calls
+    // resume_saved(), which takes the file and tells each session to carry
+    // on (a hidden prompt). Older than max_age_s: dropped. Returns how many.
+    bool save_resume();
+    int resume_saved(int64_t max_age_s = 30 * 60);
     // Stops the turn. Prompts queued behind it stay, parked, until the user
     // sends them again (queue_send) or removes them.
     void abort(const std::string& session_id);
