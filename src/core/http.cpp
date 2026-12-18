@@ -157,7 +157,17 @@ Response perform(const Request& req) {
     curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &ctx);
 
     struct curl_slist* hdrs = nullptr;
-    for (const auto& h : req.headers) hdrs = curl_slist_append(hdrs, (h.first + ": " + h.second).c_str());
+    bool has_expect = false;
+    for (const auto& h : req.headers) {
+        hdrs = curl_slist_append(hdrs, (h.first + ": " + h.second).c_str());
+        if (to_lower(h.first) == "expect") has_expect = true;
+    }
+    // curl asks "Expect: 100-continue" before a body over 1 MB (a chat with
+    // screenshots) and waits for "HTTP/1.1 100 Continue". Some servers and
+    // proxies answer that and then drop the request, which left a turn
+    // failed with "HTTP 100": the body goes at once instead.
+    if (!has_expect && (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty()))
+        hdrs = curl_slist_append(hdrs, "Expect:");
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
     if (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty()) {
@@ -179,6 +189,10 @@ Response perform(const Request& req) {
     g_connects += (uint64_t)connects;
     resp.new_connections = connects;
     if (status) resp.status = status;
+    // Only an interim reply (1xx) came, never the answer: a lost connection,
+    // which callers retry, not an HTTP status.
+    bool interim = resp.status >= 100 && resp.status < 200;
+    if (interim) resp.status = 0;
     char* redirect = nullptr;
     if (curl_easy_getinfo(curl, CURLINFO_REDIRECT_URL, &redirect) == CURLE_OK && redirect) resp.redirect_url = redirect;
     struct curl_slist* jar = nullptr;
@@ -192,6 +206,9 @@ Response perform(const Request& req) {
         else if (rc == CURLE_WRITE_ERROR && resp.body.size() >= req.max_body) resp.error = "response too large";
         else resp.error = curl_easy_strerror(rc);
     }
+    if (interim && !resp.cancelled)
+        resp.error = "the server answered \"" + resp.status_line + "\" and then " +
+                     (rc == CURLE_OK ? std::string("nothing") : std::string(curl_easy_strerror(rc)));
     if (hdrs) curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
     return resp;

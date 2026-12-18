@@ -3114,6 +3114,73 @@ struct ScriptedLlm {
     }
 };
 
+// A POST with a big body (a chat with screenshots) goes without "Expect:
+// 100-continue", and a server that answers only "100 Continue" gives a
+// network error the providers retry, not "HTTP 100".
+TEST(http_no_expect_100) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0), port = 0;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47780; p < 47800 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 4) == 0);
+    std::string heads;
+    size_t got = 0;
+    std::thread th([&] {
+        for (int k = 0; k < 2; k++) {
+            int c = accept(fd, nullptr, nullptr);
+            if (c < 0) return;
+            std::string req;
+            char buf[65536];
+            size_t want = std::string::npos;
+            while (req.size() < want) {
+                ssize_t n = recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                req.append(buf, (size_t)n);
+                size_t h = req.find("\r\n\r\n");
+                if (h != std::string::npos && want == std::string::npos) {
+                    if (k == 1) break;   // the second: headers only, then 100 and gone
+                    size_t cl = to_lower(req).find("content-length:");
+                    want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(req.c_str() + cl + 15));
+                }
+            }
+            std::string out;
+            if (k == 0) {
+                heads = to_lower(req.substr(0, req.find("\r\n\r\n")));
+                got = req.size() - req.find("\r\n\r\n") - 4;
+                out = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            } else {
+                out = "HTTP/1.1 100 Continue\r\n\r\n";
+            }
+            if (send(c, out.data(), out.size(), 0) < 0) {}
+            close(c);
+        }
+    });
+    http::Request req;
+    req.url = "http://127.0.0.1:" + std::to_string(port) + "/v1/chat";
+    req.method = "POST";
+    req.body.assign(2 << 20, 'x');
+    req.timeout_sec = 20;
+    http::Response r = http::perform(req);
+    CHECK(r.ok());
+    CHECK_EQ(r.body, std::string("ok"));
+    CHECK(!contains(heads, "expect"));
+    CHECK_EQ(got, (size_t)(2 << 20));
+    req.body = "{}";
+    r = http::perform(req);
+    CHECK(!r.ok());
+    CHECK_EQ(r.status, 0L);
+    CHECK(contains(r.error, "100 Continue"));
+    shutdown(fd, SHUT_RDWR);
+    th.join();
+    close(fd);
+}
+
 // A prompt sent while the agent works: "queue" runs it after the turn,
 // "steer" adds it between two steps, so the next call sees it.
 TEST(engine_followup_queue_and_steer) {
