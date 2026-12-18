@@ -405,6 +405,8 @@ bool Input::play(const std::function<bool(const std::function<bool(const Json&, 
     elapsed_ = 0;
     pressed_ = 0;
     uint64_t t0 = be_.now_ms();
+    busy_ = true;
+    struct Done { std::atomic<bool>& b; ~Done() { b = false; } } done{busy_};
     bool ok = items([&](const Json& s, size_t i) {
         if (step(s, err, 0)) return true;
         if (err == "stopped" && elapsed_ > kMaxMs) err = "the steps ran past two minutes; stopped there";

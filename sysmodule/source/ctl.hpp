@@ -99,6 +99,21 @@ constexpr uint64_t kPlayerSelect = 0x0100000000001007ull;
 // app is closed so the WebUI keeps working.
 constexpr uint64_t kChatAgent = 0x420000000000C0DFull;
 
+// The dot at the top right of the console's screen, as an iPhone shows one
+// while its camera or microphone is on: orange while something controls the
+// console (a browser's live controller, the agent's input steps), green
+// while something only watches it (the live picture, screenshots).
+enum class Dot { off = 0, watched = 1, controlled = 2 };
+const char* dot_name(Dot d);   // "off", "watched", "controlled"
+// Its picture: size x size pixels, RGBA4444 as the console's layers take
+// them (red in the low nibble, straight alpha); transparent for off.
+void dot_picture(Dot d, int size, std::vector<uint16_t>& px);
+constexpr int kDotPx = 24;           // the dot's layer, in the screen's 1920x1080 units
+constexpr int kDotMargin = 28;       // from the top and right edges
+constexpr uint64_t kDotHoldMs = 3000;      // input steps and screenshots count this long after
+constexpr uint64_t kDotReleaseMs = 60000;  // off this long: its layer and memory go back
+constexpr uint64_t kDotRetryMs = 10000;    // after it failed to show
+
 // What the console does. Every call returns false and sets err on failure.
 class Backend {
 public:
@@ -178,6 +193,11 @@ public:
         err = "this console has no game video stream";
         return false;
     }
+
+    // The dot on the screen (Dot): shows it in that colour, or clears it
+    // (off). dot_close lets go of what showing it took (its layer and memory).
+    virtual bool dot(Dot d, std::string& err) { (void)d; (void)err; return true; }
+    virtual void dot_close() {}
 };
 
 // The NAL units of H.264 in Annex B form: each(type, start, end), the unit
@@ -242,6 +262,7 @@ public:
     bool live_keys(uint64_t modifiers, const std::vector<uint8_t>& keys, std::string& err);
     void live_up();   // everything the live controller holds is let go
     bool live_held();  // something is down
+    bool busy() const { return busy_; }   // steps are running
 
 private:
     std::unique_lock<std::mutex> take();   // run_mu_, stopping running steps
@@ -260,6 +281,7 @@ private:
     int64_t elapsed_ = 0;
     int pressed_ = 0;
     std::atomic<uint64_t> last_{0};
+    std::atomic<bool> busy_{false};
 };
 
 // ---- memory (ctl_memory.cpp) ----
@@ -354,9 +376,21 @@ private:
     void live_input(int fd);
     void live_video(int fd, const std::string& query);
     struct LiveOut;   // what live_video sends (ctl_live.cpp)
+    struct Open;      // a live session, for the dot (ctl_live.cpp)
     void video_from_recorder(LiveOut& o, uint32_t gen, bool h264);
     void video_from_tap(LiveOut& o, uint32_t gen);
     std::atomic<uint32_t> live_gen_{0}, video_gen_{0};
+    // The dot on the console's screen (Dot): what holds it on now (live
+    // sessions open), and until when what happened last keeps it on.
+    std::atomic<int> live_in_open_{0}, live_video_open_{0};
+    std::atomic<uint64_t> ctl_until_{0}, look_until_{0};
+    std::atomic<int> dot_{0};
+    uint64_t dot_off_since_ = 0, dot_retry_ = 0;
+    bool dot_layer_ = false;   // the backend holds the dot's layer
+    std::mutex dot_mu_;
+    std::string dot_err_;
+    void controlled() { ctl_until_ = be_.now_ms() + kDotHoldMs; }
+    void looked() { look_until_ = be_.now_ms() + kDotHoldMs; }
     // The game's video (grc:d), read by a thread of its own while someone
     // watches it: frames wait in vid_q_ for the live picture to send them.
     struct VFrame { std::string data; uint64_t ts = 0; bool key = false, params = false; };
@@ -384,6 +418,7 @@ private:
     // /v1/apps/pick_user, this picks the user with the virtual controller.
 public:
     void pick_step();   // serve() calls it; public for tests
+    void dot_step();    // the same, for the dot on the screen
 private:
     struct Pick {
         uint64_t until = 0, seen = 0, next = 0;

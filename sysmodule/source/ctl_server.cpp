@@ -172,6 +172,7 @@ Server::Server(Backend& be, std::string data_dir, std::string sd_root)
 
 Server::~Server() {
     stop();
+    if (dot_layer_) be_.dot_close();
     if (listen_fd_ >= 0) close(listen_fd_);
     if (web_fd_ >= 0) close(web_fd_);
     {
@@ -586,9 +587,51 @@ void Server::pick_step() {
     Json report;
     std::string err;
     input_.run(steps, report, err);
+    controlled();
     p.tries++;
     p.next = be_.now_ms() + 2500;
     save(false);
+}
+
+// The dot on the screen follows what controls or watches the console: on
+// (or a colour up) at once, down or off once what held it has been gone
+// for kDotHoldMs; its layer goes back after kDotReleaseMs off.
+void Server::dot_step() {
+    uint64_t now = be_.now_ms();
+    Dot want = live_in_open_ > 0 || input_.busy() || now < ctl_until_ ? Dot::controlled
+               : live_video_open_ > 0 || now < look_until_            ? Dot::watched
+                                                                     : Dot::off;
+    Dot cur = (Dot)dot_.load();
+    if (want == Dot::off && cur == Dot::off) {
+        if (dot_layer_ && now - dot_off_since_ >= kDotReleaseMs) {
+            be_.dot_close();
+            dot_layer_ = false;
+        }
+        return;
+    }
+    if (want == cur || now < dot_retry_) return;
+    std::string err;
+    if (be_.dot(want, err)) {
+        dot_ = (int)want;
+        if (want != Dot::off) dot_layer_ = true;
+        else dot_off_since_ = now;
+        std::lock_guard<std::mutex> g(dot_mu_);
+        dot_err_.clear();
+        return;
+    }
+    // It couldn't show (the screen's services, or the memory for its
+    // layer): off, and tried again later.
+    be_.dot_close();
+    dot_layer_ = false;
+    dot_ = (int)Dot::off;
+    dot_retry_ = now + kDotRetryMs;
+    bool again;
+    {
+        std::lock_guard<std::mutex> g(dot_mu_);
+        again = dot_err_ == err;
+        dot_err_ = err;
+    }
+    if (!again) note("the dot on the screen: " + err);
 }
 
 void Server::serve() {
@@ -648,6 +691,9 @@ void Server::serve() {
         t = real_ms();
         pick_step();
         timed("answering the user picker", t);
+        t = real_ms();
+        dot_step();
+        timed("showing the dot on the screen", t);
         t = real_ms();
         if (!memory_step()) break;
         timed("checking the system's memory", t);
@@ -1347,15 +1393,22 @@ void Server::handle(const std::string& method, const std::string& path, const st
         } else res["app"] = nullptr;
         res["controller"] = be_.pad_attached();
         res["search"] = search_.state();
+        res["dot"] = dot_name((Dot)dot_.load());
+        std::lock_guard<std::mutex> g(dot_mu_);
+        if (!dot_err_.empty()) res["dot_error"] = dot_err_;
     } else if (path == "/v1/screen.jpg" && get) {
         std::string jpg;
+        looked();
         if (!be_.screen_jpeg(jpg, query_get(query, "overlays") == "1", err)) return fail(503, err);
         type = "image/jpeg";
         out = std::move(jpg);
         return;
     } else if (path == "/v1/input" && post) {
         Json rep;
-        if (!input_.run_text(steps_text, rep, err)) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
+        controlled();
+        bool ran = input_.run_text(steps_text, rep, err);
+        controlled();
+        if (!ran) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
         res = rep;
     } else if (path == "/v1/input/release" && post) {
         input_.release();

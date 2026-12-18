@@ -243,8 +243,18 @@ void Server::live(int fd, const std::string& ws_key, bool video, const std::stri
     else live_input(fd);
 }
 
+// Counts an open live session for the dot on the screen, which stays on
+// kDotHoldMs after it ends.
+struct Server::Open {
+    std::atomic<int>& n;
+    std::function<void()> after;
+    Open(std::atomic<int>& n_, std::function<void()> a) : n(n_), after(std::move(a)) { n++; }
+    ~Open() { after(); n--; }
+};
+
 void Server::live_input(int fd) {
     uint32_t gen = ++live_gen_;
+    Open open(live_in_open_, [this] { controlled(); });
     note("live controller: a browser took it");
     WsIn w;
     uint64_t heard = now_ms();
@@ -535,6 +545,7 @@ struct Server::LiveOut {
 
 void Server::live_video(int fd, const std::string& query) {
     uint32_t gen = ++video_gen_;
+    Open open(live_video_open_, [this] { looked(); });
     LiveOut o(fd, be_);
     int fps = atoi(query_param(query, "fps").c_str());
     if (fps > 0) o.fps = fps < 30 ? fps : 30;

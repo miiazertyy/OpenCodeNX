@@ -99,6 +99,18 @@ public:
         left.sessions = 500;
         return true;
     }
+    // The dot on the screen: what it shows now, how often it was drawn and
+    // let go of, and the error it fails with (set_dot_fail; "" shows it).
+    std::atomic<int> dot_shown{0}, dot_draws{0}, dot_closes{0};
+    void set_dot_fail(std::string e) { std::lock_guard<std::mutex> g(mu_); dot_fail_ = std::move(e); }
+    bool dot(Dot d, std::string& err) override {
+        std::lock_guard<std::mutex> g(mu_);
+        if (!dot_fail_.empty() && d != Dot::off) { err = dot_fail_; return false; }
+        dot_shown = (int)d;
+        dot_draws++;
+        return true;
+    }
+    void dot_close() override { dot_shown = 0; dot_closes++; }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 
@@ -124,6 +136,7 @@ private:
     bool picker_ = false;
     uint64_t picker_since_ = 0;
     std::atomic<size_t> heap_size_{0}, heap_free_{0};
+    std::string dot_fail_;
 };
 
 }  // namespace ocnxd
