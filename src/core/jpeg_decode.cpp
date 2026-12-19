@@ -330,29 +330,4 @@ bool jpeg_decode(std::string_view data, Image& out, std::string* err) {
     return false;
 }
 
-Image shrink(const Image& src, int w, int h) {
-    if (w <= 0 || h <= 0 || src.w <= 0 || src.h <= 0) return Image();
-    if (w >= src.w || h >= src.h) return scale(src, w, h);
-    Image out;
-    out.w = w;
-    out.h = h;
-    out.px.resize((size_t)w * h);
-    for (int y = 0; y < h; y++) {
-        int y0 = y * src.h / h, y1 = std::max(y0 + 1, (y + 1) * src.h / h);
-        for (int x = 0; x < w; x++) {
-            int x0 = x * src.w / w, x1 = std::max(x0 + 1, (x + 1) * src.w / w);
-            uint32_t sum[4] = {0, 0, 0, 0};
-            for (int yy = y0; yy < y1; yy++)
-                for (int xx = x0; xx < x1; xx++) {
-                    uint32_t p = src.px[(size_t)yy * src.w + xx];
-                    for (int k = 0; k < 4; k++) sum[k] += (p >> (k * 8)) & 255;
-                }
-            uint32_t cnt = (uint32_t)((y1 - y0) * (x1 - x0)), p = 0;
-            for (int k = 0; k < 4; k++) p |= ((sum[k] + cnt / 2) / cnt) << (k * 8);
-            out.px[(size_t)y * w + x] = p;
-        }
-    }
-    return out;
-}
-
 }  // namespace oc::img

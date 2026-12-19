@@ -20,6 +20,7 @@ src/core/engine_tasks.cpp
 src/core/http.cpp
 src/core/image.cpp
 src/core/jpeg_decode.cpp
+src/core/jpeg_encode.cpp
 src/core/json.cpp
 src/core/leaked_calls.cpp
 src/core/llm_anthropic.cpp

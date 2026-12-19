@@ -48,7 +48,9 @@ INCLUDES	:=	include
 APP_TITLE	:=	OpenCodeNX Dev Installer
 APP_AUTHOR	:=	miiazertyy
 APP_VERSION	?=	0.0.0-dev
-ICON		:=	../icon.jpg
+# Its icon is the app's, made blue with a "DEV" tag while it builds
+# (tools/dev_icon.cpp), so the repository keeps one picture.
+ICON		:=	$(BUILD)/dev-icon.jpg
 
 #---------------------------------------------------------------------------------
 # options for code generation
@@ -233,6 +235,19 @@ jbm_regular.bin : $(TOPDIR)/../romfs/fonts/JetBrainsMono-Regular.ttf.gz
 
 jbm_bold.bin : $(TOPDIR)/../romfs/fonts/JetBrainsMono-Bold.ttf.gz
 	@cp $< $@
+
+#---------------------------------------------------------------------------------
+# The icon (see ICON): tools/dev_icon.cpp, built with the build machine's own
+# compiler (HOSTCXX), makes it from the app's.
+#---------------------------------------------------------------------------------
+HOSTCXX ?= g++
+$(OUTPUT).nro : $(APP_ICON)
+
+$(APP_ICON) : $(TOPDIR)/../icon.jpg $(TOPDIR)/../tools/dev_icon.cpp $(TOPDIR)/../src/core/jpeg_decode.cpp \
+		$(TOPDIR)/../src/core/jpeg_encode.cpp $(TOPDIR)/../src/core/image.hpp
+	@echo $(notdir $@)
+	@$(HOSTCXX) -std=c++17 -O2 -I$(TOPDIR)/../src -I$(TOPDIR)/../src/core $(filter %.cpp,$^) -o dev_icon
+	@./dev_icon $< $@
 
 -include $(DEPENDS)
 
