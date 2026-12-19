@@ -571,6 +571,7 @@ void App::rebuild_layout() {
     if (layout_gen_ != cache_gen_ || width != cache_width_) {
         cache_.clear();
         msg_cache_.clear();
+        line_files_.clear();
         cache_gen_ = layout_gen_;
         cache_width_ = width;
     }
@@ -755,6 +756,8 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             if (!(compact && last_compact_)) add_spacer();
             push_lines(key, lines);
             last_compact_ = compact;
+            for (const Line& l : *lines)
+                if (l.act == 2) line_files_[&l] = vfs::normalize(cwd_, p.state.input["filePath"].str());
             // Pictures it gave back (a screenshot, an image it read) under it.
             const Json& atts = p.state.metadata["attachments"];
             for (size_t k = 0; k < atts.size() && k < 4; k++)
@@ -1033,7 +1036,9 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
     if (!label.empty()) runs.push_back(run(label + (arg.empty() ? "" : " "), th.text, kBold));
     if (!arg.empty()) runs.push_back(run(shorten(arg, 400), shell_block ? th.text : th.muted));
     if (!extra.empty()) runs.push_back(run("  " + shorten(extra, 200), failed ? th.error : th.muted, kItalic));
+    size_t head_at = out.size();
     wrap(ctx, runs, head, out);
+    if ((tool == "read" || tool == "write" || tool == "edit") && in.has("filePath") && head_at < out.size()) out[head_at].act = 2;
 
     if (shell_block && !body_text.empty()) {
         out.push_back(pad);
@@ -1308,6 +1313,11 @@ void App::draw_chat() {
         for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh) {
             draw_line(*lines_[i], chat_x(), y, chat_w());
             if (lines_[i]->act == 1) add_hit(chat_x() - g_.char_w(), y, chat_w() + 2 * g_.char_w(), lh, [this] { toggle_thinking(); });
+            if (lines_[i]->act == 2 && line_files_.count(lines_[i]))
+                add_hit(chat_x(), y, chat_w(), lh, [this, f = line_files_[lines_[i]]] {
+                    if (vfs::is_file(f)) open_file(f);
+                    else toast(f + " isn't there any more", th_->error);
+                });
             if (lines_[i]->pic && (lines_[i]->pic_row == 0 || i == (size_t)first)) pics.push_back({lines_[i], y - lines_[i]->pic_row * lh});
         }
         pic_decoded_ = false;

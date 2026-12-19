@@ -468,6 +468,7 @@ private:
     struct ChatPic { std::string blob, data; int img = -1, w = 0, h = 0; uint64_t used = 0; bool bad = false; };
     std::vector<ChatPic> pics_;
     std::unordered_map<std::string, uint16_t> pic_ids_;
+    std::unordered_map<const Line*, std::string> line_files_;   // what a Read/Write/Edit line opens (act 2)
     uint64_t pic_clock_ = 0;
     bool pic_decoded_ = false;   // one decoded a frame
     static constexpr int kPicRows = 12;

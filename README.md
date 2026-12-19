@@ -312,7 +312,8 @@ git colours) and **Changes** tabs, the editor, and **Settings › Folders**.
 Pictures show in the chat: the console's screenshots, images the agent
 read, and the ones you attach, under the line that made them. In the WebUI
 a click shows one full size, and a click on a file's path in a Read, Write
-or Edit line opens it (pictures included).
+or Edit line opens it (pictures included). On the console, a tap on a Read,
+Write or Edit line opens its file in the editor.
 
 #### Beyond the SD card
 
