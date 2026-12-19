@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 
+#include "core/hekate.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
@@ -318,10 +319,106 @@ bool system_memory(uint64_t& free, uint64_t& total) {
 }
 
 bool power_action(const std::string& action, std::string* err) {
+    // Through spsm, as the system's own power menu does: Atmosphère then
+    // restarts into the payload it was given (prepare_reboot) whoever asks.
+    if (R_SUCCEEDED(spsmInitialize())) {
+        Result rc = spsmShutdown(action != "shutdown");
+        spsmExit();
+        if (R_SUCCEEDED(rc)) return true;
+    }
     if (R_FAILED(bpcInitialize())) { if (err) *err = "bpc service unavailable"; return false; }
     Result rc = action == "shutdown" ? bpcShutdownSystem() : bpcRebootSystem();
     bpcExit();
     if (R_FAILED(rc)) { if (err) *err = "the console refused the request"; return false; }
+    return true;
+}
+
+namespace {
+
+std::string slurp(const char* path, size_t max) {
+    std::string s;
+    if (FILE* f = fopen(path, "rb")) {
+        char b[4096];
+        size_t n;
+        while (s.size() <= max && (n = fread(b, 1, sizeof b, f)) > 0) s.append(b, n);
+        fclose(f);
+    }
+    return s;
+}
+
+bool spit(const char* path, const std::string& s) {
+    FILE* f = fopen(path, "wb");
+    if (!f) return false;
+    bool ok = fwrite(s.data(), 1, s.size(), f) == s.size();
+    return fclose(f) == 0 && ok;
+}
+
+}  // namespace
+
+bool prepare_reboot(const std::string& into, std::string* how, std::string* err) {
+    namespace hk = oc::hekate;
+    u64 hw = 0, emu = 0;
+    if (R_SUCCEEDED(splInitialize())) {
+        splGetConfig(SplConfigItem_HardwareType, &hw);
+        splGetConfig((SplConfigItem)65007, &emu);   // Exosphère: the emuMMC in use (0: sysMMC)
+        splExit();
+    }
+    bool mariko = hw >= 2;   // Icosa and Copper are Erista
+    std::string ini = slurp(hk::kIni, 1 << 20);
+    if (ini.empty()) { *err = "there's no /bootloader/hekate_ipl.ini: this console doesn't start through hekate"; return false; }
+    int autoboot = 0;
+    auto list = hk::entries(ini, &autoboot);
+    int entry = 0;
+    std::string name;
+    if (into != "menu") {
+        entry = hk::pick(list, emu != 0, autoboot);
+        if (!entry) {
+            *err = std::string("no entry of hekate_ipl.ini boots Atmosphère on the ") + (emu ? "emuMMC" : "sysMMC") +
+                   " (pkg3= or fss0=); restart to hekate's menu instead, or add one";
+            return false;
+        }
+        name = list[entry - 1].name;
+    }
+    std::string where = entry ? "straight into hekate's \"" + name + "\" entry (its menu skipped this once)" : "to hekate's menu";
+    if (!mariko) {
+        // Erista: Atmosphère restarts into hekate's payload, set to boot the entry.
+        std::string bin;
+        for (const char* p : {"/bootloader/update.bin", "/atmosphere/reboot_payload.bin", "/payload.bin"}) {
+            bin = slurp(p, hk::kMaxPayload);
+            if (hk::is_payload(bin)) break;
+            bin.clear();
+        }
+        if (bin.empty()) { *err = "hekate's payload isn't on the SD card (/bootloader/update.bin or /atmosphere/reboot_payload.bin)"; return false; }
+        bin = hk::with_autoboot(bin, entry);
+        void* buf = aligned_alloc(0x1000, hk::kMaxPayload);
+        if (!buf) { *err = "out of memory"; return false; }
+        memset(buf, 0, hk::kMaxPayload);
+        memcpy(buf, bin.data(), bin.size());
+        Service s;
+        Result rc = smGetService(&s, "bpc:ams");
+        if (R_SUCCEEDED(rc)) {
+            rc = serviceDispatch(&s, 65001, .buffer_attrs = {SfBufferAttr_HipcMapAlias | SfBufferAttr_In}, .buffers = {{buf, hk::kMaxPayload}});
+            serviceClose(&s);
+        }
+        free(buf);
+        if (R_FAILED(rc)) {
+            char b[16];
+            snprintf(b, sizeof b, "0x%X", (unsigned)rc);
+            *err = std::string("Atmosphère didn't take the payload (bpc:ams, ") + b + ")";
+            return false;
+        }
+        *how = "The console restarts " + where + ".";
+        return true;
+    }
+    // Mariko: hekate starts from the modchip and reads its ini; changed for
+    // this start, put back by whoever starts first after it.
+    if (autoboot != entry) {
+        FILE* f = fopen(hk::kIniBackup, "rb");
+        if (f) fclose(f);
+        else if (!spit(hk::kIniBackup, ini)) { *err = "couldn't keep a copy of hekate_ipl.ini"; return false; }
+        if (!spit(hk::kIni, hk::ini_with_autoboot(ini, entry))) { *err = "couldn't change hekate_ipl.ini"; return false; }
+    }
+    *how = "The console restarts " + where + "; hekate_ipl.ini is put back as it was once it's up.";
     return true;
 }
 
@@ -334,6 +431,102 @@ int battery_percent(bool* charging) {
         *charging = R_SUCCEEDED(psmGetChargerType(&ct)) && ct != PsmChargerType_Unconnected;
     }
     return (int)pct;
+}
+
+namespace {
+
+std::string fixed1(double v, const char* unit) {
+    char b[48];
+    snprintf(b, sizeof b, "%.1f%s", v, unit);
+    return b;
+}
+
+}  // namespace
+
+std::vector<std::pair<std::string, std::string>> battery_info() {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (!g_psm) return out;
+    u32 pct = 0;
+    double raw = 0;
+    if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct)))
+        out.push_back({"Charge", std::to_string(pct) + "%" +
+                                     (R_SUCCEEDED(psmGetRawBatteryChargePercentage(&raw)) ? " (" + fixed1(raw, "%") + " exactly)" : "")});
+    PsmChargerType ct = PsmChargerType_Unconnected;
+    bool have_ct = R_SUCCEEDED(psmGetChargerType(&ct));
+    bool enabled = true, enough = false;
+    psmIsBatteryChargingEnabled(&enabled);
+    psmIsEnoughPowerSupplied(&enough);
+    if (have_ct)
+        out.push_back({"State", ct == PsmChargerType_Unconnected ? "on battery"
+                                : !enabled                       ? "plugged in, charging is off"
+                                : pct >= 100                     ? "plugged in, full"
+                                                                 : "charging"});
+    double age = 0;
+    if (R_SUCCEEDED(psmGetBatteryAgePercentage(&age))) out.push_back({"Health", fixed1(age, "%") + " of its first capacity"});
+    PsmBatteryChargeInfoFields f = {};
+    bool fields = R_SUCCEEDED(psmGetBatteryChargeInfoFields(&f));
+    if (fields && f.battery_charge_milli_voltage) out.push_back({"Voltage", fixed1(f.battery_charge_milli_voltage / 1000.0, " V")});
+    if (fields && f.temperature_celcius) {
+        // Thousandths of a degree since 17.0.0, degrees before.
+        double c = f.temperature_celcius > 1000 ? f.temperature_celcius / 1000.0 : (double)f.temperature_celcius;
+        out.push_back({"Temperature", fixed1(c, " °C")});
+    }
+    if (have_ct) {
+        std::string c = ct == PsmChargerType_Unconnected  ? "none"
+                        : ct == PsmChargerType_EnoughPower ? "full power"
+                        : ct == PsmChargerType_LowPower    ? "low power (a USB port, or a weak charger)"
+                                                           : "its power isn't supported";
+        if (ct != PsmChargerType_Unconnected && fields && f.charger_input_voltage_limit && f.charger_input_current_limit)
+            c += " · " + fixed1(f.charger_input_voltage_limit / 1000.0, " V") + ", " + fixed1(f.charger_input_current_limit / 1000.0, " A");
+        if (ct != PsmChargerType_Unconnected && !enough) c += " · not enough to charge while playing";
+        out.push_back({"Charger", c});
+    }
+    PsmBatteryVoltageState vs;
+    if (R_SUCCEEDED(psmGetBatteryVoltageState(&vs)) && vs != PsmBatteryVoltageState_Normal)
+        out.push_back({"Power", vs == PsmBatteryVoltageState_NoPerformanceBoost ? "low: no boost modes"
+                                : vs == PsmBatteryVoltageState_NeedsSleep       ? "very low: the console will sleep"
+                                                                                : "empty: the console will turn off"});
+    return out;
+}
+
+std::vector<std::pair<std::string, std::string>> hardware_info() {
+    std::vector<std::pair<std::string, std::string>> out;
+    if (R_SUCCEEDED(tsInitialize())) {
+        auto temp = [&](const char* name, TsLocation loc, u32 code) {
+            float c = 0;
+            bool ok = false;
+            if (hosversionAtLeast(10, 0, 0)) {
+                TsSession s;
+                if (R_SUCCEEDED(tsOpenSession(&s, code))) {
+                    ok = R_SUCCEEDED(tsSessionGetTemperature(&s, &c));
+                    tsSessionClose(&s);
+                }
+            } else {
+                s32 mc = 0;
+                ok = R_SUCCEEDED(tsGetTemperatureMilliC(loc, &mc));
+                c = mc / 1000.0f;
+            }
+            if (ok) out.push_back({name, fixed1(c, " °C")});
+        };
+        temp("SoC", TsLocation_External, TsDeviceCode_LocationExternal);
+        temp("Board", TsLocation_Internal, TsDeviceCode_LocationInternal);
+        tsExit();
+    }
+    if (hosversionAtLeast(8, 0, 0) && R_SUCCEEDED(clkrstInitialize())) {
+        auto clock = [&](const char* name, PcvModuleId id) {
+            ClkrstSession s;
+            u32 hz = 0;
+            if (R_SUCCEEDED(clkrstOpenSession(&s, id, 3))) {
+                if (R_SUCCEEDED(clkrstGetClockRate(&s, &hz)) && hz) out.push_back({name, std::to_string(hz / 1000000) + " MHz"});
+                clkrstCloseSession(&s);
+            }
+        };
+        clock("CPU", PcvModuleId_CpuBus);
+        clock("GPU", PcvModuleId_GPU);
+        clock("Memory", PcvModuleId_EMC);
+        clkrstExit();
+    }
+    return out;
 }
 
 // The DNS servers of the connection the console is on (its settings, or what

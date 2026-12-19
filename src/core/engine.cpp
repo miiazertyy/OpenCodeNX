@@ -1044,13 +1044,13 @@ bool Engine::busy(const std::string& id) {
     return r && (r->busy || r->worker_running);
 }
 
-bool Engine::save_resume() {
+bool Engine::save_resume(const std::string& why, const std::string& session) {
     Json ids = Json::array();
     {
         Lock lk(mu_);
         std::set<std::string> seen;
         for (auto& kv : sessions_) {
-            if (!kv.second->busy && !kv.second->worker_running) continue;
+            if (!kv.second->busy && !kv.second->worker_running && kv.first != session) continue;
             // A subagent works for its parent's turn: the parent carries on.
             std::string cur = kv.first;
             for (int depth = 0; depth < 32; depth++) {
@@ -1063,7 +1063,9 @@ bool Engine::save_resume() {
     }
     std::string path = data_dir_ + "/resume.json";
     if (ids.empty()) return false;
-    return vfs::write_file(path, Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids).dump());
+    Json j = Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids);
+    if (!why.empty()) j["why"] = why;
+    return vfs::write_file(path, j.dump());
 }
 
 int Engine::resume_saved(int64_t max_age_s) {
@@ -1078,10 +1080,12 @@ int Engine::resume_saved(int64_t max_age_s) {
         PromptInput in;
         in.session_id = id.str();
         in.synthetic = true;
-        in.text =
-            "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
-            "from where you stopped; if you were driving the console, look at its screen first, since it may have "
-            "moved on.";
+        in.text = j["why"].str() == "reboot"
+                      ? "The console has restarted, as you asked with the power tool, and is up again. Carry on with the task "
+                        "from where you stopped; look at the console's screen or state first, since it has just started."
+                      : "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
+                        "from where you stopped; if you were driving the console, look at its screen first, since it may have "
+                        "moved on.";
         if (!in.session_id.empty() && !busy(in.session_id) && prompt(in)) n++;
     }
     return n;

@@ -225,6 +225,8 @@ romfs:
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
+	@# The console slants Regular for italics (SDL_ttf): 107 KB of room.
+	@rm -f $(DATA)/romfs/fonts/JetBrainsMono-Italic.ttf.gz
 	@$(MAKE) --no-print-directory -C sysmodule APP_VERSION=$(APP_VERSION)
 	@mkdir -p $(DATA)/romfs/sysmodule
 	@$(MAKE) --no-print-directory -C overlay APP_VERSION=$(APP_VERSION)

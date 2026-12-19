@@ -76,6 +76,7 @@
 #include "../sysmodule/source/backend_fake.hpp"
 #include "../overlay/source/ovl.hpp"
 #include "../overlay/source/ovl_disk.hpp"
+#include "../src/core/hekate.hpp"
 #include "../devinstaller/source/devinstaller.hpp"
 #include "../devinstaller/source/screen.hpp"
 
@@ -3719,6 +3720,118 @@ TEST(engine_resume_cut_off_turns) {
         e.shutdown();
     }
     vfs::remove_tree("/rsm");
+}
+
+// The agent's restart through hekate: the entry Atmosphère boots from,
+// hekate's payload set to boot it at once (Erista), its ini changed for one
+// start (Mariko) and put back; the power tool carries the session on after.
+TEST(power_reboot_through_hekate) {
+    namespace hk = oc::hekate;
+    const std::string ini =
+        "[config]\nautoboot=0\nautoboot_list=0\nbootwait=3\n\n{--- Custom Firmware ---}\n"
+        "[CFW (sysMMC)]\npkg3=atmosphere/package3\nemummc_force_disable=1\nicon=bootloader/res/icon_payload.bmp\n\n"
+        "[CFW (emuMMC)]\npkg3=atmosphere/package3\nemummcforce=1\n\n"
+        "[Stock (sysMMC)]\npkg3=atmosphere/package3\nstock=1\nemummc_force_disable=1\n\n"
+        "# a comment\n[Lockpick]\npayload=bootloader/payloads/Lockpick_RCM.bin\n";
+    int ab = -1;
+    auto list = hk::entries(ini, &ab);
+    CHECK_EQ(ab, 0);
+    CHECK_EQ(list.size(), (size_t)4);
+    CHECK(list[0].name == "CFW (sysMMC)" && list[0].index == 1 && list[0].cfw && list[0].sysmmc);
+    CHECK(list[1].emummc && list[2].stock && !list[3].cfw && list[3].index == 4);
+    CHECK_EQ(hk::pick(list, true, ab), 2);
+    CHECK_EQ(hk::pick(list, false, ab), 1);
+    // One entry for both, the autoboot one first; none at all.
+    auto plain = hk::entries("[config]\nautoboot=2\n[Atmosphere]\nfss0=atmosphere/fusee-secondary.bin\n[Atmosphere 2]\nfss0=x\n", &ab);
+    CHECK_EQ(ab, 2);
+    CHECK_EQ(hk::pick(plain, true, ab), 2);
+    CHECK_EQ(hk::pick(plain, false, 0), 1);
+    CHECK_EQ(hk::pick(hk::entries("[Lockpick]\npayload=a.bin\n"), false, 0), 0);
+
+    // The payload: hekate's magic, Atmosphère's size; boot storage at 0x94.
+    std::string bin(0x1f000, '\x5a');
+    memcpy(&bin[0x118], "ICTC", 4);
+    CHECK(hk::is_payload(bin));
+    CHECK(!hk::is_payload(std::string(0x1f000, '\x5a')) && !hk::is_payload(bin + std::string(0x6000, 0)));
+    std::string set = hk::with_autoboot(bin, 2);
+    CHECK(set.size() == bin.size() && set[0x94] == 1 && set[0x95] == 2 && set[0x96] == 0 && set[0x117] == 0);
+    CHECK(set.substr(0, 0x94) == bin.substr(0, 0x94) && set.substr(0x118) == bin.substr(0x118));
+    CHECK(hk::with_autoboot(bin, 0)[0x95] == 0);
+
+    // The ini for one start: autoboot and autoboot_list changed in place,
+    // added when missing, a [config] added when there's none.
+    std::string one = hk::ini_with_autoboot(ini, 2);
+    CHECK(contains(one, "[config]\nautoboot=2\nautoboot_list=0\nbootwait=3\n"));
+    CHECK(one.substr(one.find("{---")) == ini.substr(ini.find("{---")));
+    hk::entries(one, &ab);
+    CHECK_EQ(ab, 2);
+    std::string add = hk::ini_with_autoboot("[config]\nbootwait=1\n\n[CFW]\nfss0=x\n", 1);
+    CHECK_EQ(add, std::string("[config]\nbootwait=1\nautoboot=1\nautoboot_list=0\n\n[CFW]\nfss0=x\n"));
+    CHECK_EQ(hk::ini_with_autoboot("[config]\nautoboot=12\n[CFW]\nfss0=x\n", 1), std::string("[config]\nautoboot=1\nautoboot_list=0\n[CFW]\nfss0=x\n"));
+    CHECK(hk::ini_with_autoboot("[CFW]\nfss0=x\n", 1).rfind("[config]\nautoboot=1\nautoboot_list=0\n\n[CFW]", 0) == 0);
+    // Put back by whoever starts first.
+    vfs::mkdirs("/hkt/bootloader");
+    vfs::mkdirs("/hkt/switch/OpenCodeNX");
+    vfs::write_file("/hkt/bootloader/hekate_ipl.ini", one);
+    CHECK(!hk::restore_ini(vfs::real("/hkt")));
+    vfs::write_file("/hkt/switch/OpenCodeNX/hekate_ipl.ini.restore", ini);
+    CHECK(hk::restore_ini(vfs::real("/hkt")));
+    std::string back;
+    CHECK(vfs::read_file("/hkt/bootloader/hekate_ipl.ini", back) && back == ini);
+    CHECK(!vfs::exists("/hkt/switch/OpenCodeNX/hekate_ipl.ini.restore"));
+    vfs::remove_tree("/hkt");
+
+    // The power tool: a session whose turn has ended still carries on after
+    // the restart, told why.
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm srv;
+    srv.replies = {text_reply("carried on")};
+    CHECK(srv.start());
+    vfs::remove_tree("/pwr");
+    vfs::mkdirs("/pwr/data");
+    vfs::write_file("/pwr/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    std::string sid;
+    {
+        Engine e;
+        e.init("/pwr/data", "/pwr");
+        e.config().auto_compact = false;
+        sid = e.create_session();
+        CHECK(e.set_session_model(sid, "fake/m"));
+        Tool* power = e.tools().get("power");
+        CHECK(power != nullptr);
+        if (power) {
+            Json in = Json::object();
+            in["action"] = "reboot";
+            CHECK(contains(power->describe(e), "hekate"));
+            ToolContext ctx;
+            ctx.engine = &e;
+            ctx.session_id = sid;
+            CHECK(power->permissions(in, ctx)[0].title == "Reboot the console (back into Atmosphère, past hekate's menu)");
+            ToolResult r = power->execute(in, ctx);
+            CHECK(!r.error && contains(r.output, "straight back into Atmosphère") && contains(r.output, "carries on"));
+            in["into"] = "menu";
+            CHECK(power->permissions(in, ctx)[0].title == "Reboot the console to hekate's menu");
+        }
+        for (int i = 0; i < 100 && !vfs::exists("/pwr/data/resume.json"); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        std::string text;
+        CHECK(vfs::read_file("/pwr/data/resume.json", text) && contains(text, sid) && contains(text, "\"why\":\"reboot\""));
+        e.shutdown();
+    }
+    {
+        Engine e;
+        e.init("/pwr/data", "/pwr");
+        e.config().auto_compact = false;
+        CHECK_EQ(e.resume_saved(), 1);
+        e.wait_idle(sid);
+        CHECK(srv.bodies.size() == 1 && contains(srv.bodies[0], "The console has restarted"));
+        e.shutdown();
+    }
+    vfs::remove_tree("/pwr");
 }
 
 // A real tool call waits on its permission in its own session: the prompt

@@ -117,9 +117,34 @@ bool power_action(const std::string& action, std::string* err) {
     return true;   // simulated
 }
 
+bool prepare_reboot(const std::string& into, std::string* how, std::string*) {
+    if (how) *how = into == "menu" ? "Simulated: it would stop at hekate's menu (host build)." : "Simulated: it would go straight back into Atmosphère (host build).";
+    return true;
+}
+
+// OC_BATTERY=73 (or 73c, charging) shows a battery in screenshots of the
+// host build.
 int battery_percent(bool* charging) {
-    if (charging) *charging = true;
-    return -1;
+    const char* fake = getenv("OC_BATTERY");
+    if (charging) *charging = fake ? strchr(fake, 'c') != nullptr : true;
+    return fake ? atoi(fake) : -1;
+}
+
+std::vector<std::pair<std::string, std::string>> battery_info() {
+    bool charging = false;
+    int pct = battery_percent(&charging);
+    if (pct < 0) return {};
+    return {{"Charge", std::to_string(pct) + "%"},
+            {"State", charging ? "charging" : "on battery"},
+            {"Health", "96.4% of its first capacity"},
+            {"Voltage", "4.12 V"},
+            {"Temperature", "31.5 °C"},
+            {"Charger", charging ? "full power · 15.0 V, 2.6 A" : "none"}};
+}
+
+std::vector<std::pair<std::string, std::string>> hardware_info() {
+    if (!getenv("OC_BATTERY")) return {};
+    return {{"SoC", "48.2 °C"}, {"Board", "41.0 °C"}, {"CPU", "1020 MHz"}, {"GPU", "384 MHz"}, {"Memory", "1600 MHz"}};
 }
 
 std::string local_ip() {

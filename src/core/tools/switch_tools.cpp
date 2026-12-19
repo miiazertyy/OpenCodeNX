@@ -736,33 +736,50 @@ class PowerTool : public Tool {
 public:
     std::string name() const override { return "power"; }
     std::string description() const override {
-        return "Reboots or shuts down the console (always asks the user). Use only when the user asks, or after installing something "
-               "that needs a reboot (Atmosphère, sysmodules) and the user agrees.";
+        return "Reboots or shuts down the console (always asks the user). Use when the user asks, or after installing something "
+               "that needs a reboot (Atmosphère, sysmodules) and the user agrees. A reboot goes through hekate straight back into "
+               "Atmosphère by itself (into: cfw, hekate's menu skipped this once), and this session carries on once the console "
+               "is up again (carry_on), in OpenCodeNX or in the chat with the app closed: say what you'll do after it.";
     }
     Json schema() const override {
-        return schema_object({{"action", schema_enum("What to do", {"reboot", "shutdown"})}}, {"action"});
+        return schema_object({{"action", schema_enum("What to do", {"reboot", "shutdown"})},
+                              {"into", schema_enum("Where a reboot goes: cfw (default) back into Atmosphère past hekate's menu, "
+                                                   "menu to stop at hekate's menu", {"cfw", "menu"})},
+                              {"carry_on", schema_bool("Carry this session on after the reboot (default true)")}},
+                             {"action"});
     }
     std::string title(const Json& in) const override { return in["action"].str(); }
     std::vector<PermissionNeed> permissions(const Json& in, const ToolContext&) const override {
         PermissionNeed n;
         n.action = "power";
         n.resources = {in["action"].str()};
-        n.title = in["action"].str() == "shutdown" ? "Shut down the console" : "Reboot the console";
+        n.title = in["action"].str() == "shutdown" ? "Shut down the console"
+                  : in["into"].str() == "menu"     ? "Reboot the console to hekate's menu"
+                                                   : "Reboot the console (back into Atmosphère, past hekate's menu)";
         n.always = {};
         return {n};
     }
-    ToolResult execute(const Json& in, ToolContext&) override {
-        std::string action = in["action"].str();
+    ToolResult execute(const Json& in, ToolContext& ctx) override {
+        std::string action = in["action"].str(), into = in["into"].str("cfw");
         if (action != "reboot" && action != "shutdown") return ToolResult::fail("action must be reboot or shutdown");
+        std::string how, err;
+        bool carry = action == "reboot" && in["carry_on"].boolean(true) && ctx.engine;
+        if (action == "reboot" && !platform::prepare_reboot(into, &how, &err))
+            return ToolResult::fail("The console wasn't restarted: " + err);
         // Run it a moment later so the session is saved with this result.
-        platform::spawn_thread([action] {
+        Engine* eng = carry ? ctx.engine : nullptr;
+        std::string sid = ctx.session_id;
+        platform::spawn_thread([action, eng, sid] {
             std::this_thread::sleep_for(std::chrono::milliseconds(2500));
-            std::string err;
-            platform::power_action(action, &err);
+            if (eng) eng->save_resume("reboot", sid);
+            std::string e;
+            platform::power_action(action, &e);
         });
         ToolResult r;
-        r.title = action;
-        r.output = platform::is_switch() ? "The console will " + action + " in a few seconds." : "Simulated " + action + " (host build).";
+        r.title = action == "reboot" ? (into == "menu" ? "reboot to hekate" : "reboot") : action;
+        if (action == "shutdown") r.output = platform::is_switch() ? "The console shuts down in a few seconds." : "Simulated shutdown (host build).";
+        else r.output = how + (carry ? " This session carries on once it's up (in OpenCodeNX, or in the chat with the app closed when "
+                                       "that's on)." : "");
         return r;
     }
 };

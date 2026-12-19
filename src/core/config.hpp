@@ -115,6 +115,10 @@ public:
     bool auto_approve = false;
     bool expert_mode = false;      // auto-approve also covers system data
     bool perf_overlay = false;     // frame time, draw calls, CPU and memory on screen
+    // The clock at the top right, as a tap on it cycles: "digital", "analog",
+    // "open" (the time and how long OpenCodeNX has been open) or "full" (all
+    // of them, with seconds).
+    std::string clock = "digital";
     bool show_thinking = true;
     bool show_details = true;
     // A prompt sent while the agent works: "queue" waits for the turn to

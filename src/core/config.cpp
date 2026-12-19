@@ -489,6 +489,8 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
         auto_approve = st["auto_approve"].boolean(auto_approve);
         expert_mode = st["expert_mode"].boolean(expert_mode);
         perf_overlay = st["perf_overlay"].boolean(perf_overlay);
+        clock = st["clock"].str(clock);
+        if (clock != "analog" && clock != "open" && clock != "full") clock = "digital";
         server_pairing = st["server_pairing"].boolean(server_pairing);
         chat_when_closed = st["chat_when_closed"].boolean(chat_when_closed);
         show_thinking = st["show_thinking"].boolean(show_thinking);
@@ -653,6 +655,7 @@ bool Config::save_state(std::string* err) const {
     st["auto_approve"] = auto_approve;
     st["expert_mode"] = expert_mode;
     st["perf_overlay"] = perf_overlay;
+    st["clock"] = clock;
     st["server_pairing"] = server_pairing;
     st["chat_when_closed"] = chat_when_closed;
     st["show_thinking"] = show_thinking;

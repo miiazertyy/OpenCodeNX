@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "json.hpp"
@@ -50,9 +51,18 @@ bool system_memory(uint64_t& free, uint64_t& total);
 bool system_threads_left(int64_t& left);
 // Power: reboot / shutdown. Takes effect immediately on the Switch.
 bool power_action(const std::string& action, std::string* err);
+// Gets the next restart ready to go through hekate: "cfw" straight back
+// into Atmosphère past hekate's menu (this once), "menu" to stop at it.
+// how: what will happen, for the agent.
+bool prepare_reboot(const std::string& into, std::string* how, std::string* err);
 
 // Battery percentage, -1 when unknown; charging flag.
 int battery_percent(bool* charging = nullptr);
+// The battery and what powers it, for the panel behind the battery at the
+// top right: label -> value, in the order to show them ({} when unknown).
+std::vector<std::pair<std::string, std::string>> battery_info();
+// The console's temperatures and clock speeds, the same way.
+std::vector<std::pair<std::string, std::string>> hardware_info();
 // The console's IPv4 address on the local network ("" when offline).
 std::string local_ip();
 bool online();

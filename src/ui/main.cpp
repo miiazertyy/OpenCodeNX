@@ -40,6 +40,7 @@
 #include "server/server.hpp"
 #include "server/ftp_server.hpp"
 #include "core/mtp.hpp"
+#include "core/hekate.hpp"
 
 #ifndef APP_VERSION
 #define APP_VERSION "0.1.0"
@@ -327,8 +328,10 @@ int main(int argc, char** argv) {
 
         // Packed with Brotli, or gzip where the build had no brotli tool.
         auto bundled = [](const std::string& p) { return FontSource{vfs::is_file(p + ".br") ? p + ".br" : p + ".gz"}; };
+        // No italic: the NRO leaves JetBrains Mono Italic out for room, and
+        // Regular is slanted instead (Gfx::set_size).
         FontSource regular = bundled("romfs:/fonts/JetBrainsMono-Regular.ttf"), bold = bundled("romfs:/fonts/JetBrainsMono-Bold.ttf"),
-                   italic = bundled("romfs:/fonts/JetBrainsMono-Italic.ttf");
+                   italic;
         std::vector<FontSource> fallbacks;
         const PlSharedFontType types[] = {PlSharedFontType_Standard, PlSharedFontType_ChineseSimplified,
                                           PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional,
@@ -379,7 +382,9 @@ int main(int argc, char** argv) {
         srv.note = [](const std::string& line) { agentd::log_line(std::string(kDataDir) + "/logs/server.log", line); };
         if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
         // A task cut off when OpenCodeNX (or the chat agent, which let go of
-        // the port just now) closed carries on.
+        // the port just now) closed carries on; after the agent's restart,
+        // hekate_ipl.ini goes back as it was (if the sysmodule hasn't).
+        if (platform::is_switch()) oc::hekate::restore_ini();
         eng.resume_saved();
 
         App app(eng, &srv, gfx, 1280, 720);
@@ -615,7 +620,7 @@ static void usage() {
         "  --session ID        open a session\n"
         "  --prompt TEXT       send a prompt at start (again: queued behind it)\n"
         "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands|phone|\n"
-        "                      phone-connect:<provider>|openrouter\n"
+        "                      phone-connect:<provider>|openrouter|console\n"
         "  --theme NAME        use a theme\n"
         "  --no-server         do not start the Web UI server\n"
         "  --soft              draw with the CPU into pixels in memory, as the console's framebuffer mode does\n"

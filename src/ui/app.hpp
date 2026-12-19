@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <atomic>
+#include <ctime>
 #include <deque>
 #include <functional>
 #include <map>
@@ -214,6 +215,10 @@ private:
 
     // Drawing.
     void draw_top();
+    int draw_clock(int right, int y);              // returns its left edge
+    int draw_battery(int right, int y);
+    void draw_open_icon(int x, int y, int s, uint32_t color);   // a box with an arrow out of it
+    void draw_hand(int cx, int cy, float turns, int len, int thick, uint32_t color);
     void draw_chat();
     void draw_home();
     void draw_input();
@@ -300,6 +305,7 @@ private:
     void open_commands();
     void open_help();
     void open_phone();                                  // Phone & PC: server, QR, paired devices
+    void open_console_info();                           // battery, console, memory, storage, network
     void open_ftp();                                    // FTP server for the SD card: on/off, port, sign-in
     bool start_ftp();                                   // with the settings, a toast when it fails
     void open_mtp();                                    // MTP over USB for the SD card: on/off, status
@@ -533,7 +539,12 @@ private:
     std::vector<Todo> todos_;
     int64_t frame_ms_ = 0;
     int64_t last_info_ = 0;
-    std::string clock_;
+    std::string clock_;        // 14:05
+    std::string clock_secs_;   // 14:05:09
+    std::string open_for_;     // how long OpenCodeNX has been open: 0:12:34
+    time_t clock_now_ = 0;
+    time_t opened_ = time(nullptr);
+    int clock_h_ = 0, clock_m_ = 0, clock_s_ = 0;
     int battery_ = -1;
     bool charging_ = false;
 

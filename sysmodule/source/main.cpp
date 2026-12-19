@@ -2,6 +2,7 @@
 #include <switch.h>
 
 #include "ctl.hpp"
+#include "../../src/core/hekate.hpp"
 
 // The heap is always taken in full, so it is the sysmodule's RAM. 1.78 MB
 // covers the socket pool (384 KB), four request threads (64 KB stacks), a
@@ -97,7 +98,11 @@ void __appExit(void) {
 int main(int, char**) {
     ocnxd::Backend* be = ocnxd::switch_backend();
     ocnxd::Server srv(*be, "/switch/OpenCodeNX", "");
-    srv.set_note_on_start("sockets: " + std::to_string(g_sock_kb) + " KB of buffers, " + std::to_string(g_sock_sessions) + " sessions");
+    // The agent restarted the console past hekate's menu (Mariko): its ini
+    // goes back to what it was.
+    bool ini = oc::hekate::restore_ini();
+    srv.set_note_on_start("sockets: " + std::to_string(g_sock_kb) + " KB of buffers, " + std::to_string(g_sock_sessions) + " sessions" +
+                          (ini ? "; hekate_ipl.ini put back after the agent's restart" : ""));
     srv.run("/switch/OpenCodeNX/console-control.json");
     return 0;
 }

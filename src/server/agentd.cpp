@@ -12,6 +12,7 @@
 #include "core/config.hpp"
 #include "core/engine.hpp"
 #include "core/util.hpp"
+#include "core/hekate.hpp"
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
 #include "server.hpp"
@@ -72,7 +73,9 @@ int run(const Options& o, const std::atomic<bool>* stop) {
         return 1;
     }
     log_line(log, "chat on port " + std::to_string(port) + " while OpenCodeNX is closed");
-    // A task OpenCodeNX was doing when it closed carries on here.
+    // A task OpenCodeNX was doing when it closed (or before the agent
+    // restarted the console) carries on here.
+    if (platform::is_switch() && oc::hekate::restore_ini()) log_line(log, "hekate_ipl.ini put back after the agent's restart");
     if (int n = eng.resume_saved())
         log_line(log, "carrying on " + std::to_string(n) + (n == 1 ? " task" : " tasks") + " cut off when OpenCodeNX closed");
     int64_t started = now_ms();

@@ -54,9 +54,17 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 
 **WebUI**
 
-The console runs a small server. Scan the QR code on the home screen with
-your phone, or type the address in a PC browser and choose **Allow** when
-the console asks about it (the code under the QR code works too).
+The console runs a small server. Its address is at the top right of the
+console's screen, next to a little box with an arrow: tap it for the QR
+code, scan that with your phone, or type the address in a PC browser and
+choose **Allow** when the console asks about it (the code under the QR
+code works too).
+
+Also at the top right: a tap on the clock changes its kind (digital,
+analog, the time and how long OpenCodeNX has been open, or all of them
+with seconds), and a tap on the battery shows it in detail (charge, health,
+voltage, temperature, charger) with the console's model, firmware,
+Atmosphère, temperatures, clock speeds, storage and network.
 
 It looks and works like OpenCode's web app: session tabs, a home page
 with your projects and sessions, search with **Ctrl K**, and the settings
@@ -903,6 +911,18 @@ working when the app is closed, and updates it with the app.
   finds the PC's server by itself. From a PC, the agent starts a game
   from the HOME menu with the controller, as you would. The console has to
   be awake and on the network.
+* **Restarts by itself:** when a task needs a reboot (after installing a
+  sysmodule or Atmosphère, say), the agent restarts the console through
+  hekate straight back into Atmosphère, without stopping at hekate's menu,
+  and carries on with the task once the console is up: in OpenCodeNX when
+  you open it, or by itself in the chat with the app closed when that's
+  on. It boots the hekate_ipl.ini entry that starts Atmosphère on the
+  storage in use (emuMMC or sysMMC). On an unpatched console (Erista),
+  Atmosphère restarts into hekate's payload set to boot that entry once,
+  as Hekate Toolbox does; on a patched one (Mariko, with a modchip),
+  hekate_ipl.ini's autoboot is set for that one start and put back as it
+  was once the console is up. The agent can also stop at hekate's menu.
+  Each restart asks first.
 * Each action asks first, like the shell. **Using console control in
   online games can get the console banned from Nintendo's online
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).

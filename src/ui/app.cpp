@@ -96,19 +96,6 @@ const char* kWordmark[7] = {
 };
 const char* kMark[5] = {"wwww", "w..w", "wssw", "wssw", "wwww"};
 
-const char* kTips[] = {
-    "Ask it to install homebrew: \"install the latest Goldleaf\"",
-    "Attach a file with @path, e.g. @/atmosphere/config/system_settings.ini",
-    "Start a prompt with ! to run a shell command, e.g. !ls /switch",
-    "The plan agent (press R) reads and suggests without changing anything",
-    "Open the Web UI on your phone or PC to type with a real keyboard",
-    "Undo a turn and every file it changed with /undo",
-    "Press X for the command palette: models, themes, export and more",
-    "Ask \"what's using space on my SD card?\" or \"list my homebrew\"",
-    "Put project rules in an AGENTS.md file; OpenCodeNX reads it every prompt",
-    "Custom commands live in /switch/OpenCodeNX/commands/*.md",
-};
-
 }  // namespace
 
 // ─── Lifecycle ───────────────────────────────────────────────────────────────
@@ -258,15 +245,28 @@ void App::update() {
             dirty_ = true;
         }
     }
-    if (frame_ms_ - last_info_ > 5000 || clock_.empty()) {
-        time_t t = time(nullptr);
+    if (time_t now = time(nullptr); now != clock_now_) {
+        clock_now_ = now;
         struct tm lt;
-        localtime_r(&t, &lt);
+        localtime_r(&now, &lt);
         char b[16];
         strftime(b, sizeof b, "%H:%M", &lt);
         clock_ = b;
+        strftime(b, sizeof b, "%H:%M:%S", &lt);
+        clock_secs_ = b;
+        clock_h_ = lt.tm_hour, clock_m_ = lt.tm_min, clock_s_ = lt.tm_sec;
+        long up = (long)std::max<time_t>(0, now - opened_);
+        snprintf(b, sizeof b, "%ld:%02ld:%02ld", up / 3600, up / 60 % 60, up % 60);
+        open_for_ = b;
         // A fixed time, for screenshots compared with each other.
-        if (const char* fixed = getenv("OC_CLOCK")) clock_ = fixed;
+        if (const char* fixed = getenv("OC_CLOCK")) {
+            clock_ = fixed;
+            clock_secs_ = clock_ + ":00";
+            open_for_ = "0:00:00";
+            clock_h_ = atoi(fixed), clock_m_ = strchr(fixed, ':') ? atoi(strchr(fixed, ':') + 1) : 0, clock_s_ = 0;
+        }
+    }
+    if (frame_ms_ - last_info_ > 5000 || last_info_ == 0) {
         battery_ = platform::battery_percent(&charging_);
         last_info_ = frame_ms_;
     }
@@ -380,8 +380,8 @@ uint64_t App::visual_key() const {
     auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
     mix(busy_ ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
     mix(typing() ? (uint64_t)((frame_ms_ / 500) % 2) + 1 : 0);    // the caret blinks
-    mix(sid_.empty() || !has_visible_ ? (uint64_t)(frame_ms_ / 8000) : 0);   // the home screen's tips
     mix(std::hash<std::string>{}(clock_));
+    mix(eng_.config().clock == "digital" ? 0 : (uint64_t)clock_now_);   // seconds: the analog hand, the time open
     mix((uint64_t)(battery_ + 1) * 2 + (charging_ ? 1 : 0));
     mix(eng_.config().perf_overlay ? (uint64_t)perf_.window + 1 : 0);
     mix(osk_.shown() ? osk_.state_key() : 0);
@@ -1158,35 +1158,46 @@ void App::draw_top() {
     int y = 8;
     int cw = g_.char_w();
 
-    // Right side: server, clock, battery.
+    // Right side: the address (a tap shows its QR code), the clock (a tap
+    // changes its kind) and the battery (a tap shows it and the console).
     int rx = w_ - 22;
     if (battery_ >= 0) {
-        std::string pct = std::to_string(battery_) + "%";
-        int tw = g_.width(pct);
-        rx -= tw;
-        g_.text(rx, y, pct, th.muted);
-        int bw = 26, bh = lh / 2 + 2;
-        rx -= bw + 10;
-        int by = y + (lh - bh) / 2;
-        g_.rect(rx, by, bw, bh, th.muted);
-        g_.fill(rx + bw, by + bh / 4, 3, bh / 2, th.muted);
-        uint32_t c = battery_ <= 15 ? th.error : battery_ <= 30 ? th.warning : th.success;
-        if (charging_) c = th.info;
-        g_.fill(rx + 2, by + 2, (bw - 4) * battery_ / 100, bh - 4, c);
-        rx -= 20;
+        int bx = draw_battery(rx, y);
+        add_hit(bx - 8, 0, rx - bx + 16, h, [this] { open_console_info(); });
+        rx = bx - 24;
     }
-    int clw = g_.width(clock_);
-    rx -= clw;
-    g_.text(rx, y, clock_, th.muted);
-    rx -= 24;
+    {
+        int cx = draw_clock(rx, y);
+        add_hit(cx - 8, 0, rx - cx + 16, h, [this] {
+            static const char* kinds[] = {"digital", "analog", "open", "full"};
+            static const char* names[] = {"Clock", "Analog clock", "Clock and the time OpenCodeNX has been open", "All of them"};
+            auto& c = eng_.config();
+            int i = 0;
+            while (i < 4 && c.clock != kinds[i]) i++;
+            i = (i + 1) % 4;
+            c.clock = kinds[i];
+            c.save_state();
+            toast(names[i], th_->muted);
+            dirty_ = true;
+        });
+        rx = cx - 24;
+    }
     if (server_ && server_->running()) {
+        // The whole address, or without http:// when the clock takes room.
         std::string u = server_->url();
-        int uw = g_.width("■ " + u);
-        if (rx - uw > w_ / 2) {
+        int is = lh / 2 + 4;
+        int uw = g_.width("■ " + u) + 8 + is;
+        if (rx - uw <= w_ / 2) {
+            if (u.rfind("http://", 0) == 0) u = u.substr(7);
+            if (!u.empty() && u.back() == '/') u.pop_back();
+            uw = g_.width("■ " + u) + 8 + is;
+        }
+        if (rx - uw > w_ / 3) {
             rx -= uw;
             g_.text(rx, y, "■ ", th.success);
-            g_.text(rx + g_.width("■ "), y, u, th.muted);
-            add_hit(rx, 0, uw, h, [this] { open_phone(); });
+            int ux = g_.text(rx + g_.width("■ "), y, u, th.info);
+            draw_open_icon(ux + 8, y + (lh - is) / 2, is, th.info);
+            add_hit(rx - 6, 0, uw + 12, h, [this] { open_phone(); });
             rx -= 24;
         }
     }
@@ -1298,6 +1309,156 @@ void App::draw_line(const Line& l, int x, int y, int w) {
     }
 }
 
+// A hand of the analog clock, from its middle: turns is 0 at twelve
+// o'clock and 0.25 at three.
+void App::draw_hand(int cx, int cy, float turns, int len, int thick, uint32_t color) {
+    float a = turns * 6.2831853f, dx = std::sin(a), dy = -std::cos(a);
+    for (int i = 0; i <= len; i++)
+        g_.fill(cx + (int)std::lround(dx * (float)i) - thick / 2, cy + (int)std::lround(dy * (float)i) - thick / 2, thick, thick, color);
+}
+
+// The clock at the top right, of the kind the settings say (a tap on it
+// moves to the next): digital, analog (a square face, as the rest of the
+// UI), the time and how long OpenCodeNX has been open, or all of them with
+// seconds. right is its right edge; returns its left edge.
+int App::draw_clock(int right, int y) {
+    const Theme& th = *th_;
+    int lh = g_.line_h(), cw = g_.char_w();
+    const std::string& kind = eng_.config().clock;
+    int x = right;
+    if (kind == "open" || kind == "full") {
+        x -= g_.width(open_for_);
+        g_.text(x, y, open_for_, th.muted);
+        x -= g_.width("open ");
+        g_.text(x, y, "open ", blend(th.bg, th.muted, 0.6f));
+        x -= 2 * cw;
+    }
+    if (kind != "analog") {
+        const std::string& t = kind == "full" ? clock_secs_ : clock_;
+        x -= g_.width(t);
+        g_.text(x, y, t, th.muted);
+        x -= cw;
+    }
+    if (kind == "analog" || kind == "full") {
+        int s = (lh - 4) | 1;   // odd: the hands turn about a pixel
+        x -= s;
+        int fy = y + (lh - s) / 2, cx = x + s / 2, cy = fy + s / 2;
+        g_.rect(x, fy, s, s, th.muted);
+        uint32_t mark = blend(th.bg, th.muted, 0.7f);
+        g_.fill(cx, fy + 2, 1, 2, mark);
+        g_.fill(cx, fy + s - 4, 1, 2, mark);
+        g_.fill(x + 2, cy, 2, 1, mark);
+        g_.fill(x + s - 4, cy, 2, 1, mark);
+        draw_hand(cx, cy, ((float)(clock_h_ % 12) + (float)clock_m_ / 60.f) / 12.f, s * 24 / 100, 2, th.text);
+        draw_hand(cx, cy, ((float)clock_m_ + (float)clock_s_ / 60.f) / 60.f, s * 36 / 100, 2, th.text);
+        draw_hand(cx, cy, (float)clock_s_ / 60.f, s * 40 / 100, 1, th.primary);
+        g_.fill(cx - 1, cy - 1, 3, 3, th.primary);
+    }
+    return x;
+}
+
+// The battery at the top right: its charge as a number and a picture, red
+// or orange when it's low and with a bolt while it charges. Returns its
+// left edge.
+int App::draw_battery(int right, int y) {
+    const Theme& th = *th_;
+    int lh = g_.line_h();
+    int bh = lh / 2 + 4, bw = bh * 9 / 5, nub = std::max(2, bh / 6), t = bh >= 16 ? 2 : 1;
+    bool low = battery_ <= 15 && !charging_;
+    uint32_t level = charging_ ? th.success : battery_ <= 15 ? th.error : battery_ <= 30 ? th.warning : th.success;
+    int x = right - nub - bw, by = y + (lh - bh) / 2;
+    // The body, square like the rest, and its nub.
+    uint32_t edge = low ? th.error : th.muted;
+    g_.fill(x, by, bw, t, edge);
+    g_.fill(x, by + bh - t, bw, t, edge);
+    g_.fill(x, by, t, bh, edge);
+    g_.fill(x + bw - t, by, t, bh, edge);
+    g_.fill(x + bw, by + bh / 3, nub, bh - 2 * (bh / 3), edge);
+    int ix = x + t + 1, iy = by + t + 1, iw = bw - 2 * t - 2, ih = bh - 2 * t - 2;
+    int fw = std::max(battery_ > 0 ? 1 : 0, iw * std::min(battery_, 100) / 100);
+    g_.fill(ix, iy, fw, ih, level);
+    if (charging_) {
+        static const char* bolt[7] = {"..##", ".##.", "##..", "####", "..##", ".##.", "##.."};
+        int k = std::max(1, ih / 7), bx = x + (bw - 4 * k) / 2, byy = by + (bh - 7 * k) / 2;
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 4; c++)
+                if (bolt[r][c] == '#') g_.fill(bx + c * k, byy + r * k, k, k, bx + c * k < ix + fw ? th.bg : th.text);
+    }
+    std::string pct = std::to_string(battery_) + "%";
+    int px = x - 8 - g_.width(pct);
+    g_.text(px, y, pct, low ? th.error : th.muted);
+    return px;
+}
+
+// A box with an arrow leaving it at its top right: a tap here opens
+// something (the address at the top right, which shows its QR code).
+void App::draw_open_icon(int x, int y, int s, uint32_t color) {
+    int t = s >= 16 ? 2 : 1, b = s * 3 / 4, by = y + s - b, gap = b / 2;
+    g_.fill(x, by, t, b, color);                       // left
+    g_.fill(x, by + b - t, b, t, color);               // bottom
+    g_.fill(x + b - t, by + gap, t, b - gap, color);   // right, up to the gap
+    g_.fill(x, by, b - gap, t, color);                 // top, up to the gap
+    int x0 = x + b / 2 - t / 2, y0 = by + b / 2 - t / 2, n = x + s - t - x0;
+    for (int i = 0; i <= n; i++) g_.fill(x0 + i, y0 - i, t, t, color);
+    int head = std::max(3, s * 2 / 5);
+    g_.fill(x + s - head, y, head, t, color);
+    g_.fill(x + s - t, y, t, head, color);
+}
+
+// The panel behind the battery at the top right: the battery, then the
+// console, its temperatures and clocks, storage, network and language.
+void App::open_console_info() {
+    ListModal l;
+    l.title = "Battery & console";
+    l.tag = "console";
+    l.close_on_pick = false;
+    auto header = [&](const std::string& t) {
+        ListItem it;
+        it.header = true;
+        it.label = t;
+        l.items.push_back(it);
+    };
+    auto row = [&](const std::string& k, const std::string& v) {
+        if (v.empty()) return;
+        ListItem it;
+        it.note = true;
+        it.label = k;
+        it.detail = v;
+        l.items.push_back(it);
+    };
+    header("Battery");
+    auto bat = platform::battery_info();
+    if (bat.empty()) row("Battery", "none here");
+    for (const auto& [k, v] : bat) row(k, v);
+    Json s = platform::system_info();
+    header("Console");
+    row("Model", s["console"].str());
+    row("Firmware", s["firmware"].str());
+    row("Atmosphère", s["atmosphere"].str());
+    row("Running from", s["emummc"].str());
+    row("OpenCodeNX runs in", s["mode"].str());
+    row("OpenCodeNX's memory", s["memory"].str());
+    row("Open for", open_for_);
+    auto hw = platform::hardware_info();
+    if (!hw.empty()) {
+        header("Temperatures and clocks");
+        for (const auto& [k, v] : hw) row(k, v);
+    }
+    header("Storage");
+    if (s.has("sd_free")) row("SD card", s["sd_free"].str() + " free of " + s["sd_total"].str());
+    row("System memory (NAND)", s["nand_user_free"].str().empty() ? "" : s["nand_user_free"].str() + " free");
+    header("Network");
+    row("Address", s["ip"].str());
+    row("Connection", s["network"].str());
+    if (s.has("language") || s.has("region")) {
+        header("Language & region");
+        row("Language", s["language"].str());
+        row("Region", s["region"].str());
+    }
+    l.on_pick = [](const ListItem&) {};
+    push_list(std::move(l));
+}
+
 void App::draw_chat() {
     const Theme& th = *th_;
     add_hit(0, chat_y_, w_, chat_h_, nullptr);
@@ -1387,24 +1548,16 @@ void App::draw_home() {
     bool no_key = !any_key && !free_ready;
     updater::State us = updater::state();
     bool update = us == updater::State::UpdateAvailable || us == updater::State::Ready || us == updater::State::Downloading;
-    // The hints row, a blank row, then the tip (or the warning).
-    int under_h = lh + lh + (no_key ? lh * 2 : lh);
-
-    // The address and a QR code for the phone, when there's room.
-    bool server = server_ && server_->running();
-    std::string link = server ? server_->pair_url() : "";
-    int n = server ? qr_modules(link) : 0;
-    int mp = std::max(2, std::min(4, (lh * 4) / std::max(1, n + 8)));
-    int qpx = n ? (n + 8) * mp : 0;
-    int qr_h = server ? std::max(qpx, 3 * lh) + lh * 2 : 0;
+    // The hints row, then a blank row and the warning or the update, if any.
+    // (The address and its QR code are behind the address at the top right.)
+    int under_h = lh + (no_key ? lh * 3 : update ? lh * 2 : 0);
 
     // OpenCode's home: the logo, a blank row, the prompt with a blank row
     // above it, and the hints under it, in the middle of the screen below
     // 3 rows that give way first when space runs short.
     int avail = chat_h_;
     int gap = 2 * lh;   // the blank row under the logo and the prompt's top padding
-    int block = logo_h + gap + bh + under_h + qr_h;
-    if (block > avail && qr_h) { block -= qr_h; qr_h = 0; }
+    int block = logo_h + gap + bh + under_h;
     if (block > avail) { block -= logo_h + gap; logo_h = 0; gap = 0; }
     int free = avail - block - 3 * lh;
     int y = chat_y_ + (free >= 0 ? free / 2 + 3 * lh : std::max(0, avail - block));
@@ -1458,29 +1611,6 @@ void App::draw_home() {
         g_.text(ux, y, s, th.primary, kBold);
         add_hit(ux, y, tw, lh, [this] { open_update(); });
         y += lh;
-    } else {
-        size_t nt = sizeof(kTips) / sizeof(kTips[0]);
-        size_t tip = getenv("OC_CLOCK") ? 0 : (size_t)(frame_ms_ / 8000) % nt;
-        int tw = g_.width("■ Tip ") + g_.width(kTips[tip]);
-        int tx = std::max(16, (w_ - tw) / 2);
-        tx = g_.text(tx, y, "■ Tip ", th.warning);
-        g_.text(tx, y, kTips[tip], th.muted, kRegular, w_ - 16 - tx);
-        y += lh;
-    }
-
-    if (qr_h) {
-        // The address with a QR code beside it: scanning signs the phone in.
-        y += lh;
-        std::string l1 = "Type from your phone or PC", l2 = server_->url(),
-                    l3 = server_->auth_required() ? "Scan to sign in · code " + server_->pairing_code() : "Scan to open it";
-        int tw = std::max({g_.width(l1, kBold), g_.width(l2), g_.width(l3)});
-        int qx = (w_ - (qpx + 20 + tw)) / 2;
-        if (n) draw_qr(qx, y, mp, link);
-        int ty = y + std::max(0, (qpx - 3 * lh) / 2);
-        g_.text(qx + qpx + 20, ty, l1, th.text, kBold);
-        g_.text(qx + qpx + 20, ty + lh, l2, th.info);
-        g_.text(qx + qpx + 20, ty + 2 * lh, l3, th.muted);
-        add_hit(qx, y, qpx + 20 + tw, std::max(qpx, 3 * lh), [this] { open_phone(); });
     }
 }
 
@@ -1676,7 +1806,6 @@ void App::draw_spinner(int x, int y, uint32_t color) {
 
 void App::draw_status() {
     const Theme& th = *th_;
-    int lh = g_.line_h();
     int sh = status_h();
     int y0 = h_ - sh;
     g_.fill(0, y0, w_, sh, th.bg);
@@ -2961,6 +3090,7 @@ void App::open(const std::string& what) {
     else if (what == "themes") open_themes();
     else if (what == "connect") open_connect();
     else if (what == "phone") open_phone();
+    else if (what == "console") open_console_info();
     else if (what == "update") open_update();
     else if (starts_with(what, "phone-connect:")) open_phone_connect(what.substr(14), false);
     else if (what == "openrouter") open_phone_connect("openrouter", true);

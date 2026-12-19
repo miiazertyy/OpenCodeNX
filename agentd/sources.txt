@@ -10,6 +10,7 @@ src/core/codec.cpp
 src/core/config.cpp
 src/core/console_ctl.cpp
 src/core/diff.cpp
+src/core/hekate.cpp
 src/core/ecma_regex.cpp
 src/third_party/quickjs/libregexp.c
 src/third_party/quickjs/libunicode.c

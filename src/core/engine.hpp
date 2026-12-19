@@ -207,7 +207,9 @@ public:
     // <data>/resume.json (false: none); whoever runs next calls
     // resume_saved(), which takes the file and tells each session to carry
     // on (a hidden prompt). Older than max_age_s: dropped. Returns how many.
-    bool save_resume();
+    // why: "reboot" when the agent restarted the console; session: one to
+    // carry on even when its turn has ended.
+    bool save_resume(const std::string& why = "", const std::string& session = "");
     int resume_saved(int64_t max_age_s = 30 * 60);
     // Stops the turn. Prompts queued behind it stay, parked, until the user
     // sends them again (queue_send) or removes them.
