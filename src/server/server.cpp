@@ -899,12 +899,18 @@ void Server::accept_loop(int lfd) {
             if (w.ready && connections_.load() < limit) {
                 connections_++;
                 int fd = w.fd;
-                platform::spawn_thread([this, fd] {
-                    handle(fd);
-                    close(fd);
-                    connections_--;
-                }, 256 * 1024);
-                continue;
+                // Never answered here when no thread can be made (short of
+                // memory): a slow request would stop every connection. It
+                // waits its turn instead, and gets "busy" after 30 s.
+                if (platform::try_spawn_thread([this, fd] {
+                        handle(fd);
+                        close(fd);
+                        connections_--;
+                    }, 256 * 1024))
+                    continue;
+                connections_--;
+                if (!no_thread_said_) say("port " + std::to_string(port_) + ": no thread for a request (short of memory?): it waits");
+                no_thread_said_ = true;
             }
             if (!w.ready && now - w.since > 15000) { close(w.fd); continue; }   // never sent a request
             if (w.ready && now - w.since > 30000) {   // waited its turn too long
@@ -2084,7 +2090,13 @@ void Server::handle(int fd) {
         }
     }
     std::string sid = parts.size() > 1 ? parts[1] : "";
-    if (!e.has_session(sid)) { error(fd, 404, "no such session"); return; }
+    if (!e.has_session(sid)) {
+        // There, but it didn't open (the chat agent's memory): say why.
+        std::string why = e.load_error(sid);
+        if (why.empty()) error(fd, 404, "no such session");
+        else error(fd, 503, why);
+        return;
+    }
     std::string action = parts.size() > 2 ? parts[2] : "";
     if (action.empty()) {
         if (m == "GET") { json(fd, session_json(e, sid, false)); return; }
@@ -2204,6 +2216,7 @@ void Server::handle(int fd) {
     }
     if (m == "POST" && action == "fork") {
         std::string nid = e.fork_session(sid, body["messageID"].str());
+        if (nid.empty()) { error(fd, 409, "This chat is too big for the chat agent to copy: open OpenCodeNX for that"); return; }
         json(fd, session_json(e, nid, false));
         return;
     }

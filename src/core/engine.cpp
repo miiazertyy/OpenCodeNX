@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstring>
 #include <deque>
+#include <new>
 #include <ctime>
 #include <set>
 #include <thread>
@@ -189,7 +190,7 @@ void Engine::saver_loop() {
             });
             stop = saver_stop_;
         }
-        write_pending();
+        write_pending(stop);
         if (stop) break;
         // Automations that are due start from here, every 10 s.
         int64_t now = now_ms();
@@ -219,8 +220,9 @@ static uint64_t fnv1a(const std::string& s) {
 // in its last messages: those that changed are appended to the session's log
 // (a few KB) instead of rewriting the whole file, which grows to hundreds of
 // KB on a long chat. A full write happens when the turn ends, when messages
-// were removed or reordered, and when the log outgrows the file.
-void Engine::write_pending() {
+// were removed or reordered, and when the log outgrows the file. A chat
+// read lean (the chat agent's) is only ever added to: see below.
+void Engine::write_pending(bool all) {
     std::lock_guard<std::mutex> io(io_mu_);
     struct Job {
         std::string id, data;
@@ -233,12 +235,48 @@ void Engine::write_pending() {
         for (auto& kv : sessions_) {
             SessionRt& r = *kv.second;
             if (!r.save_pending) continue;
+            SessionInfo& s = r.info;
+            // Lean, each save adds the turn's message again: past a few MB
+            // of log, every 5 s is enough.
+            if (s.lean && !all && r.busy && r.log_bytes > (2u << 20) && now_ms() - r.last_save < 5000) continue;
             r.save_pending = false;
             r.last_save = now_ms();
-            SessionInfo& s = r.info;
             Job job;
             job.id = kv.first;
             job.sum = SessionStore::summary(s);
+            if (s.lean) {
+                // Some messages are cut short in memory (MessageInfo::cut):
+                // the files keep them as they are, and get the messages
+                // that changed added (cut ones never), with a "d" line for
+                // each one gone since.
+                std::string g = "{\"g\":" + std::to_string(s.log_gen);
+                job.full = false;
+                job.data = g + ",\"s\":" + s.to_json(false, true).dump() + "}\n";
+                bool same = r.saved.size() <= s.messages.size();
+                for (size_t i = 0; same && i < r.saved.size(); i++) same = r.saved[i].first == s.messages[i].id;
+                if (!same) {
+                    std::set<std::string> here;
+                    for (const auto& m : s.messages) here.insert(m.id);
+                    for (const auto& sv : r.saved)
+                        if (!here.count(sv.first)) job.data += g + ",\"d\":" + Json(sv.first).dump() + "}\n";
+                    std::map<std::string, uint64_t> known(r.saved.begin(), r.saved.end());
+                    r.saved.clear();
+                    for (const auto& m : s.messages) r.saved.emplace_back(m.id, known.count(m.id) ? known[m.id] : 0);
+                }
+                size_t from = r.saved.size() > 4 ? r.saved.size() - 4 : 0;
+                for (size_t i = from; i < s.messages.size(); i++) {
+                    if (i >= r.saved.size()) r.saved.emplace_back(s.messages[i].id, 0);
+                    if (s.messages[i].cut) continue;
+                    std::string mj = s.messages[i].to_json().dump();
+                    uint64_t h = fnv1a(mj);
+                    if (r.saved[i].second == h) continue;
+                    r.saved[i].second = h;
+                    job.data += g + ",\"m\":" + mj + "}\n";
+                }
+                r.log_bytes += job.data.size();
+                jobs.push_back(std::move(job));
+                continue;
+            }
             bool full = !r.busy || !r.saved_full || r.saved.size() > s.messages.size() ||
                         r.log_bytes > std::max<size_t>(256 * 1024, r.full_bytes);
             for (size_t i = 0; !full && i < r.saved.size(); i++)
@@ -277,12 +315,14 @@ void Engine::write_pending() {
     for (const auto& j : jobs) {
         any_full = any_full || j.full;
         if (j.full ? store_.write(j.id, j.data, j.sum) : store_.append(j.id, j.data, j.sum)) continue;
-        // Not written: write everything next time.
+        // Not written: write everything next time (lean: the last
+        // messages again).
         Lock lk(mu_);
         auto it = sessions_.find(j.id);
         if (it == sessions_.end()) continue;
         it->second->saved_full = false;
         it->second->save_pending = true;
+        for (auto& sv : it->second->saved) sv.second = 0;
     }
     // The list of sessions (titles, times, sizes) too, so the chat agent and
     // the next start find it current and read no session file to list them.
@@ -293,7 +333,7 @@ void Engine::write_pending() {
 }
 
 void Engine::flush_saves() {
-    write_pending();
+    write_pending(true);
     store_.flush_index();
 }
 
@@ -488,7 +528,37 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
     if (it != sessions_.end()) return it->second.get();
     if (id.empty()) return nullptr;
     auto r = std::make_unique<SessionRt>();
-    if (!store_.load(id, r->info)) return nullptr;
+    std::string file = store_.dir() + "/" + id + ".json", log = store_.dir() + "/" + id + ".log";
+    vfs::Stat fst = vfs::stat(file), lst = vfs::stat(log);
+    // A chat that fits is read whole; a bigger one lean.
+    bool lean = lean_.cut && fst.size + lst.size > lean_.budget;
+    std::string err;
+    int64_t t0 = now_ms();
+    bool loaded = false;
+    try {
+        loaded = store_.load(id, r->info, &err, lean ? &lean_ : nullptr);
+    } catch (const std::bad_alloc&) {
+        r->info = SessionInfo();
+        err = "out of memory";
+    }
+    auto kb = [](uint64_t n) { return std::to_string((n + 1023) / 1024) + " KB"; };
+    if (!loaded) {
+        if (!fst.exists) return nullptr;
+        load_errors_[id] = err == "out of memory"
+                               ? "This chat is too big for the chat agent's memory: open OpenCodeNX to carry on with it"
+                               : "This chat didn't open (" + err + "): open OpenCodeNX to carry on with it";
+        if (note) note("chat " + id + " didn't open (" + kb(fst.size) + " + " + kb(lst.size) + " of log): " + err);
+        return nullptr;
+    }
+    load_errors_.erase(id);
+    int64_t took = now_ms() - t0;
+    if (note && (r->info.lean || took >= 1000)) {
+        std::string how = r->info.lean ? ", read lean (long texts cut short in memory" +
+                                             (r->info.dropped ? std::string(", the ") + std::to_string(r->info.dropped) + " oldest messages left out" : "") + ")"
+                                       : "";
+        note("chat " + id + " opened in " + std::to_string(took) + " ms: " + kb(fst.size) + " + " + kb(lst.size) + " of log, " +
+             std::to_string(r->info.messages.size()) + " messages" + how);
+    }
     // A crash or power loss mid-run leaves tools "running": close them.
     for (auto& m : r->info.messages)
         for (auto& p : m.parts)
@@ -501,8 +571,18 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
     if (r->info.log_gen) {
         for (const auto& m : r->info.messages) r->saved.emplace_back(m.id, 0);
         r->saved_full = true;
-        r->full_bytes = (size_t)vfs::stat(store_.dir() + "/" + id + ".json").size;
+        r->full_bytes = (size_t)fst.size;
+        r->log_bytes = (size_t)lst.size;
+        // A long log (the chat agent's, which only adds to the files) is
+        // folded into the file at once.
+        if (!r->info.lean && r->log_bytes > std::max<size_t>(256 * 1024, r->full_bytes)) {
+            r->saved_full = false;
+            r->save_pending = true;
+            save_cv_.notify_one();
+        }
     }
+    // Lean, the files stay as they are, images and all.
+    if (r->info.lean) r->info.blobs_moved = false;
     // Images were moved out of the file as it was read: write it again
     // without them.
     if (r->info.blobs_moved) {
@@ -588,6 +668,12 @@ bool Engine::picture(const std::string& blob, std::string& bytes) {
 bool Engine::has_session(const std::string& id) {
     Lock lk(mu_);
     return rt(id) != nullptr;
+}
+
+std::string Engine::load_error(const std::string& id) {
+    Lock lk(mu_);
+    auto it = load_errors_.find(id);
+    return it == load_errors_.end() ? std::string() : it->second;
 }
 
 bool Engine::with_session(const std::string& id, const std::function<void(const SessionInfo&)>& fn) {
@@ -780,7 +866,7 @@ std::string Engine::workspace() const {
 std::string Engine::fork_session(const std::string& id, const std::string& up_to) {
     Lock lk(mu_);
     SessionRt* src = rt(id);
-    if (!src) return "";
+    if (!src || src->info.lean) return "";   // lean: its copy would hold the texts cut short
     auto r = std::make_unique<SessionRt>();
     SessionInfo& s = r->info;
     s = src->info;
@@ -873,10 +959,19 @@ static Json queue_json(const std::string& id, const std::deque<PromptInput>& q) 
     return Json::object().set("sessionID", id).set("items", items);
 }
 
+// Read lean (the chat agent with a big chat), a session's history can only
+// grow: what would rewrite it waits for OpenCodeNX.
+static const char* kLeanHistory = "This chat is too big for the chat agent to change what it already holds: open OpenCodeNX for that";
+
 bool Engine::prompt(const PromptInput& in, std::string* err) {
     Lock lk(mu_);
     SessionRt* r = rt(in.session_id);
-    if (!r) { if (err) *err = "unknown session"; return false; }
+    if (!r) { if (err) *err = load_errors_.count(in.session_id) ? load_errors_[in.session_id] : "unknown session"; return false; }
+    // A file from before the log can't be added to: OpenCodeNX writes it anew once.
+    if (r->info.lean && !r->info.log_gen) {
+        if (err) *err = "This chat is too big for the chat agent until OpenCodeNX has opened it once";
+        return false;
+    }
     PromptInput q = in;
     q.queue_id = new_id("que");
     q.parked = false;
@@ -889,7 +984,19 @@ bool Engine::prompt(const PromptInput& in, std::string* err) {
     if (!r->worker_running) {
         r->worker_running = true;
         std::string id = in.session_id;
-        platform::spawn_thread([this, id] { worker(id); }, 1024 * 1024);
+        // Never run here, under the lock, when no thread can be made (short
+        // of memory): every other request would wait for the whole turn.
+        if (!platform::try_spawn_thread([this, id] { worker(id); }, 1024 * 1024)) {
+            r->worker_running = false;
+            for (auto it = r->queue.begin(); it != r->queue.end(); ++it)
+                if (it->queue_id == q.queue_id) {
+                    r->queue.erase(it);
+                    break;
+                }
+            if (waits) emit("session.queue", queue_json(in.session_id, r->queue));
+            if (err) *err = "Not enough memory left to start it: try again in a moment";
+            return false;
+        }
     }
     return true;
 }
@@ -1174,6 +1281,7 @@ bool Engine::push_user_message(const std::string& id, const PromptInput& in, boo
         SessionInfo& s = r->info;
         // A new prompt makes the undone turns unreachable.
         s.redo.clear();
+        s.redo_left_out = false;
         if (!in.agent.empty() && agents_.get(in.agent)) s.agent = in.agent;
         if (!in.model.empty()) s.model = in.model;
         r->turn_variant = in.variant == "default" ? "" : in.variant;
@@ -2711,6 +2819,7 @@ bool Engine::undo(const std::string& id, std::string* err, std::string* prompt_t
     SessionRt* r = rt(id);
     if (!r) return false;
     SessionInfo& s = r->info;
+    if (s.lean) { if (err) *err = kLeanHistory; return false; }
     size_t idx = s.messages.size();
     for (size_t i = s.messages.size(); i > 0; i--)
         if (s.messages[i - 1].role == "user" && !s.messages[i - 1].synthetic) { idx = i - 1; break; }
@@ -2767,6 +2876,7 @@ bool Engine::redo(const std::string& id, std::string* err) {
     SessionRt* r = rt(id);
     if (!r) return false;
     SessionInfo& s = r->info;
+    if (s.lean) { if (err) *err = kLeanHistory; return false; }
     if (s.redo.empty()) { if (err) *err = "nothing to redo"; return false; }
     RedoEntry entry = s.redo.back();
     s.redo.pop_back();

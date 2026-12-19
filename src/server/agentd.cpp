@@ -49,7 +49,11 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     keep_usable_models(o.data_dir);
     Engine eng;
     std::string err;
-    eng.set_history_images(2);   // a screenshot is a few hundred KB, and 6 to 8 MB must do
+    eng.set_history_images(2);   // a screenshot is a few hundred KB, and 6 to 12 MB must do
+    // A chat read whole takes about its file's size in memory: a big one
+    // is read lean, and the files are only added to.
+    eng.set_lean_loading(4096, o.chat_budget);
+    eng.note = [log](const std::string& line) { log_line(log, line); };
     bool up = eng.init(o.data_dir, o.root, &err);
     catalog::set_model_filter(nullptr);   // read once, at the start
     if (!up) {

@@ -343,6 +343,18 @@ public:
     // Only the newest `n` tool images go to the model (the chat agent's
     // few MB of memory); 0 for all of them.
     void set_history_images(int n) { history_images_ = n; }
+    // Big chats read lean (SessionStore::Lean): for the chat agent, whose
+    // memory is a few MB. A chat that fits within `budget` is read whole.
+    void set_lean_loading(size_t cut, size_t budget) {
+        lean_.cut = cut;
+        lean_.budget = budget;
+    }
+    // Why a session whose file is there didn't open ("" when it did, or
+    // when there is no such session).
+    std::string load_error(const std::string& id);
+    // Lines for the program's log (the chat agent's): a chat opened slowly
+    // or lean, or not at all.
+    std::function<void(const std::string&)> note;
 private:
     struct Waiter;
     struct SessionRt;
@@ -377,6 +389,8 @@ private:
     ToolRegistry tools_;
     SessionStore store_;
     int history_images_ = 0;   // 0: every image the tools returned goes to the model
+    SessionStore::Lean lean_;
+    std::map<std::string, std::string> load_errors_;   // mu_
     int64_t index_flushed_ = 0;   // write_pending (io_mu_)
     std::string data_dir_, project_dir_;
     std::vector<CommandInfo> commands_;
@@ -399,7 +413,7 @@ private:
     // ones under mu_ and writes them after releasing it (at most twice a
     // second), so the UI never waits for the SD card.
     void saver_loop();
-    void write_pending();
+    void write_pending(bool all = false);   // all: lean chats' too, however soon (stopping)
     std::condition_variable_any save_cv_;
     std::mutex io_mu_;   // held while writing or removing session files
     bool saver_started_ = false, saver_stop_ = false;

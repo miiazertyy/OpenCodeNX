@@ -127,6 +127,7 @@ private:
     std::string password_;
     std::atomic<bool> running_{false};
     std::atomic<bool> accepting_{false};   // the accept thread is still running
+    bool no_thread_said_ = false;            // the accept thread logged that no thread could be made
     std::atomic<int> connections_{0};
     std::string overlay_token_;
     std::atomic<bool> announcing_{false};   // the thread that tells ocnxd where this server is

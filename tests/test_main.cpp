@@ -1233,6 +1233,160 @@ TEST(session_log_replay) {
     vfs::remove_tree(dir);
 }
 
+// A chat read lean (the chat agent's few MB): the messages come one at a
+// time, long texts keep their start and end around a note (cut on whole
+// characters and escapes), long lists their first items, the redo list stays
+// in the file, and past the budget the oldest messages are squeezed, then
+// left out. The user's chat was too big for the agent's 8 MB.
+TEST(session_lean) {
+    std::string dir = "/switch/OpenCodeNX/test-lean-sessions";
+    vfs::remove_tree(dir);
+    vfs::mkdirs(dir);
+    SessionStore store;
+    store.set_dir(dir);
+    SessionInfo s;
+    s.id = "ses_lean";
+    s.title = "Heavy";
+    s.log_gen = 7;
+    // Accents, quotes, backslashes, newlines and emoji everywhere a cut may fall.
+    std::string tricky;
+    for (int i = 0; i < 4000; i++) tricky += i % 7 == 0 ? "é\"\\\n" : i % 11 == 0 ? "😀" : i % 13 == 0 ? "\t" : "ab";
+    std::string big_out;
+    for (int i = 0; i < 3000; i++) big_out += "line " + std::to_string(i) + "\n";
+    Json many = Json::array();
+    for (int i = 0; i < 100; i++) many.push_back(Json::object().set("n", i));
+    for (int i = 0; i < 40; i++) {
+        MessageInfo u;
+        u.id = "msg_" + std::to_string(1000 + 2 * i);
+        u.role = "user";
+        Part t;
+        t.type = "text";
+        t.text = i == 0 ? tricky : "step " + std::to_string(i);
+        u.parts.push_back(t);
+        if (i == 1) {
+            Part f;
+            f.type = "file";
+            f.mime = "image/png";
+            f.path = "a.png";
+            f.data = std::string(20000, 'Q');
+            u.parts.push_back(f);
+        }
+        s.messages.push_back(u);
+        MessageInfo a;
+        a.id = "msg_" + std::to_string(1001 + 2 * i);
+        a.role = "assistant";
+        Part r;
+        r.type = "reasoning";
+        r.text = i == 39 ? "short thought" : std::string(6000, 'r');
+        r.signature = "sig" + std::to_string(i);
+        a.parts.push_back(r);
+        for (int k = 0; k < 8; k++) {
+            Part p;
+            p.type = "tool";
+            p.tool = "bash";
+            p.call_id = "c" + std::to_string(i * 8 + k);
+            p.state.status = "completed";
+            p.state.title = "ls";
+            p.state.input = Json::object().set("command", "ls " + std::to_string(k));
+            p.state.output = big_out;
+            p.state.metadata = Json::object().set("items", many);
+            a.parts.push_back(p);
+        }
+        s.messages.push_back(a);
+    }
+    RedoEntry re;
+    re.messages.push_back(s.messages[0]);
+    s.redo.push_back(re);
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    // The log: a message changed, one added, one removed ("d"), and a text
+    // written with \u escapes and surrogate pairs.
+    std::string esc;
+    for (int i = 0; i < 3000; i++) esc += i % 3 ? "\\u00e9" : "\\ud83d\\ude00";
+    std::string lines = "{\"g\":7,\"m\":{\"id\":\"msg_1078\",\"role\":\"user\",\"time\":{\"created\":1},\"parts\":[{\"type\":\"text\",\"text\":\"step 39, changed\"}]}}\n"
+                        "{\"g\":7,\"m\":{\"id\":\"msg_2000\",\"role\":\"user\",\"time\":{\"created\":2},\"parts\":[{\"type\":\"text\",\"text\":\"" + esc + "\"}]}}\n"
+                        "{\"g\":7,\"d\":\"msg_1076\"}\n"
+                        "{\"g\":6,\"d\":\"msg_1074\"}\n";   // another generation: skipped
+    CHECK(store.append(s.id, lines, SessionStore::summary(s)));
+    std::string esc_text = Json::parse_or("\"" + esc + "\"").str();
+    std::string file_before;
+    CHECK(vfs::read_file(dir + "/ses_lean.json", file_before));
+
+    // Read whole: everything as it was, the log applied.
+    SessionInfo whole;
+    CHECK(store.load(s.id, whole));
+    CHECK(!whole.lean && whole.dropped == 0);
+    CHECK_EQ(whole.messages.size(), (size_t)80);   // 80 + 1 added - 1 removed
+    CHECK(whole.messages[0].parts[0].text == tricky && whole.messages[3].parts[1].state.output == big_out);
+    CHECK(whole.messages[3].parts[1].state.metadata["items"].size() == 100 && whole.messages[2].parts[1].data.size() == 20000);
+    CHECK(!whole.message("msg_1076") && whole.message("msg_1074") && whole.message("msg_1078")->parts[0].text == "step 39, changed");
+    CHECK(whole.messages.back().parts[0].text == esc_text && whole.redo.size() == 1);
+
+    // Lean, within 3 MB more of memory (whole, it takes about 6).
+    auto heads_and_tails = [](const std::string& got, const std::string& was) {
+        size_t note = got.find(SessionStore::kLeftOut);
+        if (note == std::string::npos) return got == was;
+        size_t open = got.rfind("\n\n[... ", note), close = got.find("]\n\n", note);
+        if (open == std::string::npos || close == std::string::npos) return false;
+        std::string head = got.substr(0, open), tail = got.substr(close + 3);
+        return utf8_valid(got) && was.compare(0, head.size(), head) == 0 && head.size() > 500 &&
+               was.size() >= tail.size() && was.compare(was.size() - tail.size(), tail.size(), tail) == 0 && tail.size() > 100;
+    };
+    fflush(nullptr);
+    pid_t pid = fork();
+    if (pid == 0) {
+        long kb = 0;
+        if (FILE* f = fopen("/proc/self/status", "r")) {
+            char line[256];
+            while (fgets(line, sizeof line, f))
+                if (strncmp(line, "VmData:", 7) == 0) kb = atol(line + 7);
+            fclose(f);
+        }
+        struct rlimit rl;
+        rl.rlim_cur = rl.rlim_max = (rlim_t)(kb + 3072) * 1024;
+        setrlimit(RLIMIT_DATA, &rl);
+        int bad = 0;
+        try {
+            SessionStore::Lean ln;
+            ln.cut = 4096;
+            ln.budget = 1u << 20;
+            SessionInfo l;
+            if (!store.load(s.id, l, nullptr, &ln)) _exit(100);
+            if (!l.lean || l.messages.size() + l.dropped != 80 || !l.redo.empty() || !l.redo_left_out) bad |= 1;
+            if (l.to_json(false, true).has("redo") || SessionStore::summary(l).message_count != 80) bad |= 2;
+            const MessageInfo& last = l.messages.back();
+            if (last.id != "msg_2000" || !last.cut || !heads_and_tails(last.parts[0].text, esc_text)) bad |= 4;
+            const MessageInfo* m39 = l.message("msg_1079");
+            // The newest turns: cut to 4 KB, not squeezed; lists to 64 items.
+            if (!m39 || !m39->cut || m39->parts[0].signature != "" || m39->parts[0].text != "short thought" ||
+                !heads_and_tails(m39->parts[1].state.output, big_out) || m39->parts[1].state.metadata["items"].size() != 64)
+                bad |= 8;
+            if (!l.message("msg_1078") || l.message("msg_1078")->parts[0].text != "step 39, changed" || l.message("msg_1078")->cut) bad |= 16;
+            // The oldest: squeezed or left out.
+            if (l.dropped == 0 && l.message("msg_1000") && l.message("msg_1000")->parts[0].text.size() > 1000) bad |= 32;
+            for (const auto& m : l.messages)
+                for (const auto& p : m.parts)
+                    if (!utf8_valid(p.text) || !utf8_valid(p.state.output) || (p.type == "file" && !p.data.empty())) bad |= 64;
+            if (l.message("msg_1076")) bad |= 128;
+            // A small budget: only the last user's turn is kept whole.
+            ln.budget = 1;
+            SessionInfo tiny;
+            if (!store.load(s.id, tiny, nullptr, &ln) || tiny.messages.empty() || tiny.messages[0].role != "user" ||
+                tiny.messages.size() + tiny.dropped != 80)
+                bad |= 256;
+        } catch (...) {
+            _exit(101);
+        }
+        _exit(bad);
+    }
+    int status = 0;
+    waitpid(pid, &status, 0);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("lean read: status %d, exit %d\n", status, WEXITSTATUS(status));
+    std::string file_now;
+    CHECK(vfs::read_file(dir + "/ses_lean.json", file_now) && file_now == file_before);
+    vfs::remove_tree(dir);
+}
+
 TEST(engine_template) {
     Engine e;
     e.init("/switch/OpenCodeNX", "/");
@@ -3300,6 +3454,138 @@ struct ScriptedLlm {
         if (fd >= 0) close(fd);
     }
 };
+
+// The chat agent with a chat too big to read whole: it reads it lean,
+// answers in it, and only adds to its files; its history stays as it is
+// (undo waits for OpenCodeNX); OpenCodeNX then reads all of it, the agent's
+// turn included, and folds the log into the file. A chat that doesn't open
+// says why instead of "no such session".
+TEST(engine_lean_chat) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm llm;
+    llm.replies = {text_reply("Done on the console")};
+    CHECK(llm.start());
+    const std::string data = "/lean/data";
+    vfs::remove_tree("/lean");
+    vfs::mkdirs(data + "/sessions");
+    vfs::write_file(data + "/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    SessionStore store;
+    store.set_dir(data + "/sessions");
+    SessionInfo s;
+    s.id = "ses_big";
+    s.title = "Big";
+    s.title_generated = true;   // no title asked in the background, after the engine has gone
+    s.model = "fake/m";
+    s.cwd = "/lean";
+    s.log_gen = 9;
+    std::string out(20000, 'o');
+    for (int i = 0; i < 30; i++) {
+        MessageInfo u;
+        u.id = "msg_" + std::to_string(100 + 2 * i);
+        u.role = "user";
+        Part t;
+        t.type = "text";
+        t.text = "step " + std::to_string(i);
+        u.parts.push_back(t);
+        s.messages.push_back(u);
+        MessageInfo a = u;
+        a.id = "msg_" + std::to_string(101 + 2 * i);
+        a.role = "assistant";
+        a.model = "fake/m";
+        a.parts[0].text = "did " + std::to_string(i);
+        Part p;
+        p.type = "tool";
+        p.tool = "read";
+        p.call_id = "c" + std::to_string(i);
+        p.state.status = "completed";
+        p.state.output = out;
+        a.parts.push_back(p);
+        s.messages.push_back(a);
+    }
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    vfs::write_file(data + "/sessions/ses_broken.json", "{\"id\":\"ses_broken\",\"messages\":[{\"id\":");
+    std::string file_before;
+    CHECK(vfs::read_file(data + "/sessions/ses_big.json", file_before));
+    std::vector<std::string> notes;
+    std::mutex nmu;
+    {
+        Engine e;
+        e.set_lean_loading(4096, 256 * 1024);
+        e.note = [&](const std::string& l) {
+            std::lock_guard<std::mutex> g(nmu);
+            notes.push_back(l);
+        };
+        e.init(data, "/lean");
+        e.config().auto_approve = true;
+        e.config().auto_compact = false;
+        e.config().server_pairing = false;
+        Server srv(e);
+        int port = 0;
+        for (int p = 47801; p < 47821 && !port; p++)
+            if (srv.start(p, "")) port = p;
+        CHECK(port != 0);
+        PromptInput in;
+        in.session_id = "ses_big";
+        in.text = "carry on";
+        std::string err;
+        CHECK(e.prompt(in, &err));
+        e.wait_idle("ses_big");
+        SessionInfo si;
+        CHECK(e.session_copy("ses_big", si));
+        CHECK(si.lean && si.messages.size() == 62 && si.messages.back().plain_text() == "Done on the console");
+        // What it sent the model: the old outputs cut short, with the note.
+        CHECK(!llm.bodies.empty() && contains(llm.bodies[0], "left out here to fit") && llm.bodies[0].size() < 200000);
+        CHECK(!e.undo("ses_big", &err) && contains(err, "open OpenCodeNX"));
+        CHECK(e.fork_session("ses_big", "").empty());
+        int status = 0;
+        std::string body = http_call(port, "GET", "/session/ses_broken", "", "", &status);
+        CHECK(status == 503 && contains(body, "didn't open") && contains(body, "open OpenCodeNX"));
+        body = http_call(port, "GET", "/session/ses_none", "", "", &status);
+        CHECK(status == 404);
+        srv.stop();
+        e.shutdown();
+    }
+    {
+        std::lock_guard<std::mutex> g(nmu);
+        bool lean_said = false, broken_said = false;
+        for (const auto& l : notes) {
+            lean_said = lean_said || (contains(l, "chat ses_big opened") && contains(l, "read lean"));
+            broken_said = broken_said || contains(l, "chat ses_broken didn't open");
+        }
+        CHECK(lean_said && broken_said);
+    }
+    // The file as it was; the log has the turn, and nothing cut short.
+    std::string file_now, log;
+    CHECK(vfs::read_file(data + "/sessions/ses_big.json", file_now) && file_now == file_before);
+    CHECK(vfs::read_file(data + "/sessions/ses_big.log", log) && contains(log, "carry on") && contains(log, "Done on the console"));
+    CHECK(!contains(log, "left out here"));
+    // OpenCodeNX reads it all, the agent's turn at the end.
+    SessionInfo whole;
+    CHECK(store.load("ses_big", whole));
+    CHECK(!whole.lean && whole.messages.size() == 62 && whole.messages[1].parts[1].state.output == out);
+    CHECK(whole.messages[60].plain_text() == "carry on" && whole.messages[61].plain_text() == "Done on the console");
+    // A log longer than the file is folded into it as OpenCodeNX opens it.
+    std::string pad;
+    for (int i = 0; i < 30; i++) pad += "{\"g\":9,\"m\":" + whole.messages[61].to_json().dump() + "}\n";
+    pad += "{\"g\":9,\"m\":{\"id\":\"msg_x\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"" + std::string(700000, 'p') + "\"}]}}\n";
+    CHECK(store.append("ses_big", pad, SessionStore::summary(whole)));
+    {
+        Engine app;
+        app.init(data, "/lean");
+        CHECK(app.has_session("ses_big"));
+        app.flush_saves();
+        app.shutdown();
+    }
+    CHECK(!vfs::exists(data + "/sessions/ses_big.log"));
+    SessionInfo folded;
+    CHECK(store.load("ses_big", folded) && folded.messages.size() == 63 && folded.messages.back().id == "msg_x");
+    vfs::remove_tree("/lean");
+}
 
 // A POST with a big body (a chat with screenshots) goes without "Expect:
 // 100-continue", and a server that answers only "100 Continue" gives a

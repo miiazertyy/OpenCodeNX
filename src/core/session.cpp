@@ -216,7 +216,7 @@ Json SessionInfo::to_json(bool with_messages, bool with_state) const {
         for (const auto& c : changes) ch.push_back(c.to_json());
         j["changes"] = ch;
         Json redo_j = Json::array();
-        for (const auto& r : redo) {
+        for (const auto& r : redo_left_out ? std::vector<RedoEntry>() : redo) {
             Json e = Json::object();
             Json rm = Json::array();
             for (const auto& m : r.messages) rm.push_back(m.to_json());
@@ -226,7 +226,7 @@ Json SessionInfo::to_json(bool with_messages, bool with_state) const {
             e["changes"] = rc;
             redo_j.push_back(e);
         }
-        j["redo"] = redo_j;
+        if (!redo_left_out) j["redo"] = redo_j;   // a log line without it keeps the file's
     }
     if (!with_messages && !with_state) j["message_count"] = (int64_t)messages.size();
     return j;
@@ -300,19 +300,68 @@ bool safe_id(const std::string& id) {
 // metadata.attachments) to a blob file and leaves "blob": its name;
 // kSummary drops the messages and keeps their number ("__count"), for the
 // list. What comes out is JSON for Json::parse, which checks the rest.
+// With a Sink, each message goes to it as it ends, and before it each of
+// its parts, one at a time, instead of into the output. Lean, a message's
+// long texts and lists are cut short on the way (SessionStore::Lean).
 class Slim {
 public:
     enum Mode { kMove, kSummary };
+    struct Sink {
+        virtual ~Sink() = default;
+        virtual bool part(const std::string& json) = 0;
+        // `cut`: something in it (or in its parts) was left out.
+        virtual bool message(const std::string& json, bool cut) = 0;
+    };
+    static constexpr int kMaxItems = 64;   // lean: the items a list in a message keeps
+
     Slim(FILE* f, Mode m, const SessionStore* store, const std::string& sid)
         : f_(f), mode_(m), store_(store), sid_(sid), buf_(16384, '\0') {}
 
-    bool run(std::string& out, int& moved) {
+    // log_line: the values are lines of a session's log, whose message is
+    // "m" (left as "m":0); otherwise a session, whose messages are left as
+    // "messages":[].
+    void set_sink(Sink* s, bool log_line) {
+        sink_ = s;
+        log_ = log_line;
+    }
+    void set_lean(size_t cut) { cut_ = cut; }
+    bool cut_any() const { return cut_any_; }
+    bool redo_left_out() const { return redo_left_out_; }
+
+    // The whole file as one value.
+    bool run(std::string& out, int& moved) { return scan(out, moved, false) > 0; }
+    // The next value (a log line): 1, 0 when only blanks were left, -1 when it
+    // is broken or cut short (at_end() tells which).
+    int run_one(std::string& out, int& moved) { return scan(out, moved, true); }
+    bool at_end() { return peek() < 0; }
+    // After run_one: true when its line ends there (a line cut short by a
+    // crash has no newline).
+    bool line_ends() {
+        int c;
+        while ((c = peek()) == ' ' || c == '\t' || c == '\r') get();
+        if (c != '\n') return false;
+        get();
+        return true;
+    }
+    void skip_line() {
+        int c;
+        while ((c = get()) >= 0 && c != '\n') {}
+    }
+
+private:
+    int scan(std::string& out, int& moved, bool one) {
         std::vector<char> st;            // '{' or '['
         std::vector<std::string> keys;   // the key each open container is the value of
-        bool want_key = false;
+        std::vector<int> items;          // lean: the commas so far in each open container
+        bool want_key = false, any = false;
         std::string pending;             // the key whose value comes next
+        msg_ = parts_ = part_ = -1;
         int c;
         while ((c = get()) >= 0) {
+            if (!any) {
+                if (one && is_ws(c)) continue;
+                any = true;
+            }
             if (c == '"') {
                 if (!st.empty() && st.back() == '{' && want_key) {
                     std::string key;
@@ -320,7 +369,7 @@ public:
                         // An odd key: copy it as it is.
                         out += '"';
                         out += key;
-                        if (!copy_rest(out)) return false;
+                        if (!copy_rest(out)) return -1;
                         want_key = false;
                         pending.clear();
                         continue;
@@ -328,21 +377,30 @@ public:
                     want_key = false;
                     std::string between;
                     while (is_ws(peek())) between += (char)get();
-                    if (peek() != ':') return false;
+                    if (peek() != ':') return -1;
                     between += (char)get();
                     while (is_ws(peek())) between += (char)get();
                     int v = peek();
                     bool in_attachment = st.size() >= 2 && st[st.size() - 2] == '[' && keys[keys.size() - 2] == "attachments";
                     if (key == "data" && v == '"' && (mode_ == kSummary || in_attachment)) {
                         get();
-                        if (!data(out, between, moved)) return false;
+                        if (!data(out, between, moved)) return -1;
                         continue;
                     }
                     if (mode_ == kSummary && st.size() == 1 && key == "messages" && v == '[') {
                         get();
                         long n = count_items();
-                        if (n < 0) return false;
+                        if (n < 0) return -1;
                         out += "\"__count\":" + std::to_string(n) + ",\"messages\":[]";
+                        continue;
+                    }
+                    // Lean: what was undone stays in the file (SessionInfo::redo_left_out).
+                    if (cut_ && key == "redo" && v == '[' && (log_ ? st.size() == 2 && keys[1] == "s" : st.size() == 1)) {
+                        get();
+                        long n = count_items();
+                        if (n < 0) return -1;
+                        if (n > 0) redo_left_out_ = true;
+                        out += "\"redo\"" + between + "[]";
                         continue;
                     }
                     out += '"';
@@ -352,26 +410,86 @@ public:
                     pending = key;
                     continue;
                 }
-                out += '"';
-                if (!copy_rest(out)) return false;
+                if (cut_ && msg_ >= 0 && pending != "signature") {
+                    // An image in a message's part is all or nothing.
+                    if (!lean_string(out, pending == "data")) return -1;
+                } else {
+                    out += '"';
+                    if (!copy_rest(out)) return -1;
+                }
                 pending.clear();
                 continue;
             }
             switch (c) {
             case '{':
-            case '[':
+            case '[': {
+                int top = (int)st.size() - 1;
+                bool is_msg = sink_ && c == '{' && msg_ < 0 &&
+                              (log_ ? st.size() == 1 && pending == "m" : st.size() == 2 && st[1] == '[' && keys[1] == "messages");
+                bool is_parts = sink_ && c == '[' && msg_ >= 0 && parts_ < 0 && top == msg_ && pending == "parts";
+                bool is_part = sink_ && c == '{' && parts_ >= 0 && part_ < 0 && top == parts_;
                 st.push_back((char)c);
                 keys.push_back(pending);
+                items.push_back(0);
                 want_key = c == '{';
-                break;
+                int level = (int)st.size() - 1;
+                if (is_msg) {
+                    msg_ = level;
+                    msg_start_ = out.size();
+                    msg_cut_ = false;
+                }
+                if (is_parts) parts_ = level;
+                if (is_part) {
+                    part_ = level;
+                    part_start_ = out.size();
+                }
+                pending.clear();
+                out += (char)c;
+                continue;
+            }
             case '}':
-            case ']':
-                if (st.empty() || st.back() != (c == '}' ? '{' : '[')) return false;
+            case ']': {
+                if (st.empty() || st.back() != (c == '}' ? '{' : '[')) return -1;
+                int level = (int)st.size() - 1;
                 st.pop_back();
                 keys.pop_back();
-                break;
+                items.pop_back();
+                pending.clear();
+                out += (char)c;
+                if (level == part_) {
+                    std::string text = out.substr(part_start_);
+                    out.resize(part_start_);
+                    part_ = -1;
+                    if (!sink_->part(text)) return -1;
+                } else if (level == parts_) {
+                    parts_ = -1;
+                } else if (level == msg_) {
+                    std::string text = out.substr(msg_start_);
+                    out.resize(msg_start_);
+                    msg_ = -1;
+                    if (!sink_->message(text, msg_cut_)) return -1;
+                    if (log_) out += '0';
+                }
+                if (one && st.empty()) return 1;
+                continue;
+            }
             case ',':
                 if (!st.empty() && st.back() == '{') want_key = true;
+                if (sink_ && ((parts_ >= 0 && (int)st.size() - 1 == parts_) ||
+                              (!log_ && msg_ < 0 && st.size() == 2 && keys[1] == "messages")))
+                    continue;   // between two items that went to the sink
+                if (cut_ && msg_ >= 0 && !st.empty() && st.back() == '[' && (int)st.size() - 1 != parts_ && ++items.back() >= kMaxItems) {
+                    // The rest of a long list in a message: left out, and
+                    // the list closed as its ']' would.
+                    if (!skip_list_rest()) return -1;
+                    mark_cut();
+                    st.pop_back();
+                    keys.pop_back();
+                    items.pop_back();
+                    pending.clear();
+                    out += ']';
+                    continue;
+                }
                 break;
             default:
                 break;
@@ -379,10 +497,10 @@ public:
             pending.clear();
             out += (char)c;
         }
-        return st.empty() && !out.empty();
+        if (one) return any ? -1 : 0;
+        return st.empty() && !out.empty() ? 1 : -1;
     }
 
-private:
     static bool is_ws(int c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
     int peek() {
         if (p_ == n_) {
@@ -396,6 +514,10 @@ private:
         int c = peek();
         if (c >= 0) p_++;
         return c;
+    }
+    void mark_cut() {
+        msg_cut_ = true;
+        cut_any_ = true;
     }
     // The rest of a string (after its opening quote) into *out as written,
     // up to `limit` bytes: false when it is longer (what was read is in
@@ -439,6 +561,108 @@ private:
                 if (d < 0) return false;
                 if (hash) *hash = fnv1a_step(*hash, (char)d);
                 if (to && fputc(d, to) == EOF) return false;
+            }
+        }
+        return false;
+    }
+    // One character of a string as written into u: an escape whole (a
+    // surrogate pair's two together), a UTF-8 sequence whole. 1, 0 at the
+    // closing quote, -1 when the file ends first.
+    int unit(std::string& u) {
+        u.clear();
+        int c = get();
+        if (c < 0) return -1;
+        if (c == '"') return 0;
+        u += (char)c;
+        if (c == '\\') {
+            int d = get();
+            if (d < 0) return -1;
+            u += (char)d;
+            if (d != 'u') return 1;
+            unsigned v = 0;
+            for (int i = 0; i < 4; i++) {
+                int h = get();
+                if (h < 0) return -1;
+                u += (char)h;
+                v = v * 16 + (unsigned)(isdigit(h) ? h - '0' : (tolower(h) - 'a' + 10) & 15);
+            }
+            if (v >= 0xD800 && v <= 0xDBFF && peek() == '\\') {
+                u += (char)get();
+                int e = get();
+                if (e < 0) return -1;
+                u += (char)e;
+                for (int i = 0; e == 'u' && i < 4; i++) {
+                    int h = get();
+                    if (h < 0) return -1;
+                    u += (char)h;
+                }
+            }
+        } else if (c >= 0xC0) {
+            for (int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1; more > 0 && (peek() & 0xC0) == 0x80; more--) u += (char)get();
+        }
+        return 1;
+    }
+    // Lean: the rest of a string in a message, its opening quote read. Up to
+    // cut_ bytes it stays whole; longer, its start and its end stay around a
+    // note saying how much was left out (`drop`: nothing stays, "").
+    bool lean_string(std::string& out, bool drop) {
+        const size_t start = cut_ * 3 / 4, end = cut_ / 8;
+        std::string head, ta, tb, u;   // the end: ta then tb, each whole characters
+        size_t total = 0, keep = 0;
+        bool longer = false;
+        int r;
+        while ((r = unit(u)) > 0) {
+            total += u.size();
+            if (longer) {
+                tb += u;
+                if (tb.size() >= end) {
+                    ta.swap(tb);
+                    tb.clear();
+                }
+                continue;
+            }
+            if (head.size() + u.size() <= start) keep = head.size() + u.size();
+            head += u;
+            if (head.size() > cut_) {
+                longer = true;
+                ta.assign(head, keep, std::string::npos);
+                head.resize(keep);
+            }
+        }
+        if (r < 0) return false;
+        size_t left = total - head.size() - ta.size() - tb.size();
+        if (!longer || (!left && !drop)) {
+            out += '"';
+            out += head;
+            out += ta;
+            out += tb;
+            out += '"';
+            return true;
+        }
+        mark_cut();
+        if (drop) {
+            out += "\"\"";
+            return true;
+        }
+        out += '"';
+        out += head;
+        out += "\\n\\n[... " + std::to_string((left + 1023) / 1024) + " KB" + SessionStore::kLeftOut + "]\\n\\n";
+        out += ta;
+        out += tb;
+        out += '"';
+        return true;
+    }
+    // The rest of a list, up to and with its ']'.
+    bool skip_list_rest() {
+        int depth = 0, c;
+        while ((c = get()) >= 0) {
+            if (c == '"') {
+                if (!skip_rest(nullptr, nullptr)) return false;
+            } else if (c == '{' || c == '[') {
+                depth++;
+            } else if (c == '}' || c == ']') {
+                if (depth == 0) return c == ']';
+                depth--;
             }
         }
         return false;
@@ -525,6 +749,15 @@ private:
     std::string sid_;
     std::string buf_;   // on the heap: some threads have small stacks
     size_t p_ = 0, n_ = 0;
+    Sink* sink_ = nullptr;
+    bool log_ = false;
+    size_t cut_ = 0;
+    bool cut_any_ = false, redo_left_out_ = false;
+    // The levels (in the stack) of the message, its parts list and the part
+    // being read, -1 outside them, and where they start in the output.
+    int msg_ = -1, parts_ = -1, part_ = -1;
+    size_t msg_start_ = 0, part_start_ = 0;
+    bool msg_cut_ = false;
 };
 
 // Reads <path> through Slim into JSON.
@@ -600,7 +833,7 @@ SessionSummary SessionStore::summary(const SessionInfo& s) {
     o.model = s.model;
     o.created = s.created;
     o.updated = s.updated;
-    o.message_count = s.messages.size();
+    o.message_count = s.messages.size() + s.dropped;
     o.cost = s.cost;
     return o;
 }
@@ -710,42 +943,265 @@ bool SessionStore::append(const std::string& id, const std::string& lines, const
     return true;
 }
 
-// Replays a session's log over its full file: "s" lines replace everything
-// but the messages, "m" lines replace a message by id or add it at the end.
-// Lines from another generation, and a last line cut short, are skipped.
-static void apply_log(const std::string& text, SessionInfo& s) {
-    size_t pos = 0;
-    while (pos < text.size()) {
-        size_t nl = text.find('\n', pos);
-        if (nl == std::string::npos) break;   // cut short by a crash
-        Json j;
-        bool parsed = Json::parse(text.substr(pos, nl - pos), j, nullptr, false);
-        pos = nl + 1;
-        if (!parsed || (uint64_t)j["g"].integer() != s.log_gen) continue;
-        if (j.has("s")) {
-            std::vector<MessageInfo> msgs = std::move(s.messages);
-            uint64_t gen = s.log_gen;
-            s = SessionInfo::from_json(j["s"]);
-            s.messages = std::move(msgs);
-            s.log_gen = gen;
-        } else if (j.has("m")) {
-            MessageInfo m = MessageInfo::from_json(j["m"]);
-            if (m.id.empty()) continue;
-            if (MessageInfo* old = s.message(m.id)) *old = std::move(m);
-            else s.messages.push_back(std::move(m));
-        }
-    }
+namespace {
+
+size_t approx_size(const Json& j) {
+    if (j.is_string()) return j.str().size() + 64;
+    size_t n = 64;
+    if (j.is_array())
+        for (const auto& e : j.elements()) n += approx_size(e);
+    else if (j.is_object())
+        for (const auto& kv : j.items()) n += kv.first.size() + 48 + approx_size(kv.second);
+    return n;
 }
 
-bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err) const {
-    Json j;
+// About the memory a message takes (its texts, and what holds them).
+size_t approx_size(const MessageInfo& m) {
+    size_t n = 512 + m.id.size() + m.model.size() + m.error.size();
+    for (const auto& p : m.parts)
+        n += 800 + p.id.size() + p.text.size() + p.signature.size() + p.call_id.size() + p.tool.size() + p.state.output.size() +
+             p.state.error.size() + p.state.title.size() + p.path.size() + p.data.size() + approx_size(p.state.input) +
+             approx_size(p.state.metadata);
+    return n;
+}
+
+// Cuts a text to about n bytes (on a whole UTF-8 character) and says how much
+// went; false when it was short enough.
+bool shorten(std::string& s, size_t n) {
+    if (s.size() <= n + 128) return false;
+    size_t k = n;
+    while (k > 0 && ((unsigned char)s[k] & 0xC0) == 0x80) k--;
+    s = s.substr(0, k) + "\n\n[... " + std::to_string((s.size() - k + 1023) / 1024) + " KB" + SessionStore::kLeftOut + "]";
+    return true;
+}
+
+Json shortened(const Json& j, size_t n) {
+    if (j.is_string()) {
+        std::string t = j.str();
+        return shorten(t, n) ? Json(t) : j;
+    }
+    if (j.is_array()) {
+        Json a = Json::array();
+        for (size_t i = 0; i < j.elements().size() && i < 8; i++) a.push_back(shortened(j.elements()[i], n));
+        return a;
+    }
+    if (j.is_object()) {
+        Json o = Json::object();
+        for (const auto& kv : j.items()) o[kv.first] = shortened(kv.second, n);
+        return o;
+    }
+    return j;
+}
+
+// A message squeezed to its gist (lean, once the messages pass the budget):
+// its texts and the tools' output and input cut short, the tools' details
+// left out but their pictures (blob names) kept.
+void squeeze(MessageInfo& m) {
+    for (auto& p : m.parts) {
+        shorten(p.text, 400);
+        if (p.type == "tool") {
+            shorten(p.state.output, 400);
+            shorten(p.state.error, 400);
+            if (!p.state.input.is_null()) p.state.input = shortened(p.state.input, 200);
+            const Json& md = p.state.metadata;
+            Json att = md.is_object() && md["attachments"].is_array() ? md["attachments"] : Json();
+            p.state.metadata = Json();
+            if (!att.is_null()) p.state.metadata["attachments"] = att;
+        }
+        if (p.data.size() > 4096) p.data.clear();
+    }
+    shorten(m.error, 400);
+    m.cut = true;
+}
+
+// Builds a session's messages from Slim, one part and one message at a
+// time. Lean, it keeps them within the budget by squeezing the oldest.
+struct MessageSink : Slim::Sink {
+    const SessionStore::Lean* lean = nullptr;
+    std::string* err = nullptr;
+    std::vector<MessageInfo>* into = nullptr;   // the session's messages
+    bool to_line = false;                       // a log line's message goes to `line`
+    MessageInfo line;
+    bool have_line = false;
+    std::vector<Part> parts;
+    size_t bytes = 0, squeezed = 0;   // messages before `squeezed` were squeezed
+    bool any_squeezed = false;
+    std::set<std::string> dropped;    // the ids of those left out
+
+    bool part(const std::string& text) override {
+        Json j;
+        if (!Json::parse(text, j, err, false)) return false;
+        parts.push_back(Part::from_json(j));
+        return true;
+    }
+    bool message(const std::string& text, bool cut) override {
+        Json j;
+        if (!Json::parse(text, j, err, false)) return false;
+        MessageInfo m = MessageInfo::from_json(j);
+        j = Json();
+        for (auto& p : parts) m.parts.push_back(std::move(p));
+        parts.clear();
+        // A thought cut short no longer matches its signature: it isn't sent back.
+        if (cut) {
+            m.cut = true;
+            for (auto& p : m.parts) p.signature.clear();
+        }
+        if (to_line) {
+            line = std::move(m);
+            have_line = true;
+            return true;
+        }
+        add(std::move(m));
+        return true;
+    }
+    void add(MessageInfo m) {
+        bytes += approx_size(m);
+        into->push_back(std::move(m));
+        fit();
+    }
+    // A log line's message: in place of the one with its id, or at the end.
+    void put(MessageInfo m) {
+        if (dropped.count(m.id)) return;
+        for (size_t i = 0; i < into->size(); i++) {
+            MessageInfo& old = (*into)[i];
+            if (old.id != m.id) continue;
+            bytes -= std::min(bytes, approx_size(old));
+            if (lean && i < squeezed) {   // behind those already squeezed: squeezed too
+                squeeze(m);
+                any_squeezed = true;
+            }
+            bytes += approx_size(m);
+            old = std::move(m);
+            fit();
+            return;
+        }
+        add(std::move(m));
+    }
+    void remove(const std::string& id) {
+        if (dropped.erase(id)) return;
+        for (size_t i = 0; i < into->size(); i++) {
+            if ((*into)[i].id != id) continue;
+            bytes -= std::min(bytes, approx_size((*into)[i]));
+            into->erase(into->begin() + (long)i);
+            if (i < squeezed) squeezed--;
+            return;
+        }
+    }
+    void fit() {
+        if (!lean || !lean->budget || bytes <= lean->budget) return;
+        while (bytes > lean->budget / 4 * 3 && squeezed < into->size()) {
+            MessageInfo& m = (*into)[squeezed++];
+            size_t before = approx_size(m);
+            squeeze(m);
+            for (auto& p : m.parts) p.signature.clear();
+            bytes -= std::min(bytes, before - std::min(before, approx_size(m)));
+            any_squeezed = true;
+        }
+        if (bytes <= lean->budget) return;
+        // Squeezed, still too many: the oldest are left out, up to one of
+        // the user's (where the model's history may start), the last one's
+        // turn kept.
+        size_t n = 0, last_user = 0;
+        for (size_t i = 0; i < into->size(); i++)
+            if ((*into)[i].role == "user") last_user = i;
+        size_t gone = 0;
+        while (n < last_user && bytes - std::min(bytes, gone) > lean->budget / 4 * 3) gone += approx_size((*into)[n++]);
+        while (n < last_user && (*into)[n].role != "user") gone += approx_size((*into)[n++]);
+        if (!n) return;
+        for (size_t i = 0; i < n; i++) dropped.insert((*into)[i].id);
+        into->erase(into->begin(), into->begin() + (long)n);
+        bytes -= std::min(bytes, gone);
+        squeezed -= std::min(squeezed, n);
+    }
+    void drop_line() {
+        parts.clear();
+        have_line = false;
+        line = MessageInfo();
+    }
+};
+
+}  // namespace
+
+// The messages are read one at a time (Slim with a MessageSink), then the
+// log is replayed over the file a line at a time: "s" lines replace
+// everything but the messages (and the redo list, when they leave it out),
+// "m" lines replace a message by id or add it at the end, "d" lines remove
+// one. Lines from another generation, and a last line cut short, are skipped.
+bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err, const Lean* lean) const {
+    FILE* f = fopen(vfs::real(dir_ + "/" + id + ".json").c_str(), "rb");
+    if (!f) {
+        if (err) *err = vfs::errno_string();
+        return false;
+    }
+    std::vector<MessageInfo> msgs;
+    MessageSink sink;
+    sink.lean = lean && lean->cut ? lean : nullptr;
+    sink.err = err;
+    sink.into = &msgs;
+    std::string text;
     int moved = 0;
-    if (!slim_read(dir_ + "/" + id + ".json", Slim::kMove, this, id, j, moved, err)) return false;
+    Slim slim(f, Slim::kMove, this, id);
+    slim.set_sink(&sink, false);
+    if (sink.lean) slim.set_lean(lean->cut);
+    bool ok = slim.run(text, moved);
+    fclose(f);
+    Json j;
+    if (!ok) {
+        if (err && err->empty()) *err = "the file is cut short or isn't JSON";
+        return false;
+    }
+    if (!Json::parse(text, j, err, false)) return false;
+    text = std::string();
     out = SessionInfo::from_json(j);
     j = Json();
+    out.messages = std::move(msgs);
+    bool cut = slim.cut_any(), redo_left_out = slim.redo_left_out();
+    sink.into = &out.messages;
+    FILE* lf = out.log_gen ? fopen(vfs::real(dir_ + "/" + id + ".log").c_str(), "rb") : nullptr;
+    if (lf) {
+        Slim ls(lf, Slim::kMove, this, id);
+        ls.set_sink(&sink, true);
+        if (sink.lean) ls.set_lean(lean->cut);
+        sink.to_line = true;
+        for (;;) {
+            std::string line;
+            int r = ls.run_one(line, moved);
+            if (r == 0) break;
+            if (r < 0 || !ls.line_ends()) {   // a broken line, or the last one cut short by a crash
+                sink.drop_line();
+                if (ls.at_end()) break;
+                ls.skip_line();
+                continue;
+            }
+            Json lj;
+            bool parsed = Json::parse(line, lj, nullptr, false);
+            if (!parsed || (uint64_t)lj["g"].integer() != out.log_gen) {
+                sink.drop_line();
+                continue;
+            }
+            if (lj.has("s")) {
+                std::vector<MessageInfo> keep = std::move(out.messages);
+                std::vector<RedoEntry> redo = std::move(out.redo);
+                uint64_t gen = out.log_gen;
+                out = SessionInfo::from_json(lj["s"]);
+                out.messages = std::move(keep);
+                if (!lj["s"].has("redo")) out.redo = std::move(redo);
+                out.log_gen = gen;
+            } else if (lj.has("m") && sink.have_line) {
+                if (!sink.line.id.empty()) sink.put(std::move(sink.line));
+            } else if (lj["d"].is_string()) {
+                sink.remove(lj["d"].str());
+            }
+            sink.drop_line();
+        }
+        fclose(lf);
+        cut = cut || ls.cut_any();
+        redo_left_out = redo_left_out || ls.redo_left_out();
+    }
     out.blobs_moved = moved > 0;
-    std::string log;
-    if (out.log_gen && vfs::read_file(dir_ + "/" + id + ".log", log, 256u << 20)) apply_log(log, out);
+    out.redo_left_out = redo_left_out;
+    out.dropped = sink.dropped.size();
+    out.lean = cut || redo_left_out || sink.any_squeezed;
     return !out.id.empty();
 }
 

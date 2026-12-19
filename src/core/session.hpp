@@ -54,6 +54,7 @@ struct MessageInfo {
     std::string error;
     bool summary = false;             // a compaction summary
     bool synthetic = false;           // injected by OpenCodeNX (e.g. "continue")
+    bool cut = false;                 // read lean (SessionStore::Lean): some of it was left out, so it is never written back
 
     Json to_json() const;
     static MessageInfo from_json(const Json& j);
@@ -101,6 +102,11 @@ struct SessionInfo {
     bool title_generated = false;
     uint64_t log_gen = 0;             // which <id>.log lines belong to this file (SessionStore)
     bool blobs_moved = false;         // load() moved images out of the file: write it again in full
+    // Read lean (SessionStore::Lean): some messages are cut short in memory
+    // (MessageInfo::cut), so the files are only added to, never rewritten.
+    bool lean = false;
+    bool redo_left_out = false;       // lean: the redo list stayed in the file, and to_json leaves it out
+    size_t dropped = 0;               // lean: the oldest messages that stayed in the file
 
     Json to_json(bool with_messages = true) const;
     // with_state: approvals, changes and redo (what the session file keeps
@@ -134,11 +140,24 @@ public:
     // its lock and writes after it).
     bool write(const std::string& id, const std::string& json, const SessionSummary& sum, std::string* err = nullptr) const;
     // Appends lines to the session's log: {"g":gen,"s":{...}} for everything
-    // but the messages, {"g":gen,"m":{...}} for one message.
+    // but the messages, {"g":gen,"m":{...}} for one message, {"g":gen,"d":id}
+    // for a message removed.
     bool append(const std::string& id, const std::string& lines, const SessionSummary& sum, std::string* err = nullptr) const;
     static SessionSummary summary(const SessionInfo& s);
     static uint64_t bytes_written();   // session files and logs, since start (the benchmark)
-    bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr) const;
+    // For a program with a few MB of memory (the chat agent): in a message,
+    // a text longer than `cut` bytes keeps its start and its end around a
+    // note saying how much was left out, and a list its first items; once
+    // the messages pass `budget` bytes, the oldest are squeezed to their
+    // gist. The files are left as they are.
+    struct Lean {
+        size_t cut = 0, budget = 0;
+    };
+    // The note where a lean read left text out: "[... 12 KB" kLeftOut "]".
+    static constexpr const char* kLeftOut = " left out here to fit the chat agent's memory; OpenCodeNX has it all ...";
+    // The messages are read one at a time (and each of their parts), so a
+    // long chat never sits in memory as JSON whole.
+    bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr, const Lean* lean = nullptr) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
     void flush_index() const;   // writes the index if it changed
