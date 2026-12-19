@@ -41,9 +41,6 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 > their owners. Nintendo Switch is a trademark of Nintendo.
 
 ---
-
-## Two ways to use it
-
 <table>
 <tr>
 <td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser, in OpenCode's design: session tabs at the top, the sessions on the left, a chat with tool calls and diffs, and the prompt box"></td>
@@ -54,53 +51,8 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 
 **WebUI**
 
-The console runs a small server. Its address is at the top right of the
-console's screen, next to a little box with an arrow: tap it for the QR
-code, scan that with your phone, or type the address in a PC browser and
-choose **Allow** when the console asks about it (the code under the QR
-code works too).
-
-Also at the top right: a tap on the clock changes its kind (digital,
-analog, the time and how long OpenCodeNX has been open, or all of them
-with seconds), and a tap on the battery shows it in detail (charge, health,
-voltage, temperature, charger) with the console's model, firmware,
-Atmosphère, temperatures, clock speeds, storage and network.
-
 It looks and works like OpenCode's web app: session tabs, a home page
-with your projects and sessions, search with **Ctrl K**, and the settings
-window. Nicer for long prompts and a real keyboard, with the same chat,
-permission prompts and model and agent pickers as the console.
-
-* **Side panel** (**Ctrl Shift R**): what the session changed, with the
-  diffs and an undo for each file; its folder on the SD card, where you
-  create, rename, delete and attach files; and the agent's to-do list.
-* **Editor**: click a file to edit it in the browser, with colours, line
-  numbers, Tab and auto-indent. **Ctrl S** saves. If the agent changes the
-  file while it's open, the editor reloads it, or asks first when you have
-  unsaved edits.
-* **Terminal** (**Ctrl `**): nxsh at a terminal, in tabs under the chat,
-  as OpenCode's web app has one. `ssh` from it logs in to other machines
-  with a terminal on the far side, so `top`, `vim` and `less` work there.
-  On a phone, a row of keys gives Esc, Tab, Ctrl, Alt and the arrows.
-* **Open folder**: click the folder in the header or on the new-session
-  page, or go to **Settings › Folders**.
-* **Automations**: prompts that run on a schedule, like "every weekday at
-  9:00, check the SD card's free space". They run on the console while
-  OpenCodeNX is open, or on a PC that controls the console while the app
-  is closed (see **Console control**).
-* **Notifications**: the tab's title, a sound or a browser notification
-  when the agent finishes or needs you.
-* **Queued messages**: messages sent while the agent works line up above
-  the prompt, as in OpenCode's web app: drag to reorder, **Steer** to give
-  one to the agent between two steps, **Undo** to take it back into the
-  prompt, or remove it. **Stop** keeps them, and the first one waits for
-  **Send**. The console shows the same queue above its prompt: tap it for
-  the list (**A** steer or send, **Y** edit, **X** remove).
-* **Settings**: as in OpenCode, a message sent while the agent works can
-  wait for it (**Queue**) or reach it between two steps (**Steer**); the
-  agent can answer in a language you pick; and the session tabs, the
-  interface font and the code font are yours to change. The console has
-  the first two in its menu too.
+with your projects and sessions.
 
 </td>
 <td valign="top">
@@ -108,10 +60,7 @@ permission prompts and model and agent pickers as the console.
 **On the Switch**
 
 The whole app with a controller or the touchscreen. **A** opens the
-keyboard, **X** the commands, **Y** the sessions, and **+** everything
-else.
-
-Nothing else needed, and nothing else on the network.
+keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 
 </td>
 </tr>
@@ -342,7 +291,37 @@ Close a game before changing its save. The folder picker shows whether
 you're on sysMMC or emuMMC. Going online after changing system files can
 get a console banned.
 
-### The shell
+### The Web
+
+The agent reads pages with **webfetch** (as Markdown, text or HTML) and
+searches with **websearch**. For APIs, forms and logins it has **http**:
+any method, headers, a JSON, form or raw body, file uploads, and downloads
+saved to the SD card. Give a request a session name and its cookies and
+headers are kept in `web-sessions/`, so a login made once still holds in
+the next request and after a restart; the cookies are in the file format
+the shell's `curl -b` and `-c` read. Requests that can change something on
+a server (anything but GET, HEAD and OPTIONS) ask first, and **Always**
+allows that site from then on.
+
+For sites that only work with their scripts running, the agent has a
+**browser**: pages are parsed and their JavaScript runs on the console (in
+QuickJS, with a DOM, CSS selectors and the cascade, fetch, XHR, cookies,
+storage, history and tabs). The agent reads each page as Markdown in which
+every link and control has a ref, and clicks, types, picks options, presses
+keys and sends forms by those refs, as a person would. Give it the name of
+an http session and the two share their cookies. The console browser builds
+no layout of its own; with a paired PC that has Chrome, Chromium or Edge, a
+**screenshot** shows the page as Chrome draws it (`opencodenx screenshot`
+runs there with the browser's cookies), attached for the model and saved in
+`screenshots/`. For what only you can do (a sign-in, a captcha), the agent
+**shows** you the page: in the Switch's own browser on the console's screen, or
+in a Chrome window on the paired PC, whose cookies then come back so the
+sign-in holds for the agent too. Downloads saved with **http** show their progress, and one
+that stops part way resumes where it stopped.
+
+---
+<details>
+<summary><b>The Shell</b></summary>
 
 The Switch can't start other programs, so OpenCodeNX has its own shell,
 nxsh, built to run bash scripts the way bash does. `bash`, `sh` and
@@ -644,34 +623,9 @@ chat.
     robots.txt); and `jq`, `base64`.
 * **Safe:** a script that nests too deeply stops with an error instead of
   crashing the app.
+</details>
 
-### The web
-
-The agent reads pages with **webfetch** (as Markdown, text or HTML) and
-searches with **websearch**. For APIs, forms and logins it has **http**:
-any method, headers, a JSON, form or raw body, file uploads, and downloads
-saved to the SD card. Give a request a session name and its cookies and
-headers are kept in `web-sessions/`, so a login made once still holds in
-the next request and after a restart; the cookies are in the file format
-the shell's `curl -b` and `-c` read. Requests that can change something on
-a server (anything but GET, HEAD and OPTIONS) ask first, and **Always**
-allows that site from then on.
-
-For sites that only work with their scripts running, the agent has a
-**browser**: pages are parsed and their JavaScript runs on the console (in
-QuickJS, with a DOM, CSS selectors and the cascade, fetch, XHR, cookies,
-storage, history and tabs). The agent reads each page as Markdown in which
-every link and control has a ref, and clicks, types, picks options, presses
-keys and sends forms by those refs, as a person would. Give it the name of
-an http session and the two share their cookies. The console browser builds
-no layout of its own; with a paired PC that has Chrome, Chromium or Edge, a
-**screenshot** shows the page as Chrome draws it (`opencodenx screenshot`
-runs there with the browser's cookies), attached for the model and saved in
-`screenshots/`. For what only you can do (a sign-in, a captcha), the agent
-**shows** you the page: in the Switch's own browser on the console's screen, or
-in a Chrome window on the paired PC, whose cookies then come back so the
-sign-in holds for the agent too. Downloads saved with **http** show their progress, and one
-that stops part way resumes where it stopped.
+---
 
 ### Background work
 
@@ -784,6 +738,39 @@ there.
   (ChaCha20-Poly1305). Commands run on the PC as you, in its workspace.
   Remove the PC on the console and it is cut off.
 
+---
+### Homebrew apps
+
+**Menu › Homebrew** lists every `.nro` on the SD card (`/switch`, like the
+homebrew menu) with its name, version and author; **A** opens one
+(OpenCodeNX closes and the app starts). The agent sees the same list with
+the `homebrew` tool, along with each app's icon, and can start or delete an
+app when you ask.
+
+Ask the agent for a new one ("a tip calculator", "a reaction game", "a
+to-do list for the couch") and it makes a real homebrew app: it writes it
+in Lua or JavaScript and builds `/switch/<id>/<id>.nro`, with its own name,
+version and icon in the homebrew menu. Its sources sit next to it in
+`/switch/<id>/source/`, so you can ask for changes later.
+
+* **What they can do:** draw (rectangles, lines, circles, text in the
+  console's font, PNG images), read the buttons, sticks and touch screen,
+  build menus with a small ui kit (buttons, toggles, sliders, choices, text
+  fields with the keyboard; the D-pad moves between them), keep data across
+  runs (in `/config/<id>/`), and fetch from the web.
+* **How the agent checks its work:** it runs the app without a screen,
+  presses buttons on given frames, and looks at a picture of the result
+  and at the widgets as text, before it builds it.
+* **Leaving one:** **+** and **−** together. Started from OpenCodeNX, it
+  comes back to OpenCodeNX; started from the homebrew menu, it goes back
+  there.
+* **Size:** each app is a copy of OpenCodeNX's program (about 20 MB, without
+  Python) that starts straight into the app.
+* On a PC, `opencodenx-ui --app DIR` runs one in a window.
+
+---
+<details>
+<summary><b>Console control</b></summary>
 ### Console control
 
 With Atmosphère, the agent gets a `console` tool for the console itself,
@@ -931,35 +918,7 @@ working when the app is closed, and updates it with the app.
 * Each action asks first, like the shell. **Using console control in
   online games can get the console banned from Nintendo's online
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).
-
-### Homebrew apps
-
-**Menu › Homebrew** lists every `.nro` on the SD card (`/switch`, like the
-homebrew menu) with its name, version and author; **A** opens one
-(OpenCodeNX closes and the app starts). The agent sees the same list with
-the `homebrew` tool, along with each app's icon, and can start or delete an
-app when you ask.
-
-Ask the agent for a new one ("a tip calculator", "a reaction game", "a
-to-do list for the couch") and it makes a real homebrew app: it writes it
-in Lua or JavaScript and builds `/switch/<id>/<id>.nro`, with its own name,
-version and icon in the homebrew menu. Its sources sit next to it in
-`/switch/<id>/source/`, so you can ask for changes later.
-
-* **What they can do:** draw (rectangles, lines, circles, text in the
-  console's font, PNG images), read the buttons, sticks and touch screen,
-  build menus with a small ui kit (buttons, toggles, sliders, choices, text
-  fields with the keyboard; the D-pad moves between them), keep data across
-  runs (in `/config/<id>/`), and fetch from the web.
-* **How the agent checks its work:** it runs the app without a screen,
-  presses buttons on given frames, and looks at a picture of the result
-  and at the widgets as text, before it builds it.
-* **Leaving one:** **+** and **−** together. Started from OpenCodeNX, it
-  comes back to OpenCodeNX; started from the homebrew menu, it goes back
-  there.
-* **Size:** each app is a copy of OpenCodeNX's program (about 20 MB, without
-  Python) that starts straight into the app.
-* On a PC, `opencodenx-ui --app DIR` runs one in a window.
+</details>
 
 ---
 
