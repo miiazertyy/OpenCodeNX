@@ -19,11 +19,13 @@
 #include <functional>
 #include <mutex>
 #include <pthread.h>
+#include <sys/socket.h>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "../../src/core/accept_health.hpp"
 #include "../../src/core/json.hpp"
 #include "frame_tap.hpp"
 
@@ -198,6 +200,9 @@ public:
     // (off). dot_close lets go of what showing it took (its layer and memory).
     virtual bool dot(Dot d, std::string& err) { (void)d; (void)err; return true; }
     virtual void dot_close() {}
+
+    // accept() on a listening socket (the tests make it fail).
+    virtual int accept_conn(int fd, sockaddr* peer, socklen_t* len) { return ::accept(fd, peer, len); }
 };
 
 // The NAL units of H.264 in Annex B form: each(type, start, end), the unit
@@ -432,6 +437,16 @@ private:
     std::atomic<bool> web_release_{false};
     std::atomic<uint64_t> web_held_until_{0};
     std::atomic<uint64_t> web_tried_{0};
+    // Listening sockets that stopped working (src/core/accept_health.hpp):
+    // [0] the control port, [1] the Web UI's. One closed after accept()
+    // kept failing is opened again at *_reopen_at_ (real_ms()).
+    oc::AcceptHealth accept_health_[2];
+    uint64_t ctl_reopen_at_ = 0, web_reopen_at_ = 0;
+    int ctl_reopen_errno_ = 0;
+    bool web_reopening_ = false;
+    // A listening socket on the port (on every address, or 127.0.0.1 only),
+    // or -1 with err.
+    static int open_listener(int port, bool any, int backlog, std::string& err);
     std::mutex dev_mu_;
     int64_t dev_mtime_ = -3;
     std::vector<std::string> dev_hashes_;

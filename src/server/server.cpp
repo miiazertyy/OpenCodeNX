@@ -1,5 +1,6 @@
 // server.cpp — see server.hpp.
 #include "server.hpp"
+#include "agentd.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -16,6 +17,7 @@
 #include <mutex>
 #include <thread>
 
+#include "../core/accept_health.hpp"
 #include "../core/automation.hpp"
 #include "../core/catalog.hpp"
 #include "../core/console_ctl.hpp"
@@ -653,6 +655,18 @@ bool Server::token_valid(const std::string& token) {
 
 std::string Server::url() const { return "http://" + platform::local_ip() + ":" + std::to_string(port_) + "/"; }
 
+// agentd.log, and the app's server.log (here: the app's build leaves
+// agentd.cpp out).
+void agentd::log_line(const std::string& path, const std::string& line) {
+    vfs::mkdirs(vfs::dirname(path));
+    std::string real = vfs::real(path);
+    if (vfs::stat(path).size > 64 * 1024) vfs::rename(path, path + ".1");
+    if (FILE* f = fopen(real.c_str(), "ab")) {
+        fprintf(f, "%s  %s\n", local_time_string(now_ms()).c_str(), line.c_str());
+        fclose(f);
+    }
+}
+
 namespace {
 // A listening socket on the port, or -1.
 int listen_on(int port) {
@@ -811,15 +825,42 @@ void Server::accept_loop(int lfd) {
     std::vector<Waiting> waiting;
     const int limit = agentd_ ? 8 : 12;   // threads answering requests
     std::vector<pollfd> p;
+    // The port stops working when the console's network goes down or comes
+    // back (accept_health.hpp): then it is opened again, at reopen_at.
+    AcceptHealth health;
+    int64_t reopen_at = 0;
+    int reopen_errno = 0;
+    auto say = [this](const std::string& line) {
+        if (note) note(line);
+    };
     while (running_) {
         int nfd = swap_fd_.exchange(-1);
         if (nfd >= 0) {
             // Back on the wanted port.
-            shutdown(lfd, SHUT_RDWR);
-            close(lfd);
+            if (lfd >= 0) {
+                shutdown(lfd, SHUT_RDWR);
+                close(lfd);
+            }
             lfd = nfd;
             listen_fd_ = nfd;
             port_ = wanted_port_;
+            health = AcceptHealth();
+        }
+        if (lfd < 0 && now_ms() >= reopen_at) {
+            int fd = listen_on(port_);
+            if (fd >= 0) {
+                lfd = fd;
+                listen_fd_ = fd;
+                reopen_errno = 0;
+                say("port " + std::to_string(port_) + ": open again");
+            } else {
+                int e = errno, delay = health.reopen_delay_ms();
+                if (e != reopen_errno)
+                    say("port " + std::to_string(port_) + ": can't open it again (" + strerror(e) + "), trying again in " +
+                        std::to_string(delay ? delay / 1000 : 1) + " s and later");
+                reopen_errno = e;
+                reopen_at = now_ms() + (delay ? delay : 1000);
+            }
         }
         p.clear();
         p.push_back({lfd, POLLIN, 0});
@@ -865,9 +906,39 @@ void Server::accept_loop(int lfd) {
                 sendto(udp_fd_, a.data(), a.size(), 0, (struct sockaddr*)&from, flen);
             }
         }
-        if (!(p[0].revents & POLLIN)) continue;
-        int fd = accept(lfd, nullptr, nullptr);
-        if (fd < 0) continue;
+        if (lfd < 0 || !(p[0].revents & POLLIN)) continue;
+        int fd;
+        if (int n = test_fail_accepts.load(); n != 0) {
+            if (n > 0) test_fail_accepts--;
+            errno = test_accept_errno.load();
+            fd = -1;
+        } else {
+            fd = accept(lfd, nullptr, nullptr);
+        }
+        if (fd < 0) {
+            int e = errno;
+            AcceptHealth::Act act = health.fail(e);
+            if (act == AcceptHealth::kWait) {
+                if (health.fails == 1 || health.fails == 10 || health.fails == 100 || health.fails % 1000 == 0)
+                    say("port " + std::to_string(port_) + ": couldn't accept a connection (" + strerror(e) + "), " +
+                        std::to_string(health.fails) + " in a row: out of sockets, it waits");
+                std::this_thread::sleep_for(std::chrono::milliseconds(50));   // it waits in the backlog
+            }
+            if (act != AcceptHealth::kReopen) continue;
+            // Every accept() fails: the socket was aborted. Made again.
+            int fails = health.fails, delay = health.reopen_delay_ms();
+            say("port " + std::to_string(port_) + ": every connection fails (" + strerror(e) + ", " + std::to_string(fails) +
+                " in a row; the network went down or came back?), so it is opened again" +
+                (delay ? " in " + std::to_string(delay / 1000) + " s" : ""));
+            shutdown(lfd, SHUT_RDWR);
+            close(lfd);
+            lfd = -1;
+            listen_fd_ = -1;
+            reopen_at = now_ms() + delay;
+            continue;
+        }
+        if (uint64_t failed = health.accepted())
+            say("port " + std::to_string(port_) + ": connections come in again (" + std::to_string(failed) + " had failed)");
         if (waiting.size() >= 48) {   // the oldest idle one makes room
             auto it = std::find_if(waiting.begin(), waiting.end(), [](const Waiting& w) { return !w.ready; });
             if (it == waiting.end()) {

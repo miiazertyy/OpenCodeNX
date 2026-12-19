@@ -1336,6 +1336,71 @@ TEST(server_idle_connections_wait) {
     srv.stop();
 }
 
+// The app's and the chat agent's server: its port stops working when the
+// console's network goes down or comes back (every accept() fails), and it
+// opens it again instead of retrying forever (accept_health.hpp).
+TEST(server_dead_port) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    Server srv(e);
+    std::mutex mu;
+    std::vector<std::string> notes;
+    srv.note = [&](const std::string& line) {
+        std::lock_guard<std::mutex> g(mu);
+        notes.push_back(line);
+    };
+    int port = 0;
+    for (int p = 47451; p < 47471 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    http_call(port, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 200);
+    srv.test_fail_accepts = -1;
+    auto t0 = std::chrono::steady_clock::now();
+    st = 0;
+    http_call(port, "GET", "/", "", "", &st);   // let go of when the port is made again
+    CHECK_EQ(st, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    st = 0;
+    http_call(port, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 0);
+    long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 3000);
+    srv.test_fail_accepts = 0;
+    for (int i = 0; i < 80 && st != 200; i++) {
+        st = 0;
+        http_call(port, "GET", "/", "", "", &st);
+        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 200);
+    CHECK_EQ(srv.port(), port);
+    // Out of sockets: it waits, and the connection gets its answer.
+    srv.test_accept_errno = EMFILE;
+    srv.test_fail_accepts = 12;
+    st = 0;
+    http_call(port, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 200);
+    srv.stop();
+    std::lock_guard<std::mutex> g(mu);
+    auto count = [&](const std::string& what) {
+        int n = 0;
+        for (const auto& l : notes) n += contains(l, what) ? 1 : 0;
+        return n;
+    };
+    std::string p = "port " + std::to_string(port) + ": ";
+    CHECK(count(p + "every connection fails (Software caused connection abort, 5 in a row") >= 2);
+    CHECK(count("so it is opened again in 1 s") >= 1);
+    CHECK(count(p + "open again") >= 2);
+    CHECK_EQ(count(p + "connections come in again ("), 2);
+    CHECK_EQ(count(p + "couldn't accept a connection (Too many open files), 1 in a row"), 1);
+    CHECK_EQ(count(p + "couldn't accept a connection (Too many open files), 10 in a row"), 1);
+    CHECK_EQ(count(p + "connections come in again (12 had failed)"), 1);
+    CHECK(notes.size() < 16);
+}
+
 // The reply routes must hand the engine the reply the client sent (a mutable
 // request body once lost "reply" when the "response" fallback added a key).
 TEST(server_permission_reply) {
@@ -9840,6 +9905,131 @@ TEST(ocnxd_web) {
     srv.stop();
     th.join();
     vfs::remove_tree("/ocw");
+}
+// When the console's network goes down or comes back (sleep, Wi-Fi), its
+// listening sockets can be aborted: every accept() fails ("Software caused
+// connection abort") until the socket is made again. The user's web.log had
+// ten such lines a second and nothing else: the overlay's "The sessions
+// didn't load". The sysmodule now opens the port again, waiting longer each
+// time it keeps failing, and says so once.
+TEST(accept_health) {
+    oc::AcceptHealth h;
+    CHECK_EQ((int)h.fail(EINTR), (int)oc::AcceptHealth::kRetry);
+    CHECK_EQ(h.fails, 0);
+    for (int i = 1; i < oc::AcceptHealth::kFailsToReopen; i++) CHECK_EQ((int)h.fail(ECONNABORTED), (int)oc::AcceptHealth::kRetry);
+    CHECK_EQ((int)h.fail(ECONNABORTED), (int)oc::AcceptHealth::kReopen);
+    std::vector<int> delays;
+    for (int i = 0; i < 8; i++) delays.push_back(h.reopen_delay_ms());
+    CHECK(delays == std::vector<int>({0, 1000, 2000, 5000, 10000, 30000, 30000, 30000}));
+    CHECK_EQ(h.fails, 0);
+    CHECK_EQ((int)h.fail(EMFILE), (int)oc::AcceptHealth::kWait);
+    for (int i = 0; i < 20; i++) CHECK_EQ((int)h.fail(ENFILE), (int)oc::AcceptHealth::kWait);   // never made again for it
+    CHECK_EQ(h.accepted(), (uint64_t)26);
+    CHECK_EQ(h.fails, 0);
+    CHECK_EQ(h.reopen_delay_ms(), 0);   // a connection came: the waits start again
+    CHECK_EQ(h.accepted(), (uint64_t)0);
+}
+
+TEST(ocnxd_dead_port) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocdp/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocdp");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    std::string log_path = root + "/switch/OpenCodeNX/sysmodule/web.log";
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48111), webp = free_port(48161);
+    CHECK(api && webp);
+    const std::string key = "abcdefabcdefabcdef34";
+    vfs::write_file("/ocdp/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": true, \"port\": " + std::to_string(webp) + "}}");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    int st = 0;
+    auto status_until = [&](int port, const std::string& path, const std::string& tok, int want, int tries) {
+        for (int i = 0; i < tries; i++) {
+            st = 0;   // a connection refused leaves it as it was
+            http_call(port, "GET", path, "", tok, &st);
+            if (st == want) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        return false;
+    };
+    CHECK(status_until(api, "/v1/status", key, 200, 100));
+    CHECK(status_until(webp, "/", "", 200, 100));
+    auto read_log = [&] {
+        std::string t;
+        std::ifstream in(log_path, std::ios::binary);
+        t.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return t;
+    };
+    auto count = [](const std::string& text, const std::string& what) {
+        size_t n = 0;
+        for (size_t at = text.find(what); at != std::string::npos; at = text.find(what, at + 1)) n++;
+        return n;
+    };
+    size_t lines_before = count(read_log(), "\n");
+
+    // Every accept() fails, on both ports: each is closed and opened again,
+    // and a connection waiting is let go of (not left hanging).
+    be.fail_accepts = -1;
+    auto t0 = std::chrono::steady_clock::now();
+    http_call(api, "GET", "/v1/status", "", key, &st);
+    CHECK_EQ(st, 0);
+    http_call(webp, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 0);
+    long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CHECK(ms < 3000);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    http_call(api, "GET", "/v1/status", "", key, &st);   // the second time: opened again after 1 s
+    CHECK_EQ(st, 0);
+    std::this_thread::sleep_for(std::chrono::milliseconds(800));
+    int failed = be.accepts_failed.load();
+    CHECK(failed >= 10);
+    // The network is back: both ports answer again by themselves.
+    be.fail_accepts = 0;
+    CHECK(status_until(api, "/v1/status", key, 200, 60));
+    CHECK(status_until(webp, "/", "", 200, 60));
+    std::string log = read_log();
+    CHECK(count(log, "control port: every connection fails (Software caused connection abort, 5 in a row") >= 2);
+    CHECK(count(log, "web port: every connection fails (Software caused connection abort, 5 in a row") >= 1);
+    CHECK(count(log, "so it is opened again in 1 s") >= 1);
+    CHECK(count(log, "control port: open again") >= 2);
+    CHECK(count(log, "web port: open again") >= 1);
+    CHECK(count(log, "control port: connections come in again (") == 1);
+    CHECK(count(log, "web port: connections come in again (") == 1);
+    CHECK(count(log, "couldn't accept a connection") == 0);
+    CHECK(count(log, "answering while OpenCodeNX is closed") == 1);   // the web port's first opening only
+    size_t lines = count(log, "\n") - lines_before;
+    CHECK(lines < 20);
+    if (lines >= 20) printf("%s\n", log.c_str());
+
+    // Out of sockets: the connection waits in the backlog and gets its
+    // answer; the port isn't opened again for it, and the log says so twice.
+    be.accept_errno = EMFILE;
+    be.fail_accepts = 25;
+    http_call(api, "GET", "/v1/status", "", key, &st);
+    CHECK_EQ(st, 200);
+    log = read_log();
+    CHECK(count(log, "control port: couldn't accept a connection (Too many open files), 1 in a row: out of sockets, it waits") == 1);
+    CHECK(count(log, "control port: couldn't accept a connection (Too many open files), 10 in a row") == 1);
+    CHECK(count(log, "control port: connections come in again (25 had failed)") == 1);
+    CHECK(count(log, "control port: open again") == 2 || count(log, "control port: open again") == 3);
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocdp");
 }
 
 // Console control is on by default, and the app and the sysmodule take turns

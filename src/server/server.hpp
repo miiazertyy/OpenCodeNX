@@ -4,7 +4,9 @@
 // and on the host.
 #pragma once
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <string>
@@ -38,6 +40,13 @@ public:
     // The port asked for: port() is another one when that was taken.
     int wanted_port() const { return wanted_port_; }
     std::string url() const;   // http://<ip>:<port>/
+    // Where the server says what happened to its port (it stopped working,
+    // and was opened again): agentd.log for the chat agent, server.log for
+    // the app. Unset: nowhere.
+    std::function<void(const std::string&)> note;
+    // Tests: the next test_fail_accepts accept() calls fail with
+    // test_accept_errno (-1: all of them, until set to 0).
+    std::atomic<int> test_fail_accepts{0}, test_accept_errno{ECONNABORTED};
 
     // ── Pairing ──
     // With a password or pairing on, a browser needs to sign in. Scanning the

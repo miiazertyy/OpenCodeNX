@@ -45,6 +45,17 @@ resets the connection, and the browser drops the answer).
 port: when the sysmodule took it or gave it to the app, why it couldn't
 take it, the page loads and every answer other than 200.
 
+When the console's network goes down or comes back (sleep, Wi-Fi
+reconnecting, at boot), a port can stop working: every connection to it
+fails ("Software caused connection abort"). The sysmodule then closes it
+and opens it again, at once the first time and after 1, 2, 5, 10 and 30 s
+while it keeps failing, and web.log says so once ("every connection
+fails ... so it is opened again", "open again", "connections come in
+again"). It used to log each failure, ten lines a second, and answer
+nothing until the console restarted. The app's and the chat agent's
+servers do the same (`src/core/accept_health.hpp`), and say so in
+`/switch/OpenCodeNX/server.log` and `agentd/agentd.log`.
+
 ### Memory
 
 The sysmodule takes about 2.2 MB of the system's memory while it runs: its

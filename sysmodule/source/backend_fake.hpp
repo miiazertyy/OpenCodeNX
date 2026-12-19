@@ -7,6 +7,7 @@
 #include "ctl.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <functional>
 #include <map>
 
@@ -111,6 +112,20 @@ public:
         return true;
     }
     void dot_close() override { dot_shown = 0; dot_closes++; }
+    // accept(): the next fail_accepts fail with accept_errno, as on the
+    // console once its network went down or came back (a listening socket
+    // aborted: every accept fails); -1 fails them all until set to 0.
+    std::atomic<int> fail_accepts{0}, accept_errno{ECONNABORTED}, accepts_failed{0};
+    int accept_conn(int fd, sockaddr* peer, socklen_t* len) override {
+        int n = fail_accepts.load();
+        if (n != 0) {
+            if (n > 0) fail_accepts--;
+            accepts_failed++;
+            errno = accept_errno.load();
+            return -1;
+        }
+        return Backend::accept_conn(fd, peer, len);
+    }
     static constexpr uint64_t kMain = 0x8000000, kHeap = 0x20000000;
     static constexpr uint64_t kHealth = kHeap + 0x1230, kTimer = kHeap + 0x2000, kSpeed = kHeap + 0x3004;
 

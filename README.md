@@ -875,6 +875,10 @@ working when the app is closed, and updates it with the app.
   when the agent asks something. When its session list doesn't load,
   send `/switch/OpenCodeNX/overlay.log` (and `sysmodule/web.log`) with
   the report: it says which request failed and how, and holds no keys.
+  (After sleep or a Wi-Fi reconnect, the console's ports could stop
+  answering until it restarted, which the overlay showed as this. The
+  sysmodule, the app and the chat agent now open them again by
+  themselves.)
 * **From a PC:** with "Also from the local network" on, a PC running
   OpenCodeNX can control the console: put the address and the token from
   the settings in `opencodenx.json` as

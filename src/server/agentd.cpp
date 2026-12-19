@@ -18,16 +18,6 @@
 
 namespace oc::agentd {
 
-void log_line(const std::string& path, const std::string& line) {
-    vfs::mkdirs(vfs::dirname(path));
-    std::string real = vfs::real(path);
-    if (vfs::stat(path).size > 64 * 1024) vfs::rename(path, path + ".1");
-    if (FILE* f = fopen(real.c_str(), "ab")) {
-        fprintf(f, "%s  %s\n", local_time_string(now_ms()).c_str(), line.c_str());
-        fclose(f);
-    }
-}
-
 // Only the models of the providers it can use are read: those with a key or
 // a login, the settings' own providers and models, and OpenCode's (its free
 // models need no key). Every provider stays listed. The whole list (about
@@ -67,6 +57,7 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     }
     Server srv(eng);
     srv.set_agentd(true);
+    srv.note = [log](const std::string& line) { log_line(log, line); };
     int port = o.port > 0 ? o.port : eng.config().server_port;
     if (!srv.start(port, eng.config().server_password, &err)) {
         log_line(log, "port " + std::to_string(port) + ": " + err);

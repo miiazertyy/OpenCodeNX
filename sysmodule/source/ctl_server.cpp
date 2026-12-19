@@ -442,25 +442,35 @@ bool Server::listen(const Config& cfg, std::string& err) {
         cfg_ = cfg;
     }
     if (listen_fd_ >= 0) { close(listen_fd_); listen_fd_ = -1; }
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) { err = "socket: " + std::string(strerror(errno)); return false; }
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    int fd = open_listener(cfg.port, cfg.lan, 8, err);
+    if (fd < 0) return false;
     sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)cfg.port);
-    a.sin_addr.s_addr = htonl(cfg.lan ? INADDR_ANY : INADDR_LOOPBACK);
-    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 8) != 0) {
-        err = "port " + std::to_string(cfg.port) + ": " + strerror(errno);
-        close(fd);
-        return false;
-    }
     socklen_t len = sizeof a;
     getsockname(fd, (sockaddr*)&a, &len);
     port_ = ntohs(a.sin_port);
     listen_fd_ = fd;
+    accept_health_[0] = oc::AcceptHealth();
     stop_ = false;
     return true;
+}
+
+int Server::open_listener(int port, bool any, int backlog, std::string& err) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { err = "socket: " + std::string(strerror(errno)); return -1; }
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(any ? INADDR_ANY : INADDR_LOOPBACK);
+    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, backlog) != 0) {
+        int e = errno;
+        err = "port " + std::to_string(port) + ": " + strerror(e);
+        close(fd);
+        errno = e;
+        return -1;
+    }
+    return fd;
 }
 
 void Server::stop() { stop_ = true; }
@@ -510,20 +520,18 @@ void Server::web_step() {
                 held_.erase(held_.begin() + (long)i);
             } else i++;
     }
+    if (web_release_ && web_reopening_) {   // the app takes it meanwhile
+        web_reopening_ = false;
+        web_reopen_at_ = 0;
+    }
     web_release_ = false;
-    if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t - web_tried_ < 3000) return;
+    if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t < web_reopen_at_) return;
+    if (t - web_tried_ < 3000 && !(web_reopening_ && web_tried_ < web_reopen_at_)) return;
     web_tried_ = t;
-    int fd = socket(AF_INET, SOCK_STREAM, 0);
-    if (fd < 0) return;
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
-    sockaddr_in a{};
-    a.sin_family = AF_INET;
-    a.sin_port = htons((uint16_t)want);
-    a.sin_addr.s_addr = htonl(INADDR_ANY);
-    if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || ::listen(fd, 16) != 0) {
-        int e = errno;
-        close(fd);   // the app has it
+    std::string err;
+    int fd = open_listener(want, true, 16, err);
+    if (fd < 0) {
+        int e = errno;   // the app has it
         if (e != web_bind_errno_)
             note("port " + std::to_string(want) + ": not free yet (" + strerror(e) + "), trying every 3 s");
         web_bind_errno_ = e;
@@ -532,6 +540,12 @@ void Server::web_step() {
     web_bound_port_ = want;
     web_bind_errno_ = 0;
     web_fd_ = fd;
+    if (web_reopening_) {   // after it stopped working: nothing else changed
+        web_reopening_ = false;
+        note("web port: open again");
+        return;
+    }
+    accept_health_[1] = oc::AcceptHealth();
     note("port " + std::to_string(want) + ": answering while OpenCodeNX is closed");
     // Whoever said it was on this port is gone (an app that closed without
     // saying so): the overlay shouldn't keep asking it for sessions.
@@ -674,6 +688,28 @@ void Server::serve() {
         uint64_t t = real_ms();
         web_step();
         timed("taking the web port", t);
+        // The control port, closed after every accept() on it failed: open
+        // again once its wait is over.
+        if (listen_fd_ < 0 && real_ms() >= ctl_reopen_at_) {
+            bool lan;
+            {
+                std::lock_guard<std::mutex> g(cfg_mu_);
+                lan = cfg_.lan;
+            }
+            std::string err;
+            int fd = open_listener(port_, lan, 8, err);
+            if (fd >= 0) {
+                listen_fd_ = fd;
+                ctl_reopen_errno_ = 0;
+                note("control port: open again");
+            } else {
+                int e = errno, delay = accept_health_[0].reopen_delay_ms();
+                if (e != ctl_reopen_errno_)
+                    note("control port: can't open it again (" + err + "), trying again in " + std::to_string(delay ? delay / 1000 : 1) + " s and later");
+                ctl_reopen_errno_ = e;
+                ctl_reopen_at_ = real_ms() + (uint64_t)(delay ? delay : 1000);
+            }
+        }
         {
             std::lock_guard<std::mutex> g(closing_mu_);
             for (int fd : closing_in_) held_.push_back({fd, false, true, real_ms()});
@@ -681,12 +717,21 @@ void Server::serve() {
         }
         int wfd = web_fd_;
         p.clear();
-        p.push_back({listen_fd_, POLLIN, 0});
-        if (wfd >= 0) p.push_back({wfd, POLLIN, 0});
+        bool ports_web[2];
+        if (listen_fd_ >= 0) {
+            ports_web[p.size()] = false;
+            p.push_back({listen_fd_, POLLIN, 0});
+        }
+        if (wfd >= 0) {
+            ports_web[p.size()] = true;
+            p.push_back({wfd, POLLIN, 0});
+        }
         size_t base = p.size();
         for (auto& h : held_) p.push_back({h.fd, POLLIN, 0});
         t = real_ms();
-        int r = poll(p.data(), p.size(), 200);
+        int r = 0;
+        if (p.empty()) nap(200);   // nothing to wait on (both ports closed a moment)
+        else r = poll(p.data(), p.size(), 200);
         timed("waiting for connections", t);
         t = real_ms();
         pick_step();
@@ -733,15 +778,49 @@ void Server::serve() {
         if (r <= 0) continue;
         for (size_t k = 0; k < base; k++) {
             if (!(p[k].revents & POLLIN)) continue;
-            bool web = k == 1;
+            bool web = ports_web[k];
+            const char* name = web ? "web" : "control";
+            oc::AcceptHealth& health = accept_health_[web ? 1 : 0];
             sockaddr_in peer{};
             socklen_t len = sizeof peer;
-            int fd = accept(p[k].fd, (sockaddr*)&peer, &len);
+            int fd = be_.accept_conn(p[k].fd, (sockaddr*)&peer, &len);
             if (fd < 0) {
-                note(std::string(web ? "web" : "control") + " port: couldn't accept a connection (" + strerror(errno) + ")");
-                nap(50);   // out of sockets: the connection waits in the backlog
+                int e = errno;
+                oc::AcceptHealth::Act act = health.fail(e);
+                if (act == oc::AcceptHealth::kRetry) {
+                    if (health.fails == 1) note(std::string(name) + " port: a connection failed (" + strerror(e) + ")");
+                    continue;
+                }
+                if (act == oc::AcceptHealth::kWait) {
+                    if (health.fails == 1 || health.fails == 10 || health.fails == 100 || health.fails % 1000 == 0)
+                        note(std::string(name) + " port: couldn't accept a connection (" + strerror(e) + "), " +
+                             std::to_string(health.fails) + " in a row: out of sockets, it waits");
+                    nap(50);   // the connection waits in the backlog
+                    continue;
+                }
+                // Every accept() fails: the console's network went down or
+                // came back (sleep, Wi-Fi) and the socket was aborted. It is
+                // made again (accept_health.hpp).
+                int fails = health.fails;
+                int delay = health.reopen_delay_ms();
+                note(std::string(name) + " port: every connection fails (" + strerror(e) + ", " + std::to_string(fails) +
+                     " in a row; the network went down or came back?), so it is opened again" +
+                     (delay ? " in " + std::to_string(delay / 1000) + " s" : ""));
+                if (web) {
+                    close(web_fd_);
+                    web_fd_ = -1;
+                    web_bound_port_ = 0;
+                    web_reopening_ = true;
+                    web_reopen_at_ = real_ms() + (uint64_t)delay;
+                } else {
+                    close(listen_fd_);
+                    listen_fd_ = -1;
+                    ctl_reopen_at_ = real_ms() + (uint64_t)delay;
+                }
                 continue;
             }
+            if (uint64_t failed = health.accepted())
+                note(std::string(name) + " port: connections come in again (" + std::to_string(failed) + " had failed)");
             bool lan;
             {
                 std::lock_guard<std::mutex> g(cfg_mu_);
