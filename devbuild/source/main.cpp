@@ -18,6 +18,10 @@ const char* kDir = "sdmc:/switch/OpenCodeNX";
 const char* kTokenFile = "sdmc:/switch/OpenCodeNX/github-token.txt";
 
 PadState g_pad;
+// This app's own .nro (argv[0] from the Homebrew Menu), and whether it was
+// started by an older copy of itself that just put it in place.
+std::string g_self = "sdmc:/switch/OpenCodeNX-DevBuild/OpenCodeNX-DevBuild.nro";
+bool g_updated = false;
 
 bool exists(const std::string& p) {
     struct stat st;
@@ -97,6 +101,38 @@ bool launch(const std::string& target) {
     return true;
 }
 
+// A newer Dev Build: it takes this one's place and starts instead of it.
+bool update_self(const devbuild::Source& src, const devbuild::Build& b) {
+    printf("A newer Dev Build is out: \x1b[33m%s\x1b[0m (this is %s). Updating it first (B skips)...\n", b.version.c_str(), OCNX_BUILD);
+    consoleUpdate(nullptr);
+    devbuild::Fetch opt;
+    opt.entry = devbuild::kSelf;
+    std::string err, fresh = g_self + ".new";
+    bool ok = devbuild::fetch_nro(src, devbuild::zip_url(src, b), b.size, b.sha256, fresh, [](uint64_t done, uint64_t total) {
+        bar(done, total);
+        return !(buttons() & HidNpadButton_B);
+    }, err, opt);
+    printf("\n");
+    std::string got = ok ? devbuild::nro_version(fresh) : "";
+    if (ok && !got.empty() && got != b.version) { ok = false; err = "it says it is " + got + ", not " + b.version; }
+    if (ok) ok = devbuild::install(fresh, g_self, err);
+    remove(fresh.c_str());
+    if (!ok) {
+        printf("\x1b[31mThe Dev Build didn't update\x1b[0m (%s). Going on with this one.\n\n", err.c_str());
+        return false;
+    }
+    if (!envHasNextLoad()) {
+        printf("Dev Build %s is in place for the next time you open it. Going on with this one.\n\n", b.version.c_str());
+        return false;
+    }
+    printf("\x1b[32mDev Build %s is in place.\x1b[0m Starting it...\n", b.version.c_str());
+    consoleUpdate(nullptr);
+    // --updated: the new one doesn't look for itself again.
+    envSetNextLoad(g_self.c_str(), (g_self + " --updated").c_str());
+    svcSleepThread(500000000ull);
+    return true;
+}
+
 // When the newest build can't be had: the copy on the SD card, if there is
 // one, or nothing.
 bool fall_back(const std::string& target, const std::string& what, const std::string& why) {
@@ -123,6 +159,10 @@ bool run() {
     std::string err;
     std::string path = std::string("/repos/") + devbuild::kRepo + "/actions/artifacts?per_page=100";
     if (!devbuild::get_json(src, path, list, err)) return fall_back(target, "GitHub's list of builds didn't load.", err);
+    // The Dev Build itself first.
+    devbuild::Build self;
+    if (g_updated) printf("The Dev Build updated itself to %s.\n", OCNX_BUILD);
+    else if (devbuild::newest_self(list, self) && self.version != OCNX_BUILD && update_self(src, self)) return true;
     devbuild::Build b;
     if (!devbuild::newest_build(list, b, err)) return fall_back(target, "There's no build to install.", err);
     std::string state = "unknown";
@@ -196,7 +236,10 @@ bool run() {
 
 }  // namespace
 
-int main(int, char**) {
+int main(int argc, char** argv) {
+    if (argc > 0 && argv[0] && strncmp(argv[0], "sdmc:/", 6) == 0 && strstr(argv[0], ".nro")) g_self = argv[0];
+    for (int i = 1; i < argc; i++)
+        if (argv[i] && strcmp(argv[i], "--updated") == 0) g_updated = true;
     consoleInit(nullptr);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);

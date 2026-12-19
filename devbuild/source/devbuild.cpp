@@ -254,6 +254,29 @@ bool newest_build(const oc::Json& list, Build& out, std::string& err) {
     return found;
 }
 
+bool newest_self(const oc::Json& list, Build& out) {
+    bool found = false;
+    for (const oc::Json& a : list["artifacts"].elements()) {
+        const oc::Json& run = a["workflow_run"];
+        std::string sha = run["head_sha"].str(), made = a["created_at"].str();
+        if (a["name"].str() != "OpenCodeNX-DevBuild" || a["expired"].boolean(false) || run["head_branch"].str() != "main") continue;
+        if (sha.size() < 7 || !is_hex(sha.substr(0, 7)) || !a["id"].integer() || (found && made <= out.made)) continue;
+        Build b;
+        b.artifact = (uint64_t)a["id"].integer();
+        b.run = (uint64_t)run["id"].integer();
+        b.size = (uint64_t)a["size_in_bytes"].integer();
+        b.name = "OpenCodeNX-DevBuild";
+        b.version = "dev-" + sha.substr(0, 7);
+        b.commit = sha;
+        b.made = made;
+        std::string digest = a["digest"].str();
+        if (digest.compare(0, 7, "sha256:") == 0 && digest.size() == 7 + 64 && is_hex(digest.substr(7))) b.sha256 = digest.substr(7);
+        out = b;
+        found = true;
+    }
+    return found;
+}
+
 std::string run_state(const oc::Json& run) {
     std::string status = run["status"].str(), done = run["conclusion"].str();
     if (status != "completed") return status.empty() ? "unknown" : "still running";
@@ -339,7 +362,7 @@ bool is_nro(const std::string& path) {
     return f.f && fread(h, 1, sizeof h, f.f) == sizeof h && memcmp(h + 0x10, "NRO0", 4) == 0;
 }
 
-bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err) {
+bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err, const std::string& name) {
     err.clear();
     File zf(fopen(zip_path.c_str(), "rb"));
     if (!zf.f) { err = "can't open " + zip_path; return false; }
@@ -349,16 +372,16 @@ bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::s
     if (!entries([&](uint64_t at, void* b, size_t n) { return read_at(zf.f, at, b, n); }, len, list, err)) return false;
     const Entry* e = nullptr;
     for (const Entry& x : list)
-        if (x.name == kNro) e = &x;
+        if (x.name == name) e = &x;
     if (!e) {
-        err = "the build has no OpenCodeNX.nro in it";
+        err = "the build has no " + name + " in it";
         if (!list.empty()) err += " (it has " + list[0].name + (list.size() > 1 ? ", ..." : "") + ")";
         return false;
     }
-    if (e->flags & 1) { err = "OpenCodeNX.nro is encrypted in the zip"; return false; }
-    if (e->method != 0 && e->method != 8) { err = "OpenCodeNX.nro is packed in a way this can't unpack (" + std::to_string(e->method) + ")"; return false; }
+    if (e->flags & 1) { err = name + " is encrypted in the zip"; return false; }
+    if (e->method != 0 && e->method != 8) { err = name + " is packed in a way this can't unpack (" + std::to_string(e->method) + ")"; return false; }
     uint8_t lh[30];
-    if (!read_at(zf.f, e->header, lh, 30) || le32(lh) != 0x04034b50) { err = "the zip's entry for OpenCodeNX.nro is damaged"; return false; }
+    if (!read_at(zf.f, e->header, lh, 30) || le32(lh) != 0x04034b50) { err = "the zip's entry for " + name + " is damaged"; return false; }
     uint64_t data_at = e->header + 30 + le16(lh + 26) + le16(lh + 28);
     if (fseeko(zf.f, (off_t)data_at, SEEK_SET) != 0) { err = "the zip can't be read"; return false; }
 
@@ -369,7 +392,7 @@ bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::s
     uint64_t left = e->packed, wrote = 0;
     uLong crc = crc32(0, nullptr, 0);
     auto put = [&](const uint8_t* p, size_t n) {
-        if (wrote + n > e->size) { err = "OpenCodeNX.nro unpacks bigger than the zip says"; return false; }
+        if (wrote + n > e->size) { err = name + " unpacks bigger than the zip says"; return false; }
         if (fwrite(p, 1, n, out.f) != n) { err = "the SD card didn't take all of " + part; return false; }
         crc = crc32(crc, p, (uInt)n);
         wrote += n;
@@ -400,7 +423,7 @@ bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::s
             z.avail_out = (uInt)buf.size();
             zr = inflate(&z, Z_NO_FLUSH);
             if (zr != Z_OK && zr != Z_STREAM_END) {
-                err = std::string("OpenCodeNX.nro won't unpack: ") + (z.msg ? z.msg : "zlib error " + std::to_string(zr));
+                err = (name + " won't unpack: ") + (z.msg ? z.msg : "zlib error " + std::to_string(zr));
                 ok = false;
                 break;
             }
@@ -410,8 +433,8 @@ bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::s
     }
     bool closed = out.close();
     if (ok && !closed) { err = "the SD card didn't take all of " + part; ok = false; }
-    if (ok && wrote != e->size) { err = "OpenCodeNX.nro unpacked to " + std::to_string(wrote) + " bytes, not " + std::to_string(e->size); ok = false; }
-    if (ok && (uint32_t)crc != e->crc) { err = "OpenCodeNX.nro doesn't unpack to what was packed (its CRC-32 differs)"; ok = false; }
+    if (ok && wrote != e->size) { err = name + " unpacked to " + std::to_string(wrote) + " bytes, not " + std::to_string(e->size); ok = false; }
+    if (ok && (uint32_t)crc != e->crc) { err = name + " doesn't unpack to what was packed (its CRC-32 differs)"; ok = false; }
     if (ok && !is_nro(part)) { err = "what unpacked isn't a Switch app (no NRO header)"; ok = false; }
     if (!ok) { remove(part.c_str()); return false; }
     remove(out_path.c_str());
@@ -632,13 +655,13 @@ struct Stream {
     std::string err;
 };
 
-void unpack_stream(Mem& m, const std::string& part, Stream& s) {
+void unpack_stream(Mem& m, const std::string& part, const std::string& name, Stream& s) {
     const uint8_t* d = m.data.data();
     if (!m.wait(30) || le32(d) != 0x04034b50) return;
     uint16_t flags = le16(d + 6), method = le16(d + 8);
     size_t name_len = le16(d + 26), extra_len = le16(d + 28);
     if (!m.wait(30 + name_len + extra_len)) return;
-    if (std::string((const char*)d + 30, name_len) != kNro || (flags & 1) || method != 8) return;
+    if (std::string((const char*)d + 30, name_len) != name || (flags & 1) || method != 8) return;
     s.tried = true;
     File out(fopen(part.c_str(), "wb"));
     if (!out.f) { s.err = "can't write " + part; return; }
@@ -660,7 +683,7 @@ void unpack_stream(Mem& m, const std::string& part, Stream& s) {
         z.avail_out = (uInt)buf.size();
         zr = inflate(&z, Z_NO_FLUSH);
         if (zr != Z_OK && zr != Z_STREAM_END) {
-            s.err = std::string("OpenCodeNX.nro won't unpack: ") + (z.msg ? z.msg : "zlib error " + std::to_string(zr));
+            s.err = (name + " won't unpack: ") + (z.msg ? z.msg : "zlib error " + std::to_string(zr));
             break;
         }
         size_t n = buf.size() - z.avail_out;
@@ -681,9 +704,10 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
                const std::string& out_path, const std::function<bool(uint64_t, uint64_t)>& progress,
                std::string& err, const Fetch& opt) {
     err.clear();
+    const std::string& name = opt.entry;
     if (!size || size > (512u << 20)) {   // unknown or too big for memory: through the SD card
         std::string zip = out_path + ".zip";
-        bool ok = download(src, url, zip, size, sha256, progress, err) && unpack_nro(zip, out_path, err);
+        bool ok = download(src, url, zip, size, sha256, progress, err) && unpack_nro(zip, out_path, err, name);
         remove(zip.c_str());
         return ok;
     }
@@ -691,7 +715,7 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
     m.data.resize((size_t)size);
     std::string part = out_path + ".part";
     Stream s;
-    std::thread unpacker([&] { unpack_stream(m, part, s); });
+    std::thread unpacker([&] { unpack_stream(m, part, name, s); });
     Share share;
     std::string api = src.api + "/repos/";
     bool github = url.compare(0, api.size(), api) == 0;
@@ -772,20 +796,20 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
         File f(fopen(zip.c_str(), "wb"));
         bool ok = f.f && fwrite(m.data.data(), 1, m.data.size(), f.f) == m.data.size() && f.close();
         if (!ok) err = "can't write " + zip;
-        else ok = unpack_nro(zip, out_path, err);
+        else ok = unpack_nro(zip, out_path, err, name);
         remove(zip.c_str());
         return ok;
     }
     const Entry* e = nullptr;
     if (s.ok && entries(read, size, list, err))
         for (const Entry& x : list)
-            if (x.name == kNro && x.header == 0) e = &x;
-    if (!s.ok) err = s.err.empty() ? "OpenCodeNX.nro won't unpack" : s.err;
+            if (x.name == name && x.header == 0) e = &x;
+    if (!s.ok) err = s.err.empty() ? name + " won't unpack" : s.err;
     else if (!err.empty()) {}
-    else if (!e) err = "the zip's entry for OpenCodeNX.nro is damaged";
-    else if (e->size != s.wrote) err = "OpenCodeNX.nro unpacked to " + std::to_string(s.wrote) + " bytes, not " + std::to_string(e->size);
-    else if (e->crc != s.crc) err = "OpenCodeNX.nro doesn't unpack to what was packed (its CRC-32 differs)";
-    else if (e->packed != s.packed) err = "the zip's entry for OpenCodeNX.nro is damaged";
+    else if (!e) err = "the zip's entry for " + name + " is damaged";
+    else if (e->size != s.wrote) err = name + " unpacked to " + std::to_string(s.wrote) + " bytes, not " + std::to_string(e->size);
+    else if (e->crc != s.crc) err = name + " doesn't unpack to what was packed (its CRC-32 differs)";
+    else if (e->packed != s.packed) err = "the zip's entry for " + name + " is damaged";
     else if (!is_nro(part)) err = "what unpacked isn't a Switch app (no NRO header)";
     if (err.empty()) {
         remove(out_path.c_str());

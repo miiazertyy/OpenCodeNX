@@ -3,6 +3,9 @@
 A small homebrew app for the builds between releases. Start it from the
 Homebrew Menu, and it:
 
+0. updates itself: when a newer `OpenCodeNX-DevBuild` is out (from a later
+   commit of `main`), it downloads it, puts it in its own place, starts it,
+   and the new one goes on from step 1;
 1. asks GitHub for the newest build of `main` (the
    [build workflow](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)'s
    `OpenCodeNX-dev-<commit>` artifacts) and shows its commit, when it was
@@ -42,7 +45,8 @@ check means the zip is the one GitHub made, whoever passes it on.
 With a GitHub token in `/switch/OpenCodeNX/github-token.txt` (a fine-grained
 token with no permissions is enough for a public repository), the zip comes
 straight from GitHub instead. Without a token, GitHub answers 60 requests an
-hour per address, and each start uses two.
+hour per address, and each start uses two (three when the Dev Build updates
+itself first).
 
 ## How it downloads fast
 

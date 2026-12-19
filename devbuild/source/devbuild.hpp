@@ -26,6 +26,7 @@ namespace devbuild {
 
 constexpr const char* kRepo = "miiazertyy/OpenCodeNX";
 constexpr const char* kNro = "OpenCodeNX.nro";
+constexpr const char* kSelf = "OpenCodeNX-DevBuild.nro";   // the Dev Build itself
 
 // Where the requests go (tests point them at a pretend server).
 struct Source {
@@ -46,6 +47,10 @@ struct Build {
 // The newest build of main in GitHub's artifact list: named
 // OpenCodeNX-dev-<7 hex digits>, not expired, made by a push to main.
 bool newest_build(const oc::Json& list, Build& out, std::string& err);
+// The newest Dev Build itself: the artifact OpenCodeNX-DevBuild of a push to
+// main, not expired. Its version is "dev-" and its commit's first 7 digits,
+// as the build workflow gives it.
+bool newest_self(const oc::Json& list, Build& out);
 // Its run as the screen says it: "passed", "failed", "still running", ...
 std::string run_state(const oc::Json& run);
 // Where its zip comes from: GitHub with a token, else the proxy.
@@ -65,6 +70,7 @@ struct Fetch {
     uint64_t chunk = 2u << 20;    // bytes a request asks for
     int retries = 4;              // a part that breaks is asked for again from where it stopped
     std::function<void(int)> on_thread;   // first thing in each download thread (the console spreads them over its cores)
+    std::string entry = kNro;     // the file to unpack from the zip
 };
 // The fast way: the zip comes into memory over several connections at once
 // (byte ranges; one connection when the server doesn't take them), is
@@ -78,7 +84,7 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
 
 // Unpacks OpenCodeNX.nro from the artifact's zip to out_path (through
 // out_path + ".part"), checking its CRC-32 and size, and that it's an NRO.
-bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err);
+bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err, const std::string& name = kNro);
 bool is_nro(const std::string& path);
 // The version an NRO's NACP gives ("dev-9e701dc", "0.2.0"); "" when unknown.
 std::string nro_version(const std::string& path);

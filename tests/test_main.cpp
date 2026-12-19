@@ -12121,6 +12121,25 @@ TEST(dev_build_nro) {
     CHECK(!devbuild::newest_build(none, b, err) && contains(err, "no build of main"));
     CHECK(!devbuild::newest_build(Json::parse_or("{\"message\":\"Not Found\"}"), b, err));
 
+    // The Dev Build itself: the newest OpenCodeNX-DevBuild of main.
+    auto self_art = [&](uint64_t id, const std::string& made, const std::string& branch, bool expired, const std::string& sha) {
+        Json a = art(id, "OpenCodeNX-DevBuild", made, branch, expired, "sha256:" + hex64);
+        a["workflow_run"]["head_sha"] = sha;
+        return a;
+    };
+    Json selfs = Json::object();
+    selfs["artifacts"] = Json::array();
+    selfs["artifacts"].push_back(self_art(20, "2026-12-18T10:00:00Z", "main", false, "aaaaaaa" + std::string(33, '0')));
+    selfs["artifacts"].push_back(self_art(21, "2026-12-18T12:00:00Z", "a-pull-request", false, "ccccccc" + std::string(33, '0')));
+    selfs["artifacts"].push_back(self_art(22, "2026-12-18T13:00:00Z", "main", true, "ddddddd" + std::string(33, '0')));
+    selfs["artifacts"].push_back(self_art(23, "2026-12-18T11:00:00Z", "main", false, "bbbbbbb" + std::string(33, '0')));
+    selfs["artifacts"].push_back(art(24, "OpenCodeNX-dev-1234567", "2026-12-18T14:00:00Z", "main"));
+    devbuild::Build sb;
+    CHECK(devbuild::newest_self(selfs, sb));
+    CHECK(sb.artifact == 23 && sb.version == "dev-bbbbbbb" && sb.name == "OpenCodeNX-DevBuild" && sb.sha256 == hex64 && sb.size == 1023);
+    CHECK(!devbuild::newest_self(list, sb));   // its one has no commit id
+    CHECK(!devbuild::newest_self(none, sb));
+
     CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"success\"}")), std::string("passed"));
     CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"failure\"}")), std::string("failed"));
     CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"in_progress\",\"conclusion\":null}")), std::string("still running"));
@@ -12263,7 +12282,8 @@ TEST(dev_build_nro) {
     crc_wrong.crc_off = 3;
     std::map<std::string, std::string> blobs = {{"/blob/77.zip", the_zip}, {"/blob/big.zip", big_zip},
                                                 {"/blob/odd.zip", devb_zip({DevbEntry{"README.txt", "hello"}, e})},
-                                                {"/blob/crc.zip", devb_zip({crc_wrong})}};
+                                                {"/blob/crc.zip", devb_zip({crc_wrong})},
+                                                {"/blob/self.zip", devb_zip({DevbEntry{"OpenCodeNX-DevBuild.nro", devb_nro("dev-bbbbbbb", 90000)}})}};
     std::atomic<bool> ranges{false}, cut_parts{false};
     std::atomic<int> asked{0};
     Pretend gh;
@@ -12397,6 +12417,17 @@ TEST(dev_build_nro) {
     CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/none.zip", 5000, "", out, progress, err, fo));
     CHECK_EQ(err, std::string("the download answered 404 (the build may have expired; try again)"));
     CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, [](uint64_t, uint64_t) { return false; }, err, fo) && err == "stopped");
+    // The Dev Build's own zip: its .nro by name.
+    std::string self_zip = blobs["/blob/self.zip"], self_out = dir + "/OpenCodeNX-DevBuild.nro.new";
+    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), "", self_out, progress, err, fo));
+    CHECK_EQ(err, std::string("the build has no OpenCodeNX.nro in it (it has OpenCodeNX-DevBuild.nro)"));
+    fo.entry = devbuild::kSelf;
+    CHECK(devbuild::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), sha256_hex(self_zip), self_out, progress, err, fo));
+    CHECK(devbuild::nro_version(self_out) == "dev-bbbbbbb" && !devb_exists(self_out + ".part"));
+    std::string self_path = dir + "/OpenCodeNX-DevBuild.nro";
+    devb_write(self_path, devb_nro("dev-aaaaaaa", 100));
+    CHECK(devbuild::install(self_out, self_path, err) && devbuild::nro_version(self_path) == "dev-bbbbbbb");
+    fo.entry = devbuild::kNro;
     ranges = false;
     CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size() - 5, "", out, progress, err, fo) && contains(err, "bigger than GitHub said"));
     CHECK(devb_read(out) == "the copy before" && !devb_exists(out + ".part"));
