@@ -148,7 +148,7 @@ async function steps(s) {
   frame();
 }
 async function frame() {
-  if (vok) return;
+  if (vok && Date.now() - lastPic < 2500) return;   // the live picture comes: no need to ask
   try {
     const r = await fetch("/console/v1/screen.jpg", { headers: H });
     if (r.status === 401) { $("#signin").hidden = false; $("#live").hidden = true; return; }
@@ -171,6 +171,7 @@ async function status() {
 // finger follows the pointer. The live picture (/console/v1/live/video).
 const BTN = { A: 1, B: 2, X: 4, Y: 8, LSTICK: 16, RSTICK: 32, L: 64, R: 128, ZL: 256, ZR: 512, PLUS: 1024, MINUS: 2048, LEFT: 4096, UP: 8192, RIGHT: 16384, DOWN: 32768, HOME: 262144, CAPTURE: 524288 };
 const wsUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
+let lastPic = 0, picErr = "";
 let ws = null, ok = false, vws = null, vok = false, held = new Map(), keys = new Set(), sent = "", ping = 0, touching = false;
 const send = o => { if (ok) ws.send(JSON.stringify(o)); };
 function live() {
@@ -183,12 +184,22 @@ function live() {
     vws = new WebSocket(wsUrl("live/video?fps=15"));
     vws.binaryType = "arraybuffer";
     vws.onmessage = e => {
-      if (typeof e.data === "string") { vok = true; return; }
+      if (typeof e.data === "string") {
+        // {"video": mode, ...}, or {"error": why the picture didn't come}.
+        vok = true;
+        let d = {};
+        try { d = JSON.parse(e.data); } catch (x) {}
+        if (d.error) { picErr = "Live picture: " + d.error; $("#err").textContent = picErr; }
+        return;
+      }
       const u8 = new Uint8Array(e.data);
-      if (u8[0] !== 1 || busy2) return;
+      if (u8[0] !== 1) return;
+      lastPic = Date.now();
+      if (picErr) { if ($("#err").textContent === picErr) $("#err").textContent = ""; picErr = ""; }
+      if (busy2 && Date.now() - busy2 < 3000) return;   // the last one still decodes
       const u = URL.createObjectURL(new Blob([u8.subarray(1)], { type: "image/jpeg" })), old = shot;
-      busy2 = true;
-      $("#scr").onload = $("#scr").onerror = () => { busy2 = false; if (old) URL.revokeObjectURL(old); };
+      busy2 = Date.now();
+      $("#scr").onload = $("#scr").onerror = () => { busy2 = 0; if (old) URL.revokeObjectURL(old); };
       $("#scr").src = shot = u;
       $("#live").hidden = false;
     };
@@ -200,7 +211,7 @@ function live() {
   const j = JSON.stringify([b, 0, 0, 0, 0]);
   if (ok && (j !== sent || Date.now() - ping > 1000)) { send(j !== sent ? { pad: JSON.parse(j) } : { ping: 1 }); sent = j; ping = Date.now(); }
 }
-let busy2 = false;
+let busy2 = 0;   // when the picture being decoded came
 setInterval(() => { if (!document.hidden) live(); }, 20);
 document.querySelectorAll("[data-b]").forEach(b => {
   b.onpointerdown = e => { e.preventDefault(); b.setPointerCapture(e.pointerId); held.set(e.pointerId, b.dataset.b); b.t = Date.now(); };

@@ -15,6 +15,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <mutex>
@@ -122,6 +123,17 @@ public:
     virtual ~Backend() {}
     virtual Json info() = 0;  // firmware, Atmosphere, what works
     virtual bool screen_jpeg(std::string& out, bool overlays, std::string& err) = 0;
+    // The same into a buffer the caller keeps (the live picture's, cap
+    // bytes: 512 KB for the console's capture), so nothing is allocated
+    // for each picture.
+    virtual bool screen_jpeg_into(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) {
+        std::string out;
+        if (!screen_jpeg(out, overlays, err)) return false;
+        if (out.size() > cap) { err = "the picture is bigger than its buffer"; return false; }
+        memcpy(buf, out.data(), out.size());
+        size = out.size();
+        return true;
+    }
 
     // The virtual controller. pad_set attaches it on first use.
     virtual bool pad_set(const PadState& s, std::string& err) = 0;

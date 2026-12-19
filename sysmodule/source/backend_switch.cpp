@@ -100,6 +100,21 @@ public:
         return true;
     }
 
+    bool screen_jpeg_into(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) override {
+        if (!hosversionAtLeast(9, 0, 0)) { err = "screenshots need firmware 9.0.0 or later"; return false; }
+        std::lock_guard<std::mutex> g(caps_mu_);
+        if (!caps_) {
+            Result rc = capsscInitialize();
+            if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
+            caps_ = true;
+        }
+        u64 n = 0;
+        Result rc = capsscCaptureJpegScreenShot(&n, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
+        if (R_FAILED(rc)) { err = rc_text("the screenshot", rc); return false; }
+        size = n > cap ? cap : (size_t)n;
+        return true;
+    }
+
     bool heap(size_t& size, size_t& free_bytes, size_t& peak) override {
         char* lo = (char*)fake_heap_start;
         char* hi = (char*)fake_heap_end;

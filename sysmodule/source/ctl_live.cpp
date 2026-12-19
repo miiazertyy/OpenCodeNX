@@ -43,7 +43,7 @@ namespace {
 constexpr uint64_t kQuietMs = 3000;      // held with nothing heard this long: let go
 constexpr size_t kMaxMessage = 4096;     // a browser's message, at most
 constexpr int kDefaultFps = 15;
-constexpr size_t kVideoMinFree = 640 * 1024;   // a screenshot needs 512 KB for a moment
+constexpr size_t kPictureBuffer = 0x80000;     // the console's capture needs 512 KB
 constexpr uint64_t kButtonMask = 0xffffull | BTN_HOME | BTN_CAPTURE;
 
 uint64_t now_ms() {
@@ -470,15 +470,28 @@ void Server::video_reader() {
 // What live_video sends: the mode messages, the JPEG pictures and the head
 // of each H.264 message; and what the browser asks for.
 struct Server::LiveOut {
-    LiveOut(int fd_, Backend& be_) : fd(fd_), be(be_) {}
+    LiveOut(int fd_, Backend& be_, Server& s) : fd(fd_), be(be_), srv(s) {}
+    ~LiveOut() { free(pic); }
+    LiveOut(const LiveOut&) = delete;
+    LiveOut& operator=(const LiveOut&) = delete;
     int fd;
     Backend& be;
+    Server& srv;
+    // The JPEG pictures' buffer: taken once for the whole stream, as 512 KB
+    // taken and given back for each picture soon can't be found whole in
+    // the sysmodule's heap, which froze the picture after the first one.
+    // Given back while the game's video plays instead.
+    char* pic = nullptr;
+    void drop_picture_buffer() {
+        free(pic);
+        pic = nullptr;
+    }
     WsIn w;
     int fps = kDefaultFps;
     bool overlays = false, ok = true, key_asked = false;
     bool sound = false;       // the browser wants the game's sound
     bool can_sound = false;   // there is some to have (Switch Frame Tap)
-    std::string mode, why, jpg, last_err;
+    std::string mode, why, last_err;
     uint64_t pictures = 0, video_frames = 0;
 
     // {"video": mode, "fps": N, "why": ..., "source": ...}, when one changes.
@@ -511,21 +524,29 @@ struct Server::LiveOut {
     uint64_t picture() {
         uint64_t t0 = now_ms();
         std::string err;
-        size_t hs = 0, hf = 0, hp = 0;
-        if (be.heap(hs, hf, hp) && hf < kVideoMinFree) {
-            err = "the sysmodule is short of memory for the picture right now";
-        } else if (be.screen_jpeg(jpg, overlays, err)) {
+        size_t n = 0;
+        if (!pic) pic = (char*)malloc(kPictureBuffer);
+        if (!pic) {
+            size_t hs = 0, hf = 0, hp = 0;
+            err = "the sysmodule is short of memory for the picture (it needs 512 KB in one piece";
+            if (be.heap(hs, hf, hp)) err += "; " + std::to_string(hf / 1024) + " KB of its " + std::to_string(hs / 1024) + " KB are free";
+            err += "): close the console page in other browsers, or open the OpenCodeNX app, which shows it instead";
+        } else if (be.screen_jpeg_into(pic, kPictureBuffer, n, overlays, err)) {
             err.clear();
-            std::string h = ws_head(2, jpg.size() + 1) + '\x01';
-            ok = ok && send_all(fd, h.data(), h.size()) && send_all(fd, jpg.data(), jpg.size());
+            std::string h = ws_head(2, n + 1) + '\x01';
+            ok = ok && send_all(fd, h.data(), h.size()) && send_all(fd, pic, n);
             pictures++;
         }
-        if (ok && !err.empty() && err != last_err) ok = ws_send(fd, 1, "{\"error\":" + Json(err).dump() + "}");
+        if (!err.empty() && err != last_err) {
+            srv.note("live picture: " + err);
+            if (ok) ok = ws_send(fd, 1, "{\"error\":" + Json(err).dump() + "}");
+        }
         last_err = err;
         return t0 + (err.empty() ? 1000u / (unsigned)fps : 1000u);   // a second after a failed one
     }
     // The start of an H.264 message of n bytes: [2][8 bytes of time][...].
     bool video_head(uint64_t ts, size_t n) {
+        if (pic) drop_picture_buffer();
         char h[9];
         h[0] = 2;
         for (int i = 0; i < 8; i++) h[1 + i] = (char)(ts >> (8 * i));
@@ -546,7 +567,7 @@ struct Server::LiveOut {
 void Server::live_video(int fd, const std::string& query) {
     uint32_t gen = ++video_gen_;
     Open open(live_video_open_, [this] { looked(); });
-    LiveOut o(fd, be_);
+    LiveOut o(fd, be_, *this);
     int fps = atoi(query_param(query, "fps").c_str());
     if (fps > 0) o.fps = fps < 30 ? fps : 30;
     o.overlays = query_param(query, "overlays") == "1";
@@ -562,10 +583,11 @@ void Server::live_video(int fd, const std::string& query) {
     o.can_sound = tap;
     if (tap) video_from_tap(o, gen);
     else video_from_recorder(o, gen, want && video_watch(true));
-    o.jpg = std::string();
+    o.drop_picture_buffer();
     if (!o.w.closed)
         ws_send(fd, 8, gen != video_gen_ ? close_payload(4000, "another browser is watching the live picture") : close_payload(1000, ""));
-    note("live picture: stopped after " + std::to_string(o.pictures) + " pictures and " + std::to_string(o.video_frames) + " video frames");
+    note("live picture: stopped after " + std::to_string(o.pictures) + " pictures and " + std::to_string(o.video_frames) + " video frames" +
+         (o.last_err.empty() ? std::string() : " (the last picture: " + o.last_err + ")"));
 }
 
 // The console's recorder (grc:d): 720p, 30 frames a second, read by the
