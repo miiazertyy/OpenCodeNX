@@ -118,6 +118,17 @@ void respond(int fd, int code, const std::string& body, const std::string& type 
 }
 
 void json(int fd, const Json& j, int code = 200) { respond(fd, code, j.dump()); }
+
+// The picture type of a file's bytes, or "" when it isn't one.
+std::string image_type(const std::string& d) {
+    const unsigned char* b = (const unsigned char*)d.data();
+    if (d.size() > 8 && b[0] == 0x89 && d.compare(1, 3, "PNG") == 0) return "image/png";
+    if (d.size() > 3 && b[0] == 0xFF && b[1] == 0xD8) return "image/jpeg";
+    if (d.size() > 12 && d.compare(0, 4, "RIFF") == 0 && d.compare(8, 4, "WEBP") == 0) return "image/webp";
+    if (d.size() > 6 && d.compare(0, 4, "GIF8") == 0) return "image/gif";
+    if (d.size() > 2 && d.compare(0, 2, "BM") == 0) return "image/bmp";
+    return "";
+}
 void error(int fd, int code, const std::string& msg) { json(fd, Json::object().set("error", msg), code); }
 
 // Waits up to ms for fd to have something to read. On the console each
@@ -1898,7 +1909,8 @@ void Server::handle(int fd) {
                     if (c == '\r' || c == '\n' || (unsigned char)c >= 0x80) c = ' ';
                 extra = "X-Read-Only: " + why + "\r\n";
             }
-            respond(fd, 200, data, vfs::looks_binary(data) ? "application/octet-stream" : "text/plain; charset=utf-8", extra);
+            std::string type = image_type(data);
+            respond(fd, 200, data, !type.empty() ? type : vfs::looks_binary(data) ? "application/octet-stream" : "text/plain; charset=utf-8", extra);
             return;
         }
         if (m == "GET" && parts.size() == 2 && parts[1] == "list") {
@@ -2032,6 +2044,16 @@ void Server::handle(int fd) {
     }
 
     // ── Sessions ──
+    // A picture a tool returned in a conversation (the chat shows them):
+    // /blob/<session>/<name>.b64, as the image file it was. Its name is its
+    // hash, so it never changes.
+    if (m == "GET" && parts.size() == 3 && parts[0] == "blob") {
+        std::string bytes;
+        if (!e.picture(parts[1] + "/" + parts[2], bytes)) { error(fd, 404, "no such picture"); return; }
+        std::string type = image_type(bytes);
+        respond(fd, 200, bytes, type.empty() ? "application/octet-stream" : type, "Cache-Control: private, max-age=31536000, immutable\r\n");
+        return;
+    }
     if (parts.empty() || parts[0] != "session") { error(fd, 404, "no route for " + m + " " + req.path); return; }
     if (parts.size() == 1) {
         if (m == "GET") {

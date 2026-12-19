@@ -1342,7 +1342,7 @@ TEST(scroll_finger_that_stopped_does_not_fling) {
 
 // One HTTP request to the local server; returns the response body.
 static std::string http_call(int port, const std::string& method, const std::string& path, const std::string& body,
-                             const std::string& token = "", int* status = nullptr) {
+                             const std::string& token = "", int* status = nullptr, std::string* head = nullptr) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     sockaddr_in a{};
     a.sin_family = AF_INET;
@@ -1359,7 +1359,54 @@ static std::string http_call(int port, const std::string& method, const std::str
     close(fd);
     if (status) *status = out.size() > 12 ? atoi(out.c_str() + 9) : 0;
     size_t h = out.find("\r\n\r\n");
+    if (head) *head = out.substr(0, h);
     return h == std::string::npos ? out : out.substr(h + 4);
+}
+
+// Pictures a tool gave back are kept in blobs/; the chat fetches them with
+// the sign-in, as the image files they were. The file viewer gets pictures
+// with their type too.
+TEST(server_pictures) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    std::string png = std::string("\x89PNG\r\n\x1a\n", 8) + std::string(40, '\0') + "IEND";
+    std::string jpg = std::string("\xFF\xD8\xFF\xE0", 4) + "JFIF tail";
+    std::string bdir = "/switch/OpenCodeNX/blobs/ses_pictest";
+    vfs::mkdirs(bdir);
+    CHECK(vfs::write_file(bdir + "/00112233445566ff.b64", base64_encode(png)));
+    CHECK(vfs::write_file(bdir + "/0011223344556600.b64", base64_encode(jpg)));
+    CHECK(vfs::write_file("/switch/OpenCodeNX/test-pic.png", png));
+    std::string out;
+    CHECK(e.picture("ses_pictest/00112233445566ff.b64", out) && out == png);
+    CHECK(!e.picture("ses_pictest/../../auth.json", out));
+    Server srv(e);
+    int port = 0;
+    for (int p = 48801; p < 48821 && !port; p++)
+        if (srv.start(p, "pw")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    std::string head;
+    http_call(port, "GET", "/blob/ses_pictest/00112233445566ff.b64", "", "", &st);
+    CHECK_EQ(st, 401);   // the sign-in first
+    std::string body = http_call(port, "GET", "/blob/ses_pictest/00112233445566ff.b64", "", "pw", &st, &head);
+    CHECK_EQ(st, 200);
+    CHECK(body == png);
+    CHECK(head.find("Content-Type: image/png") != std::string::npos);
+    CHECK(head.find("max-age=31536000") != std::string::npos);
+    CHECK(head.find("no-store") == std::string::npos);
+    body = http_call(port, "GET", "/blob/ses_pictest/0011223344556600.b64", "", "pw", &st, &head);
+    CHECK(st == 200 && body == jpg && head.find("Content-Type: image/jpeg") != std::string::npos);
+    http_call(port, "GET", "/blob/ses_pictest/ffffffffffffffff.b64", "", "pw", &st);
+    CHECK_EQ(st, 404);
+    http_call(port, "GET", "/blob/..%2F..%2Fauth.json/0011223344556600.b64", "", "pw", &st);
+    CHECK_EQ(st, 404);
+    body = http_call(port, "GET", "/file?path=/switch/OpenCodeNX/test-pic.png", "", "pw", &st, &head);
+    CHECK(st == 200 && body == png && head.find("Content-Type: image/png") != std::string::npos);
+    srv.stop();
+    vfs::remove_tree(bdir);
+    vfs::remove_file("/switch/OpenCodeNX/test-pic.png");
 }
 
 // Browsers open connections ahead and leave them idle; with more of those

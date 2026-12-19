@@ -26,6 +26,8 @@ struct Line {
     bool has_bar = false;
     int indent = 0;       // pixels
     uint8_t act = 0;      // a tap on it: 1 shows or hides the thinking
+    uint16_t pic = 0;     // one of a picture's rows: the app's number for it (1+)
+    uint8_t pic_row = 0;  // which of its rows (it's drawn from the first)
 };
 
 using Measure = std::function<int(const std::string& text, uint8_t style)>;

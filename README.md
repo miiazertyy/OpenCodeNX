@@ -309,6 +309,11 @@ Like VS Code, OpenCodeNX works in a folder of your SD card.
 The WebUI has all of this too: the side panel's **Files** (with the same
 git colours) and **Changes** tabs, the editor, and **Settings › Folders**.
 
+Pictures show in the chat: the console's screenshots, images the agent
+read, and the ones you attach, under the line that made them. In the WebUI
+a click shows one full size, and a click on a file's path in a Read, Write
+or Edit line opens it (pictures included).
+
 #### Beyond the SD card
 
 **Open folder › Console** opens what's on the console itself, and the agent

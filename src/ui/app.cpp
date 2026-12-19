@@ -670,6 +670,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
                     l.runs = {run("▪ ", th.accent), run(p.path.empty() ? "attachment" : p.path, th.text),
                               run(p.mime.empty() ? "" : "  " + p.mime, th.muted)};
                     out.push_back(l);
+                    if (starts_with(p.mime, "image/")) pic_rows(chat_pic("", p.data), proto, out);
                 }
             }
             out.push_back(proto);
@@ -754,14 +755,23 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             if (!(compact && last_compact_)) add_spacer();
             push_lines(key, lines);
             last_compact_ = compact;
+            // Pictures it gave back (a screenshot, an image it read) under it.
+            const Json& atts = p.state.metadata["attachments"];
+            for (size_t k = 0; k < atts.size() && k < 4; k++)
+                if (starts_with(atts[k]["mime"].str(), "image/")) {
+                    uint16_t id = chat_pic(atts[k]["blob"].str(), atts[k]["data"].str());
+                    add_block(key + ":pic" + std::to_string(k) + gen, [&](std::vector<Line>& out) { pic_rows(id, proto, out); });
+                    last_compact_ = false;
+                }
         } else if (p.type == "file") {
             add_spacer();
             add_block(key, [&](std::vector<Line>& out) {
                 Line l = proto;
                 l.runs = {run("▪ ", th.accent), run(p.path, th.text), run("  " + p.mime, th.muted)};
                 out.push_back(l);
+                if (starts_with(p.mime, "image/")) pic_rows(chat_pic("", p.data), proto, out);
             });
-            last_compact_ = true;
+            last_compact_ = !starts_with(p.mime, "image/") || p.data.empty();
         }
     }
 
@@ -1294,10 +1304,14 @@ void App::draw_chat() {
         int sc = (int)std::floor(chat_sc_.pos);
         int first = std::max(0, (sc - top_pad) / lh);
         int y = chat_y_ + top_pad + first * lh - sc;
+        std::vector<std::pair<const Line*, int>> pics;
         for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh) {
             draw_line(*lines_[i], chat_x(), y, chat_w());
             if (lines_[i]->act == 1) add_hit(chat_x() - g_.char_w(), y, chat_w() + 2 * g_.char_w(), lh, [this] { toggle_thinking(); });
+            if (lines_[i]->pic && (lines_[i]->pic_row == 0 || i == (size_t)first)) pics.push_back({lines_[i], y - lines_[i]->pic_row * lh});
         }
+        pic_decoded_ = false;
+        for (auto& [l, py] : pics) draw_pic(l->pic, chat_x() + l->indent, py + lh / 2, chat_w() - l->indent - g_.char_w(), (kPicRows - 1) * lh);
 
         // Scrollbar.
         if (content_h_ > chat_h_) {
@@ -4666,6 +4680,63 @@ void App::open_tasks() {
     };
     tasks_drawn_ = frame_ms_;
     push_list(std::move(l));
+}
+
+uint16_t App::chat_pic(const std::string& blob, const std::string& data) {
+    if (blob.empty() && data.size() < 16) return 0;
+    std::string key = blob.empty() ? std::to_string(std::hash<std::string>{}(data)) + "#" + std::to_string(data.size()) : blob;
+    auto it = pic_ids_.find(key);
+    if (it != pic_ids_.end()) return it->second;
+    if (pics_.size() >= 60000) return 0;
+    ChatPic p;
+    p.blob = blob;
+    if (blob.empty()) p.data = data;
+    pics_.push_back(std::move(p));
+    return pic_ids_[key] = (uint16_t)pics_.size();
+}
+
+void App::pic_rows(uint16_t id, const Line& proto, std::vector<Line>& out) {
+    for (int r = 0; id && r < kPicRows; r++) {
+        Line l = proto;
+        l.pic = id;
+        l.pic_row = (uint8_t)r;
+        out.push_back(l);
+    }
+}
+
+void App::draw_pic(uint16_t id, int x, int y, int mw, int mh) {
+    ChatPic& p = pics_[id - 1];
+    p.used = ++pic_clock_;
+    if (p.img >= 0 && p.w > mw) { g_.drop_image(p.img); p.img = -1; }   // the chat got narrower
+    if (p.img < 0 && !p.bad) {
+        if (pic_decoded_) return;
+        pic_decoded_ = true;
+        std::string bytes;
+        if (p.blob.empty()) bytes = base64_decode(p.data);
+        else eng_.picture(p.blob, bytes);
+        img::Image im;
+        if (!img::png_decode(bytes, im) && !img::jpeg_decode(bytes, im)) p.bad = true;
+        else {
+            float s = std::min({1.0f, (float)mw / (float)im.w, (float)mh / (float)im.h});
+            int w = std::max(1, (int)((float)im.w * s)), h = std::max(1, (int)((float)im.h * s));
+            img::Image sm = s < 1 ? img::shrink(im, w, h) : std::move(im);
+            p.img = g_.add_image(sm.px.data(), sm.w, sm.h);
+            p.w = sm.w;
+            p.h = sm.h;
+            // The six seen last stay on the GPU.
+            for (int live = 7; live > 6;) {
+                ChatPic* old = nullptr;
+                live = 0;
+                for (auto& q : pics_)
+                    if (q.img >= 0 && ++live && (!old || q.used < old->used)) old = &q;
+                if (live > 6) { g_.drop_image(old->img); old->img = -1; }
+            }
+        }
+    }
+    if (p.img >= 0) {
+        g_.image(p.img, x, y);
+        g_.rect(x, y, p.w, p.h, th_->border);
+    } else g_.text(x, y, p.bad ? "▪ A picture in a format this screen doesn't draw: the WebUI shows it" : "▪ Picture…", th_->muted, 0, mw);
 }
 
 int App::nro_icon(const std::string& nro, int size) {

@@ -139,6 +139,9 @@ public:
     std::string create_session(const std::string& parent_id = "", const std::string& title = "", const std::string& agent = "");
     std::vector<SessionSummary> list_sessions(bool include_children = false);
     bool has_session(const std::string& id);
+    // A picture a tool returned (metadata.attachments[].blob), as the file
+    // it was (PNG, JPEG...).
+    bool picture(const std::string& blob, std::string& bytes);
     // Runs fn with the session locked (no copy). Returns false when unknown.
     bool with_session(const std::string& id, const std::function<void(const SessionInfo&)>& fn);
     bool session_copy(const std::string& id, SessionInfo& out);

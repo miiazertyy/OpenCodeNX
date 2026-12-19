@@ -578,6 +578,13 @@ std::vector<SessionSummary> Engine::list_sessions(bool include_children) {
     return out;
 }
 
+bool Engine::picture(const std::string& blob, std::string& bytes) {
+    std::string b64;
+    if (!store_.get_blob(blob, b64)) return false;
+    bytes = base64_decode(b64);
+    return !bytes.empty();
+}
+
 bool Engine::has_session(const std::string& id) {
     Lock lk(mu_);
     return rt(id) != nullptr;

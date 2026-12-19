@@ -440,6 +440,11 @@ summary:hover .chev { color: var(--icon); }
 .tool.err .ti { color: var(--bad); }
 .tool .er { color: var(--bad); white-space: pre-wrap; font-size: 13px; margin: 2px 0 4px 24px; word-break: break-word; }
 .tool .tb { margin: 4px 0 6px 24px; }
+.tool .ta[data-file] { cursor: pointer; } .tool .ta[data-file]:hover { color: var(--text); text-decoration: underline; }
+.tpics { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 6px 24px; }
+.tpics img, .uatt img { cursor: zoom-in; }
+.tpics img { display: block; max-height: 240px; max-width: min(100%, 420px); min-width: 48px; min-height: 48px; background: var(--l2); box-shadow: 0 0 0 0.5px var(--bd); }
+.fpic { display: block; max-width: 100%; max-height: 75vh; margin: 8px auto; }
 /* OpenCode's activity spinner, Soft Radar: 5x5 dots, the lit one sweeping
    clockwise around each ring with a fading trail, the centre steady. The
    dots and their curves are OpenCode's (spinner-radar.ts, MIT); see spin(). */
@@ -1307,12 +1312,12 @@ function toolHTML(p) {
   const q = s => `"${s}"`;
   switch (tool) {
     case "read":
-      ic = "file-document"; label = "Read"; arg = inp.filePath || arg; path = true;
+      ic = "file-document"; label = "Read"; arg = inp.filePath || arg; path = "file";
       if (inp.offset || inp.limit) extra = `${inp.offset ? "from line " + inp.offset : ""}${inp.offset && inp.limit ? ", " : ""}${inp.limit ? inp.limit + " lines" : ""}`;
       break;
     case "write": case "edit": case "patch":
       ic = "edit"; label = { write: "Write", edit: "Edit", patch: "Patch" }[tool];
-      if (tool !== "patch") { arg = inp.filePath || arg; path = true; }
+      if (tool !== "patch") { arg = inp.filePath || arg; path = "file"; }
       if (md_.added !== undefined) extra = `<span class="a">+${md_.added}</span> <span class="d">-${md_.removed}</span>`;
       if (md_.diff) body = diffHTML(md_.diff, 80);
       break;
@@ -1396,12 +1401,40 @@ function toolHTML(p) {
     case "power": ic = "monitor"; label = "Power"; arg = inp.action || ""; break;
   }
   const head = (running ? spin() : icon(failed ? "warning" : ic, "ti")) +
-    `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}">${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
+    `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}"${path === "file" ? ` data-file="${esc(arg)}" title="Open"` : ""}>${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
   const err = failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "";
   const cls = `part tool${running ? " run" : ""}${failed ? " err" : ""}`;
-  if (!body) return `<div class="${cls}"><div class="th">${head}</div>${err}</div>`;
+  const pics = picsHTML(md_.attachments);
+  if (!body) return `<div class="${cls}"><div class="th">${head}</div>${err}${pics}</div>`;
   const open = p.id in S.open ? S.open[p.id] : (details && ((tool !== "shell" && tool !== "runner") || running || !!err));
-  return `<details class="${cls}" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${head}${icon("chevron-right", "chev")}</summary>${err}<div class="tb">${body}</div></details>`;
+  return `<details class="${cls}" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${head}${icon("chevron-right", "chev")}</summary>${err}<div class="tb">${body}</div></details>${pics}`;
+}
+// Pictures a tool gave back (screenshots, images it read): the console keeps
+// them in blobs/, fetched once with the sign-in and kept as object URLs.
+const PIC = new Map();
+function picsHTML(list) {
+  const imgs = (Array.isArray(list) ? list : []).filter(a => a && (a.blob || a.data) && /^image\//.test(a.mime || "image/"));
+  if (!imgs.length) return "";
+  return `<div class="tpics">` + imgs.map(a => a.data ? `<img src="data:${esc(a.mime || "image/png")};base64,${esc(a.data)}" alt="Picture">`
+    : `<img data-blob="${esc(a.blob)}" alt="Picture"${typeof PIC.get(a.blob) === "string" ? ` src="${PIC.get(a.blob)}"` : ""}>`).join("") + "</div>";
+}
+function loadPics(root) {
+  for (const im of root.querySelectorAll("img[data-blob]:not([src])")) {
+    const k = im.dataset.blob, have = PIC.get(k);
+    if (have === false) { im.alt = "The picture didn't load"; continue; }
+    const p = typeof have === "string" ? Promise.resolve(have) : have || (async () => {
+      const r = await fetch("/blob/" + k.split("/").map(encodeURIComponent).join("/"), { headers: PW ? { Authorization: "Bearer " + PW } : {} });
+      if (!r.ok) { PIC.set(k, false); throw new Error(r.statusText); }
+      const u = URL.createObjectURL(await r.blob());
+      PIC.set(k, u);
+      return u;
+    })();
+    if (!have) PIC.set(k, p);
+    p.then(u => { document.querySelectorAll(`img[data-blob="${CSS.escape(k)}"]:not([src])`).forEach(i => { i.src = u; }); }, () => { im.alt = "The picture didn't load"; });
+  }
+}
+function showPic(src, alt) {
+  openModal(alt && alt !== "Picture" ? alt : "Picture", `<div class="fview"><img class="fpic" src="${esc(src)}" alt=""></div>`, null, "viewer");
 }
 
 // ─── Messages ───────────────────────────────────────────────────────────────
@@ -1442,7 +1475,7 @@ function msgHTML(m, idx) {
       const open = p.id in S.open ? S.open[p.id] : streaming;
       h += `<details class="part reason" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${icon("brain")}<span${streaming ? ' class="shim"' : ""}>Thinking</span>${icon("chevron-right", "chev")}</summary><div class="md">${md(p.text)}</div></details>`;
     } else if (p.type === "tool") h += toolHTML(p);
-    else if (p.type === "file") h += `<div class="part tool"><div class="th">${icon("file-document", "ti")}<span class="ta path">${esc(p.path)}</span><span class="tx">${esc(p.mime)}</span></div></div>`;
+    else if (p.type === "file") h += `<div class="part tool"><div class="th">${icon("file-document", "ti")}<span class="ta path"${p.path && p.path[0] === "/" ? ` data-file="${esc(p.path)}"` : ""}>${esc(p.path)}</span><span class="tx">${esc(p.mime)}</span></div>${p.data ? picsHTML([p]) : ""}</div>`;
   });
   if (info.error && info.error !== "Aborted") h += `<div class="errbox">${esc(info.error)}</div>`;
   const next = S.msgs[idx + 1];
@@ -1502,6 +1535,7 @@ function render() {
   const any = S.msgs.some(m => !m.info.synthetic);
   $("#sess").classList.toggle("draft", !any && !S.sid);
   $("#empty").hidden = any;
+  loadPics(box);
   if (follow) $("#chat").scrollTop = $("#chat").scrollHeight;
   renderStatus();
 }
@@ -1512,6 +1546,7 @@ function showOlder() {
   const before = anchor ? anchor.getBoundingClientRect().top : 0;
   const from = Math.max(0, winStart - STEP);
   box.insertAdjacentHTML("afterbegin", S.msgs.slice(from, winStart).map((m, k) => wrapMsg(m, from + k)).join(""));
+  loadPics(box);
   winStart = from;
   $("#older").hidden = winStart === 0;
   $("#olderbtn").textContent = `Show ${Math.min(STEP, winStart)} earlier messages`;
@@ -3133,6 +3168,11 @@ async function viewFile(path) {
       setTimeout(() => URL.revokeObjectURL(a.href), 4000);
     };
   };
+  if ((r.headers.get("content-type") || "").startsWith("image/")) {
+    const u = URL.createObjectURL(blob);
+    box.innerHTML = head("") + `<img class="fpic" src="${u}" alt="${esc(name)}">`;
+    return wire();
+  }
   if (!isText || blob.size > 2e6) {
     const text = isText ? (await blob.text()).slice(0, 300000) : null;
     box.innerHTML = head("") + (text == null ? `<div class="pnote">A binary file: download it to open it.</div>` :
@@ -3761,6 +3801,10 @@ function onSessionRow(e) {
 $("#sessions").onclick = onSessionRow;
 $("#hlist").onclick = onSessionRow;
 $("#msgs").addEventListener("click", e => {
+  const f = e.target.closest("[data-file]");
+  if (f) { e.preventDefault(); return viewFile(f.dataset.file); }
+  const im = e.target.closest(".tpics img[src], .uatt img");
+  if (im) return showPic(im.src, im.alt);
   const sm = e.target.closest("details[data-part] > summary");
   if (sm) { const d = sm.parentElement; S.open[d.dataset.part] = !d.open; return; }
   const c = e.target.closest("[data-cpcode]");

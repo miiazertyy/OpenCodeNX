@@ -463,6 +463,17 @@ private:
     // Homebrew icons drawn so far, by .nro and size: a Gfx picture, or -1.
     std::unordered_map<std::string, int> icons_;
     int nro_icon(const std::string& nro, int size);
+    // Pictures in the chat (screenshots, images a tool read, the user's
+    // own): decoded when they come into view, the last few kept.
+    struct ChatPic { std::string blob, data; int img = -1, w = 0, h = 0; uint64_t used = 0; bool bad = false; };
+    std::vector<ChatPic> pics_;
+    std::unordered_map<std::string, uint16_t> pic_ids_;
+    uint64_t pic_clock_ = 0;
+    bool pic_decoded_ = false;   // one decoded a frame
+    static constexpr int kPicRows = 12;
+    uint16_t chat_pic(const std::string& blob, const std::string& data);
+    void pic_rows(uint16_t id, const Line& proto, std::vector<Line>& out);
+    void draw_pic(uint16_t id, int x, int y, int w, int h);
     size_t example_ = 0;          // the example question in the empty prompt
     kb::Editor in_;   // the prompt
     std::vector<std::string> history_;
