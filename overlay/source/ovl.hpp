@@ -204,11 +204,19 @@ private:
     // it arrived after all.
     std::string pending_err_;
     uint64_t pending_failed_at_ = 0, pending_retry_at_ = 0;
+    // How many times it didn't go: after kTries it waits for Y (an agent
+    // that ends each time it gets it isn't sent it for ever).
+    int pending_tries_ = 0;
+    // The session's last message when it was kept: only a message after it
+    // can be this one (the same words sent before don't count).
+    std::string pending_after_;
+    static constexpr int kTries = 3;
     bool agent_down_ = false;    // the agent's last request failed on the way (no answer, the connection broke)
     void note_agent(const Reply& r);
     // A message is kept for this session and the agent, OpenCodeNX on this
     // console, doesn't answer: closing it lets the chat agent send it.
     bool stuck_app() const;
+    bool waits_for_y() const;   // a kept message that went kTries times without reaching the agent
     void retry_pending();
     bool pending_arrived(const std::string& text) const;
     bool paused_ = false;        // the agent on this console holds its port and answers nothing

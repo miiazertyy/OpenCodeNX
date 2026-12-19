@@ -12218,9 +12218,12 @@ TEST(overlay_chat) {
         add("m" + std::string(i < 10 ? "0" : "") + std::to_string(i), i % 2 ? "user" : "assistant",
             "Message " + std::to_string(i) + ": a paragraph long enough to wrap over a few lines of the panel, so the chat is taller than its room.");
 
-    std::atomic<int> mode{0};   // the agent: 0 answers; 1 resets everything; 2 takes the prompt, then resets
+    // The agent: 0 answers; 1 resets everything; 2 takes the prompt, then
+    // resets; 3 resets each prompt without taking it (it ends each time).
+    std::atomic<int> mode{0};
     std::string kind = "app";
     std::vector<std::string> prompts, closes;
+    int attempts = 0;
     Srv agentsrv, ocnxd;
     agentsrv.handle = [&](const std::string& m, const std::string& path, const std::string& body, bool& reset) {
         if (mode == 1) { reset = true; return std::string(); }
@@ -12232,6 +12235,11 @@ TEST(overlay_chat) {
         if (m == "POST" && path == "/session/ses_chat/prompt_async") {
             Json b;
             Json::parse(body, b);
+            if (mode == 3) {
+                attempts++;
+                reset = true;
+                return std::string();
+            }
             if (mode == 2) {   // it took it, then ended before answering
                 prompts.push_back(b["parts"][0]["text"].str());
                 add("m9" + std::to_string(prompts.size()), "user", b["parts"][0]["text"].str());
@@ -12411,6 +12419,22 @@ TEST(overlay_chat) {
     CHECK(!contains(d, "KEPT"));
     CHECK(prompts.size() == 2);
     CHECK(contains(d, "user: q\n"));
+
+    // An agent that ends each time it gets the message: it's tried three
+    // times, then waits for Y.
+    mode = 3;
+    step(ovl::K_A);
+    step(ovl::K_A);
+    d = step(ovl::K_PLUS);
+    CHECK(contains(d, "KEPT q ("));
+    for (int i = 0; i < 10; i++) d = step();
+    CHECK_EQ(attempts, 3);
+    CHECK(contains(d, "WAITS Y sends it again") && !contains(d, "STUCK"));
+    shot("chat-waits");
+    mode = 0;
+    d = step(ovl::K_Y);
+    CHECK(prompts.size() == 3 && prompts[2] == "q");
+    CHECK(!contains(d, "KEPT") && !contains(d, "WAITS"));
 
     vfs::remove_tree("/ovch");
 }

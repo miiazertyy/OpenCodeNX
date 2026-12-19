@@ -928,6 +928,7 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
         pending_sid_ = sid;
         pending_err_.clear();
         pending_failed_at_ = 0;
+        pending_tries_ = 0;
         bool start = agents_known_ && chat_ == "stopped";
         if (start)
             request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
@@ -948,9 +949,15 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
         pending_sid_ = id;
         pending_err_ = why;
         pending_failed_at_ = now_ ? now_ : 1;
-        pending_retry_at_ = now_ + 2000;
-        toast("Not sent: " + why + ". It's kept and goes again when the agent answers", 5000);
-        log("a message didn't reach the agent (" + why + "): it's kept and goes again when the agent answers");
+        if (pending_tries_ == 0)
+            pending_after_ = id == sid_ && brief_.size() ? brief_[brief_.size() - 1]["id"].str() : "";
+        pending_tries_++;
+        pending_retry_at_ = now_ + 2000 * (uint64_t)pending_tries_;
+        bool again = pending_tries_ < kTries;
+        toast(again ? "Not sent: " + why + ". It's kept and goes again when the agent answers"
+                    : "Not sent: " + why + ". Y in the chat sends it again", 5000);
+        log("a message didn't reach the agent (" + why + ", " + std::to_string(pending_tries_) +
+            (pending_tries_ == 1 ? " time" : " times") + "): " + (again ? "it goes again when the agent answers" : "it waits for Y"));
         next_poll_ = 0;
     };
     // Typed now (from the keyboard), or typed before an agent answered: that
@@ -975,10 +982,9 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
             if (direct || screen_ == S_HOME) open_session(id, r.json["title"].str());
             else toast("Sent: a new session started");
             request("POST", agent_url("/session/" + id + "/prompt_async"), b, tok, [this, text, id, keep](Reply& r2) {
-                if (!r2.ok()) {
-                    if (r2.status == 0) keep(text, "ask", id, r2.error);
-                    else toast(r2.error);
-                }
+                if (r2.ok()) pending_tries_ = 0;
+                else if (r2.status == 0) keep(text, "ask", id, r2.error);
+                else toast(r2.error);
                 next_poll_ = 0;
             });
         });
@@ -986,6 +992,7 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
     } else {
         request("POST", agent_url("/session/" + sid + "/prompt_async"), b, tok, [this, direct, text, sid, keep](Reply& r) {
             if (r.ok()) {
+                pending_tries_ = 0;
                 if (!direct) toast("Sent");
             } else if (r.status == 0) {
                 keep(text, "ask", sid, r.error);
@@ -1020,6 +1027,7 @@ bool App::pending_arrived(const std::string& want) const {
     const auto& ms = brief_.elements();
     for (size_t i = ms.size(); i-- > 0;) {
         const Json& m = ms[i];
+        if (!pending_after_.empty() && m["id"].string_ref() == pending_after_) return false;
         if (m["role"].string_ref() != "user") continue;
         const std::string& t = m["text"].string_ref();
         if (t == want) return true;
@@ -1038,7 +1046,9 @@ bool App::pending_arrived(const std::string& want) const {
 // agent answers: in its own session, after the agent's newer copy of it
 // shows the message isn't there already.
 void App::retry_pending() {
-    if (pending_text_.empty() || !pending_failed_at_ || agent_down_ || paused_ || !agent() || now_ < pending_retry_at_) return;
+    if (pending_text_.empty() || !pending_failed_at_ || pending_tries_ >= kTries || agent_down_ || paused_ || !agent() ||
+        now_ < pending_retry_at_)
+        return;
     bool here = screen_ == S_SESSION && pending_purpose_ != "new" && pending_sid_ == sid_;
     if (here && agent_brief_at_ <= pending_failed_at_) return;
     std::string t, p, sid;
@@ -1048,6 +1058,7 @@ void App::retry_pending() {
     pending_err_.clear();
     pending_failed_at_ = 0;
     if (here && pending_arrived(t)) {
+        pending_tries_ = 0;
         log("the message that seemed lost had reached the agent");
         return;
     }
@@ -1214,6 +1225,17 @@ void App::session_input(const Input& in) {
             close_armed_ = now_ + 4000;
             toast("Y again closes OpenCodeNX");
         }
+    } else if ((in.down & K_Y) && waits_for_y()) {
+        std::string t, p, sid;
+        t.swap(pending_text_);
+        p.swap(pending_purpose_);
+        sid.swap(pending_sid_);
+        pending_err_.clear();
+        pending_failed_at_ = 0;
+        pending_tries_ = 0;
+        log("Y: the kept message goes again");
+        send_to(t, p, sid);
+        screen_ = S_SESSION;
     }
     if ((in.down & K_X) && sbusy_ && agent())
         request("POST", agent_url("/session/" + sid_ + "/abort"), "{}", agent()->token, [this](Reply& r) {
@@ -1240,6 +1262,7 @@ std::string App::describe() {
         for (const auto& p : perms_.elements())
             if (p["sessionID"].str() == sid_) out += "ASK " + p["permission"].str() + ": " + p["title"].str() + "\n";
         if (stuck_app()) out += "STUCK Y closes OpenCodeNX\n";
+        else if (waits_for_y()) out += "WAITS Y sends it again\n";
     } else {
         out = "keyboard " + kb_purpose_ + ": " + kb_text_ + "\n";
     }
@@ -1365,6 +1388,10 @@ void App::draw_home(Canvas& c) {
     draw_footer(c, hints);
 }
 
+bool App::waits_for_y() const {
+    return !pending_text_.empty() && pending_failed_at_ && pending_tries_ >= kTries && pending_sid_ == sid_ && agent();
+}
+
 bool App::stuck_app() const {
     const Agent* a = agent();
     if (!a || pending_text_.empty() || !pending_failed_at_ || pending_sid_ != sid_) return false;
@@ -1413,7 +1440,7 @@ void App::lay_out_session() {
         }
     }
     bool pend = !pending_text_.empty() && pending_purpose_ != "new" && pending_sid_ == sid_;
-    if (pend) { mix(pending_text_); mix(pending_err_); mixn(pending_failed_at_ ? 1 : 0); }
+    if (pend) { mix(pending_text_); mix(pending_err_); mixn(pending_failed_at_ ? 1 : 0); mixn((uint64_t)pending_tries_); }
     mixn(sbusy_);
     if (k == slayout_key_ && !slines_.empty()) return;
     int old_total = stotal_;
@@ -1573,8 +1600,9 @@ void App::lay_out_session() {
         gap(8, C_USER, C_DIM);
         markdown(pending_text_, L + 14, R - L - 26, 0xFFB8B8B8, C_USER, C_DIM);
         gap(4, C_USER, C_DIM);
-        text(pending_failed_at_ ? "Not sent: " + pending_err_ + ". It goes again when the agent answers."
-                                : "Waiting for an agent: it goes as soon as one answers.",
+        text(!pending_failed_at_ ? "Waiting for an agent: it goes as soon as one answers."
+             : pending_tries_ >= kTries ? "Not sent (" + std::to_string(pending_tries_) + " tries): " + pending_err_ + ". Y sends it again."
+                                        : "Not sent: " + pending_err_ + ". It goes again when the agent answers.",
              12, pending_failed_at_ ? C_BAD : C_DIM, L + 14, R - L - 26, C_USER, C_DIM);
         gap(8, C_USER, C_DIM);
         gap(14);
@@ -1789,6 +1817,7 @@ void App::draw_session(Canvas& c) {
     draw_footer(c, perm ? "A Once   X Always   Y Reject   B Back"
                      : question ? "A Answer   Y Dismiss   B Back"
                      : stuck ? "Y Close OpenCodeNX   A Ask   B Back"
+                     : waits_for_y() ? "Y Send again   A Ask   B Back"
                      : sbusy_ ? "A Ask   X Stop   B Back   ZR Newest" : "A Ask   B Back   L/R Page   ZR Newest");
 }
 
