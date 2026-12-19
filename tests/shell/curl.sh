@@ -4,7 +4,7 @@
 # headers, -d and its forms, -G, --json, -F, -u, -b and -c, -e, -r, -C -,
 # -T, -o, -O, -J, -i, -I, -D, -w, -L, -f and --fail-with-body, exit codes.
 # needs: curl nc
-P=39301 Q=39302
+P=29301 Q=29302
 mask() {
     tr -d '\r' | sed -e 's/^User-Agent: .*/User-Agent: UA/' \
         -e 's/-\{10,\}[0-9a-zA-Z]\{8,\}/BOUNDARY/g' \

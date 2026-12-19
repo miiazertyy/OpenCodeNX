@@ -16,7 +16,7 @@ nc -zv 127.0.0.1 0; echo "rc=$?"
 nc -zv 127.0.0.1 70000; echo "rc=$?"
 nc -zv 127.0.0.1 foo; echo "rc=$?"
 nc -zv 127.0.0.1 http; echo "rc=$?"
-nc -zvn localhost 39133; echo "rc=$?"
+nc -zvn localhost 29133; echo "rc=$?"
 nc -l -z 1; echo "rc=$?"
 nc -k 1 2; echo "rc=$?"
 nc -l -p 1 2 3; echo "rc=$?"
@@ -28,10 +28,10 @@ nc -M 300 127.0.0.1 1; echo "rc=$?"
 nc -i -1 127.0.0.1 1; echo "rc=$?"
 nc -ul -x 1.2.3.4 127.0.0.1 1; echo "rc=$?"
 nc -x 1.2.3.4 -u 127.0.0.1 1; echo "rc=$?"
-nc -zv 127.0.0.1 39130-39132; echo "rc=$?"
-nc -zv 127.0.0.1 39132-39130; echo "rc=$?"
+nc -zv 127.0.0.1 29130-29132; echo "rc=$?"
+nc -zv 127.0.0.1 29132-29130; echo "rc=$?"
 nc -zv 127.0.0.1 1-x; echo "rc=$?"
-P=39141
+P=29141
 nc -l 127.0.0.1 $P > got1 &
 sleep 0.5
 echo hello | nc -N 127.0.0.1 $P; echo "rc=$?"

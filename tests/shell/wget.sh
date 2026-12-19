@@ -8,7 +8,7 @@
 # needs: wget python3 nc
 # skip-unless: wget --version | grep -q '^GNU Wget 1\.2[1-5]'
 type serve >/dev/null 2>&1 || serve() { exec python3 -u -m http.server "$@"; }
-P=39501 N=39502 X=39503
+P=29501 N=29502 X=29503
 U=http://127.0.0.1:$P
 mkdir -p site/sub/deep site/other work
 printf 'hello\n' > site/a.txt

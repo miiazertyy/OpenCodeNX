@@ -29,7 +29,7 @@ printf '<h1>index</h1>\n' > site/idx/index.html
 awk 'BEGIN { for (i = 0; i < 30000; i++) print "line " i }' > site/big.txt
 for f in site/a.txt site/b.txt site/idx/index.html site/files/*; do touch -d @1704164645 "$f"; done
 touch -d @1704164645 site/files/.hidden
-P=39181 Q=39182
+P=29181 Q=29182
 serve -b 127.0.0.1 -d site $P > out1.log 2> err1.log &
 S1=$!
 serve -b 127.0.0.1 -d site -p HTTP/1.1 $Q > out2.log 2> err2.log &
