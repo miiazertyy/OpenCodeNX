@@ -9,8 +9,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
-#include <functional>
-#include <set>
 #include <vector>
 
 namespace ovl {
@@ -198,149 +196,274 @@ private:
     int hex_n_ = 0;
 };
 
-// The events of one value written back as (small) JSON.
-struct Writer {
-    std::string out;
-    std::vector<bool> first;   // per open container: nothing written in it yet
-    bool after_key = false;
-    void sep() {
-        if (after_key) { after_key = false; return; }
-        if (!first.empty()) {
-            if (!first.back()) out += ',';
-            first.back() = false;
-        }
+// A sink that knows how deep it is and the last key at each depth: k[d]
+// is the key of what's being read at depth d (1: the top object's keys).
+struct Tracked : Scanner::Sink {
+    int depth = 0;
+    std::vector<std::string> k = std::vector<std::string>(2);
+    void down() {
+        depth++;
+        if ((int)k.size() <= depth) k.resize(depth + 1);
+        k[depth].clear();
     }
-    void open(char c) { sep(); out += c; first.push_back(true); }
-    void close(char c) { out += c; if (!first.empty()) first.pop_back(); }
-    void key(const std::string& k) { sep(); out += Json(k).dump(); out += ':'; after_key = true; }
-    void string(const std::string& s, bool cut) { sep(); out += Json(cut ? "\xE2\x80\xA6" + s : s).dump(); }
-    void literal(const std::string& v) { sep(); out += v.empty() ? "null" : v; }
+    void key(const std::string& key) override { k[depth] = key; }
+    const std::string& at(int d) const {
+        static const std::string none;
+        return d >= 0 && d < (int)k.size() ? k[d] : none;
+    }
 };
 
-// A file through the scanner, 32 KB at a time.
-bool scan_file(const std::string& path, Scanner& sc) {
-    FILE* f = fopen(path.c_str(), "rb");
-    if (!f) return false;
-    std::vector<char> buf(32 * 1024);
-    size_t n;
-    while ((n = fread(buf.data(), 1, buf.size(), f)) > 0) sc.feed(buf.data(), n);
-    sc.end();
-    fclose(f);
-    return true;
+// What the overlay shows of a message, and nothing more: its text (the
+// end of it), its last few tools' titles and how they went, its error.
+// A tool's input, output and metadata are never kept.
+struct Msg {
+    std::string id, role, text, error;
+    bool synthetic = false, done = false;
+    std::deque<std::pair<std::string, std::string>> tools;   // title, status
+};
+constexpr size_t kMsgText = 3000;   // the end of a message's text kept
+constexpr size_t kMsgTools = 12;    // its last tools kept
+
+// The end of s, at most n bytes, at the start of a character.
+void keep_end(std::string& s, size_t n) {
+    if (s.size() <= n) return;
+    size_t from = s.size() - n;
+    while (from < s.size() && ((unsigned char)s[from] & 0xC0) == 0x80) from++;
+    s.erase(0, from);
 }
 
-// The messages of a session, the last few kept: in order, with every id
-// seen, so a change from the log to an older one is told from a new one.
+// A message read from its events: b is the depth of its object. Its keys
+// are at b, its time's at b + 1, each part's at b + 2 and a tool part's
+// state's at b + 3.
+struct MsgReader {
+    int b = 0;
+    Msg m;
+    bool in_part = false, p_syn = false;
+    std::string p_type, p_text, p_tool, p_title, p_status;
+    void start(int base) {
+        m = Msg();
+        b = base;
+        in_part = false;
+    }
+    void open(const Tracked& t, char c) {
+        if (t.depth == b + 2 && c == '{' && t.at(b) == "parts") {
+            in_part = true;
+            p_syn = false;
+            p_type.clear(), p_text.clear(), p_tool.clear(), p_title.clear(), p_status.clear();
+        }
+    }
+    void close(const Tracked& t) {
+        if (t.depth != b + 2 || !in_part) return;
+        in_part = false;
+        if (p_syn) return;
+        if (p_type == "text" && !p_text.empty()) {
+            if (!m.text.empty()) m.text += "\n\n";
+            m.text += p_text;
+            keep_end(m.text, kMsgText);
+        } else if (p_type == "tool") {
+            m.tools.emplace_back(p_title.empty() ? p_tool : p_title, p_status);
+            if (m.tools.size() > kMsgTools) m.tools.pop_front();
+        }
+    }
+    void str(const Tracked& t, const std::string& s) {
+        int d = t.depth;
+        const std::string& key = t.at(d);
+        if (d == b) {
+            if (key == "id") m.id = s;
+            else if (key == "role") m.role = s;
+            else if (key == "error") m.error = s;
+        } else if (t.at(b) == "error" && key == "message") {
+            m.error = s;   // {name, data: {message}}
+        } else if (in_part && d == b + 2) {
+            if (key == "type") p_type = s;
+            else if (key == "text") p_text = s;
+            else if (key == "tool") p_tool = s;
+        } else if (in_part && d == b + 3 && t.at(b + 2) == "state") {
+            if (key == "status") p_status = s;
+            else if (key == "title") p_title = s;
+        }
+    }
+    void lit(const Tracked& t, const std::string& v) {
+        int d = t.depth;
+        if (d == b && t.at(b) == "synthetic") m.synthetic = v == "true";
+        else if (d == b + 1 && t.at(b) == "time" && t.at(d) == "completed") m.done = !v.empty() && v != "null" && v != "0";
+        else if (in_part && d == b + 2 && t.at(d) == "synthetic") p_syn = v == "true";
+    }
+};
+
+uint64_t hash_id(const std::string& s) {
+    uint64_t h = 1469598103934665603ull;
+    for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
+    return h;
+}
+
+// The messages of a session, the last few kept: in order, and every id
+// seen (8 bytes each), so a change from the log to an older message is
+// told from a new one.
 struct Messages {
     size_t keep;
-    std::deque<Json> last;
-    std::set<std::string> ids;
-    void add(Json m) {
-        std::string id = m["id"].str();
-        if (id.empty()) return;
+    std::deque<Msg> last;
+    std::vector<uint64_t> seen;
+    bool sorted = false;
+    void add(Msg&& m) {
+        if (m.id.empty()) return;
         for (auto& x : last)
-            if (x["id"].str() == id) { x = std::move(m); return; }
-        if (ids.count(id)) return;   // an older message than these
-        ids.insert(id);
+            if (x.id == m.id) { x = std::move(m); return; }
+        uint64_t h = hash_id(m.id);
+        if (sorted) {
+            auto it = std::lower_bound(seen.begin(), seen.end(), h);
+            if (it != seen.end() && *it == h) return;   // an older message than these
+            seen.insert(it, h);
+        } else {
+            seen.push_back(h);   // <id>.json: each once
+        }
         last.push_back(std::move(m));
         while (last.size() > keep) last.pop_front();
     }
+    void file_read() {
+        std::sort(seen.begin(), seen.end());
+        sorted = true;
+    }
 };
 
-// <id>.json: its title and logGen, and each message.
-struct SessionSink : Scanner::Sink {
+// <id>.json: its title and logGen, and each message (at depth 3).
+struct SessionSink : Tracked {
     Messages& msgs;
-    std::string title, log_gen, k1;
-    int depth = 0;
-    bool in_messages = false;
-    Writer* w = nullptr;
-    Writer cur;
-    int cap_depth = 0;
+    std::string title, log_gen;
+    bool reading = false;
+    MsgReader r;
     explicit SessionSink(Messages& m) : msgs(m) {}
     void open(char c) override {
-        depth++;
-        if (w) { w->open(c); return; }
-        if (depth == 2 && k1 == "messages" && c == '[') in_messages = true;
-        else if (depth == 3 && in_messages && c == '{') {
-            cur = Writer();
-            w = &cur;
-            cap_depth = 3;
-            w->open(c);
+        down();
+        if (reading) r.open(*this, c);
+        else if (depth == 3 && c == '{' && at(1) == "messages") {
+            reading = true;
+            r.start(3);
         }
     }
-    void close(char c) override {
-        if (w) {
-            w->close(c);
-            if (depth == cap_depth) {
-                Json m;
-                if (Json::parse(cur.out, m, nullptr, false) && m.is_object()) msgs.add(std::move(m));
-                w = nullptr;
-                cur = Writer();
+    void close(char) override {
+        if (reading) {
+            if (depth == 3) {
+                reading = false;
+                msgs.add(std::move(r.m));
+            } else {
+                r.close(*this);
             }
-        } else if (depth == 2 && in_messages) {
-            in_messages = false;
         }
         depth--;
     }
-    void key(const std::string& k) override {
-        if (w) { w->key(k); return; }
-        if (depth == 1) k1 = k;
-    }
-    void string(const std::string& s, bool cut) override {
-        if (w) { w->string(s, cut); return; }
-        if (depth == 1 && k1 == "title") title = s;
+    void string(const std::string& s, bool) override {
+        if (reading) r.str(*this, s);
+        else if (depth == 1 && at(1) == "title") title = s;
     }
     void literal(const std::string& v) override {
-        if (w) { w->literal(v); return; }
-        if (depth == 1 && k1 == "logGen") log_gen = v;
+        if (reading) r.lit(*this, v);
+        else if (depth == 1 && at(1) == "logGen") log_gen = v;
     }
 };
 
-// <id>.log: lines of {"g": gen, "m": message} or {"g": gen, "s": session}.
-struct LogSink : Scanner::Sink {
+// <id>.log: lines of {"g": gen, "m": message} or {"g": gen, "s": session},
+// each applied when it's done and of the file's generation.
+struct LogSink : Tracked {
     Messages& msgs;
-    std::string want_gen, k1, k2, gen, title, line_title;
-    bool have_title = false;
-    int depth = 0;
-    Writer* w = nullptr;
-    Writer cur;
-    bool have_m = false;
+    std::string want_gen, gen, title, line_title;
+    bool have_title = false, have_m = false, reading = false;
+    MsgReader r;
     LogSink(Messages& m, std::string g) : msgs(m), want_gen(std::move(g)) {}
     void open(char c) override {
-        depth++;
-        if (depth == 1) { gen.clear(); have_m = false; have_title = false; cur = Writer(); return; }
-        if (w) { w->open(c); return; }
-        if (depth == 2 && k1 == "m" && c == '{') {
-            w = &cur;
-            w->open(c);
+        down();
+        if (depth == 1) {
+            gen.clear();
+            have_m = have_title = reading = false;
+        } else if (reading) {
+            r.open(*this, c);
+        } else if (depth == 2 && c == '{' && at(1) == "m") {
+            reading = true;
+            r.start(2);
         }
     }
-    void close(char c) override {
-        if (w) {
-            w->close(c);
-            if (depth == 2) { w = nullptr; have_m = true; }
-        }
-        if (depth == 1 && !gen.empty() && strtod(gen.c_str(), nullptr) == strtod(want_gen.c_str(), nullptr)) {
-            Json m;
-            if (have_m && Json::parse(cur.out, m, nullptr, false) && m.is_object()) msgs.add(std::move(m));
+    void close(char) override {
+        if (reading) {
+            if (depth == 2) {
+                reading = false;
+                have_m = true;
+            } else {
+                r.close(*this);
+            }
+        } else if (depth == 1 && !gen.empty() && strtod(gen.c_str(), nullptr) == strtod(want_gen.c_str(), nullptr)) {
+            if (have_m) msgs.add(std::move(r.m));
             if (have_title) title = line_title;
         }
         depth--;
     }
-    void key(const std::string& k) override {
-        if (w) { w->key(k); return; }
-        if (depth == 1) k1 = k;
-        else if (depth == 2) k2 = k;
-    }
-    void string(const std::string& s, bool cut) override {
-        if (w) { w->string(s, cut); return; }
-        if (depth == 2 && k1 == "s" && k2 == "title") { line_title = s; have_title = true; }
+    void string(const std::string& s, bool) override {
+        if (reading) r.str(*this, s);
+        else if (depth == 2 && at(1) == "s" && at(2) == "title") {
+            line_title = s;
+            have_title = true;
+        }
     }
     void literal(const std::string& v) override {
-        if (w) { w->literal(v); return; }
-        if (depth == 1 && k1 == "g") gen = v;
+        if (reading) r.lit(*this, v);
+        else if (depth == 1 && at(1) == "g") gen = v;
     }
 };
+
+// sessions.index: {"v": 1, "sessions": {id: {id, title, parentID, updated,
+// messages, ...}}}, the newest few kept.
+struct IndexSink : Tracked {
+    struct E {
+        std::string id, title;
+        int64_t updated = 0, messages = 0;
+        bool child = false;
+    };
+    size_t limit;
+    std::vector<E> list;
+    E cur;
+    bool any = false;
+    explicit IndexSink(size_t n) : limit(n) {}
+    void trim(size_t n) {
+        if (list.size() <= n) return;
+        std::partial_sort(list.begin(), list.begin() + n, list.end(), [](const E& a, const E& b) { return a.updated > b.updated; });
+        list.resize(n);
+    }
+    void open(char c) override {
+        down();
+        if (depth == 2 && at(1) == "sessions") any = true;
+        if (depth == 3 && c == '{' && at(1) == "sessions") cur = E();
+    }
+    void close(char) override {
+        if (depth == 3 && at(1) == "sessions" && !cur.child && !cur.id.empty()) {
+            list.push_back(std::move(cur));
+            if (list.size() > 2 * limit + 16) trim(limit);
+        }
+        depth--;
+    }
+    void string(const std::string& s, bool) override {
+        if (depth != 3 || at(1) != "sessions") return;
+        const std::string& key = at(3);
+        if (key == "id") cur.id = s;
+        else if (key == "title") cur.title = s;
+        else if (key == "parentID") cur.child = !s.empty();
+    }
+    void literal(const std::string& v) override {
+        if (depth != 3 || at(1) != "sessions") return;
+        if (at(3) == "updated") cur.updated = (int64_t)strtod(v.c_str(), nullptr);
+        else if (at(3) == "messages") cur.messages = (int64_t)strtod(v.c_str(), nullptr);
+    }
+};
+
+// A file through the scanner, 16 KB at a time.
+bool scan_file(const std::string& path, Scanner& sc) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    static char buf[16 * 1024];   // one reader at a time (the disk thread)
+    size_t n;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) sc.feed(buf, n);
+    sc.end();
+    fclose(f);
+    return true;
+}
 
 bool safe_id(const std::string& id) {
     if (id.empty() || id.size() > 100) return false;
@@ -352,47 +475,34 @@ bool safe_id(const std::string& id) {
 // The last n bytes of s, at the start of a character, after "…".
 std::string tail(const std::string& s, size_t n) {
     if (s.size() <= n) return s;
-    size_t cut = s.size() - n;
-    while (cut < s.size() && ((unsigned char)s[cut] & 0xC0) == 0x80) cut++;
-    return "\xE2\x80\xA6" + s.substr(cut);
+    std::string t = s;
+    keep_end(t, n);
+    return "\xE2\x80\xA6" + t;
 }
 
 }  // namespace
 
 Json disk_sessions(const std::string& dir, size_t limit, std::string* err) {
     Json out = Json::array();
-    FILE* f = fopen((dir + "/sessions.index").c_str(), "rb");
-    if (!f) {
+    IndexSink is(limit);
+    Scanner sc(is);
+    if (!scan_file(dir + "/sessions.index", sc)) {
         if (err) *err = "no sessions on the SD card yet";
         return out;
     }
-    std::string text;
-    char buf[8192];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof buf, f)) > 0 && text.size() < (4u << 20)) text.append(buf, n);
-    fclose(f);
-    Json j;
-    if (!Json::parse(text, j, nullptr, false) || !j["sessions"].is_object()) {
+    if (!is.any) {
         if (err) *err = "the list of sessions on the SD card can't be read";
         return out;
     }
-    text = std::string();
-    struct E { int64_t updated; const Json* j; };
-    std::vector<E> list;
-    for (const auto& kv : j["sessions"].items()) {
-        const Json& e = kv.second;
-        if (!e["parentID"].str().empty() || e["id"].str().empty()) continue;
-        list.push_back({e["updated"].integer(), &e});
-    }
-    std::sort(list.begin(), list.end(), [](const E& a, const E& b) { return a.updated > b.updated; });
-    for (size_t i = 0; i < list.size() && i < limit; i++) {
-        const Json& e = *list[i].j;
+    is.trim(limit);
+    std::sort(is.list.begin(), is.list.end(), [](const IndexSink::E& a, const IndexSink::E& b) { return a.updated > b.updated; });
+    for (const auto& e : is.list) {
         Json s = Json::object();
-        s["id"] = e["id"].str();
-        s["title"] = e["title"].str();
-        s["messages"] = (double)e["messages"].integer();
+        s["id"] = e.id;
+        s["title"] = e.title;
+        s["messages"] = (double)e.messages;
         s["time"] = Json::object();
-        s["time"]["updated"] = (double)list[i].updated;
+        s["time"]["updated"] = (double)e.updated;
         out.push_back(s);
     }
     if (err) err->clear();
@@ -405,13 +515,14 @@ Json disk_brief(const std::string& dir, const std::string& id, size_t limit, std
         return Json();
     }
     // A few more than asked: the hidden ones (OpenCodeNX's own) are left out.
-    Messages msgs{limit + 8, {}, {}};
+    Messages msgs{limit + 8, {}, {}, false};
     SessionSink ss(msgs);
     Scanner sc(ss);
     if (!scan_file(dir + "/" + id + ".json", sc)) {
         if (err) *err = "that session isn't on the SD card";
         return Json();
     }
+    msgs.file_read();
     std::string t = ss.title;
     if (strtod(ss.log_gen.c_str(), nullptr) != 0) {
         LogSink ls(msgs, ss.log_gen);
@@ -419,34 +530,27 @@ Json disk_brief(const std::string& dir, const std::string& id, size_t limit, std
         if (scan_file(dir + "/" + id + ".log", lsc) && !ls.title.empty()) t = ls.title;
     }
     if (title) *title = t;
-    std::vector<const Json*> shown;
+    std::vector<const Msg*> shown;
     for (const auto& m : msgs.last)
-        if (!m["synthetic"].boolean(false)) shown.push_back(&m);
+        if (!m.synthetic) shown.push_back(&m);
     size_t from = shown.size() > limit ? shown.size() - limit : 0;
     Json arr = Json::array();
     for (size_t i = from; i < shown.size(); i++) {
-        const Json& m = *shown[i];
-        std::string text;
+        const Msg& m = *shown[i];
         Json tools = Json::array();
-        for (const auto& p : m["parts"].elements()) {
-            if (p["synthetic"].boolean(false)) continue;
-            std::string type = p["type"].str();
-            if (type == "text" && !p["text"].str().empty()) text += (text.empty() ? "" : "\n\n") + p["text"].str();
-            else if (type == "tool") {
-                Json tj = Json::object();
-                std::string tt = p["state"]["title"].str();
-                tj["title"] = tt.empty() ? p["tool"].str() : tt;
-                tj["status"] = p["state"]["status"].str();
-                tools.push_back(tj);
-            }
+        for (const auto& tl : m.tools) {
+            Json tj = Json::object();
+            tj["title"] = tl.first;
+            tj["status"] = tl.second;
+            tools.push_back(tj);
         }
         Json b = Json::object();
-        b["id"] = m["id"].str();
-        b["role"] = m["role"].str();
-        b["text"] = tail(text, 1500);
+        b["id"] = m.id;
+        b["role"] = m.role;
+        b["text"] = tail(m.text, 1500);
         b["tools"] = tools;
-        if (!m["error"].str().empty()) b["error"] = m["error"].str();
-        b["done"] = m["role"].str() == "user" || m["time"]["completed"].integer() > 0;
+        if (!m.error.empty()) b["error"] = m.error;
+        b["done"] = m.role == "user" || m.done;
         arr.push_back(b);
     }
     if (err) err->clear();

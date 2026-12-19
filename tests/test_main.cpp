@@ -1,5 +1,7 @@
 // test_main.cpp — unit tests for the portable core (no network needed).
 #include <cstdio>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <cstdlib>
 #include <cstring>
 #include <atomic>
@@ -12016,6 +12018,55 @@ TEST(overlay_disk) {
     vfs::remove_file(vdir + "/sessions.index");
     CHECK(ovl::disk_sessions(dir, 15, &err).size() == 0 && !err.empty());
     vfs::write_file(vdir + "/sessions.index", "{\"v\":1,\"sessions\":{\"ses_a\":{\"id\":\"ses_a\",\"title\":\"Fix the config\",\"updated\":300}}}");
+
+    // A session heavy with tools (the user's crashed the overlay): 300 tool
+    // calls in one message, each with its input, output and metadata, read
+    // within 3 MB more of memory, the last 12 tools kept.
+    {
+        std::string big = "{\"id\":\"ses_big\",\"title\":\"Heavy\",\"messages\":[";
+        std::string meta = "[";
+        for (int i = 0; i < 100; i++) meta += std::string(i ? "," : "") + "{\"a\":" + std::to_string(i) + ",\"b\":\"xx\"}";
+        meta += "]";
+        for (int i = 0; i < 30; i++) {
+            big += std::string(i ? "," : "") + "{\"id\":\"msg_" + std::to_string(100 + i) + "\",\"role\":\"" + (i % 2 ? "assistant" : "user") +
+                   "\",\"time\":{\"created\":1,\"completed\":2},\"parts\":[{\"type\":\"text\",\"text\":\"step " + std::to_string(i) + "\"}";
+            if (i == 11)
+                for (int t = 0; t < 300; t++)
+                    big += ",{\"type\":\"tool\",\"tool\":\"read\",\"callID\":\"c" + std::to_string(t) + "\",\"state\":{\"status\":\"completed\",\"title\":\"file" +
+                           std::to_string(t) + ".txt\",\"input\":{\"filePath\":\"/a\",\"content\":\"" + std::string(2000, 'i') + "\"},\"output\":\"" +
+                           std::string(4000, 'o') + "\",\"metadata\":{\"items\":" + meta + "}}}";
+            big += "]}";
+        }
+        big += "]}";
+        vfs::write_file(vdir + "/ses_big.json", big);
+        fflush(nullptr);
+        pid_t pid = fork();
+        if (pid == 0) {
+            long kb = 0;
+            if (FILE* f = fopen("/proc/self/status", "r")) {
+                char line[256];
+                while (fgets(line, sizeof line, f))
+                    if (strncmp(line, "VmData:", 7) == 0) kb = atol(line + 7);
+                fclose(f);
+            }
+            struct rlimit rl;
+            rl.rlim_cur = rl.rlim_max = (rlim_t)(kb + 3072) * 1024;
+            setrlimit(RLIMIT_DATA, &rl);
+            try {
+                Json hb = ovl::disk_brief(dir, "ses_big", 30);
+                bool ok = hb.size() == 30 && hb[11]["tools"].size() == 12 && hb[11]["tools"][11]["title"].str() == "file299.txt" &&
+                          hb[11]["text"].str() == "step 11" && hb[29]["text"].str() == "step 29";
+                _exit(ok ? 0 : 2);
+            } catch (...) {
+                _exit(3);
+            }
+        }
+        int status = 0;
+        waitpid(pid, &status, 0);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) printf("heavy session: status %d\n", status);
+        vfs::remove_file(vdir + "/ses_big.json");
+    }
 
     // The overlay with no agent and the sysmodule not running: the list
     // and the session from the SD card, and a message that waits.
