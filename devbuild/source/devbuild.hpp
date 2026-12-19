@@ -59,6 +59,23 @@ bool get_json(const Source& src, const std::string& path, oc::Json& out, std::st
 bool download(const Source& src, const std::string& url, const std::string& path, uint64_t size,
               const std::string& sha256, const std::function<bool(uint64_t, uint64_t)>& progress, std::string& err);
 
+// How fetch_nro downloads.
+struct Fetch {
+    int connections = 4;          // at once, each with its own part of the zip
+    uint64_t chunk = 2u << 20;    // bytes a request asks for
+    int retries = 4;              // a part that breaks is asked for again from where it stopped
+    std::function<void(int)> on_thread;   // first thing in each download thread (the console spreads them over its cores)
+};
+// The fast way: the zip comes into memory over several connections at once
+// (byte ranges; one connection when the server doesn't take them), is
+// checked against its size and SHA-256, and OpenCodeNX.nro is unpacked from
+// it to out_path (through out_path + ".part") while the rest still comes,
+// checking its CRC-32, size and NRO header. progress(done, total) returns
+// false to stop.
+bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const std::string& sha256,
+               const std::string& out_path, const std::function<bool(uint64_t, uint64_t)>& progress,
+               std::string& err, const Fetch& opt = Fetch());
+
 // Unpacks OpenCodeNX.nro from the artifact's zip to out_path (through
 // out_path + ".part"), checking its CRC-32 and size, and that it's an NRO.
 bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err);

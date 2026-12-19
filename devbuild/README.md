@@ -9,7 +9,8 @@ Homebrew Menu, and it:
    made and whether its checks passed;
 2. downloads its zip and checks it against the SHA-256 GitHub gives for it;
 3. unpacks `OpenCodeNX.nro` from it (checking its CRC-32, its size, its NRO
-   header and that it is the version GitHub named) and puts it in place of
+   header and that it is the version GitHub named) while the rest is still
+   downloading, and puts it in place of
    `/switch/OpenCodeNX/OpenCodeNX.nro` (or `/switch/OpenCodeNX.nro` when that's
    where it is);
 4. starts OpenCodeNX.
@@ -42,6 +43,19 @@ With a GitHub token in `/switch/OpenCodeNX/github-token.txt` (a fine-grained
 token with no permissions is enough for a public repository), the zip comes
 straight from GitHub instead. Without a token, GitHub answers 60 requests an
 hour per address, and each start uses two.
+
+## How it downloads fast
+
+The zip comes into memory, not onto the SD card. The first request asks for
+its first 256 KB and follows nightly.link (or GitHub) to GitHub's storage,
+which sends files in parts: the rest then comes in 2 MB parts over four
+connections at once, each on its own CPU core (the console's TLS is what
+limits one connection), with the TLS session shared between them and the
+CPU boosted while it lasts. A part that breaks is asked for again from
+where it stopped. When a server sends no parts, all of it comes over the
+one connection. `OpenCodeNX.nro` is unpacked to the SD card in 1 MB writes
+as the zip comes in, and nothing is installed until the zip's SHA-256, the
+NRO's CRC-32 and its size all match. At the end it shows how long it took.
 
 ## Building it
 

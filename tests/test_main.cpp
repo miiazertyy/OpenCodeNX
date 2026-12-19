@@ -12255,6 +12255,17 @@ TEST(dev_build_nro) {
     listed["artifacts"].push_back(art(77, "OpenCodeNX-dev-9e701dc", "2026-12-18T09:00:00Z", "main", false, "sha256:" + zip_sha));
     listed["artifacts"][0]["size_in_bytes"] = (uint64_t)the_zip.size();
     std::string listed_text = listed.dump();
+    // For the fast way: zips served in parts (Range), or whole.
+    std::string big_nro = devb_nro("dev-9e701dc", 0);
+    for (uint32_t i = 0, x = 1; i < 600000; i++) { x = x * 1103515245u + 12345u; big_nro += (char)(x >> 16); }
+    std::string big_zip = devb_zip({DevbEntry{"OpenCodeNX.nro", big_nro}});
+    DevbEntry crc_wrong = e;
+    crc_wrong.crc_off = 3;
+    std::map<std::string, std::string> blobs = {{"/blob/77.zip", the_zip}, {"/blob/big.zip", big_zip},
+                                                {"/blob/odd.zip", devb_zip({DevbEntry{"README.txt", "hello"}, e})},
+                                                {"/blob/crc.zip", devb_zip({crc_wrong})}};
+    std::atomic<bool> ranges{false}, cut_parts{false};
+    std::atomic<int> asked{0};
     Pretend gh;
     gh.answer = [&](const std::string& req) -> std::string {
         auto reply = [](const std::string& status, const std::string& body, const std::string& more = "") {
@@ -12271,9 +12282,18 @@ TEST(dev_build_nro) {
         if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/artifacts/77/zip ") ||
             contains(line, "GET /proxy/miiazertyy/OpenCodeNX/actions/artifacts/77.zip "))
             return reply("302 Found", "", "Location: /blob/77.zip\r\n");
-        if (contains(line, "GET /blob/77.zip ")) {
+        for (const auto& [name, z] : blobs) {
+            if (!contains(line, "GET " + name + " ")) continue;
             if (mode == 2) return reply("404 Not Found", "gone");
-            return reply("200 OK", the_zip);
+            size_t rp = req.find("\r\nRange: bytes=");
+            if (!ranges || rp == std::string::npos) return reply("200 OK", z);
+            char* dash = nullptr;
+            uint64_t a = strtoull(req.c_str() + rp + 15, &dash, 10), b = strtoull(dash + 1, nullptr, 10);
+            std::string body = z.substr(a, b - a + 1);
+            std::string head = "Content-Range: bytes " + std::to_string(a) + "-" + std::to_string(b) + "/" + std::to_string(z.size()) + "\r\n";
+            if (cut_parts && asked++ % 3 == 1)   // half of it, then the connection drops
+                return "HTTP/1.1 206 Partial Content\r\nContent-Length: " + std::to_string(body.size()) + "\r\n" + head + "\r\n" + body.substr(0, body.size() / 2);
+            return reply("206 Partial Content", body, head);
         }
         return reply("404 Not Found", "{\"message\":\"Not Found\"}");
     };
@@ -12326,6 +12346,60 @@ TEST(dev_build_nro) {
     mode = 0;
     CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, [](uint64_t, uint64_t) { return false; }, err) && err == "stopped");
     CHECK(!devb_exists(dl + ".part"));
+
+    // ---- the fast way: in parts over several connections, unpacked as it comes ----
+    auto count = [&](size_t from, const std::string& what) {
+        std::lock_guard<std::mutex> g(gh.mu);
+        int n = 0;
+        for (size_t i = from; i < gh.requests.size(); i++) n += contains(gh.requests[i], what);
+        return n;
+    };
+    auto requests = [&] { std::lock_guard<std::mutex> g(gh.mu); return gh.requests.size(); };
+    devbuild::Fetch fo;
+    fo.chunk = 65536;
+    std::atomic<int> threads{0};
+    fo.on_thread = [&](int) { threads++; };
+    std::string big_url = pre.api + "/blob/big.zip", big_sha = sha256_hex(big_zip);
+    ranges = true;
+    size_t r0 = requests();
+    last_done = 0;
+    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo));
+    CHECK(err.empty());
+    CHECK(devb_read(out) == big_nro && !devb_exists(out + ".part") && !devb_exists(out + ".zip"));
+    CHECK(count(r0, "Range: bytes=") >= 9);
+    CHECK_EQ(threads.load(), 4);
+    CHECK_EQ(last_done, (uint64_t)big_zip.size());
+    // Through nightly.link: asked once, then the rest from where it sent it on.
+    fo.chunk = 2048;
+    r0 = requests();
+    CHECK(devbuild::fetch_nro(pre, devbuild::zip_url(pre, nb), nb.size, nb.sha256, out, progress, err, fo) && devb_read(out) == nro);
+    CHECK_EQ(count(r0, "GET /proxy/"), 1);
+    CHECK(count(r0, "GET /blob/77.zip") >= 2);
+    // Parts that break are asked for again from where they stopped.
+    fo.chunk = 65536;
+    cut_parts = true;
+    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
+    cut_parts = false;
+    // A server that doesn't take ranges: all of it over one connection.
+    ranges = false;
+    r0 = requests();
+    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
+    CHECK_EQ(count(r0, "GET /blob/big.zip"), 1);
+    ranges = true;
+    // Another file first: unpacked the usual way. Then what goes wrong, and
+    // nothing is left behind.
+    std::string odd = blobs["/blob/odd.zip"];
+    CHECK(devbuild::fetch_nro(pre, pre.api + "/blob/odd.zip", odd.size(), sha256_hex(odd), out, progress, err, fo) && devb_read(out) == nro);
+    devb_write(out, "the copy before");
+    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size(), other, out, progress, err, fo) && contains(err, "SHA-256 differs"));
+    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size() + 5, "", out, progress, err, fo) && contains(err, "GitHub said"));
+    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/crc.zip", blobs["/blob/crc.zip"].size(), "", out, progress, err, fo) && contains(err, "CRC-32"));
+    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/none.zip", 5000, "", out, progress, err, fo));
+    CHECK_EQ(err, std::string("the download answered 404 (the build may have expired; try again)"));
+    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, [](uint64_t, uint64_t) { return false; }, err, fo) && err == "stopped");
+    ranges = false;
+    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size() - 5, "", out, progress, err, fo) && contains(err, "bigger than GitHub said"));
+    CHECK(devb_read(out) == "the copy before" && !devb_exists(out + ".part"));
 }
 
 // The icons of homebrew .nro files are JPEGs.

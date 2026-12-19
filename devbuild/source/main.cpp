@@ -155,24 +155,32 @@ bool run() {
     }
 
     mkdir(kDir, 0777);
-    std::string zip = std::string(kDir) + "/" + b.name + ".zip";
-    printf("\nDownloading (B stops)...\n");
+    std::string unpacked = target + ".devbuild";
+    printf("\nDownloading over %d connections and unpacking as it comes (B stops)...\n", devbuild::Fetch().connections);
     appletSetAutoSleepDisabled(true);
-    bool ok = devbuild::download(src, devbuild::zip_url(src, b), zip, b.size, b.sha256, [](uint64_t done, uint64_t total) {
+    appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);   // TLS is the console's bottleneck
+    devbuild::Fetch opt;
+    // Each connection on a core of its own: they decrypt in parallel.
+    static u64 cores = 0;
+    svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
+    opt.on_thread = [](int w) {
+        int list[4], n = 0;
+        for (int c = 0; c < 4; c++)
+            if (cores & (1ull << c)) list[n++] = c;
+        if (n) svcSetThreadCoreMask(CUR_THREAD_HANDLE, list[w % n], (u32)cores);
+    };
+    u64 started = armGetSystemTick();
+    bool ok = devbuild::fetch_nro(src, devbuild::zip_url(src, b), b.size, b.sha256, unpacked, [](uint64_t done, uint64_t total) {
         bar(done, total);
         return !(buttons() & HidNpadButton_B);
-    }, err);
+    }, err, opt);
+    double secs = armTicksToNs(armGetSystemTick() - started) / 1e9;
+    appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
     appletSetAutoSleepDisabled(false);
     printf("\n");
-    if (!ok) return fall_back(target, err == "stopped" ? "The download stopped." : "The download didn't finish.", err);
-    printf(b.sha256.empty() ? "Downloaded.\n" : "Downloaded; its SHA-256 matches GitHub's.\n");
-
-    std::string unpacked = target + ".devbuild";
-    printf("Unpacking OpenCodeNX.nro...\n");
-    consoleUpdate(nullptr);
-    ok = devbuild::unpack_nro(zip, unpacked, err);
-    remove(zip.c_str());
-    if (!ok) return fall_back(target, "It didn't unpack.", err);
+    if (!ok) return fall_back(target, err == "stopped" ? "The download stopped." : "It didn't download or unpack.", err);
+    printf("Downloaded and unpacked in %.1f s (%.1f MB/s)%s.\n", secs, secs > 0 ? b.size / 1048576.0 / secs : 0.0,
+           b.sha256.empty() ? "" : "; its SHA-256 matches GitHub's");
     std::string got = devbuild::nro_version(unpacked);
     if (!got.empty() && got != b.version) {
         remove(unpacked.c_str());
@@ -192,7 +200,14 @@ int main(int, char**) {
     consoleInit(nullptr);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
-    bool net = R_SUCCEEDED(socketInitializeDefault());
+    // Bigger socket buffers than libnx's: a download over Wi-Fi keeps more
+    // in flight.
+    SocketInitConfig sc = *socketGetDefaultInitConfig();
+    sc.tcp_rx_buf_size = 0x40000;
+    sc.tcp_rx_buf_max_size = 0x100000;
+    sc.sb_efficiency = 8;
+    sc.num_bsd_sessions = 8;
+    bool net = R_SUCCEEDED(socketInitialize(&sc)) || R_SUCCEEDED(socketInitializeDefault());
     curl_global_init(CURL_GLOBAL_DEFAULT);
     if (!net) {
         heading();
