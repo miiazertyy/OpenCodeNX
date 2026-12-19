@@ -773,6 +773,12 @@ void Server::announce_loop() {
                 b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
                 b["token"] = overlay_token_;
                 b["name"] = platform::name();
+                // Which one it is, its process (the overlay can have the
+                // sysmodule close it when it's paused and holds the port),
+                // and whether it pauses behind the HOME menu.
+                b["kind"] = agentd_ ? "chat" : "app";
+                if (uint64_t pid = platform::process_id()) b["pid"] = (double)pid;
+                if (platform::pauses_in_background()) b["pauses"] = true;
                 if (console::call(t, "POST", "/v1/agent", b.dump(), 3).ok()) said = t.base;
             }
         }

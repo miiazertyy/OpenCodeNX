@@ -163,6 +163,9 @@ public:
     // Starting and stopping a program of the console (the chat agent).
     virtual bool program_start(uint64_t program_id, std::string& err) = 0;
     virtual bool program_stop(uint64_t program_id) = 0;
+    // Ends one process (OpenCodeNX paused behind the HOME menu, which holds
+    // its port and answers nothing).
+    virtual bool process_stop(uint64_t pid, std::string& err) { (void)pid; err = "closing a program isn't possible here"; return false; }
     // The sysmodule's own heap, so a request that would run it out is turned
     // away instead of crashing the console. False where it isn't known.
     // peak is the most of it ever taken from the system (what INNER_HEAP_SIZE
@@ -493,7 +496,12 @@ private:
     bool reload_config();
     // OpenCodeNX servers that control this console (an agent on a PC, or the
     // app itself) and tell it where they are, for the in-game overlay.
-    struct Agent { std::string url, token, name; uint64_t seen = 0; };
+    // kind: "app" or "chat"; pid: its process, when it said; pauses: it
+    // stops behind the HOME menu (OpenCodeNX started from the album).
+    struct Agent { std::string url, token, name, kind; uint64_t seen = 0, pid = 0; bool pauses = false; };
+    // Set when /v1/agent/close ended OpenCodeNX: the chat agent starts once
+    // the sysmodule has the WebUI's port again (web_step).
+    std::atomic<bool> wake_after_close_{false};
     std::mutex agents_mu_;
     std::vector<Agent> agents_;
     // OpenCodeNX (or its chat agent) running on another port than the Web

@@ -70,6 +70,9 @@ struct Entry {
     int64_t mtime = 0;
 };
 bool list_dir(const std::string& vpath, std::vector<Entry>& out, std::string* err = nullptr);
+// Only the names in a folder (no stat of each: on the console's SD card
+// that costs a request per file). Real folders only.
+bool list_names(const std::string& vpath, std::vector<std::string>& out);
 
 // Depth-first walk. The callback gets the virtual path and the entry; return
 // false from it to skip descending into that directory. max_depth < 0: no limit.

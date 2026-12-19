@@ -538,8 +538,10 @@ std::string Engine::create_session(const std::string& parent_id, const std::stri
 }
 
 std::vector<SessionSummary> Engine::list_sessions(bool include_children) {
-    Lock lk(mu_);
+    // The store has a lock of its own: reading the folder (the first time,
+    // a stat per file) doesn't hold up everything else the engine does.
     std::vector<SessionSummary> all = store_.list();
+    Lock lk(mu_);
     std::vector<SessionSummary> out;
     for (auto& s : all) {
         auto it = sessions_.find(s.id);

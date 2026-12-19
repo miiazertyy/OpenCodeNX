@@ -95,6 +95,17 @@ int connect_to(const std::string& host, int port, int timeout_ms, std::string& e
     return fd;
 }
 
+// Closes a connection that is still open at our end. Closed the usual way,
+// a request that got no answer (the server took it and never wrote back)
+// keeps its socket and buffers until the server closes too, which may be
+// never: a few of those used up the overlay's buffers ("no socket free").
+// A reset frees them at once, at both ends.
+void drop(int fd) {
+    struct linger l = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof l);
+    close(fd);
+}
+
 }  // namespace
 
 Reply http(const std::string& method, const std::string& url, const std::string& body,
@@ -118,7 +129,7 @@ Reply http(const std::string& method, const std::string& url, const std::string&
         ssize_t n = send(fd, req.data() + off, req.size() - off, 0);
         if (n <= 0) {
             int e = errno;
-            close(fd);
+            drop(fd);
             r.error = "the connection broke";
             r.detail = "sending the request: " + (n < 0 ? errno_text(e) : std::string("closed"));
             return r;
@@ -168,7 +179,11 @@ Reply http(const std::string& method, const std::string& url, const std::string&
             chunked = head.find("transfer-encoding: chunked") != std::string::npos;
         }
     }
-    close(fd);
+    // The server closed first (it was asked to): nothing is left to wait
+    // for. Otherwise (no answer in time, or all of it in by its length
+    // before the server closed) it's reset.
+    if (closed) close(fd);
+    else drop(fd);
     if (he == std::string::npos || in.compare(0, 5, "HTTP/") != 0) {
         if (r.error.empty()) {
             r.error = in.empty() ? "the connection closed without an answer" : "not an HTTP answer";

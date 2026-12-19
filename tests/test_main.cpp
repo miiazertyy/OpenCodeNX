@@ -987,6 +987,36 @@ TEST(session_index_and_saves) {
     std::string idx;
     vfs::read_file(dir + "/sessions.index", idx);
     CHECK(!contains(idx, sid));
+    // Read in full once, the list comes from the index: the names alone show
+    // a session added outside (read then) or removed; a file rewritten
+    // outside is read again at the next full read (rescan, or kRescanMs).
+    SessionInfo n;
+    n.id = "ses_listed_from_names";
+    n.title = "Copied in";
+    n.created = n.updated = 1;
+    CHECK(vfs::write_file(dir + "/" + n.id + ".json", n.to_json(true).dump()));
+    auto title_of = [&](const std::string& id) {
+        for (const auto& x : store.list())
+            if (x.id == id) return x.title;
+        return std::string("(not listed)");
+    };
+    CHECK_EQ(title_of(n.id), std::string("Copied in"));
+    n.title = "Rewritten outside";
+    CHECK(vfs::write_file(dir + "/" + n.id + ".json", n.to_json(true).dump(2)));
+    CHECK_EQ(title_of(n.id), std::string("Copied in"));
+    store.rescan();
+    CHECK_EQ(title_of(n.id), std::string("Rewritten outside"));
+    CHECK(vfs::remove_file(dir + "/" + n.id + ".json"));
+    CHECK_EQ(title_of(n.id), std::string("(not listed)"));
+    // Written through the store, it's listed as written without a full read.
+    SessionInfo w;
+    w.id = "ses_written_through";
+    w.title = "Through the store";
+    w.created = w.updated = 2;
+    CHECK(store.save(w));
+    CHECK_EQ(title_of(w.id), std::string("Through the store"));
+    CHECK(store.remove(w.id));
+    CHECK_EQ(title_of(w.id), std::string("(not listed)"));
 }
 
 // Tool images live in files of their own: a session file with them inside
@@ -10032,6 +10062,131 @@ TEST(ocnxd_dead_port) {
     vfs::remove_tree("/ocdp");
 }
 
+// OpenCodeNX paused behind the HOME menu holds its port and answers nothing:
+// the overlay asks the sysmodule to close it (by the process it said it is),
+// only while it still doesn't answer, and never the chat agent.
+TEST(ocnxd_agent_close) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocac/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocac");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48211), webp = free_port(48261);
+    CHECK(api && webp);
+    const std::string key = "abcdefabcdefabcdef56";
+    vfs::write_file("/ocac/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": true, \"port\": " + std::to_string(webp) + "}}");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    int st = 0;
+    for (int i = 0; i < 100 && st != 200; i++) {
+        st = 0;
+        http_call(api, "GET", "/v1/status", "", key, &st);
+        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 200);
+    // A paused program: it listens, and never takes a connection.
+    auto listener = [](int port) {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || listen(fd, 8) != 0) { close(fd); return -1; }
+        return fd;
+    };
+    int paused_port = free_port(48311), awake_port = free_port(48361);
+    int paused = listener(paused_port), awake = listener(awake_port);
+    CHECK(paused >= 0 && awake >= 0);
+    // One that answers whatever it's asked.
+    std::atomic<bool> stop{false};
+    std::thread answering([&] {
+        while (!stop) {
+            pollfd p = {awake, POLLIN, 0};
+            if (poll(&p, 1, 50) != 1) continue;
+            int c = accept(awake, nullptr, nullptr);
+            if (c < 0) continue;
+            char buf[512];
+            recv(c, buf, sizeof buf, 0);
+            const char* ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}";
+            send(c, ok, strlen(ok), MSG_NOSIGNAL);
+            close(c);
+        }
+    });
+    auto say = [&](int port, const std::string& kind, int pid) {
+        Json b = Json::object();
+        b["url"] = "http://127.0.0.1:" + std::to_string(port) + "/";
+        b["token"] = "tok";
+        b["name"] = "Nintendo Switch";
+        b["kind"] = kind;
+        if (pid) b["pid"] = pid;
+        if (kind == "app") b["pauses"] = true;
+        http_call(api, "POST", "/v1/agent", b.dump(), key, &st);
+        return st;
+    };
+    auto close_it = [&](int port) {
+        Json b = Json::object();
+        b["url"] = "http://127.0.0.1:" + std::to_string(port) + "/";
+        return Json::parse_or(http_call(api, "POST", "/v1/agent/close", b.dump(), key, &st));
+    };
+    CHECK_EQ(say(awake_port, "app", 77), 200);
+    CHECK_EQ(say(paused_port, "app", 4242), 200);
+    Json agents = Json::parse_or(http_call(api, "GET", "/v1/agent", "", key, &st))["agents"];
+    CHECK(agents.size() == 2 && agents[0]["kind"].str() == "app" && agents[0]["pid"].integer() == 4242 && agents[0]["pauses"].boolean(false));
+    // Nothing there; one that answers; the chat agent, or one that didn't
+    // say its process: left alone.
+    Json r = close_it(48999);
+    CHECK_EQ(st, 404);
+    r = close_it(awake_port);
+    CHECK_EQ(st, 409);
+    CHECK(contains(r["error"].str(), "answers now"));
+    CHECK_EQ(say(paused_port, "chat", 4242), 200);
+    r = close_it(paused_port);
+    CHECK_EQ(st, 400);
+    CHECK_EQ(say(paused_port, "app", 0), 200);
+    r = close_it(paused_port);
+    CHECK_EQ(st, 400);
+    CHECK(be.stopped_pids.empty());
+    // The paused app: its process ends, it leaves the list, and the chat
+    // agent is asked to start (here it isn't installed, and says so).
+    CHECK_EQ(say(paused_port, "app", 4242), 200);
+    r = close_it(paused_port);
+    CHECK_EQ(st, 200);
+    CHECK(r["closed"].boolean(false) && r["chat"].is_string());
+    CHECK(be.stopped_pids.size() == 1 && be.stopped_pids[0] == 4242);
+    agents = Json::parse_or(http_call(api, "GET", "/v1/agent", "", key, &st))["agents"];
+    CHECK(agents.size() == 1 && agents[0]["pid"].integer() == 77);
+    std::string log;
+    for (int i = 0; i < 50 && !contains(log, "starting the chat agent in place"); i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        vfs::read_file("/ocac/switch/OpenCodeNX/sysmodule/web.log", log);
+    }
+    CHECK(contains(log, "closed OpenCodeNX (process 4242): it was paused and answered nothing"));
+    CHECK(contains(log, "starting the chat agent in place of the OpenCodeNX that was closed"));
+    stop = true;
+    answering.join();
+    close(paused);
+    close(awake);
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocac");
+}
+
 // Console control is on by default, and the app and the sysmodule take turns
 // on the Web UI's port.
 TEST(console_shares_web_port) {
@@ -11427,6 +11582,119 @@ TEST(overlay_app) {
     e.shutdown();
     vfs::remove_file("/atmosphere/config/oc_ovl_test.ini");
     vfs::remove_tree("/ovt");
+}
+
+// An OpenCodeNX that holds its port and answers nothing: the overlay says
+// it's paused (started from the album), offers to close it (A twice), and
+// the sysmodule ends its process. The chat agent isn't called paused, and
+// isn't offered to be closed.
+TEST(overlay_paused_agent) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ovpa/sd/switch/OpenCodeNX");
+    std::string root = vfs::real("/ovpa/sd");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48411), paused_port = free_port(48461);
+    const std::string key = "abcdefabcdefabcdef78";
+    vfs::write_file("/ovpa/sd/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + "}");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    int st = 0;
+    for (int i = 0; i < 100 && st != 200; i++) {
+        st = 0;
+        http_call(api, "GET", "/v1/status", "", key, &st);
+        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK_EQ(st, 200);
+    int paused = socket(AF_INET, SOCK_STREAM, 0);
+    {
+        int one = 1;
+        setsockopt(paused, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)paused_port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(bind(paused, (sockaddr*)&a, sizeof a) == 0 && listen(paused, 16) == 0);
+    }
+    auto say = [&](const std::string& kind, int pid) {
+        Json b = Json::object();
+        b["url"] = "http://127.0.0.1:" + std::to_string(paused_port) + "/";
+        b["token"] = "tok";
+        b["name"] = "Nintendo Switch";
+        b["kind"] = kind;
+        b["pid"] = pid;
+        if (kind == "app") b["pauses"] = true;
+        http_call(api, "POST", "/v1/agent", b.dump(), key, &st);
+        CHECK_EQ(st, 200);
+    };
+    say("app", 4343);
+
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = root;
+    env.ocnxd = "http://127.0.0.1:" + std::to_string(api);
+    env.ocnxd_token = key;
+    env.sync = true;
+    env.timeout_ms = 400;
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    auto step = [&](uint64_t keys = 0) {
+        ovl::Input in;
+        in.down = keys;
+        app.tick(in, now);
+        now += 1600;
+        app.tick(ovl::Input(), now);
+        return app.describe();
+    };
+    std::string d = step();
+    d = step();
+    CHECK(contains(d, "The sessions didn't load | OpenCodeNX is paused: started from the album, it stops behind the HOME menu"));
+    CHECK(contains(d, "Close OpenCodeNX | "));
+    // Unanswered, the list is asked again after a while, not at every poll.
+    // The rows: New session, the error, Close OpenCodeNX.
+    step(ovl::K_DOWN);
+    d = step(ovl::K_DOWN);
+    CHECK(contains(d, "> Close OpenCodeNX"));
+    d = step(ovl::K_A);
+    CHECK(contains(d, "toast: A again closes OpenCodeNX"));
+    CHECK(be.stopped_pids.empty());
+    ovl::Input a;
+    a.down = ovl::K_A;
+    app.set_timeout_ms(4000);   // the sysmodule checks for 1.5 s that it still doesn't answer
+    app.tick(a, now);           // within the 4 s
+    app.set_timeout_ms(400);
+    d = app.describe();
+    CHECK(be.stopped_pids.size() == 1 && be.stopped_pids[0] == 4343);
+    CHECK(contains(d, "toast: Closed OpenCodeNX"));
+    CHECK(!contains(d, "Close OpenCodeNX |"));
+    // The chat agent there instead: not paused, and not closed from here.
+    say("chat", 5151);
+    now += 20000;
+    d = step();
+    d = step();
+    CHECK(contains(d, "The sessions didn't load | The chat agent "));
+    CHECK(!contains(d, "paused") && !contains(d, "Close OpenCodeNX"));
+    close(paused);
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ovpa");
 }
 
 // The overlay's HTTP client says how a request failed, stops reading once

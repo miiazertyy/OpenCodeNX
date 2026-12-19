@@ -243,6 +243,8 @@ std::vector<std::string> system_ca_certs() { return {}; }
 void set_busy(bool) {}
 void set_background_work(bool) {}
 bool in_background() { return false; }
+uint64_t process_id() { return 0; }
+bool pauses_in_background() { return false; }
 void haptic_click() {}
 void haptic_update(int64_t) {}
 void haptic_notify() {}

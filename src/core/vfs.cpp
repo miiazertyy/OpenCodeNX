@@ -324,6 +324,20 @@ bool list_dir(const std::string& vpath, std::vector<Entry>& out, std::string* er
     return true;
 }
 
+bool list_names(const std::string& vpath, std::vector<std::string>& out) {
+    out.clear();
+    Loc l;
+    if (!locate(vpath, l, nullptr) || l.vdir) return false;
+    DIR* d = opendir(l.real.c_str());
+    if (!d) return false;
+    while (struct dirent* de = readdir(d)) {
+        std::string name = de->d_name;
+        if (name != "." && name != "..") out.push_back(std::move(name));
+    }
+    closedir(d);
+    return true;
+}
+
 bool remove_tree(const std::string& vpath, std::string* err) {
     Stat st = stat(vpath);
     if (!st.exists) { if (err) *err = "No such file or directory"; return false; }

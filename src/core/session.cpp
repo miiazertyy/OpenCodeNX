@@ -583,6 +583,12 @@ void SessionStore::set_dir(const std::string& vdir) {
     dir_ = vdir;
     index_.clear();
     index_loaded_ = index_dirty_ = false;
+    scanned_ms_ = 0;
+}
+
+void SessionStore::rescan() const {
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    scanned_ms_ = 0;
 }
 
 SessionSummary SessionStore::summary(const SessionInfo& s) {
@@ -697,8 +703,10 @@ bool SessionStore::append(const std::string& id, const std::string& lines, const
     auto it = index_.find(id);
     if (it != index_.end()) {
         it->second.s = sum;   // the .json file itself is unchanged, so its size and time still match
-        index_dirty_ = true;
+    } else {
+        index_[id].s = sum;   // listed now; its file is read at the next full listing
     }
+    index_dirty_ = true;
     return true;
 }
 
@@ -757,7 +765,45 @@ std::string SessionStore::snapshot_dir(const std::string& id) const {
 }
 
 std::vector<SessionSummary> SessionStore::list() const {
+    std::lock_guard<std::mutex> one(scan_mu_);
     std::vector<SessionSummary> out;
+    auto newest_first = [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; };
+    // Read in full a little while ago: the names alone say what was added
+    // or removed since (a session deleted from a shell, a file copied in);
+    // only something new needs the full read.
+    {
+        std::vector<std::string> names;
+        bool listed = false;
+        {
+            std::lock_guard<std::mutex> lk(idx_mu_);
+            listed = scanned_ms_ && now_ms() - scanned_ms_ < kRescanMs;
+        }
+        if (listed && vfs::list_names(dir_, names)) {
+            std::set<std::string> have(names.begin(), names.end()), keys;
+            for (const auto& n : names) {
+                if (ends_with(n, ".json")) keys.insert(n.substr(0, n.size() - 5));
+                else if (ends_with(n, ".json.tmp") && !have.count(n.substr(0, n.size() - 4))) keys.insert(n.substr(0, n.size() - 9));
+            }
+            std::lock_guard<std::mutex> lk(idx_mu_);
+            bool unknown = false;
+            for (const auto& k : keys)
+                if (!index_.count(k)) { unknown = true; break; }
+            if (!unknown && scanned_ms_) {
+                for (auto it = index_.begin(); it != index_.end();) {
+                    if (!keys.count(it->first)) {
+                        it = index_.erase(it);
+                        index_dirty_ = true;
+                    } else {
+                        out.push_back(it->second.s);
+                        ++it;
+                    }
+                }
+                if (index_dirty_) save_index();
+                std::sort(out.begin(), out.end(), newest_first);
+                return out;
+            }
+        }
+    }
     std::vector<vfs::Entry> entries;
     if (!vfs::list_dir(dir_, entries)) return out;
     std::lock_guard<std::mutex> lk(idx_mu_);
@@ -816,7 +862,8 @@ std::vector<SessionSummary> SessionStore::list() const {
         }
     }
     if (index_dirty_) save_index();
-    std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
+    scanned_ms_ = now_ms();
+    std::sort(out.begin(), out.end(), newest_first);
     return out;
 }
 

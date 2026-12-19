@@ -518,6 +518,20 @@ bool in_background() {
 #endif
 }
 
+uint64_t process_id() {
+    u64 pid = 0;
+    return R_SUCCEEDED(svcGetProcessId(&pid, CUR_PROCESS_HANDLE)) ? pid : 0;
+}
+
+bool pauses_in_background() {
+#ifdef OCNX_AGENTD
+    return false;
+#else
+    AppletType at = appletGetAppletType();
+    return at != AppletType_Application && at != AppletType_SystemApplication;
+#endif
+}
+
 void set_busy(bool busy) {
 #ifdef OCNX_AGENTD
     (void)busy;

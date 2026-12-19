@@ -162,6 +162,19 @@ private:
     mutable std::mutex idx_mu_;
     mutable std::map<std::string, IndexEntry> index_;
     mutable bool index_loaded_ = false, index_dirty_ = false;
+    // When the folder was last read in full (0: not yet). Every session file
+    // goes through this store, so until kRescanMs later the list comes from
+    // the index alone: reading the folder costs a stat per file, which on the
+    // console's SD card took longer than the overlay waits, and requests
+    // that waited behind one another each read it again.
+    mutable int64_t scanned_ms_ = 0;
+    // One list() at a time reads the folder; the ones waiting behind it then
+    // use what it found.
+    mutable std::mutex scan_mu_;
+public:
+    static constexpr int64_t kRescanMs = 5 * 60 * 1000;
+    // Tests: the folder is read again at the next list().
+    void rescan() const;
 };
 
 }  // namespace oc

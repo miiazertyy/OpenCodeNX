@@ -96,6 +96,7 @@ struct Env {
     std::string ocnxd_token;
     std::string combo = "L+DDOWN+RS";
     bool sync = false;               // tests: run requests on the calling thread
+    int timeout_ms = 8000;           // a request without an answer by then failed
 };
 
 // ── The overlay ──
@@ -113,6 +114,7 @@ public:
     std::string banner() const;
     void draw_banner(Canvas& c);
     bool wants_exit() const { return exit_; }
+    void set_timeout_ms(int ms) { env_.timeout_ms = ms; }   // tests
     // Tests: waits until no request is in flight.
     void settle(int timeout_ms = 5000);
     // Macros are played after the panel hides; main.cpp releases the game's input first.
@@ -129,7 +131,11 @@ public:
     enum Screen { S_HOME, S_SESSION, S_KEYBOARD };
 
 private:
-    struct Agent { std::string url, token, name; int age = 0; };
+    // kind: "app", "chat" (the sysmodule's chat agent) or "" (an older
+    // build didn't say); pid: its process, when it said; pauses: started
+    // from the album, so it stops behind the HOME menu (only an application
+    // keeps running there).
+    struct Agent { std::string url, token, name, kind; int age = 0; uint64_t pid = 0; bool pauses = false; };
     struct Row { std::string text, sub, id; int kind = 0; bool on = false; };
 
     void load_config();
@@ -156,6 +162,7 @@ private:
     void draw_list(Canvas& c, int top, int bottom);
     void play_macro(const std::string& name);
     void record_macro();
+    void close_paused();
 
     Env env_;
     Font& font_;
@@ -172,6 +179,9 @@ private:
     bool agents_known_ = false;
     Json status_, cheats_, frozen_, sessions_, perms_, questions_, tasks_;
     std::string sessions_err_;   // why the session list didn't load
+    bool paused_ = false;        // the agent on this console holds its port and answers nothing
+    uint64_t list_retry_at_ = 0; // the session list didn't answer: asked again from then
+    uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
     std::string cheats_err_, frozen_err_, agent_err_;
     int status_fails_ = 0;  // failed status polls in a row
     std::string sys_off_;   // why the sysmodule ended (its stopped.txt or disabled.txt), when it doesn't answer

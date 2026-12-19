@@ -91,6 +91,11 @@ void set_busy(bool busy);
 // loop then skips drawing while in_background().
 void set_background_work(bool working);
 bool in_background();
+// This process's id (0 where it isn't known), and whether it stops while
+// something else is on the screen: started from the album, OpenCodeNX is an
+// applet, and only an application keeps running behind the HOME menu.
+uint64_t process_id();
+bool pauses_in_background();
 
 // A short HD Rumble click (the keyboard's keys), and stopping it: call
 // haptic_update every pass of the main loop. Nothing on other platforms.

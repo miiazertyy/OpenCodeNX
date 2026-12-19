@@ -121,7 +121,7 @@ struct App::Worker {
                 j = std::move(w->q.front());
                 w->q.pop_front();
             }
-            int timeout = j.url.find("/v1/input") != std::string::npos ? 130000 : 8000;
+            int timeout = j.url.find("/v1/input") != std::string::npos ? 130000 : w->app->env_.timeout_ms;
             Reply r = http(j.method, j.url, j.body, j.bearer, timeout);
             w->app->log_reply(j.method, j.url, r);
             std::lock_guard<std::mutex> g(w->app->done_mu_);
@@ -245,7 +245,7 @@ void App::load_config() {
 void App::request(const std::string& method, const std::string& url, const std::string& body,
                   const std::string& bearer, std::function<void(Reply&)> done) {
     if (env_.sync || !worker_) {
-        Reply r = http(method, url, body, bearer, 8000);
+        Reply r = http(method, url, body, bearer, env_.timeout_ms);
         log_reply(method, url, r);
         done(r);
         return;
@@ -317,6 +317,9 @@ void App::refresh(uint64_t now) {
             g.token = a["token"].str();
             g.name = a["name"].str("OpenCodeNX");
             g.age = (int)a["age_s"].integer();
+            g.kind = a["kind"].str();
+            g.pid = (uint64_t)a["pid"].integer();
+            g.pauses = a["pauses"].boolean(false);
             if (g.age < 300) list.push_back(g);   // it says so every minute
             std::string one = g.name + " at " + g.url + (g.token.empty() ? " without a token" : "");
             seen_key += one + (g.age < 300 ? "; " : " (old); ");
@@ -400,15 +403,33 @@ void App::refresh_agent_lists() {
     request("GET", agent_url("/question"), "", tok, [this](Reply& r) { questions_ = r.ok() ? r.json : Json(); });
     if (!shown_) return;
     if (screen_ == S_SESSION) refresh_session();
-    else if (tab_ == T_AGENT)
+    else if (tab_ == T_AGENT && now_ >= list_retry_at_)
         request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) {
+            // Unanswered, it's asked again a little later rather than at
+            // every poll: each request left waiting costs the agent a thread.
+            list_retry_at_ = r.error == "no answer in time" ? now_ + 15000 : 0;
             if (r.ok()) sessions_ = r.json;
             sessions_err_ = r.ok() ? "" : r.error.empty() ? "the agent answered " + std::to_string(r.status) : r.error;
             // OpenCodeNX on this console, paused behind the HOME menu (it
-            // runs there only as an application, not from the album).
+            // runs there only as an application, not from the album): it
+            // keeps its port and answers nothing. It says where it is every
+            // minute while it runs, so a minute and more of silence means
+            // it's paused rather than busy.
+            // The chat agent (it says so; an older one is known by the
+            // sysmodule saying it's starting or running: the app and the
+            // chat agent never run together) isn't paused, it's starting or
+            // stuck: its own log says which.
             const Agent* a = agent();
-            if (r.error == "no answer in time" && a && a->url.compare(0, 17, "http://127.0.0.1:") == 0)
-                sessions_err_ = "OpenCodeNX doesn't answer: is it paused behind the HOME menu? Open it, or close it so the chat agent can take over";
+            bool silent = r.error == "no answer in time" && a && a->url.compare(0, 17, "http://127.0.0.1:") == 0;
+            bool chat = a && (a->kind == "chat" || (a->kind.empty() && (chat_ == "starting" || chat_ == "running")));
+            paused_ = silent && !chat;
+            if (silent && chat)
+                sessions_err_ = chat_ == "starting" ? "The chat agent is starting and doesn't answer yet: it's asked again in a moment"
+                                : "The chat agent doesn't answer (its log: /switch/OpenCodeNX/agentd/agentd.log)";
+            else if (paused_)
+                sessions_err_ = a->pauses ? "OpenCodeNX is paused: started from the album, it stops behind the HOME menu. Open it again, or close it so the chat agent answers here"
+                                : a->age >= 70 ? "OpenCodeNX is paused behind the HOME menu. Open it again, or close it so the chat agent answers here"
+                                : "OpenCodeNX doesn't answer: it's busy, or paused behind the HOME menu. Open it again, or close it so the chat agent answers here";
             if (sessions_err_ != logged_list_err_) {
                 log(sessions_err_.empty() ? "the session list loaded: " + std::to_string(sessions_.size()) + " sessions"
                     : std::string("the session list didn't load") + (sessions_.size() ? " (the last one stays)" : " (it says so)") +
@@ -519,6 +540,15 @@ void App::rows_for_tab() {
             r.kind = 0;
             r.text = "The sessions didn't load";
             r.sub = sessions_err_;
+            rows_.push_back(r);
+        }
+        // The paused app said which process it is: the sysmodule closes it,
+        // and its chat agent answers in its place.
+        if (paused_ && agent() && agent()->pid) {
+            Row r;
+            r.kind = 10;
+            r.text = "Close OpenCodeNX";
+            r.sub = close_armed_ && now_ < close_armed_ ? "A again to close it" : "Its sessions stay; the chat agent answers here instead (A twice)";
             rows_.push_back(r);
         }
         for (const auto& s : sessions_.elements()) {
@@ -672,8 +702,45 @@ void App::activate(const Row& r) {
     }
     case 8: play_macro(r.id); break;
     case 9: record_macro(); break;
+    case 10:
+        if (close_armed_ && now_ < close_armed_) close_paused();
+        else {
+            close_armed_ = now_ + 4000;
+            toast("A again closes OpenCodeNX");
+            rows_for_tab();
+        }
+        break;
     default: break;
     }
+}
+
+// Asks the sysmodule to close the OpenCodeNX that is paused behind the HOME
+// menu: it checks that it still doesn't answer, ends its process and starts
+// the chat agent once the port is free. Sessions are on the SD card already.
+void App::close_paused() {
+    const Agent* a = agent();
+    close_armed_ = 0;
+    if (!a) return;
+    Json b = Json::object();
+    b["url"] = a->url;
+    log("closing the paused OpenCodeNX at " + a->url);
+    request("POST", env_.ocnxd + "/v1/agent/close", b.dump(), env_.ocnxd_token, [this](Reply& r) {
+        if (!r.ok()) {
+            toast(r.error.empty() ? "The sysmodule answered " + std::to_string(r.status) : r.error);
+            next_poll_ = 0;
+            return;
+        }
+        chat_ = r.json["chat"].str("starting");
+        agents_.clear();
+        agent_ix_ = 0;
+        paused_ = false;
+        list_retry_at_ = 0;
+        sessions_ = perms_ = questions_ = tasks_ = Json();
+        sessions_err_.clear();
+        toast(chat_ == "off" ? "Closed OpenCodeNX (the chat agent is off in its settings)" : "Closed OpenCodeNX: the chat agent starts in a moment", 5000);
+        next_poll_ = 0;
+        rows_for_tab();
+    });
 }
 
 void App::play_macro(const std::string& name) {

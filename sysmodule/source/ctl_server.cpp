@@ -525,6 +525,12 @@ void Server::web_step() {
         web_reopen_at_ = 0;
     }
     web_release_ = false;
+    // OpenCodeNX was closed for the overlay (/v1/agent/close) and the port
+    // is the sysmodule's (or never was the app's): the chat agent answers.
+    if (web_fd_ >= 0 && wake_after_close_.exchange(false)) {
+        note("starting the chat agent in place of the OpenCodeNX that was closed");
+        wake_agent();
+    }
     if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t < web_reopen_at_) return;
     if (t - web_tried_ < 3000 && !(web_reopening_ && web_tried_ < web_reopen_at_)) return;
     web_tried_ = t;
@@ -557,7 +563,10 @@ void Server::web_step() {
     // OpenCodeNX closed in the middle of a task (it wrote resume.json): the
     // chat agent carries it on, if it's on and there's room for it.
     struct stat st;
-    if (stat((data_dir_ + "/resume.json").c_str(), &st) == 0) {
+    if (wake_after_close_.exchange(false)) {
+        note("starting the chat agent in place of the OpenCodeNX that was closed");
+        wake_agent();
+    } else if (stat((data_dir_ + "/resume.json").c_str(), &st) == 0) {
         note("a task was running when OpenCodeNX closed: starting the chat agent to carry it on");
         wake_agent();
     }
@@ -1146,6 +1155,35 @@ bool local_post(int port, const std::string& path, const std::string& body, cons
 }
 }  // namespace
 
+namespace {
+// Something on this port of the console answers an HTTP request within ms
+// (any answer: a paused program takes the connection and writes nothing).
+bool local_answers(int port, int ms) {
+    if (port <= 0) return false;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return true;   // can't tell: it isn't closed on a guess
+    struct timeval tv = {ms / 1000, (ms % 1000) * 1000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    a.sin_port = htons((uint16_t)port);
+    bool answers = false;
+    if (connect(fd, (struct sockaddr*)&a, sizeof a) == 0) {
+        const std::string rq = "GET /global/health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        char buf[16];
+        answers = send(fd, rq.data(), rq.size(), MSG_NOSIGNAL) == (ssize_t)rq.size() && recv(fd, buf, sizeof buf, 0) > 0;
+    }
+    // Reset, not closed: a program that never reads would keep it.
+    struct linger l = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_LINGER, &l, sizeof l);
+    close(fd);
+    return answers;
+}
+}  // namespace
+
 void Server::wake_agent() {
     int web;
     {
@@ -1670,6 +1708,9 @@ void Server::handle(const std::string& method, const std::string& path, const st
             j["token"] = a.token;
             j["name"] = a.name;
             j["age_s"] = (double)((real_ms() - a.seen) / 1000);
+            if (!a.kind.empty()) j["kind"] = a.kind;
+            if (a.pid) j["pid"] = (double)a.pid;
+            if (a.pauses) j["pauses"] = true;
             arr.push_back(j);
         }
         res["agents"] = arr;
@@ -1677,6 +1718,35 @@ void Server::handle(const std::string& method, const std::string& path, const st
         res["chat"] = agent_state();
     } else if (path == "/v1/agent/start" && post) {
         wake_agent();
+        res["chat"] = agent_state();
+    } else if (path == "/v1/agent/close" && post) {
+        // OpenCodeNX paused behind the HOME menu (started from the album, it
+        // can't keep running there) keeps its port and answers nothing. The
+        // overlay asks to close it: only an OpenCodeNX on this console that
+        // said which process it is, and only while it still doesn't answer.
+        // Its sessions are on the SD card already; the chat agent starts once
+        // the port is free and answers in its place.
+        const std::string url = req["url"].str(), local = "http://127.0.0.1:";
+        Agent found;
+        {
+            std::lock_guard<std::mutex> g(agents_mu_);
+            for (auto& a : agents_)
+                if (a.url == url) found = a;
+        }
+        if (found.url.empty()) return fail(404, "nothing said it is at " + url);
+        if (url.compare(0, local.size(), local) != 0 || !found.pid || found.kind == "chat")
+            return fail(400, "only an OpenCodeNX app on this console that said which process it is can be closed from here");
+        int port = atoi(url.c_str() + local.size());
+        if (local_answers(port, 1500)) return fail(409, "OpenCodeNX answers now: there's nothing to close");
+        if (!be_.process_stop(found.pid, err)) return fail(400, "it didn't close: " + err);
+        note("closed OpenCodeNX (process " + std::to_string(found.pid) +
+             "): it was paused and answered nothing; the chat agent answers in its place");
+        {
+            std::lock_guard<std::mutex> g(agents_mu_);
+            agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [&](const Agent& ag) { return ag.url == url; }), agents_.end());
+        }
+        wake_after_close_ = true;
+        res["closed"] = true;
         res["chat"] = agent_state();
     } else if (path == "/v1/agent" && post) {
         std::string url = req["url"].str();
@@ -1690,6 +1760,9 @@ void Server::handle(const std::string& method, const std::string& path, const st
                 a.url = url;
                 a.token = req["token"].str().substr(0, 128);
                 a.name = req["name"].str().substr(0, 60);
+                a.kind = req["kind"].str().substr(0, 8);
+                a.pid = (uint64_t)req["pid"].integer();
+                a.pauses = req["pauses"].boolean(false);
                 a.seen = real_ms();
                 agents_.insert(agents_.begin(), a);
                 if (agents_.size() > 4) agents_.resize(4);

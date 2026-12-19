@@ -630,6 +630,15 @@ public:
         return ok;
     }
 
+    bool process_stop(uint64_t pid, std::string& err) override {
+        Result rc = pmshellInitialize();
+        if (R_FAILED(rc)) { err = rc_text("pm:shell", rc); return false; }
+        rc = pmshellTerminateProcess(pid);
+        pmshellExit();
+        if (R_FAILED(rc)) { err = rc_text("closing it", rc); return false; }
+        return true;
+    }
+
     // The dot on the screen (Server::dot_step): a 24x24 layer of its own at
     // the top right, over everything, made as the overlay makes its panel
     // (a managed layer: the sysmodule isn't an applet). It's only on the

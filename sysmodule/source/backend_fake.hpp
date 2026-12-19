@@ -42,6 +42,14 @@ public:
     bool apps(std::vector<AppInfo>& out, std::string& err) override;
     bool running(uint64_t& program_id, uint64_t& pid, std::string& err) override;
     bool app_close(std::string& err) override;
+    // Processes /v1/agent/close ended.
+    std::vector<uint64_t> stopped_pids;
+    bool process_stop(uint64_t pid, std::string& err) override {
+        (void)err;
+        std::lock_guard<std::mutex> g(mu_);
+        stopped_pids.push_back(pid);
+        return true;
+    }
     bool app_remove(uint64_t id, std::string& err) override;
     bool users(std::vector<UserInfo>& out, int& last, std::string& err) override;
     bool program_running(uint64_t program_id) override;

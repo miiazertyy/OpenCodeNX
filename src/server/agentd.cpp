@@ -55,6 +55,14 @@ int run(const Options& o, const std::atomic<bool>* stop) {
         log_line(log, "the engine didn't start: " + err);
         return 1;
     }
+    // The session list read once before anyone asks: from then on it comes
+    // from memory (SessionStore::list), so the overlay's first request
+    // doesn't wait for a stat of every session file on the SD card.
+    {
+        int64_t t0 = now_ms();
+        size_t n = eng.list_sessions(true).size();
+        log_line(log, std::to_string(n) + (n == 1 ? " session" : " sessions") + " listed in " + std::to_string(now_ms() - t0) + " ms");
+    }
     Server srv(eng);
     srv.set_agentd(true);
     srv.note = [log](const std::string& line) { log_line(log, line); };
