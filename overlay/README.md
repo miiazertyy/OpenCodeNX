@@ -43,9 +43,10 @@ against a pretend console and a real OpenCodeNX server;
 
 ## Its log
 
-`/switch/OpenCodeNX/overlay.log`, for reports. Each line starts with the
-seconds the console has been on, so it lines up with the sysmodule's
-`web.log` (the sysmodule's own uptime is logged when it first answers).
+`/switch/OpenCodeNX/logs/overlay.log`, for reports (an older overlay's
+`overlay.log` moves there). Each line starts with the seconds the console
+has been on, so it lines up with `logs/sysmodule.log` (the sysmodule's own
+uptime is logged when it first answers).
 It has:
 
 * each request that fails, once when it starts failing and when its
@@ -62,7 +63,7 @@ It has:
   (with the overlay's build) and close.
 
 No token goes in it. The same line again is counted ("(3 more times)").
-Past 64 KB it becomes `overlay.log.1` and a new one starts.
+Past 64 KB it becomes `logs/overlay.log.1` and a new one starts.
 
 The HTTP client reads an answer until its `Content-Length` (or last
 chunk) is in, not only until the server closes, and an answer shorter

@@ -121,7 +121,7 @@ public:
     bool hiding_for_macro() const { return macro_pending_; }
     // Tests: what the panel shows, as text.
     std::string describe();
-    // A line in the overlay's log (/switch/OpenCodeNX/overlay.log), after
+    // A line in the overlay's log (/switch/OpenCodeNX/logs/overlay.log), after
     // the seconds the console has been on. Requests that fail, what the
     // overlay shows because of them, and what it talks to go there, for
     // reports; never a token. The same line again only counts.

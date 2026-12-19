@@ -660,7 +660,10 @@ std::string Server::url() const { return "http://" + platform::local_ip() + ":" 
 void agentd::log_line(const std::string& path, const std::string& line) {
     vfs::mkdirs(vfs::dirname(path));
     std::string real = vfs::real(path);
-    if (vfs::stat(path).size > 64 * 1024) vfs::rename(path, path + ".1");
+    if (vfs::stat(path).size > 64 * 1024) {
+        vfs::remove_file(path + ".1");   // the SD card won't rename onto a file
+        vfs::rename(path, path + ".1");
+    }
     if (FILE* f = fopen(real.c_str(), "ab")) {
         fprintf(f, "%s  %s\n", local_time_string(now_ms()).c_str(), line.c_str());
         fclose(f);

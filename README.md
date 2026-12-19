@@ -783,7 +783,7 @@ working when the app is closed, and updates it with the app.
   the buttons, typing, closing the running game), for the browsers you
   allowed. Open the app and the same tab turns back into the WebUI. If
   the address doesn't answer while the app is closed, send
-  `/switch/OpenCodeNX/sysmodule/web.log` with the report.
+  `/switch/OpenCodeNX/logs/sysmodule.log` with the report.
 * **When it doesn't answer:** **Settings › Console control** says why:
   not installed, the console wouldn't start it, it stopped with an error
   (with the name of Atmosphère's crash report), or it runs without
@@ -808,7 +808,7 @@ working when the app is closed, and updates it with the app.
   takes 6 to 8 MB of the console's system memory, which other sysmodules
   share, and starts only when 10 MB more stay free for games: when there
   isn't enough, the page says so (the reason is in
-  `/switch/OpenCodeNX/agentd/error.txt`, and its log in `agentd.log`).
+  `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`).
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 * **A task keeps going when OpenCodeNX closes:** if the agent is working
   when you close the app, the sysmodule starts the chat agent and it
@@ -873,8 +873,7 @@ working when the app is closed, and updates it with the app.
   prompts and questions), its tasks, the game's cheats (on or off), frozen
   values, and macros to record and play. While it's hidden, a banner says
   when the agent asks something. When its session list doesn't load,
-  send `/switch/OpenCodeNX/overlay.log` (and `sysmodule/web.log`) with
-  the report: it says which request failed and how, and holds no keys.
+  send the `/switch/OpenCodeNX/logs/` folder with the report: it says which request failed and how, and holds no keys.
   (After sleep or a Wi-Fi reconnect, the console's ports could stop
   answering until it restarted, which the overlay showed as this. The
   sysmodule, the app and the chat agent now open them again by
@@ -963,21 +962,69 @@ WebUI's Settings has the same **Test** button.
 
 ## Configuration
 
-Everything lives in `sdmc:/switch/OpenCodeNX/`:
+Everything lives in `sdmc:/switch/OpenCodeNX/`. Each file and folder there
+has one job; folders are made when something is first written to them, and
+the app clears out what older versions left (logs move to `logs/`, folders
+made ahead of use go while empty).
 
-| File | Holds |
+**Your settings and your own files**
+
+| File or folder | Holds |
 |---|---|
 | `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses OpenCode's keys, and an `opencode.json` is read too |
 | `auth.json` | API keys and the claude.ai login, kept apart from the config the way OpenCode does it |
+| `state.json` | What you set in the app's menus (the model you picked, the theme, the keyboard, the text size...); it wins over `opencodenx.json` |
 | `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their OpenCode counterparts |
-| `sessions/` | The saved conversations |
-| `blobs/<session>/` | The pictures the tools returned in each conversation (screenshots, images read from files), kept out of the conversation's file so it stays small. Deleting a conversation deletes them |
-| `backups/` | Copies of system files from before the agent changed them |
+| `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |
+| `automations.json` | The prompts you set to run on a schedule |
 | `devices.json` | The phones and browsers signed in, with the QR code or allowed on the console (only a hash of each token) |
 | `runners.json` | The paired PCs, each with the key it connects with |
+| `console-control.json` | The sysmodule's settings: its port, its token, the WebUI's port while the app is closed |
+| `console/sequences/` | Button sequences and macros recorded for console control |
+| `.ssh/`, `.gitconfig`, `.config/` | `ssh`'s keys and known hosts, and git's settings: this folder is the home folder (`~`) of the shell |
+
+**What OpenCodeNX keeps for you**
+
+| Folder | Holds |
+|---|---|
+| `sessions/` | The saved conversations, and `sessions.index` (their titles and times, so the list opens without reading each one) |
+| `blobs/<session>/` | The pictures the tools returned in each conversation (screenshots, images read from files), kept out of the conversation's file so it stays small. Deleting a conversation deletes them |
+| `snapshots/<session>/` | Each file as it was before the agent changed it in that conversation, for undo and the diff |
+| `backups/` | Copies of system files from before the agent changed them |
+| `exports/` | Conversations exported as Markdown |
+| `plans/` | The plans written in plan mode |
+| `screenshots/` | Pages the browser tool saved as pictures |
+| `jobs/` | What background tasks printed |
+| `tool-output/` | The whole output of a tool call that was cut short in the chat (kept 7 days) |
 | `web-sessions/` | The http tool's named sessions: each one's cookies and saved headers, so its logins last across restarts |
-| `keyboards/*.json`, `snippets.json` | Your own keyboard layouts, and the snippets you type as `;name` |
-| `cache/models.tsv.gz` | The model catalog from models.dev and OpenCode Zen, refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
+| `runner/` | What a paired PC's folder looked like at its last sync |
+
+**Downloaded and unpacked**
+
+| File or folder | Holds |
+|---|---|
+| `OpenCodeNX.nro` | The app itself, where the Homebrew Menu finds it (+ › Updates and the Dev Build install it here) |
+| `cache/` | The model catalog from models.dev and OpenCode Zen (`models.tsv.gz`), refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
+| `python/` | CPython, unpacked the first time `python3` runs |
+| `tcc/` | TinyCC's headers and libraries, from the app |
+| `agentd/` | The chat agent's copy of the WebUI's files (`romfs/`), and why it last stopped (`error.txt`) |
+| `sysmodule/` | The sysmodule's state: whether it started at boot (`boot-guard`), why it stopped (`stopped.txt`, `disabled.txt`), the game video's settings, a memory search's results |
+| `.cache/` | Programs' caches (scp's temporary files) |
+
+**Logs**
+
+Every log is in `logs/`, so a report needs only that folder (none of them
+holds a key or a token). Each keeps its last 64 KB; the older part goes to
+`<name>.1`.
+
+| Log | Says |
+|---|---|
+| `logs/exit.log` | How far the app's last exit got (when it closes with an error, the step it stopped at) |
+| `logs/server.log` | The app's WebUI port: when it stopped working and was opened again |
+| `logs/console-control.log` | Why console control wasn't answering, as **+ › Console control** said it |
+| `logs/agentd.log` | The chat agent (the app closed): when it started and stopped, and why |
+| `logs/sysmodule.log` | The sysmodule: its ports, the WebUI's port while the app is closed, the chat agent, memory |
+| `logs/overlay.log` | The in-game overlay: what it asked and how each request failed |
 
 ```json
 {

@@ -44,7 +44,7 @@ static void keep_usable_models(const std::string& data_dir) {
 }
 
 int run(const Options& o, const std::atomic<bool>* stop) {
-    std::string log = o.log_path.empty() ? o.data_dir + "/agentd/agentd.log" : o.log_path;
+    std::string log = o.log_path.empty() ? o.data_dir + "/logs/agentd.log" : o.log_path;
     keep_usable_models(o.data_dir);
     Engine eng;
     std::string err;

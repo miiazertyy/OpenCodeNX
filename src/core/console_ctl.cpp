@@ -71,7 +71,10 @@ std::string newest_crash() {
 // The last line the sysmodule wrote to its log, or "".
 std::string last_log_line(Engine& e) {
     std::string text;
-    if (!vfs::read_file(e.data_dir() + "/sysmodule/web.log", text, 1u << 20)) return "";
+    // logs/sysmodule.log; an older sysmodule, still running, writes sysmodule/web.log.
+    if (!vfs::read_file(e.data_dir() + "/logs/sysmodule.log", text, 1u << 20) &&
+        !vfs::read_file(e.data_dir() + "/sysmodule/web.log", text, 1u << 20))
+        return "";
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
     size_t nl = text.rfind('\n');
     return trim(nl == std::string::npos ? text : text.substr(nl + 1));
@@ -492,7 +495,7 @@ Json state(Engine& e) {
         std::string p = why + ".";
         if (!got.empty()) p += " The app's request to it: " + got + ".";
         s["problem"] = p;
-        std::string log = e.data_dir() + "/console-control.log";
+        std::string log = e.data_dir() + "/logs/console-control.log";
         std::string old;
         vfs::read_file(log, old);
         if (old.size() > 32 * 1024) old = old.substr(old.size() - 16 * 1024);

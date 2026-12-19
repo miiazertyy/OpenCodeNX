@@ -113,7 +113,7 @@ int main(int, char**) {
     // What it reads from the app's bundle (the WebUI's fonts and scripts, the
     // model list), the app copies here.
     vfs::set_romfs(std::string("sdmc:") + kData + "/agentd/romfs");
-    std::string log = std::string(kData) + "/agentd/agentd.log";
+    std::string log = std::string(kData) + "/logs/agentd.log";
     std::string err_file = std::string(kData) + "/agentd/error.txt";
     vfs::remove_file(err_file);
     if (g_heap < kHeapMin) {

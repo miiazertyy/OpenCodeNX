@@ -7,7 +7,7 @@
 // covers the socket pool (384 KB), four request threads (64 KB stacks), a
 // screenshot (512 KB while it's captured) and, while something controls the
 // console, the dot on the screen (about 290 KB: the GPU's transfer memory
-// and its layer's buffers); "memory:" lines in web.log show how much is
+// and its layer's buffers); "memory:" lines in logs/sysmodule.log show how much is
 // used, and a request that would run it out is answered 503.
 #define INNER_HEAP_SIZE 0x1C8000
 

@@ -945,6 +945,45 @@ TEST(keyboard_compose) {
     CHECK(w.complete("").empty());
 }
 
+// Every log is in logs/: the ones an older version kept elsewhere move
+// there when the app starts, folders made ahead of use go while empty, and
+// the sysmodule's folder from before it was named OpenCodeNX goes.
+TEST(logs_folder_and_tidy_data) {
+    const std::string d = "/ltidy/data";
+    vfs::remove_tree("/ltidy");
+    CHECK(vfs::write_file(d + "/exit.log", "1 closing\n"));
+    CHECK(vfs::write_file(d + "/server.log", "port 4096: open again\n"));
+    CHECK(vfs::write_file(d + "/console-control.log", "It is running but doesn't answer\n"));
+    CHECK(vfs::write_file(d + "/agentd/agentd.log", "chat on port 4096\n"));
+    CHECK(vfs::write_file(d + "/sysmodule/web.log", "started\n"));
+    CHECK(vfs::write_file(d + "/sysmodule/web.log.1", "older\n"));
+    CHECK(vfs::write_file(d + "/overlay.log", "shown\n"));
+    CHECK(vfs::write_file(d + "/logs/overlay.log", "newer overlay\n"));   // already there: the old one goes
+    for (const char* sub : {"/plans", "/exports", "/cache", "/snapshots", "/tool-output"}) CHECK(vfs::mkdirs(d + sub));
+    CHECK(vfs::write_file(d + "/apps/mine/main.lua", "print(1)\n"));   // not empty: it stays
+    CHECK(vfs::write_file(d + "/ocnxd/search.bin", "x"));
+    {
+        Engine e;
+        CHECK(e.init(d, "/"));
+        e.shutdown();
+    }
+    std::string t;
+    CHECK(vfs::read_file(d + "/logs/exit.log", t) && t == "1 closing\n");
+    CHECK(vfs::read_file(d + "/logs/server.log", t) && contains(t, "open again"));
+    CHECK(vfs::read_file(d + "/logs/console-control.log", t) && contains(t, "doesn't answer"));
+    CHECK(vfs::read_file(d + "/logs/agentd.log", t) && contains(t, "chat on port"));
+    CHECK(vfs::read_file(d + "/logs/sysmodule.log", t) && t == "started\n");
+    CHECK(vfs::read_file(d + "/logs/sysmodule.log.1", t) && t == "older\n");
+    CHECK(vfs::read_file(d + "/logs/overlay.log", t) && t == "newer overlay\n");
+    for (const char* old : {"/exit.log", "/server.log", "/console-control.log", "/agentd/agentd.log", "/sysmodule/web.log",
+                            "/sysmodule/web.log.1", "/overlay.log"})
+        CHECK(!vfs::exists(d + old));
+    for (const char* sub : {"/plans", "/exports", "/cache", "/snapshots", "/tool-output", "/ocnxd"}) CHECK(!vfs::exists(d + sub));
+    CHECK(vfs::is_file(d + "/apps/mine/main.lua"));
+    for (const char* sub : {"/sessions", "/agents", "/commands", "/skills", "/logs"}) CHECK(vfs::is_dir(d + sub));
+    vfs::remove_tree("/ltidy");
+}
+
 TEST(session_index_and_saves) {
     const std::string dir = "/switch/OpenCodeNX/sessions";
     std::string sid;
@@ -9884,7 +9923,7 @@ TEST(ocnxd_web) {
         CHECK(got.compare(0, 15, "HTTP/1.1 200 OK") == 0 && got.find("</html>") != std::string::npos);
         for (int s : spare) if (s >= 0) close(s);
         std::string log;
-        vfs::read_file("/ocw/switch/OpenCodeNX/sysmodule/web.log", log);
+        vfs::read_file("/ocw/switch/OpenCodeNX/logs/sysmodule.log", log);
         CHECK(log.find("answering while OpenCodeNX is closed") != std::string::npos && log.find("GET /: 200") != std::string::npos);
     }
     // The app's routes say it is closed: the Web UI reloads into this page.
@@ -9965,7 +10004,7 @@ TEST(ocnxd_dead_port) {
     vfs::mkdirs("/ocdp/switch/OpenCodeNX");
     std::string root = vfs::real("/ocdp");
     std::string conf = root + "/switch/OpenCodeNX/console-control.json";
-    std::string log_path = root + "/switch/OpenCodeNX/sysmodule/web.log";
+    std::string log_path = root + "/switch/OpenCodeNX/logs/sysmodule.log";
     auto free_port = [](int from) {
         for (int p = from; p < from + 40; p++) {
             int fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -10174,7 +10213,7 @@ TEST(ocnxd_agent_close) {
     std::string log;
     for (int i = 0; i < 50 && !contains(log, "starting the chat agent in place"); i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
-        vfs::read_file("/ocac/switch/OpenCodeNX/sysmodule/web.log", log);
+        vfs::read_file("/ocac/switch/OpenCodeNX/logs/sysmodule.log", log);
     }
     CHECK(contains(log, "closed OpenCodeNX (process 4242): it was paused and answered nothing"));
     CHECK(contains(log, "starting the chat agent in place of the OpenCodeNX that was closed"));
@@ -10385,7 +10424,7 @@ TEST(chat_agent_handover) {
     CHECK_EQ(st, 401);
     CHECK(!sys.web_listening());
     std::string log;
-    vfs::read_file("/och/data/agentd/agentd.log", log);
+    vfs::read_file("/och/data/logs/agentd.log", log);
     CHECK(log.find("chat on port " + std::to_string(webp)) != std::string::npos);
 
     // The app opens: the agent saves and goes, and the app gets the port.
@@ -10395,12 +10434,12 @@ TEST(chat_agent_handover) {
         CHECK(app.start(webp, "", &err));
         CHECK_EQ(app.port(), webp);
         CHECK(!agent_on.load());
-        vfs::read_file("/och/data/agentd/agentd.log", log);
+        vfs::read_file("/och/data/logs/agentd.log", log);
         CHECK(log.find("quit: OpenCodeNX is opening") != std::string::npos);
         app.stop();
     }
     std::string wlog;
-    vfs::read_file("/och/data/sysmodule/web.log", wlog);
+    vfs::read_file("/och/data/logs/sysmodule.log", wlog);
     CHECK(wlog.find("chat agent: stopped, OpenCodeNX is opening") != std::string::npos);
 
     // The app closed: the sysmodule has the port again; pages polling it
@@ -10423,7 +10462,7 @@ TEST(chat_agent_handover) {
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     CHECK(!agent_on.load());
-    vfs::read_file("/och/data/agentd/agentd.log", log);
+    vfs::read_file("/och/data/logs/agentd.log", log);
     CHECK(log.find("quit: unused for 1 s") != std::string::npos);
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
@@ -10443,7 +10482,7 @@ TEST(chat_agent_handover) {
     CHECK_EQ(starts.load(), 3);
     for (int i = 0; i < 100 && vfs::exists("/och/data/resume.json"); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(!vfs::exists("/och/data/resume.json"));
-    vfs::read_file("/och/data/sysmodule/web.log", wlog);
+    vfs::read_file("/och/data/logs/sysmodule.log", wlog);
     CHECK(contains(wlog, "a task was running when OpenCodeNX closed: starting the chat agent to carry it on"));
     for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(!agent_on.load());   // nothing it could carry on: it goes when unused
@@ -10587,7 +10626,7 @@ TEST(ocnxd_memory_guard) {
         sys.handle("GET", "/v1/agent", "", "", st, type, out);
         CHECK(contains(Json::parse_or(out)["chat"].str(), "short of threads"));
         std::string log;
-        CHECK(vfs::read_file(root + "/data/sysmodule/web.log", log));
+        CHECK(vfs::read_file(root + "/data/logs/sysmodule.log", log));
         CHECK(contains(log, "limits: 20 threads, 500 events and 500 IPC sessions left"));
     }
     be.threads_left = -1;
@@ -10649,7 +10688,7 @@ TEST(chat_agent_low_memory) {
     CHECK_EQ(agentd::run(o), 0);
     CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(10));
     std::string log, err;
-    vfs::read_file("/ocl/data/agentd/agentd.log", log);
+    vfs::read_file("/ocl/data/logs/agentd.log", log);
     CHECK(contains(log, "quit: the console needed its memory back (4.0 MB free)"));
     CHECK(vfs::read_file("/ocl/data/agentd/error.txt", err) && contains(err, "stopped: the console needed its memory back"));
     vfs::remove_tree("/ocl");
@@ -11806,7 +11845,7 @@ TEST(overlay_log) {
     ovl::Font font;
     CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
     const std::string sys_token = "sysmodule-token-0123", agent_token = "agent-token-4567";
-    std::string logp = "/ovl_log/sd/switch/OpenCodeNX/overlay.log";
+    std::string logp = "/ovl_log/sd/switch/OpenCodeNX/logs/overlay.log";
     auto logged = [&] {
         std::string t;
         vfs::read_file(logp, t);

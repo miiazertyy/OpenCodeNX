@@ -131,7 +131,15 @@ struct App::Worker {
 };
 
 App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
-    log_path_ = env_.sd + "/switch/OpenCodeNX/overlay.log";
+    log_path_ = env_.sd + "/switch/OpenCodeNX/logs/overlay.log";
+    // Where an older overlay kept it.
+    for (const char* ext : {"", ".1"}) {
+        std::string old = env_.sd + "/switch/OpenCodeNX/overlay.log" + ext;
+        struct stat st;
+        if (stat(old.c_str(), &st) != 0) continue;
+        mkdir((env_.sd + "/switch/OpenCodeNX/logs").c_str(), 0777);
+        if (stat((log_path_ + ext).c_str(), &st) == 0 || rename(old.c_str(), (log_path_ + ext).c_str()) != 0) remove(old.c_str());
+    }
     load_config();
     log(std::string("started, build ") + OCNX_BUILD + "; the sysmodule at " + env_.ocnxd +
         (env_.ocnxd_token.empty() ? ", without its token (console-control.json has none)" : ""));
@@ -180,7 +188,7 @@ void App::log(const std::string& line, const std::string& extra) {
     }
     if (log_repeats_) fprintf(f, "          (%d more times)\n", log_repeats_);
     // The console's clock since it was turned on (steady_clock on the
-    // console), so lines line up with the sysmodule's web.log.
+    // console), so lines line up with logs/sysmodule.log.
     double up = (double)std::chrono::duration_cast<std::chrono::milliseconds>(
                     std::chrono::steady_clock::now().time_since_epoch()).count() / 1000.0;
     fprintf(f, "%8.1f  %s%s\n", up, line.c_str(), extra.c_str());
@@ -425,7 +433,7 @@ void App::refresh_agent_lists() {
             paused_ = silent && !chat;
             if (silent && chat)
                 sessions_err_ = chat_ == "starting" ? "The chat agent is starting and doesn't answer yet: it's asked again in a moment"
-                                : "The chat agent doesn't answer (its log: /switch/OpenCodeNX/agentd/agentd.log)";
+                                : "The chat agent doesn't answer (its log: /switch/OpenCodeNX/logs/agentd.log)";
             else if (paused_)
                 sessions_err_ = a->pauses ? "OpenCodeNX is paused: started from the album, it stops behind the HOME menu. Open it again, or close it so the chat agent answers here"
                                 : a->age >= 70 ? "OpenCodeNX is paused behind the HOME menu. Open it again, or close it so the chat agent answers here"

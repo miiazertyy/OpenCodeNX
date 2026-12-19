@@ -41,20 +41,21 @@ connections browsers open ahead hold no thread, and reads what a browser
 still sends after the answer until it closes (closing with unread data
 resets the connection, and the browser drops the answer).
 
-`/switch/OpenCodeNX/sysmodule/web.log` says what happened on the WebUI's
-port: when the sysmodule took it or gave it to the app, why it couldn't
+`/switch/OpenCodeNX/logs/sysmodule.log` (with every other log of
+OpenCodeNX in `logs/`; an older sysmodule's `sysmodule/web.log` moves there)
+says what happened on the WebUI's port: when the sysmodule took it or gave it to the app, why it couldn't
 take it, the page loads and every answer other than 200.
 
 When the console's network goes down or comes back (sleep, Wi-Fi
 reconnecting, at boot), a port can stop working: every connection to it
 fails ("Software caused connection abort"). The sysmodule then closes it
 and opens it again, at once the first time and after 1, 2, 5, 10 and 30 s
-while it keeps failing, and web.log says so once ("every connection
+while it keeps failing, and its log says so once ("every connection
 fails ... so it is opened again", "open again", "connections come in
 again"). It used to log each failure, ten lines a second, and answer
 nothing until the console restarted. The app's and the chat agent's
 servers do the same (`src/core/accept_health.hpp`), and say so in
-`/switch/OpenCodeNX/server.log` and `agentd/agentd.log`.
+`logs/server.log` and `logs/agentd.log`.
 
 ### Memory
 
@@ -67,7 +68,7 @@ transfer memory and its layer's buffers, let go of after a minute off). A reques
 most and nests lists and objects 32 deep at most; input steps are built
 one at a time from the body's text, and a recording is written as text,
 so a minute of stick moves stays a few hundred KB. A request that would
-run the heap out is answered `503` ("short of memory") instead. web.log
+run the heap out is answered `503` ("short of memory") instead. The log
 has `memory:` lines: the heap in use at the start, then each time its
 high-water mark grows by 64 KB.
 
@@ -93,7 +94,7 @@ Memory isn't the only limit system programs share: threads, events and
 IPC sessions have one too. When the threads run out, Atmosphère's fatal
 handler can't start its own and the console crashes ("limit reached").
 The chat agent starts only with 64 of each left, the sysmodule stops it
-under 32, and it quits by itself under 24 threads. `web.log` has a
+under 32, and it quits by itself under 24 threads. `logs/sysmodule.log` has a
 `limits:` line every 10 minutes and whenever one runs short, and an
 `app:` line each time the game or app on the screen changes; the virtual
 controller is unplugged then, so it doesn't stay from one game to the
@@ -132,7 +133,7 @@ installs it in `/atmosphere/contents/420000000000C0DF/exefs.nsp` with the
 sysmodule, and its WebUI files in `/switch/OpenCodeNX/agentd/romfs`.
 `"agent": false` in the `"web"` part turns it off (the app's setting
 **Chat with OpenCodeNX closed**). Its log is
-`/switch/OpenCodeNX/agentd/agentd.log`.
+`/switch/OpenCodeNX/logs/agentd.log`.
 
 Using any of this in online games can get a console banned from Nintendo's
 online services. Use it offline.
@@ -190,7 +191,7 @@ seconds after the last of it. It is a 24x24 layer of its own (a managed vi
 layer, as the overlay's panel is) over everything, only on the TV's and
 the handheld screen's layer stacks, so it isn't in screenshots, the
 console's videos or the game video; its memory goes back after a minute
-off. When it can't show, `/v1/status` says why in `"dot_error"`, web.log
+off. When it can't show, `/v1/status` says why in `"dot_error"`, the log
 has the same line, and it's tried again 10 seconds later.
 
 ### Live control

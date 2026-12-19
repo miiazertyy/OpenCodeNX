@@ -122,9 +122,9 @@ struct Repeat {
 // ─── Nintendo Switch ─────────────────────────────────────────────────────────
 
 // How far the last exit got, one line a step, so a crash on the way out says
-// where it happened (sdmc:/switch/OpenCodeNX/exit.log).
+// where it happened (sdmc:/switch/OpenCodeNX/logs/exit.log).
 static void exit_log(const std::string& step, bool first = false) {
-    std::string path = std::string("sdmc:") + kDataDir + "/exit.log";
+    std::string path = std::string("sdmc:") + kDataDir + "/logs/exit.log";
     FILE* f = fopen(path.c_str(), first ? "w" : "a");
     if (!f) return;
     fprintf(f, "%lld %s\n", (long long)(now_us() / 1000), step.c_str());
@@ -376,7 +376,7 @@ int main(int argc, char** argv) {
         Server srv(eng);
         // What happens to the WebUI's port when it stops working (the
         // network went down or came back), for reports.
-        srv.note = [](const std::string& line) { agentd::log_line(std::string(kDataDir) + "/server.log", line); };
+        srv.note = [](const std::string& line) { agentd::log_line(std::string(kDataDir) + "/logs/server.log", line); };
         if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
         // A task cut off when OpenCodeNX (or the chat agent, which let go of
         // the port just now) closed carries on.

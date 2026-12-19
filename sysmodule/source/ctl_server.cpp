@@ -167,6 +167,15 @@ Server::Server(Backend& be, std::string data_dir, std::string sd_root)
     : be_(be), data_dir_(std::move(data_dir)), sd_root_(std::move(sd_root)), input_(be),
       search_(be, data_dir_ + "/sysmodule") {
     mkdirs(data_dir_ + "/sysmodule");
+    // Its log is with the others in logs/; an older sysmodule kept it in
+    // sysmodule/web.log.
+    mkdirs(data_dir_ + "/logs");
+    for (const char* ext : {"", ".1"}) {
+        std::string from = data_dir_ + "/sysmodule/web.log" + ext, to = data_dir_ + "/logs/sysmodule.log" + ext;
+        struct stat st;
+        if (stat(from.c_str(), &st) != 0) continue;
+        if (stat(to.c_str(), &st) == 0 || rename(from.c_str(), to.c_str()) != 0) remove(from.c_str());
+    }
     started_ = be_.now_ms();
 }
 
@@ -391,7 +400,7 @@ void Server::note(const std::string& line) {
         note_repeats_++;
         return;
     }
-    std::string path = data_dir_ + "/sysmodule/web.log";
+    std::string path = data_dir_ + "/logs/sysmodule.log";
     struct stat st;
     if (stat(path.c_str(), &st) == 0 && st.st_size > 64 * 1024) {
         remove((path + ".1").c_str());   // the SD card won't rename onto a file

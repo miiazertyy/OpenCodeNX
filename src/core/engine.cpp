@@ -22,6 +22,7 @@
 #include "util.hpp"
 #include "variant.hpp"
 #include "vfs.hpp"
+#include "logs.hpp"
 
 namespace oc {
 
@@ -296,11 +297,27 @@ void Engine::flush_saves() {
     store_.flush_index();
 }
 
+// What older versions left in the data folder: their logs go to logs/,
+// folders that were made ahead of use go while they're empty (they're made
+// when something is first written there), and the sysmodule's folder from
+// before it was named OpenCodeNX (ocnxd/) goes.
+static void tidy_data_dir(const std::string& d) {
+    logs::adopt_old(d);
+    for (const char* sub : {"/snapshots", "/tool-output", "/plans", "/exports", "/cache", "/apps"}) {
+        std::vector<vfs::Entry> in;
+        if (vfs::is_dir(d + sub) && vfs::list_dir(d + sub, in) && in.empty()) vfs::remove_tree(d + sub);
+    }
+    if (vfs::is_dir(d + "/ocnxd")) vfs::remove_tree(d + "/ocnxd");
+}
+
 bool Engine::init(const std::string& data_dir, const std::string& project_dir, std::string* err) {
     data_dir_ = data_dir;
     project_dir_ = project_dir.empty() ? "/" : project_dir;
-    for (const char* sub : {"", "/sessions", "/snapshots", "/tool-output", "/agents", "/commands", "/skills", "/plans", "/exports", "/cache", "/logs"})
+    // The conversations, the logs, and the folders that hold your own agents,
+    // commands and skills (as in OpenCode); the rest is made when first used.
+    for (const char* sub : {"", "/sessions", "/agents", "/commands", "/skills", "/logs"})
         vfs::mkdirs(data_dir_ + sub);
+    tidy_data_dir(data_dir_);
     if (tools_.all().empty()) register_builtin_tools(tools_);
     store_.set_dir(data_dir_ + "/sessions");
     runner::hub().init(data_dir_);

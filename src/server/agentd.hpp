@@ -18,7 +18,7 @@ struct Options {
     // Quits this long after the last thing done in it (a message sent, a
     // prompt answered...) once no turn runs; open pages don't keep it.
     int64_t idle_ms = 5 * 60 * 1000;
-    std::string log_path;                 // "": <data_dir>/agentd/agentd.log
+    std::string log_path;                 // "": <data_dir>/logs/agentd.log
     // The system's free memory (tests; else platform::system_memory). Under
     // kMemoryQuitBelow it quits: the console needs it back.
     std::function<bool(uint64_t&)> system_free;

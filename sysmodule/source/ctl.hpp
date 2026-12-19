@@ -471,7 +471,7 @@ private:
     std::vector<int> closing_in_;      // answered by a worker, to be drained
     void done_with(int fd);            // a worker hands an answered connection back
     void reject(int fd, int status);
-    // A short log of the Web UI's port (sysmodule/web.log), for reports.
+    // A short log (logs/sysmodule.log), for reports.
     void note(const std::string& line);
     std::mutex note_mu_;
     std::string note_last_;
