@@ -75,6 +75,7 @@
 #include "ui/scroll.hpp"
 #include "../sysmodule/source/backend_fake.hpp"
 #include "../overlay/source/ovl.hpp"
+#include "../overlay/source/ovl_disk.hpp"
 #include "../devinstaller/source/devinstaller.hpp"
 #include "../devinstaller/source/screen.hpp"
 
@@ -11782,6 +11783,170 @@ TEST(overlay_paused_agent) {
     srv.stop();
     th.join();
     vfs::remove_tree("/ovpa");
+}
+
+// The overlay reads the app's sessions straight from the SD card when no
+// agent answers: the list from sessions.index (newest first, no subagents),
+// and a session's last messages from <id>.json and its log, read in pieces
+// so a long session or a huge tool output fits the overlay's memory.
+TEST(overlay_disk) {
+    const std::string vdir = "/ovdk/sd/switch/OpenCodeNX/sessions";
+    vfs::mkdirs(vdir);
+    std::string dir = vfs::real(vdir);
+    vfs::write_file(vdir + "/sessions.index",
+                    "{\"v\":1,\"sessions\":{"
+                    "\"ses_a\":{\"id\":\"ses_a\",\"title\":\"Fix the config\",\"agent\":\"build\",\"created\":1,\"updated\":300,\"messages\":44},"
+                    "\"ses_b\":{\"id\":\"ses_b\",\"title\":\"Older one\",\"created\":1,\"updated\":100,\"messages\":2},"
+                    "\"ses_sub\":{\"id\":\"ses_sub\",\"title\":\"A subagent\",\"parentID\":\"ses_a\",\"created\":1,\"updated\":500}}}");
+    std::string err = "x";
+    Json list = ovl::disk_sessions(dir, 15, &err);
+    CHECK(err.empty());
+    CHECK_EQ(list.size(), (size_t)2);
+    CHECK(list[0]["id"].str() == "ses_a" && list[0]["title"].str() == "Fix the config" && list[1]["id"].str() == "ses_b");
+    CHECK_EQ(list[0]["time"]["updated"].integer(), (int64_t)300);
+    CHECK_EQ(ovl::disk_sessions(dir, 1).size(), (size_t)1);
+
+    // A long session: 40 messages, a huge tool output, a hidden one, an error.
+    auto msg = [](int i, const std::string& role, const std::string& text) {
+        Json m = Json::object();
+        m["id"] = "msg_" + std::string(i < 10 ? "0" : "") + std::to_string(i);
+        m["role"] = role;
+        m["time"] = Json::object().set("created", (double)i).set("completed", (double)i);
+        Json parts = Json::array();
+        parts.push_back(Json::object().set("id", "prt_" + std::to_string(i)).set("type", "text").set("text", text));
+        m["parts"] = parts;
+        return m;
+    };
+    Json ses = Json::object();
+    ses["id"] = "ses_a";
+    ses["title"] = "Fix the config";
+    ses["logGen"] = (double)1734567890123.0;
+    ses["todos"] = Json::array();
+    ses["todos"].push_back(Json::object().set("content", "a todo"));
+    Json msgs = Json::array();
+    for (int i = 0; i < 40; i++) msgs.push_back(msg(i, i % 2 ? "assistant" : "user", "message " + std::to_string(i)));
+    {
+        Json m = msg(40, "assistant", "I read it");
+        Json tool = Json::object();
+        tool["type"] = "tool";
+        tool["tool"] = "read";
+        tool["callID"] = "c1";
+        tool["state"] = Json::object().set("status", "completed").set("title", "ini.txt").set("output", std::string(300000, 'z') + " \xE2\x9C\x93 end");
+        m["parts"].push_back(tool);
+        msgs.push_back(m);
+    }
+    {
+        Json m = msg(41, "user", "OpenCodeNX's own note");
+        m["synthetic"] = true;
+        msgs.push_back(m);
+    }
+    {
+        Json m = msg(42, "assistant", "half an answer \xC3\xA9\\u00e9 \"quoted\"");
+        m["error"] = "The provider stopped answering";
+        msgs.push_back(m);
+    }
+    {
+        Json m = msg(43, "assistant", std::string(5000, 'w') + " last words");
+        m["time"] = Json::object().set("created", 43.0);
+        msgs.push_back(m);
+    }
+    ses["messages"] = msgs;
+    ses["approvals"] = Json::object().set("x", Json::array());
+    ses["approvals"]["x"].push_back(Json::object().set("id", "not_a_message"));
+    vfs::write_file(vdir + "/ses_a.json", ses.dump());
+    std::string title;
+    Json b = ovl::disk_brief(dir, "ses_a", 5, &title, &err);
+    CHECK(err.empty() && title == "Fix the config");
+    CHECK_EQ(b.size(), (size_t)5);
+    // msg_41 is hidden, so the last five are 38, 39, 40, 42, 43.
+    CHECK(b[0]["id"].str() == "msg_38" && b[0]["role"].str() == "user" && b[0]["text"].str() == "message 38");
+    CHECK(b[2]["id"].str() == "msg_40" && b[2]["text"].str() == "I read it");
+    CHECK(b[2]["tools"].size() == 1 && b[2]["tools"][0]["title"].str() == "ini.txt" && b[2]["tools"][0]["status"].str() == "completed");
+    CHECK(b[3]["text"].str() == "half an answer \xC3\xA9\\u00e9 \"quoted\"" && b[3]["error"].str() == "The provider stopped answering");
+    CHECK(b[4]["done"].boolean(true) == false && b[3]["done"].boolean(false));
+    // A long text: its end, after "…".
+    std::string last = b[4]["text"].str();
+    CHECK(last.size() <= 1503 && last.rfind("\xE2\x80\xA6", 0) == 0 && last.find(" last words") == last.size() - 11);
+
+    // The log: a change to a shown message, a new one, a new title; lines
+    // from another generation, a change to an old message and a last line
+    // cut short are left out.
+    auto line = [](const char* gen, const Json& m, bool session = false) {
+        return std::string("{\"g\":") + gen + (session ? ",\"s\":" : ",\"m\":") + m.dump() + "}\n";
+    };
+    std::string log = line("1734567890123", msg(43, "assistant", "the whole answer")) +
+                      line("1734567890123", msg(44, "user", "and now?")) +
+                      line("1734567890000", msg(45, "assistant", "another generation")) +
+                      line("1734567890123", msg(3, "user", "an old one changed")) +
+                      line("1734567890123", Json::object().set("id", "ses_a").set("title", "Fix the config file"), true) +
+                      "{\"g\":1734567890123,\"m\":{\"id\":\"msg_46\",\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"text\":\"cut sh";
+    vfs::write_file(vdir + "/ses_a.log", log);
+    b = ovl::disk_brief(dir, "ses_a", 5, &title, &err);
+    CHECK(err.empty() && title == "Fix the config file");
+    CHECK_EQ(b.size(), (size_t)5);
+    CHECK(b[3]["id"].str() == "msg_43" && b[3]["text"].str() == "the whole answer" && b[3]["done"].boolean(false));
+    CHECK(b[4]["id"].str() == "msg_44" && b[4]["text"].str() == "and now?");
+    std::string all = b.dump();
+    CHECK(!contains(all, "another generation") && !contains(all, "an old one changed") && !contains(all, "cut sh") &&
+          !contains(all, "not_a_message") && !contains(all, "zzzz"));
+    // Without a logGen the log isn't the file's.
+    ses["logGen"] = Json();
+    vfs::write_file(vdir + "/ses_a.json", ses.dump());
+    b = ovl::disk_brief(dir, "ses_a", 5, &title);
+    CHECK(title == "Fix the config" && b[4]["id"].str() == "msg_43" && b[4]["text"].str() != "the whole answer");
+    // The stamp changes with the files; names that aren't ids aren't read.
+    std::string st = ovl::disk_stamp(dir, "ses_a");
+    vfs::write_file(vdir + "/ses_a.log", log + "\n");
+    CHECK(ovl::disk_stamp(dir, "ses_a") != st);
+    CHECK(ovl::disk_brief(dir, "../sessions/ses_a", 5, nullptr, &err).is_null() && !err.empty());
+    CHECK(ovl::disk_brief(dir, "ses_none", 5, nullptr, &err).is_null() && !err.empty());
+    vfs::remove_file(vdir + "/sessions.index");
+    CHECK(ovl::disk_sessions(dir, 15, &err).size() == 0 && !err.empty());
+    vfs::write_file(vdir + "/sessions.index", "{\"v\":1,\"sessions\":{\"ses_a\":{\"id\":\"ses_a\",\"title\":\"Fix the config\",\"updated\":300}}}");
+
+    // The overlay with no agent and the sysmodule not running: the list
+    // and the session from the SD card, and a message that waits.
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = vfs::real("/ovdk/sd");
+    env.ocnxd = "http://127.0.0.1:9";
+    env.ocnxd_token = "abcdefabcdefabcdef78";
+    env.sync = true;
+    env.timeout_ms = 300;
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+    auto step = [&](uint64_t keys = 0, const char* shot = nullptr) {
+        ovl::Input in;
+        in.down = keys;
+        app.tick(in, now);
+        now += 1600;
+        app.tick(ovl::Input(), now);
+        if (png_dir && shot) {
+            ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+            app.draw(c);
+            std::string png = c.png();
+            if (FILE* f = fopen((std::string(png_dir) + "/" + shot + ".png").c_str(), "wb")) {
+                fwrite(png.data(), 1, png.size(), f);
+                fclose(f);
+            }
+        }
+        return app.describe();
+    };
+    std::string d = step();
+    d = step(0, "disk-list");
+    if (!contains(d, "Fix the config | ")) printf("%s", d.c_str());
+    CHECK(contains(d, "> New session | "));
+    CHECK(contains(d, "Fix the config | "));
+    step(ovl::K_DOWN);
+    d = step(ovl::K_A, "disk-session");
+    CHECK(d.find("session Fix the config\n") == 0);
+    CHECK(contains(d, "assistant: the whole answer") || contains(d, "assistant: \xE2\x80\xA6"));
+    CHECK(contains(d, "assistant: I read it [ini.txt completed]"));
+    vfs::remove_tree("/ovdk");
 }
 
 // The overlay's HTTP client says how a request failed, stops reading once

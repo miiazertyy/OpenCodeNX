@@ -144,11 +144,17 @@ private:
     void refresh(uint64_t now);
     void refresh_agent_lists();
     void refresh_session();
+    // The sessions on the SD card (ovl_disk.hpp): the list, or the open
+    // session's last messages, read on a thread of their own, whatever the
+    // agent and the sysmodule do.
+    void refresh_disk(uint64_t now);
+    std::string sessions_dir() const { return env_.sd + "/switch/OpenCodeNX/sessions"; }
     void rows_for_tab();
     void activate(const Row& r);
     void open_keyboard(const std::string& purpose);
     void keyboard_input(const Input& in);
     void send_text(const std::string& text);
+    void send_to(const std::string& text, const std::string& purpose, const std::string& sid);
     void session_input(const Input& in);
     void home_input(const Input& in);
     void toast(const std::string& s, uint64_t ms = 3000);
@@ -179,6 +185,14 @@ private:
     bool agents_known_ = false;
     Json status_, cheats_, frozen_, sessions_, perms_, questions_, tasks_;
     std::string sessions_err_;   // why the session list didn't load
+    Json disk_list_;             // the same list, from the SD card
+    std::string disk_list_err_;
+    uint64_t disk_next_ = 0;     // when the SD card is read again
+    std::string disk_stamp_, disk_sid_;   // the open session as last read from the SD card
+    uint64_t agent_brief_at_ = 0;         // when the agent last gave the open session's messages
+    // A message typed while no agent answered: it goes when one does (the
+    // chat is started for it when it's stopped).
+    std::string pending_text_, pending_purpose_, pending_sid_;
     bool paused_ = false;        // the agent on this console holds its port and answers nothing
     uint64_t list_retry_at_ = 0; // the session list didn't answer: asked again from then
     uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
@@ -208,6 +222,15 @@ private:
     struct Job { std::string method, url, body, bearer; std::function<void(Reply&)> done; };
     struct Worker;
     std::unique_ptr<Worker> worker_;
+    // Reading the SD card: a thread of its own, so a request that waits
+    // for an answer never holds it up.
+    struct DiskJob { std::function<Reply()> work; std::function<void(Reply&)> done; };
+    struct DiskWorker;
+    std::unique_ptr<DiskWorker> disk_;
+    std::deque<std::pair<Reply, std::function<void(Reply&)>>> disk_done_;   // under done_mu_
+    bool disk_busy_ = false;
+    void disk_job(std::function<Reply()> work, std::function<void(Reply&)> done);
+    friend struct DiskWorker;
     std::mutex done_mu_;
     std::deque<std::pair<Reply, std::function<void(Reply&)>>> finished_;
     int in_flight_ = 0;

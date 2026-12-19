@@ -878,7 +878,11 @@ working when the app is closed, and updates it with the app.
   sessions (ask it something from its keyboard, answer its permission
   prompts and questions), its tasks, the game's cheats (on or off), frozen
   values, and macros to record and play. While it's hidden, a banner says
-  when the agent asks something. When its session list doesn't load,
+  when the agent asks something. When no agent answers (the app closed,
+  or paused behind the HOME menu after starting from the album), the
+  overlay reads the sessions and their last messages straight from the SD
+  card, and a message typed there waits and goes as soon as an agent
+  answers (it starts the chat without the app when that's stopped). When its session list doesn't load,
   send the `/switch/OpenCodeNX/logs/` folder with the report: it says which request failed and how, and holds no keys.
   (After sleep or a Wi-Fi reconnect, the console's ports could stop
   answering until it restarted, which the overlay showed as this. The

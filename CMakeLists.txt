@@ -28,6 +28,7 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   overlay/source/ovl_app.cpp
   overlay/source/ovl_draw.cpp
   overlay/source/ovl_net.cpp
+  overlay/source/ovl_disk.cpp
   devinstaller/source/devinstaller.cpp
   devinstaller/source/screen.cpp
 )

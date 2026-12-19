@@ -1,6 +1,7 @@
 // ovl_app.cpp: the overlay's screens: the agent (sessions, prompts,
 // questions), its tasks, the game's cheats and frozen values, and macros.
 #include "ovl.hpp"
+#include "ovl_disk.hpp"
 
 #include <dirent.h>
 #include <pthread.h>
@@ -130,6 +131,31 @@ struct App::Worker {
     }
 };
 
+struct App::DiskWorker {
+    App* app;
+    pthread_t th{};
+    std::mutex mu;
+    std::condition_variable cv;
+    std::deque<DiskJob> q;
+    bool stop = false;
+    static void* run(void* p) {
+        DiskWorker* w = (DiskWorker*)p;
+        for (;;) {
+            DiskJob j;
+            {
+                std::unique_lock<std::mutex> lk(w->mu);
+                w->cv.wait(lk, [&] { return w->stop || !w->q.empty(); });
+                if (w->stop) return nullptr;
+                j = std::move(w->q.front());
+                w->q.pop_front();
+            }
+            Reply r = j.work();
+            std::lock_guard<std::mutex> g(w->app->done_mu_);
+            w->app->disk_done_.emplace_back(std::move(r), std::move(j.done));
+        }
+    }
+};
+
 App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
     log_path_ = env_.sd + "/switch/OpenCodeNX/logs/overlay.log";
     // Where an older overlay kept it.
@@ -150,11 +176,22 @@ App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
         pthread_attr_init(&at);
         pthread_attr_setstacksize(&at, 256 * 1024);
         pthread_create(&worker_->th, &at, Worker::run, worker_.get());
+        disk_.reset(new DiskWorker());
+        disk_->app = this;
+        pthread_create(&disk_->th, &at, DiskWorker::run, disk_.get());
         pthread_attr_destroy(&at);
     }
 }
 
 App::~App() {
+    if (disk_) {
+        {
+            std::lock_guard<std::mutex> g(disk_->mu);
+            disk_->stop = true;
+        }
+        disk_->cv.notify_all();
+        pthread_join(disk_->th, nullptr);
+    }
     if (worker_) {
         {
             std::lock_guard<std::mutex> g(worker_->mu);
@@ -266,12 +303,26 @@ void App::request(const std::string& method, const std::string& url, const std::
     worker_->cv.notify_one();
 }
 
+void App::disk_job(std::function<Reply()> work, std::function<void(Reply&)> done) {
+    if (env_.sync || !disk_) {
+        Reply r = work();
+        done(r);
+        return;
+    }
+    disk_busy_ = true;
+    {
+        std::lock_guard<std::mutex> g(disk_->mu);
+        disk_->q.push_back(DiskJob{std::move(work), std::move(done)});
+    }
+    disk_->cv.notify_one();
+}
+
 void App::settle(int timeout_ms) {
     auto t0 = std::chrono::steady_clock::now();
-    while (in_flight_ > 0) {
+    while (in_flight_ > 0 || disk_busy_) {
         Input none;
         tick(none, now_);
-        if (in_flight_ == 0) break;
+        if (in_flight_ == 0 && !disk_busy_) break;
         if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(timeout_ms)) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
@@ -348,6 +399,14 @@ void App::refresh(uint64_t now) {
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
         if (agent()) refresh_agent_lists();
         else if (had) { perms_ = Json(); questions_ = Json(); sessions_ = Json(); tasks_ = Json(); }
+        if (agent() && !pending_text_.empty()) {
+            std::string t, p, sid;
+            t.swap(pending_text_);
+            p.swap(pending_purpose_);
+            sid.swap(pending_sid_);
+            log("an agent answers: the message typed meanwhile goes");
+            send_to(t, p, sid);
+        }
     });
     if (!shown_) return;
     request("GET", env_.ocnxd + "/v1/status", "", env_.ocnxd_token, [this](Reply& r) {
@@ -449,12 +508,59 @@ void App::refresh_agent_lists() {
         request("GET", agent_url("/task"), "", tok, [this](Reply& r) { tasks_ = r.ok() ? r.json : Json(); });
 }
 
+void App::refresh_disk(uint64_t now) {
+    if (!shown_ || disk_busy_ || now < disk_next_) return;
+    disk_next_ = now + 1500;
+    std::string dir = sessions_dir();
+    if (screen_ == S_SESSION && !sid_.empty()) {
+        // The agent's answer is newer while it comes (it has what isn't
+        // written yet); the SD card's when it doesn't, read again when the
+        // session's files change.
+        if (agent_brief_at_ && now - agent_brief_at_ < 5000) return;
+        std::string sid = sid_, stamp = disk_stamp(dir, sid);
+        if (sid == disk_sid_ && stamp == disk_stamp_ && !brief_.is_null()) return;
+        disk_job([dir, sid] {
+            Reply r;
+            std::string title;
+            r.json = disk_brief(dir, sid, 30, &title, &r.error);
+            r.status = r.json.is_null() ? 404 : 200;
+            r.body = title;
+            return r;
+        }, [this, sid, stamp](Reply& r) {
+            if (sid != sid_ || (agent_brief_at_ && now_ - agent_brief_at_ < 5000)) return;
+            disk_sid_ = sid;
+            disk_stamp_ = stamp;
+            if (r.ok()) {
+                brief_ = r.json;
+                if (stitle_.empty()) stitle_ = r.body;
+            } else if (brief_.is_null()) {
+                brief_ = Json::array();
+                if (!agent()) toast(r.error);
+            }
+        });
+    } else if (screen_ == S_HOME && tab_ == T_AGENT) {
+        disk_job([dir] {
+            Reply r;
+            r.json = disk_sessions(dir, 15, &r.error);
+            r.status = r.error.empty() ? 200 : 404;
+            return r;
+        }, [this](Reply& r) {
+            bool had = disk_list_.size() > 0;
+            disk_list_ = r.json;
+            if (r.error != disk_list_err_ || (!had && disk_list_.size() > 0))
+                log(r.error.empty() ? "the SD card: " + std::to_string(disk_list_.size()) + " sessions" : "the SD card: " + r.error);
+            disk_list_err_ = r.error;
+        });
+    }
+}
+
 void App::refresh_session() {
     const Agent* a = agent();
     if (!a || sid_.empty()) return;
     std::string sid = sid_;
     request("GET", agent_url("/session/" + sid + "/brief?limit=30"), "", a->token, [this, sid](Reply& r) {
         if (sid != sid_) return;
+        agent_brief_at_ = r.ok() ? now_ : 0;
         if (r.ok()) brief_ = r.json;
         else if (r.status == 404) { screen_ = S_HOME; toast("That session is gone"); }
     });
@@ -470,13 +576,18 @@ void App::refresh_session() {
 void App::tick(const Input& in, uint64_t now_ms) {
     now_ = now_ms;
     // Results of requests that finished.
-    std::deque<std::pair<Reply, std::function<void(Reply&)>>> done;
+    std::deque<std::pair<Reply, std::function<void(Reply&)>>> done, disk_done;
     {
         std::lock_guard<std::mutex> g(done_mu_);
         done.swap(finished_);
+        disk_done.swap(disk_done_);
     }
     for (auto& d : done) {
         in_flight_--;
+        if (d.second) d.second(d.first);
+    }
+    for (auto& d : disk_done) {
+        disk_busy_ = false;
         if (d.second) d.second(d.first);
     }
     if (macro_pending_ && !shown_) {
@@ -511,6 +622,7 @@ void App::tick(const Input& in, uint64_t now_ms) {
         }
     }
     refresh(now_ms);
+    refresh_disk(now_ms);
     if (!shown_) return;
     if (screen_ == S_KEYBOARD) keyboard_input(in);
     else if (screen_ == S_SESSION) session_input(in);
@@ -521,7 +633,15 @@ void App::tick(const Input& in, uint64_t now_ms) {
 void App::rows_for_tab() {
     rows_.clear();
     if (tab_ == T_AGENT) {
-        if (!agent()) return;
+        // No agent: the chat can be started, and the sessions are read from
+        // the SD card all the same.
+        if (!agent() && agents_known_ && chat_ == "stopped") {
+            Row r;
+            r.kind = 11;
+            r.text = "Start the chat";
+            r.sub = "Without the app: about 10 MB of the console's memory, until 5 minutes after its last message";
+            rows_.push_back(r);
+        }
         for (const auto& p : perms_.elements()) {
             Row r;
             r.kind = 1;
@@ -541,13 +661,23 @@ void App::rows_for_tab() {
         Row n;
         n.kind = 3;
         n.text = "New session";
-        n.sub = "Ask the agent something";
+        n.sub = agent() ? "Ask the agent something" : "Ask something: it goes when an agent answers";
         rows_.push_back(n);
-        if (!sessions_err_.empty() && sessions_.size() == 0) {
+        // The agent's list when it answers (it knows which sessions are
+        // working); else the SD card's.
+        bool live = agent() && sessions_err_.empty() && sessions_.is_array();
+        const Json& list = live ? sessions_ : disk_list_;
+        if (!live && list.size() > 0 && agent() && !sessions_err_.empty()) {
+            Row r;
+            r.kind = 0;
+            r.text = "Read from the SD card";
+            r.sub = sessions_err_;
+            rows_.push_back(r);
+        } else if (list.size() == 0 && (!sessions_err_.empty() || !disk_list_err_.empty())) {
             Row r;
             r.kind = 0;
             r.text = "The sessions didn't load";
-            r.sub = sessions_err_;
+            r.sub = !sessions_err_.empty() ? sessions_err_ : disk_list_err_;
             rows_.push_back(r);
         }
         // The paused app said which process it is: the sysmodule closes it,
@@ -559,7 +689,7 @@ void App::rows_for_tab() {
             r.sub = close_armed_ && now_ < close_armed_ ? "A again to close it" : "Its sessions stay; the chat agent answers here instead (A twice)";
             rows_.push_back(r);
         }
-        for (const auto& s : sessions_.elements()) {
+        for (const auto& s : list.elements()) {
             Row r;
             r.kind = 4;
             r.text = s["title"].str("Untitled");
@@ -643,16 +773,6 @@ void App::home_input(const Input& in) {
         next_poll_ = 0;
         toast("Agent: " + agents_[agent_ix_].name);
     }
-    // No agent: A starts the sysmodule's chat agent (never unasked: it
-    // takes memory games need).
-    if ((in.down & K_A) && tab_ == T_AGENT && agents_known_ && !agent() && chat_ == "stopped") {
-        request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
-            if (r.ok()) chat_ = r.json["chat"].str("starting");
-            toast(r.ok() ? "Starting the chat\xE2\x80\xA6" : r.error);
-            next_poll_ = 0;
-        });
-        return;
-    }
     int n = (int)rows_.size();
     if (n == 0) return;
     if (in.down & K_DOWN) sel_ = (sel_ + 1) % n;
@@ -665,7 +785,7 @@ void App::home_input(const Input& in) {
     if (sel_ < scroll_) scroll_ = sel_;
     if (sel_ >= scroll_ + vis) scroll_ = sel_ - vis + 1;
     if (in.down & K_A) activate(rows_[sel_]);
-    if ((in.down & K_Y) && tab_ == T_AGENT && agent()) open_keyboard("new");
+    if ((in.down & K_Y) && tab_ == T_AGENT) open_keyboard("new");
     if ((in.down & K_Y) && tab_ == T_MACROS) activate(rows_[0]);
     if ((in.down & K_X) && tab_ == T_TASKS && rows_[sel_].on) {
         std::string id = rows_[sel_].id;
@@ -682,6 +802,8 @@ void App::activate(const Row& r) {
         sid_ = r.id;
         stitle_ = r.kind == 4 ? r.text : "";
         brief_ = Json();
+        agent_brief_at_ = 0;
+        disk_next_ = 0;
         sscroll_ = 0;
         qopt_ = 0;
         screen_ = S_SESSION;
@@ -690,6 +812,14 @@ void App::activate(const Row& r) {
         break;
     }
     case 3: open_keyboard("new"); break;
+    case 11:
+        // The sysmodule's chat agent (never unasked: it takes memory games need).
+        request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
+            if (r.ok()) chat_ = r.json["chat"].str("starting");
+            toast(r.ok() ? "Starting the chat\xE2\x80\xA6" : r.error);
+            next_poll_ = 0;
+        });
+        break;
     case 6: {
         std::string name = r.text;
         bool on = r.on;
@@ -773,9 +903,31 @@ void App::open_keyboard(const std::string& purpose) {
     screen_ = S_KEYBOARD;
 }
 
-void App::send_text(const std::string& text) {
+void App::send_text(const std::string& text) { send_to(text, kb_purpose_, sid_); }
+
+void App::send_to(const std::string& text, const std::string& purpose, const std::string& sid) {
+    if (text.empty()) return;
     const Agent* a = agent();
-    if (!a || text.empty()) return;
+    if (!a) {
+        // It waits for an agent; the chat starts for it when it's stopped.
+        pending_text_ = text;
+        pending_purpose_ = purpose;
+        pending_sid_ = sid;
+        bool start = agents_known_ && chat_ == "stopped";
+        if (start)
+            request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
+                if (r.ok()) chat_ = r.json["chat"].str("starting");
+                else toast(r.error);
+                next_poll_ = 0;
+            });
+        toast(start ? "Starting the chat: the message goes as soon as it answers" : "The message goes as soon as an agent answers");
+        log("a message waits for an agent");
+        screen_ = purpose == "new" ? S_HOME : S_SESSION;
+        return;
+    }
+    // Typed now (from the keyboard), or typed before an agent answered: that
+    // one goes without moving the overlay off what it shows.
+    bool direct = screen_ == S_KEYBOARD;
     Json body = Json::object();
     Json parts = Json::array();
     Json p = Json::object();
@@ -784,26 +936,35 @@ void App::send_text(const std::string& text) {
     parts.push_back(p);
     body["parts"] = parts;
     std::string tok = a->token, b = body.dump();
-    if (kb_purpose_ == "new") {
-        request("POST", agent_url("/session"), "{}", tok, [this, tok, b](Reply& r) {
+    if (purpose == "new") {
+        request("POST", agent_url("/session"), "{}", tok, [this, tok, b, direct](Reply& r) {
             if (!r.ok()) { toast(r.error); return; }
-            sid_ = r.json["id"].str();
-            stitle_ = r.json["title"].str();
-            brief_ = Json();
-            screen_ = S_SESSION;
-            request("POST", agent_url("/session/" + sid_ + "/prompt_async"), b, tok, [this](Reply& r2) {
+            std::string id = r.json["id"].str();
+            if (direct || screen_ == S_HOME) {
+                sid_ = id;
+                stitle_ = r.json["title"].str();
+                brief_ = Json();
+                agent_brief_at_ = 0;
+                screen_ = S_SESSION;
+            } else {
+                toast("Sent: a new session started");
+            }
+            request("POST", agent_url("/session/" + id + "/prompt_async"), b, tok, [this](Reply& r2) {
                 if (!r2.ok()) toast(r2.error);
                 next_poll_ = 0;
             });
         });
-        screen_ = S_HOME;
+        if (direct) screen_ = S_HOME;
     } else {
-        request("POST", agent_url("/session/" + sid_ + "/prompt_async"), b, tok, [this](Reply& r) {
+        request("POST", agent_url("/session/" + sid + "/prompt_async"), b, tok, [this, direct](Reply& r) {
             if (!r.ok()) toast(r.error);
+            else if (!direct) toast("Sent");
             next_poll_ = 0;
         });
-        sscroll_ = 0;
-        screen_ = S_SESSION;
+        if (direct) {
+            sscroll_ = 0;
+            screen_ = S_SESSION;
+        }
     }
 }
 
@@ -943,7 +1104,7 @@ void App::session_input(const Input& in) {
         return;
     }
     if (in.down & K_A) open_keyboard("ask");
-    if ((in.down & K_X) && sbusy_)
+    if ((in.down & K_X) && sbusy_ && agent())
         request("POST", agent_url("/session/" + sid_ + "/abort"), "{}", agent()->token, [this](Reply& r) {
             toast(r.ok() ? "Stopped" : r.error);
             next_poll_ = 0;
@@ -1052,28 +1213,29 @@ void App::draw_home(Canvas& c) {
     };
     std::string hints;
     if (tab_ == T_AGENT) {
+        std::string head;
         if (!status_.is_object() && !sys_off_.empty())
-            note("The OpenCodeNX sysmodule ended: " + sys_off_ + ". Open the OpenCodeNX app to start it again.");
-        else if (!agents_known_) note("Looking for the agent\xE2\x80\xA6");
-        else if (!agent() && chat_ == "starting")
-            note("Starting the chat\xE2\x80\xA6 It shows up here in a few seconds.");
-        else if (!agent() && chat_ == "stopped")
-            note("No agent is connected. Press A to start the chat without the app: it takes about 10 MB of the "
-                 "console's memory and stops 5 minutes after its last message. Or open the OpenCodeNX app." +
-                 (agent_err_.empty() ? std::string() : "\n\n" + agent_err_));
+            head = "The OpenCodeNX sysmodule ended: " + sys_off_ + ". Open the OpenCodeNX app to start it again.";
+        else if (!agents_known_) head = "Looking for the agent\xE2\x80\xA6";
+        else if (!agent() && chat_ == "starting") head = "Starting the chat\xE2\x80\xA6 It shows up here in a few seconds.";
         else if (!agent())
-            note("No agent is connected. Open the OpenCodeNX app, or run OpenCodeNX on a PC with this console's address and "
-                 "token in its settings (\"console\": {\"url\", \"token\"}); it shows up here within a minute." +
-                 (chat_.empty() || chat_ == "off" || chat_ == "running" ? std::string() : "\n\nThe chat without the app: " + chat_) +
-                 (agent_err_.empty() ? std::string() : "\n\n" + agent_err_));
-        else {
-            const Agent* a = agent();
-            font_.draw(c, kPad, top + 6, font_.fit("Agent: " + a->name + (agents_.size() > 1 ? "  (X: next)" : ""), 13, kWidth - 2 * kPad), 13, C_DIM);
-            draw_list(c, top + 26, bottom);
+            head = "No agent answers: the sessions are read from the SD card. Open the OpenCodeNX app, or start the chat, to talk." +
+                   (chat_.empty() || chat_ == "off" || chat_ == "running" || chat_ == "stopped" ? std::string() : "\nThe chat without the app: " + chat_) +
+                   (agent_err_.empty() ? std::string() : "\n" + agent_err_);
+        else
+            head = "Agent: " + agent()->name + (agents_.size() > 1 ? "  (X: next)" : "");
+        if (rows_.empty()) {
+            note(head);
+        } else {
+            int y = top + 6;
+            for (const auto& line : font_.wrap(head, 13, kWidth - 2 * kPad)) {
+                if (y > top + 6 + 3 * 17) break;
+                font_.draw(c, kPad, y, line, 13, C_DIM);
+                y += 17;
+            }
+            draw_list(c, y + 3, bottom);
         }
-        hints = agent() ? "A Open   Y New   L/R Tabs   \xE2\x88\x92 Hide   B Close"
-                : chat_ == "stopped" ? "A Start the chat   L/R Tabs   \xE2\x88\x92 Hide   B Close"
-                                     : "L/R Tabs   \xE2\x88\x92 Hide   B Close";
+        hints = "A Open   Y New   L/R Tabs   \xE2\x88\x92 Hide   B Close";
     } else {
         std::string empty;
         if (tab_ == T_TASKS) empty = !agent() ? "Tasks are the agent's: none is connected." : "No tasks.";
@@ -1140,8 +1302,16 @@ void App::draw_session(Canvas& c) {
         if (m["error"].is_string()) for (auto& l : font_.wrap(m["error"].str(), 13, kWidth - 2 * kPad)) lines.push_back({l, 13, C_BAD});
         lines.push_back({"", 6, 0});
     }
+    if (!pending_text_.empty() && (pending_purpose_ == "new" ? false : pending_sid_ == sid_)) {
+        lines.push_back({"You (waiting for an agent)", 12, C_ACCENT});
+        for (auto& l : font_.wrap(pending_text_, 15, kWidth - 2 * kPad)) lines.push_back({l, 15, C_DIM});
+        lines.push_back({"", 6, 0});
+    }
     if (brief_.is_null()) lines.push_back({"Loading\xE2\x80\xA6", 15, C_DIM});
     else if (lines.empty()) lines.push_back({"Nothing yet. A asks the agent something.", 15, C_DIM});
+    if (!agent() && !brief_.is_null())
+        for (auto& l : font_.wrap("Read from the SD card. What you send goes as soon as an agent answers.", 12, kWidth - 2 * kPad))
+            lines.push_back({l, 12, C_DIM});
     int total = 0;
     for (auto& l : lines) total += font_.line(l.px);
     int room = bottom - top - 8;
