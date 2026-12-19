@@ -38,7 +38,8 @@ void Canvas::clear(uint32_t c) {
 }
 
 void Canvas::fill(int x, int y, int fw, int fh, uint32_t c) {
-    int x0 = std::max(0, x), y0 = std::max(0, y), x1 = std::min(w, x + fw), y1 = std::min(h, y + fh);
+    int x0 = std::max(0, x), y0 = std::max(std::max(0, clip_top), y), x1 = std::min(w, x + fw),
+        y1 = std::min(std::min(h, clip_bottom), y + fh);
     unsigned a = c >> 24;
     uint16_t solid = pack(c);
     for (int yy = y0; yy < y1; yy++) {
@@ -58,7 +59,7 @@ void Canvas::mask(int x, int y, const uint8_t* m, int mw, int mh, uint32_t c) {
     unsigned ca = c >> 24;
     for (int j = 0; j < mh; j++) {
         int yy = y + j;
-        if (yy < 0 || yy >= h) continue;
+        if (yy < 0 || yy >= h || yy < clip_top || yy >= clip_bottom) continue;
         uint16_t* row = px + (size_t)yy * pitch;
         for (int i = 0; i < mw; i++) {
             int xx = x + i;

@@ -40,6 +40,9 @@ struct Canvas : oc::MaskTarget {
     uint16_t* px = nullptr;
     Canvas(int w_, int h_) : w(w_), h(h_), pitch(w_), own_((size_t)w_ * h_, 0) { px = own_.data(); }
     Canvas(uint16_t* buf, int w_, int h_, int pitch_) : w(w_), h(h_), pitch(pitch_), px(buf) {}
+    // Rows outside [clip_top, clip_bottom) are left as they are (a list
+    // that scrolls draws its lines cut at its edges).
+    int clip_top = 0, clip_bottom = 1 << 30;
     void clear(uint32_t c);
     void fill(int x, int y, int w, int h, uint32_t c);   // blends by c's alpha
     void frame(int x, int y, int w, int h, uint32_t c, int t = 1);
@@ -73,6 +76,8 @@ struct Input {
     int rstick_y = 0;    // -32767..32767, up is positive
     bool tap = false;    // a touch ended where it started, at tx, ty (panel pixels)
     int tx = 0, ty = 0;
+    bool touching = false;   // a finger on the screen now, at touch_x, touch_y (it drags the chat)
+    int touch_x = 0, touch_y = 0;
 };
 
 // ── HTTP/1.1 over plain sockets (ocnxd and the agent are on the console or
@@ -178,6 +183,7 @@ private:
     int sel_ = 0, scroll_ = 0;
     uint64_t now_ = 0, next_poll_ = 0, toast_until_ = 0;
     std::string toast_;
+    int toast_above_ = kHeight;   // where a toast's bottom goes (above a card at the bottom)
 
     // What the console and the agent said last.
     std::vector<Agent> agents_;
@@ -193,6 +199,18 @@ private:
     // A message typed while no agent answered: it goes when one does (the
     // chat is started for it when it's stopped).
     std::string pending_text_, pending_purpose_, pending_sid_;
+    // Why it didn't go when it was sent (the agent didn't take it), and
+    // when: it goes again once the agent answers, unless the session shows
+    // it arrived after all.
+    std::string pending_err_;
+    uint64_t pending_failed_at_ = 0, pending_retry_at_ = 0;
+    bool agent_down_ = false;    // the agent's last request failed on the way (no answer, the connection broke)
+    void note_agent(const Reply& r);
+    // A message is kept for this session and the agent, OpenCodeNX on this
+    // console, doesn't answer: closing it lets the chat agent send it.
+    bool stuck_app() const;
+    void retry_pending();
+    bool pending_arrived(const std::string& text) const;
     bool paused_ = false;        // the agent on this console holds its port and answers nothing
     uint64_t list_retry_at_ = 0; // the session list didn't answer: asked again from then
     uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
@@ -206,9 +224,31 @@ private:
     // The open session.
     std::string sid_, stitle_;
     Json brief_;
-    int sscroll_ = 0;          // pixels up from the bottom
     bool sbusy_ = false;
     int qopt_ = 0;             // the option picked in a question
+    // Its messages, laid out once for each change (lay_out_session): a
+    // line of text, or a gap, with the card it's in (bg, the bar on its
+    // left) and a mark before it (a tool's status, a bullet).
+    struct SLine {
+        std::string t, pre;
+        int px = 15, h = 0, x = 0, pre_x = 0;
+        uint32_t col = 0, pre_col = 0, bg = 0, bar = 0;
+    };
+    std::vector<SLine> slines_;
+    uint64_t slayout_key_ = 0;
+    int stotal_ = 0, sroom_ = 1;   // the messages' height, and the room they're shown in
+    // Scrolling, in pixels up from the newest: where it's going (starget_)
+    // and where it is (spos_, eased towards it), a fling's speed (pixels a
+    // millisecond) after a drag, the drag itself, and newer messages that
+    // came in below while it was scrolled up.
+    float starget_ = 0, spos_ = 0, svel_ = 0;
+    bool sdrag_ = false, snewer_ = false;
+    int sdrag_y_ = 0, sdrag_last_y_ = 0;
+    float sdrag_from_ = 0;
+    uint64_t stick_at_ = 0, sheld_prev_ = 0, sheld_since_ = 0;
+    void lay_out_session();
+    void scroll_session(const Input& in, bool lists_options);
+    void open_session(const std::string& id, const std::string& title);
 
     // The keyboard.
     std::string kb_text_, kb_purpose_;

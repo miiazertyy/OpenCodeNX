@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
@@ -28,7 +29,10 @@ constexpr long kLogMax = 64 * 1024;   // then overlay.log becomes overlay.log.1
 // OpenCode's dark theme.
 constexpr uint32_t C_BG = 0xEB0A0A0A, C_LINE = 0xFF2A2A2A, C_TEXT = 0xFFEDEDED, C_DIM = 0xFF8F8F8F,
                    C_ACCENT = 0xFFFAB283, C_SEL = 0xFF1C1C1C, C_BAD = 0xFFE06C75, C_GOOD = 0xFF7FD88F,
-                   C_CARD = 0xFF161616, C_KEY = 0xFF202020;
+                   C_CARD = 0xFF161616, C_KEY = 0xFF202020,
+                   // The chat: your messages' cards, the tools' rows, code.
+                   // The layer keeps 4 bits a channel: these stay 0x11 apart.
+                   C_USER = 0xFF222222, C_TOOL = 0xFF111111, C_CODE = 0xFF111111, C_CODE_TEXT = 0xFFD4D4D4;
 
 constexpr int kHeader = 64, kTabs = 40, kFooter = 40, kRow = 52, kPad = 16;
 
@@ -289,6 +293,16 @@ void App::load_config() {
 
 void App::request(const std::string& method, const std::string& url, const std::string& body,
                   const std::string& bearer, std::function<void(Reply&)> done) {
+    // The agent's answers say whether it answers at all.
+    if (const Agent* a = agent()) {
+        std::string base = a->url;
+        while (!base.empty() && base.back() == '/') base.pop_back();
+        if (!base.empty() && url.compare(0, base.size(), base) == 0)
+            done = [this, d = std::move(done)](Reply& r) {
+                note_agent(r);
+                if (d) d(r);
+            };
+    }
     if (env_.sync || !worker_) {
         Reply r = http(method, url, body, bearer, env_.timeout_ms);
         log_reply(method, url, r);
@@ -399,7 +413,7 @@ void App::refresh(uint64_t now) {
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
         if (agent()) refresh_agent_lists();
         else if (had) { perms_ = Json(); questions_ = Json(); sessions_ = Json(); tasks_ = Json(); }
-        if (agent() && !pending_text_.empty()) {
+        if (agent() && !pending_text_.empty() && !pending_failed_at_) {
             std::string t, p, sid;
             t.swap(pending_text_);
             p.swap(pending_purpose_);
@@ -590,6 +604,7 @@ void App::tick(const Input& in, uint64_t now_ms) {
         disk_busy_ = false;
         if (d.second) d.second(d.first);
     }
+    retry_pending();
     if (macro_pending_ && !shown_) {
         macro_pending_ = false;
         Json f;
@@ -798,19 +813,9 @@ void App::home_input(const Input& in) {
 
 void App::activate(const Row& r) {
     switch (r.kind) {
-    case 1: case 2: case 4: {
-        sid_ = r.id;
-        stitle_ = r.kind == 4 ? r.text : "";
-        brief_ = Json();
-        agent_brief_at_ = 0;
-        disk_next_ = 0;
-        sscroll_ = 0;
-        qopt_ = 0;
-        screen_ = S_SESSION;
-        next_poll_ = 0;
-        refresh_session();
+    case 1: case 2: case 4:
+        open_session(r.id, r.kind == 4 ? r.text : "");
         break;
-    }
     case 3: open_keyboard("new"); break;
     case 11:
         // The sysmodule's chat agent (never unasked: it takes memory games need).
@@ -872,6 +877,7 @@ void App::close_paused() {
         agents_.clear();
         agent_ix_ = 0;
         paused_ = false;
+        agent_down_ = false;
         list_retry_at_ = 0;
         sessions_ = perms_ = questions_ = tasks_ = Json();
         sessions_err_.clear();
@@ -907,12 +913,21 @@ void App::send_text(const std::string& text) { send_to(text, kb_purpose_, sid_);
 
 void App::send_to(const std::string& text, const std::string& purpose, const std::string& sid) {
     if (text.empty()) return;
+    // A message that didn't go yet for the same session: this one goes with it.
+    if (!pending_text_.empty() && pending_purpose_ == purpose && (purpose == "new" || pending_sid_ == sid)) {
+        pending_text_ += "\n\n" + text;
+        toast("Kept with the message that didn't go yet: they go together");
+        screen_ = purpose == "new" ? S_HOME : S_SESSION;
+        return;
+    }
     const Agent* a = agent();
     if (!a) {
         // It waits for an agent; the chat starts for it when it's stopped.
         pending_text_ = text;
         pending_purpose_ = purpose;
         pending_sid_ = sid;
+        pending_err_.clear();
+        pending_failed_at_ = 0;
         bool start = agents_known_ && chat_ == "stopped";
         if (start)
             request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
@@ -925,6 +940,19 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
         screen_ = purpose == "new" ? S_HOME : S_SESSION;
         return;
     }
+    // Didn't reach the agent (no answer, the connection broke): it's kept,
+    // shown in the chat, and goes again once the agent answers.
+    auto keep = [this](const std::string& t, const std::string& p, const std::string& id, const std::string& why) {
+        pending_text_ = t;
+        pending_purpose_ = p;
+        pending_sid_ = id;
+        pending_err_ = why;
+        pending_failed_at_ = now_ ? now_ : 1;
+        pending_retry_at_ = now_ + 2000;
+        toast("Not sent: " + why + ". It's kept and goes again when the agent answers", 5000);
+        log("a message didn't reach the agent (" + why + "): it's kept and goes again when the agent answers");
+        next_poll_ = 0;
+    };
     // Typed now (from the keyboard), or typed before an agent answered: that
     // one goes without moving the overlay off what it shows.
     bool direct = screen_ == S_KEYBOARD;
@@ -937,35 +965,113 @@ void App::send_to(const std::string& text, const std::string& purpose, const std
     body["parts"] = parts;
     std::string tok = a->token, b = body.dump();
     if (purpose == "new") {
-        request("POST", agent_url("/session"), "{}", tok, [this, tok, b, direct](Reply& r) {
-            if (!r.ok()) { toast(r.error); return; }
-            std::string id = r.json["id"].str();
-            if (direct || screen_ == S_HOME) {
-                sid_ = id;
-                stitle_ = r.json["title"].str();
-                brief_ = Json();
-                agent_brief_at_ = 0;
-                screen_ = S_SESSION;
-            } else {
-                toast("Sent: a new session started");
+        request("POST", agent_url("/session"), "{}", tok, [this, tok, b, direct, text, keep](Reply& r) {
+            if (!r.ok()) {
+                if (r.status == 0) keep(text, "new", "", r.error);
+                else toast(r.error);
+                return;
             }
-            request("POST", agent_url("/session/" + id + "/prompt_async"), b, tok, [this](Reply& r2) {
-                if (!r2.ok()) toast(r2.error);
+            std::string id = r.json["id"].str();
+            if (direct || screen_ == S_HOME) open_session(id, r.json["title"].str());
+            else toast("Sent: a new session started");
+            request("POST", agent_url("/session/" + id + "/prompt_async"), b, tok, [this, text, id, keep](Reply& r2) {
+                if (!r2.ok()) {
+                    if (r2.status == 0) keep(text, "ask", id, r2.error);
+                    else toast(r2.error);
+                }
                 next_poll_ = 0;
             });
         });
         if (direct) screen_ = S_HOME;
     } else {
-        request("POST", agent_url("/session/" + sid + "/prompt_async"), b, tok, [this, direct](Reply& r) {
-            if (!r.ok()) toast(r.error);
-            else if (!direct) toast("Sent");
+        request("POST", agent_url("/session/" + sid + "/prompt_async"), b, tok, [this, direct, text, sid, keep](Reply& r) {
+            if (r.ok()) {
+                if (!direct) toast("Sent");
+            } else if (r.status == 0) {
+                keep(text, "ask", sid, r.error);
+            } else {
+                toast(r.error);
+            }
             next_poll_ = 0;
         });
         if (direct) {
-            sscroll_ = 0;
+            starget_ = spos_ = 0;
+            svel_ = 0;
             screen_ = S_SESSION;
         }
     }
+}
+
+// An answer from the agent, or a request to it that didn't get one.
+void App::note_agent(const Reply& r) {
+    if (r.status != 0) {
+        if (agent_down_) log("the agent answers again");
+        agent_down_ = false;
+        return;
+    }
+    // The overlay's own trouble (its sockets) says nothing of the agent.
+    if (r.error.empty() || r.error.compare(0, 12, "no socket fr") == 0 || r.error.compare(0, 11, "bad address") == 0) return;
+    agent_down_ = true;
+}
+
+// Whether the session's last message from you is the one kept: the agent
+// took it after all, and only its answer was lost.
+bool App::pending_arrived(const std::string& want) const {
+    const auto& ms = brief_.elements();
+    for (size_t i = ms.size(); i-- > 0;) {
+        const Json& m = ms[i];
+        if (m["role"].string_ref() != "user") continue;
+        const std::string& t = m["text"].string_ref();
+        if (t == want) return true;
+        // The agent sends the end of a long one, after "…".
+        static const std::string dots = "\xE2\x80\xA6";
+        if (t.compare(0, dots.size(), dots) == 0) {
+            size_t n = t.size() - dots.size();
+            return n > 0 && want.size() >= n && want.compare(want.size() - n, n, t, dots.size(), n) == 0;
+        }
+        return false;
+    }
+    return false;
+}
+
+// A message kept because it didn't reach the agent goes again once the
+// agent answers: in its own session, after the agent's newer copy of it
+// shows the message isn't there already.
+void App::retry_pending() {
+    if (pending_text_.empty() || !pending_failed_at_ || agent_down_ || paused_ || !agent() || now_ < pending_retry_at_) return;
+    bool here = screen_ == S_SESSION && pending_purpose_ != "new" && pending_sid_ == sid_;
+    if (here && agent_brief_at_ <= pending_failed_at_) return;
+    std::string t, p, sid;
+    t.swap(pending_text_);
+    p.swap(pending_purpose_);
+    sid.swap(pending_sid_);
+    pending_err_.clear();
+    pending_failed_at_ = 0;
+    if (here && pending_arrived(t)) {
+        log("the message that seemed lost had reached the agent");
+        return;
+    }
+    log("the agent answers again: the kept message goes");
+    Screen was = screen_;
+    send_to(t, p, sid);
+    screen_ = was;
+}
+
+void App::open_session(const std::string& id, const std::string& title) {
+    sid_ = id;
+    stitle_ = title;
+    brief_ = Json();
+    agent_brief_at_ = 0;
+    disk_next_ = 0;
+    qopt_ = 0;
+    slines_.clear();
+    slayout_key_ = 0;
+    stotal_ = 0;
+    starget_ = spos_ = svel_ = 0;
+    sdrag_ = snewer_ = false;
+    screen_ = S_SESSION;
+    next_poll_ = 0;
+    refresh_session();
 }
 
 namespace {
@@ -1061,11 +1167,7 @@ void App::session_input(const Input& in) {
         for (const auto& q : questions_.elements())
             if (q["sessionID"].str() == sid_) { question = &q; break; }
     if (in.down & K_B) { screen_ = S_HOME; next_poll_ = 0; return; }
-    int step = 48;
-    if (in.down & K_UP && !question) sscroll_ += step;
-    if (in.down & K_DOWN && !question) sscroll_ = std::max(0, sscroll_ - step);
-    if (in.rstick_y > 8000) sscroll_ += in.rstick_y / 4000;
-    if (in.rstick_y < -8000) sscroll_ = std::max(0, sscroll_ + in.rstick_y / 4000);
+    scroll_session(in, question != nullptr);
     if (perm) {
         if (in.down & K_A) answer_permission("once");
         else if (in.down & K_X) answer_permission("always");
@@ -1104,6 +1206,15 @@ void App::session_input(const Input& in) {
         return;
     }
     if (in.down & K_A) open_keyboard("ask");
+    // A message kept for an OpenCodeNX that doesn't answer (paused behind
+    // the HOME menu): closed, the chat agent takes over and sends it.
+    if ((in.down & K_Y) && stuck_app()) {
+        if (close_armed_ && now_ < close_armed_) close_paused();
+        else {
+            close_armed_ = now_ + 4000;
+            toast("Y again closes OpenCodeNX");
+        }
+    }
     if ((in.down & K_X) && sbusy_ && agent())
         request("POST", agent_url("/session/" + sid_ + "/abort"), "{}", agent()->token, [this](Reply& r) {
             toast(r.ok() ? "Stopped" : r.error);
@@ -1128,9 +1239,11 @@ std::string App::describe() {
         }
         for (const auto& p : perms_.elements())
             if (p["sessionID"].str() == sid_) out += "ASK " + p["permission"].str() + ": " + p["title"].str() + "\n";
+        if (stuck_app()) out += "STUCK Y closes OpenCodeNX\n";
     } else {
         out = "keyboard " + kb_purpose_ + ": " + kb_text_ + "\n";
     }
+    if (!pending_text_.empty()) out += "KEPT " + pending_text_ + (pending_err_.empty() ? "" : " (" + pending_err_ + ")") + "\n";
     if (!toast_.empty() && now_ < toast_until_) out += "toast: " + toast_ + "\n";
     return out;
 }
@@ -1156,14 +1269,17 @@ void App::draw(Canvas& c) {
                (st["app"]["version"].str().empty() ? "" : " v" + st["app"]["version"].str());
     else if (!st.is_object()) game = sys_off_.empty() ? "the sysmodule isn't answering" : "the sysmodule ended";
     font_.draw(c, kPad, 40, font_.fit(game, 14, kWidth - 2 * kPad), 14, C_DIM);
+    toast_above_ = kHeight - kFooter;
     if (screen_ == S_HOME) draw_home(c);
     else if (screen_ == S_SESSION) draw_session(c);
     else draw_keyboard(c);
     if (!toast_.empty() && now_ < toast_until_) {
-        auto lines = font_.wrap(toast_, 15, kWidth - 4 * kPad);
-        int h = (int)lines.size() * font_.line(15) + 16, y = kHeight - kFooter - h - 12;
-        c.fill(kPad, y, kWidth - 2 * kPad, h, 0xFF2A2A2A);
-        for (size_t i = 0; i < lines.size(); i++) font_.draw(c, 2 * kPad, y + 8 + (int)i * font_.line(15), lines[i], 15, C_TEXT);
+        auto lines = font_.wrap(toast_, 14, kWidth - 4 * kPad);
+        int h = (int)lines.size() * font_.line(14) + 18, y = toast_above_ - h - 10;
+        c.fill(kPad, y, kWidth - 2 * kPad, h, 0xFF222222);
+        c.frame(kPad, y, kWidth - 2 * kPad, h, 0xFF333333);
+        c.fill(kPad, y, 3, h, C_ACCENT);
+        for (size_t i = 0; i < lines.size(); i++) font_.draw(c, kPad + 14, y + 9 + (int)i * font_.line(14), lines[i], 14, C_TEXT);
     }
 }
 
@@ -1249,15 +1365,337 @@ void App::draw_home(Canvas& c) {
     draw_footer(c, hints);
 }
 
+bool App::stuck_app() const {
+    const Agent* a = agent();
+    if (!a || pending_text_.empty() || !pending_failed_at_ || pending_sid_ != sid_) return false;
+    if (!agent_down_ && !paused_) return false;
+    return a->url.compare(0, 17, "http://127.0.0.1:") == 0 && a->kind != "chat";
+}
+
+namespace {
+// What a line of an answer is, in the bits of Markdown agents write.
+std::string md_clean(const std::string& s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '`') continue;
+        if (s[i] == '*' && i + 1 < s.size() && s[i + 1] == '*') { i++; continue; }
+        if (s[i] == '\t') { out += "    "; continue; }
+        out += s[i];
+    }
+    return out;
+}
+}  // namespace
+
+// The open session's messages as lines, laid out again only when what's
+// shown changes: your messages in cards, the agent's answers with their
+// tools (the last few), headings, lists, quotes and code.
+void App::lay_out_session() {
+    uint64_t k = 1469598103934665603ull;
+    auto mix = [&](const std::string& t) {
+        for (unsigned char ch : t) { k ^= ch; k *= 1099511628211ull; }
+        k ^= 0x1F;
+        k *= 1099511628211ull;
+    };
+    auto mixn = [&](uint64_t n) {
+        k ^= n + 0x9E3779B97F4A7C15ull;
+        k *= 1099511628211ull;
+    };
+    mixn(brief_.is_null() ? 7 : brief_.size());
+    for (const auto& m : brief_.elements()) {
+        mix(m["id"].string_ref());
+        mixn(m["text"].string_ref().size());
+        mixn(m["done"].boolean(false));
+        mixn(m["error"].string_ref().size());
+        for (const auto& t : m["tools"].elements()) {
+            mix(t["status"].string_ref());
+            mixn(t["title"].string_ref().size());
+        }
+    }
+    bool pend = !pending_text_.empty() && pending_purpose_ != "new" && pending_sid_ == sid_;
+    if (pend) { mix(pending_text_); mix(pending_err_); mixn(pending_failed_at_ ? 1 : 0); }
+    mixn(sbusy_);
+    if (k == slayout_key_ && !slines_.empty()) return;
+    int old_total = stotal_;
+    bool had = slayout_key_ != 0 && !slines_.empty();
+    slayout_key_ = k;
+    slines_.clear();
+
+    const int L = kPad, R = kWidth - kPad - 6;   // room at the right for the scroll bar
+    auto gap = [&](int h, uint32_t bg = 0, uint32_t bar = 0) {
+        SLine l;
+        l.h = h;
+        l.bg = bg;
+        l.bar = bar;
+        slines_.push_back(l);
+    };
+    auto text = [&](const std::string& t, int px, uint32_t col, int x, int w, uint32_t bg, uint32_t bar,
+                    const std::string& pre = "", uint32_t pre_col = 0, int pre_w = 0) {
+        auto lines = font_.wrap(t, px, std::max(40, w - pre_w));
+        if (lines.empty()) lines.push_back("");
+        for (size_t i = 0; i < lines.size(); i++) {
+            SLine l;
+            l.t = lines[i];
+            l.px = px;
+            l.col = col;
+            l.h = font_.line(px);
+            l.x = x + pre_w;
+            l.bg = bg;
+            l.bar = bar;
+            if (i == 0 && !pre.empty()) {
+                l.pre = pre;
+                l.pre_col = pre_col;
+                l.pre_x = x;
+            }
+            slines_.push_back(l);
+        }
+    };
+    // Markdown, the parts that read better shown: # headings, - and 1.
+    // lists, > quotes, ``` code, --- rules; ** and ` go.
+    auto markdown = [&](const std::string& s, int x, int w, uint32_t col, uint32_t bg, uint32_t bar) {
+        bool code = false;
+        size_t i = 0;
+        while (i <= s.size()) {
+            size_t e = s.find('\n', i);
+            if (e == std::string::npos) e = s.size();
+            std::string ln = s.substr(i, e - i);
+            i = e + 1;
+            if (!ln.empty() && ln.back() == '\r') ln.pop_back();
+            size_t ind = ln.find_first_not_of(' ');
+            std::string t = ind == std::string::npos ? "" : ln.substr(ind);
+            if (t.compare(0, 3, "```") == 0) {
+                code = !code;
+                gap(4, C_CODE, C_LINE);
+                if (code && t.size() > 3) text(t.substr(3), 11, C_DIM, x + 10, w - 18, C_CODE, C_LINE);
+                if (!code) gap(6, bg, bar);
+                continue;
+            }
+            if (code) {
+                std::string c = md_clean(ln.empty() ? " " : ln);
+                text(c, 13, C_CODE_TEXT, x + 10, w - 18, C_CODE, C_LINE);
+                continue;
+            }
+            if (t.empty()) { gap(8, bg, bar); continue; }
+            if (t == "---" || t == "***" || t == "___") {
+                SLine l;
+                l.t = "\x01rule";
+                l.h = 13;
+                l.x = x;
+                l.bg = bg;
+                l.bar = bar;
+                slines_.push_back(l);
+                continue;
+            }
+            int indent = std::min<int>((int)(ind == std::string::npos ? 0 : ind), 8) * 5;
+            size_t h = t.find_first_not_of('#');
+            if (h != std::string::npos && h >= 1 && h <= 4 && t[h] == ' ') {
+                gap(4, bg, bar);
+                text(md_clean(t.substr(h + 1)), h == 1 ? 17 : 16, C_TEXT, x, w, bg, bar);
+                gap(2, bg, bar);
+                continue;
+            }
+            if (t.size() > 2 && (t[0] == '-' || t[0] == '*' || t[0] == '+') && t[1] == ' ') {
+                text(md_clean(t.substr(2)), 15, col, x + indent, w - indent, bg, bar, "\xE2\x80\xA2", C_ACCENT, 16);
+                continue;
+            }
+            size_t d = t.find_first_not_of("0123456789");
+            if (d != std::string::npos && d >= 1 && d <= 3 && d + 1 < t.size() && (t[d] == '.' || t[d] == ')') && t[d + 1] == ' ') {
+                std::string n = t.substr(0, d + 1);
+                text(md_clean(t.substr(d + 2)), 15, col, x + indent, w - indent, bg, bar, n, C_ACCENT, font_.width(n, 15) + 8);
+                continue;
+            }
+            if (t[0] == '>') {
+                std::string q = t.substr(t.size() > 1 && t[1] == ' ' ? 2 : 1);
+                size_t before = slines_.size();
+                text(md_clean(q), 15, C_DIM, x + 12, w - 12, bg, bar);
+                for (size_t j = before; j < slines_.size(); j++) slines_[j].pre = "\x01quote", slines_[j].pre_x = x;
+                continue;
+            }
+            text(md_clean(ln), 15, col, x + indent, w - indent, bg, bar);
+        }
+    };
+
+    const auto& ms = brief_.elements();
+    for (size_t mi = 0; mi < ms.size(); mi++) {
+        const Json& m = ms[mi];
+        bool last = mi + 1 == ms.size();
+        if (m["role"].string_ref() == "user") {
+            gap(8, C_USER, C_ACCENT);
+            markdown(m["text"].string_ref(), L + 14, R - L - 26, C_TEXT, C_USER, C_ACCENT);
+            gap(8, C_USER, C_ACCENT);
+            gap(14);
+            continue;
+        }
+        bool working = !m["done"].boolean(false) && last && sbusy_;
+        text(working ? "Agent \xC2\xB7 working\xE2\x80\xA6" : "Agent", 12, working ? C_ACCENT : C_DIM, L, R - L, 0, 0, "\x01mark",
+             working ? C_ACCENT : 0xFF5A5A5A, 14);
+        gap(4);
+        const auto& tools = m["tools"].elements();
+        if (!tools.empty()) {
+            size_t from = tools.size() > 5 ? tools.size() - 5 : 0;
+            gap(4, C_TOOL, C_LINE);
+            if (from)
+                text(std::to_string(from) + (from == 1 ? " earlier tool" : " earlier tools"), 12, C_DIM, L + 12, R - L - 20, C_TOOL, C_LINE);
+            for (size_t ti = from; ti < tools.size(); ti++) {
+                const Json& t = tools[ti];
+                const std::string& st = t["status"].string_ref();
+                bool done = st == "completed", bad = st == "error";
+                std::string mark = done ? "\xE2\x9C\x93" : bad ? "\xC3\x97" : "\xE2\x80\xA6";
+                std::string title = t["title"].string_ref();
+                SLine l;
+                l.t = font_.fit(title.empty() ? std::string("tool") : title, 13, R - L - 40);
+                l.px = 13;
+                l.col = bad ? C_BAD : done ? C_DIM : C_TEXT;
+                l.h = font_.line(13) + 4;
+                l.x = L + 30;
+                l.pre = mark;
+                l.pre_col = done ? C_GOOD : bad ? C_BAD : C_ACCENT;
+                l.pre_x = L + 12;
+                l.bg = C_TOOL;
+                l.bar = C_LINE;
+                slines_.push_back(l);
+            }
+            gap(4, C_TOOL, C_LINE);
+            gap(8);
+        }
+        const std::string& body = m["text"].string_ref();
+        if (!body.empty()) markdown(body, L, R - L, C_TEXT, 0, 0);
+        else if (tools.empty() && !working && !m["error"].is_string()) text("(no text)", 13, C_DIM, L, R - L, 0, 0);
+        if (m["error"].is_string()) {
+            gap(4);
+            gap(4, 0, C_BAD);
+            text(m["error"].string_ref(), 13, C_BAD, L + 12, R - L - 12, 0, C_BAD);
+            gap(4, 0, C_BAD);
+        }
+        gap(18);
+    }
+    if (pend) {
+        gap(8, C_USER, C_DIM);
+        markdown(pending_text_, L + 14, R - L - 26, 0xFFB8B8B8, C_USER, C_DIM);
+        gap(4, C_USER, C_DIM);
+        text(pending_failed_at_ ? "Not sent: " + pending_err_ + ". It goes again when the agent answers."
+                                : "Waiting for an agent: it goes as soon as one answers.",
+             12, pending_failed_at_ ? C_BAD : C_DIM, L + 14, R - L - 26, C_USER, C_DIM);
+        gap(8, C_USER, C_DIM);
+        gap(14);
+    }
+    if (brief_.is_null()) text("Loading\xE2\x80\xA6", 15, C_DIM, L, R - L, 0, 0);
+    else if (slines_.empty()) text("Nothing yet. A asks the agent something.", 15, C_DIM, L, R - L, 0, 0);
+
+    stotal_ = 0;
+    for (const auto& l : slines_) stotal_ += l.h;
+    // Scrolled up, what's shown stays where it is as newer lines come in
+    // below it.
+    if (had && starget_ > 1 && stotal_ > old_total) {
+        float d = (float)(stotal_ - old_total);
+        starget_ += d;
+        spos_ += d;
+        snewer_ = true;
+    }
+}
+
+// Scrolling the chat: the d-pad or left stick (a step, then faster the
+// longer it's held), the right stick (by how far it's pushed), L and R a
+// page, ZR the newest and ZL the oldest, and a finger that drags it and
+// flings it on.
+void App::scroll_session(const Input& in, bool lists_options) {
+    float dt = stick_at_ && now_ > stick_at_ ? (float)std::min<uint64_t>(now_ - stick_at_, 100) : 16.f;
+    stick_at_ = now_;
+    float maxs = (float)std::max(0, stotal_ - sroom_);
+    int top = kHeader + 40, bottom = kHeight - kFooter;
+    bool moved = false;
+    if (!lists_options) {
+        uint64_t ud = in.held & (K_UP | K_DOWN);
+        uint64_t pressed = in.down & (K_UP | K_DOWN) & ~sheld_prev_;
+        if (pressed) sheld_since_ = now_;
+        if (pressed & K_UP) starget_ += 64, moved = true;
+        else if (pressed & K_DOWN) starget_ -= 64, moved = true;
+        else if (ud && now_ - sheld_since_ > 220) {
+            float held = (float)(now_ - sheld_since_) / 1000.f;
+            float speed = std::min(2.6f, 0.6f + held * 1.4f);   // pixels a millisecond
+            starget_ += ((ud & K_UP) ? 1.f : -1.f) * speed * dt;
+            moved = true;
+        }
+        sheld_prev_ = ud;
+    }
+    if (in.rstick_y > 5000 || in.rstick_y < -5000) {
+        starget_ += (float)in.rstick_y / 32767.f * 2.8f * dt;
+        moved = true;
+    }
+    if (in.down & K_L) starget_ += (float)(sroom_ - 60), moved = true;
+    if (in.down & K_R) starget_ -= (float)(sroom_ - 60), moved = true;
+    if (in.down & K_ZR) starget_ = 0, moved = true;
+    if (in.down & K_ZL) starget_ = maxs, moved = true;
+    if (moved) svel_ = 0;
+    // The "newer below" tab, tapped.
+    if (in.tap && spos_ > 4 && in.ty >= bottom - 46 && in.ty < bottom - 10 && std::abs(in.tx - kWidth / 2) < 90) {
+        starget_ = 0;
+        svel_ = 0;
+    }
+    if (in.touching) {
+        if (!sdrag_) {
+            if (in.touch_y >= top && in.touch_y < bottom) {
+                sdrag_ = true;
+                sdrag_y_ = sdrag_last_y_ = in.touch_y;
+                sdrag_from_ = spos_;
+                svel_ = 0;
+            }
+        } else {
+            float v = (float)(in.touch_y - sdrag_last_y_) / std::max(1.f, dt);
+            svel_ = svel_ * 0.5f + v * 0.5f;
+            sdrag_last_y_ = in.touch_y;
+            starget_ = spos_ = sdrag_from_ + (float)(in.touch_y - sdrag_y_);
+        }
+    } else if (sdrag_) {
+        sdrag_ = false;
+        if (std::fabs(svel_) < 0.08f) svel_ = 0;
+    }
+    if (!sdrag_ && svel_ != 0) {   // a fling slows down by itself
+        starget_ += svel_ * dt;
+        spos_ = starget_;
+        svel_ *= std::pow(0.9965f, dt);
+        if (std::fabs(svel_) < 0.02f) svel_ = 0;
+    }
+    if (starget_ < 0) starget_ = 0, svel_ = 0;
+    if (starget_ > maxs) starget_ = maxs, svel_ = 0;
+    if (!sdrag_) {
+        float k = std::min(1.f, dt / 70.f);
+        spos_ += (starget_ - spos_) * k;
+        if (std::fabs(starget_ - spos_) < 0.5f) spos_ = starget_;
+    }
+    if (spos_ < 0) spos_ = 0;
+    if (spos_ > maxs) spos_ = maxs;
+    if (spos_ < 4) snewer_ = false;
+}
+
 void App::draw_session(Canvas& c) {
     int top = kHeader, bottom = kHeight - kFooter;
     c.fill(0, top, kWidth, 1, C_LINE);
+    // The title, and what the session does: working, or read from the SD card.
     std::string title = stitle_.empty() ? "Session" : stitle_;
-    font_.draw(c, kPad, top + 10, font_.fit(title, 17, kWidth - 2 * kPad - 80), 17, C_TEXT);
-    if (sbusy_) font_.draw(c, kWidth - kPad - font_.width("Working", 13), top + 13, "Working", 13, C_ACCENT);
+    bool sd = !agent() || agent_down_ || paused_;
+    std::string tag = sbusy_ ? "Working" : sd ? "SD card" : "";
+    int tw = tag.empty() ? 0 : font_.width(tag, 12) + 28;
+    font_.draw(c, kPad, top + 11, font_.fit(title, 17, kWidth - 2 * kPad - tw - 10), 17, C_TEXT);
+    if (!tag.empty()) {
+        int x = kWidth - kPad - tw, y = top + 9;
+        c.frame(x, y, tw, 22, sbusy_ ? C_ACCENT : C_LINE);
+        uint32_t dot = C_DIM;
+        if (sbusy_) {
+            unsigned a = 90 + (unsigned)(165.0 * (0.5 + 0.5 * std::sin((double)now_ / 160.0)));
+            dot = (a << 24) | (C_ACCENT & 0xFFFFFF);
+        }
+        c.fill(x + 9, y + 7, 8, 8, dot);
+        font_.draw(c, x + 22, y + 3, tag, 12, sbusy_ ? C_ACCENT : C_DIM);
+    }
     top += 40;
     c.fill(0, top - 1, kWidth, 1, C_LINE);
-    // A prompt or question for this session, as a card at the bottom.
+    if (sbusy_) {   // a light running along the line while it works
+        int seg = 96, span = kWidth + seg, x = (int)(now_ / 3 % (uint64_t)span) - seg;
+        c.fill(std::max(0, x), top - 1, std::min(seg, kWidth - std::max(0, x)) + std::min(0, x), 1, C_ACCENT);
+    }
+    // A prompt or question for this session, or a kept message for an
+    // OpenCodeNX that doesn't answer, as a card at the bottom.
     const Json* perm = nullptr;
     const Json* question = nullptr;
     for (const auto& p : perms_.elements())
@@ -1265,66 +1703,93 @@ void App::draw_session(Canvas& c) {
     if (!perm)
         for (const auto& q : questions_.elements())
             if (q["sessionID"].str() == sid_) { question = &q; break; }
-    std::vector<std::pair<std::string, uint32_t>> card;
+    bool stuck = !perm && !question && stuck_app();
+    struct CL { std::string t; int px; uint32_t col; };
+    std::vector<CL> card;
+    int cw = kWidth - 2 * kPad - 24;
     if (perm) {
-        card.push_back({"Allow " + (*perm)["permission"].str() + "?", C_ACCENT});
-        for (auto& l : font_.wrap((*perm)["title"].str(), 15, kWidth - 4 * kPad)) card.push_back({l, C_TEXT});
+        card.push_back({"Permission", 12, C_DIM});
+        card.push_back({"Allow " + (*perm)["permission"].str() + "?", 16, C_ACCENT});
+        for (auto& l : font_.wrap((*perm)["title"].str(), 14, cw)) card.push_back({l, 14, C_TEXT});
     } else if (question) {
         const Json& q = (*question)["questions"][0];
-        for (auto& l : font_.wrap(q["question"].str(), 15, kWidth - 4 * kPad)) card.push_back({l, C_ACCENT});
+        card.push_back({"Question", 12, C_DIM});
+        for (auto& l : font_.wrap(q["question"].str(), 15, cw)) card.push_back({l, 15, C_TEXT});
         int i = 0;
         for (const auto& o : q["options"].elements()) {
             bool on = i++ == qopt_;
-            card.push_back({(on ? "> " : "   ") + o["label"].str(), on ? C_TEXT : C_DIM});
+            card.push_back({(on ? "> " : "  ") + font_.fit(o["label"].str(), 15, cw - 20), 15, on ? C_ACCENT : C_DIM});
         }
+    } else if (stuck) {
+        card.push_back({"OpenCodeNX doesn't answer", 15, C_ACCENT});
+        for (auto& l : font_.wrap("It's paused behind the HOME menu, or busy. Open it to send your message, or press Y to close it: the chat agent sends it.", 13, cw))
+            card.push_back({l, 13, C_TEXT});
     }
-    if (card.size() > 9) card.resize(9);
-    int ch = card.empty() ? 0 : (int)card.size() * font_.line(15) + 20;
-    if (ch) {
-        c.fill(kPad / 2, bottom - ch - 6, kWidth - kPad, ch, C_CARD);
-        c.frame(kPad / 2, bottom - ch - 6, kWidth - kPad, ch, perm ? C_ACCENT : C_LINE);
-        for (size_t i = 0; i < card.size(); i++)
-            font_.draw(c, kPad + 4, bottom - ch + 4 + (int)i * font_.line(15), card[i].first, 15, card[i].second);
-        bottom -= ch + 12;
-    }
-    // The messages, newest at the bottom.
-    struct L { std::string t; int px; uint32_t col; };
-    std::vector<L> lines;
-    for (const auto& m : brief_.elements()) {
-        bool user = m["role"].str() == "user";
-        lines.push_back({user ? "You" : "Agent", 12, user ? C_ACCENT : C_DIM});
-        for (const auto& t : m["tools"].elements()) {
-            std::string st = t["status"].str();
-            std::string mark = st == "completed" ? "\xE2\x9C\x93 " : st == "error" ? "\xC3\x97 " : "\xE2\x80\xA6 ";
-            lines.push_back({font_.fit(mark + t["title"].str(), 13, kWidth - 2 * kPad), 13, st == "error" ? C_BAD : C_DIM});
+    if (card.size() > 10) card.resize(10);
+    if (!card.empty()) {
+        int ch = 20;
+        for (auto& l : card) ch += font_.line(l.px);
+        int cy = bottom - ch - 8;
+        c.fill(kPad / 2, cy, kWidth - kPad, ch, C_CARD);
+        c.fill(kPad / 2, cy, 3, ch, perm || stuck ? C_ACCENT : C_LINE);
+        c.frame(kPad / 2, cy, kWidth - kPad, ch, C_LINE);
+        int y = cy + 10;
+        for (auto& l : card) {
+            font_.draw(c, kPad + 8, y, l.t, l.px, l.col);
+            y += font_.line(l.px);
         }
-        for (auto& l : font_.wrap(m["text"].str(), 15, kWidth - 2 * kPad)) lines.push_back({l, 15, C_TEXT});
-        if (m["error"].is_string()) for (auto& l : font_.wrap(m["error"].str(), 13, kWidth - 2 * kPad)) lines.push_back({l, 13, C_BAD});
-        lines.push_back({"", 6, 0});
+        bottom = cy - 6;
+        toast_above_ = cy;   // a toast goes above the card, not over it
     }
-    if (!pending_text_.empty() && (pending_purpose_ == "new" ? false : pending_sid_ == sid_)) {
-        lines.push_back({"You (waiting for an agent)", 12, C_ACCENT});
-        for (auto& l : font_.wrap(pending_text_, 15, kWidth - 2 * kPad)) lines.push_back({l, 15, C_DIM});
-        lines.push_back({"", 6, 0});
+    // The messages, the newest at the bottom, cut at the edges as they scroll.
+    sroom_ = std::max(1, bottom - top - 12);
+    lay_out_session();
+    int R = kWidth - kPad - 6;
+    int y = stotal_ <= sroom_ ? top + 10 : bottom - 6 - stotal_ + (int)std::lround(spos_);
+    c.clip_top = top;
+    c.clip_bottom = bottom;
+    for (const auto& l : slines_) {
+        if (y + l.h > top && y < bottom) {
+            if (l.bg) c.fill(kPad, y, R - kPad, l.h, l.bg);
+            if (l.bar) c.fill(kPad, y, 2, l.h, l.bar);
+            if (l.t == "\x01rule") {
+                c.fill(l.x, y + l.h / 2, R - l.x, 1, C_LINE);
+            } else {
+                int ty = y + (l.h - font_.line(l.px)) / 2;
+                if (l.pre == "\x01quote") c.fill(l.pre_x, y, 2, l.h, C_LINE);
+                else if (l.pre == "\x01mark") c.fill(l.pre_x, y + (l.h - 7) / 2, 7, 7, l.pre_col);
+                else if (!l.pre.empty()) font_.draw(c, l.pre_x, ty, l.pre, l.px, l.pre_col);
+                if (!l.t.empty()) font_.draw(c, l.x, ty, l.t, l.px, l.col);
+            }
+        }
+        y += l.h;
     }
-    if (brief_.is_null()) lines.push_back({"Loading\xE2\x80\xA6", 15, C_DIM});
-    else if (lines.empty()) lines.push_back({"Nothing yet. A asks the agent something.", 15, C_DIM});
-    if (!agent() && !brief_.is_null())
-        for (auto& l : font_.wrap("Read from the SD card. What you send goes as soon as an agent answers.", 12, kWidth - 2 * kPad))
-            lines.push_back({l, 12, C_DIM});
-    int total = 0;
-    for (auto& l : lines) total += font_.line(l.px);
-    int room = bottom - top - 8;
-    sscroll_ = std::min(sscroll_, std::max(0, total - room));
-    int y = bottom - 4 - total + sscroll_;
-    for (auto& l : lines) {
-        int lh = font_.line(l.px);
-        if (y >= top && y + lh <= bottom + 2 && !l.t.empty()) font_.draw(c, kPad, y, l.t, l.px, l.col);
-        y += lh;
+    c.clip_top = 0;
+    c.clip_bottom = 1 << 30;
+    // Where it is: a bar at the right, bright while it moves.
+    if (stotal_ > sroom_) {
+        int h = bottom - top - 8;
+        int bh = std::max(28, (int)((int64_t)h * sroom_ / stotal_));
+        float frac = 1.f - spos_ / (float)(stotal_ - sroom_);
+        int by = top + 4 + (int)((float)(h - bh) * frac);
+        bool moving = sdrag_ || svel_ != 0 || std::fabs(starget_ - spos_) > 0.5f;
+        c.fill(kWidth - 6, top + 4, 3, h, 0xFF181818);
+        c.fill(kWidth - 6, by, 3, bh, moving ? C_ACCENT : 0xFF4A4A4A);
+    }
+    // Scrolled up: a tab that goes back to the newest (ZR, or a tap).
+    if (spos_ > 4) {
+        std::string t = snewer_ ? "New messages" : "Newest";
+        int w = font_.width(t, 13) + 40, x = (kWidth - w) / 2, ty = bottom - 40;
+        c.fill(x, ty, w, 28, 0xF0202020);
+        c.frame(x, ty, w, 28, snewer_ ? C_ACCENT : C_LINE);
+        int ax = x + 14, ay = ty + 11;   // an arrow down
+        for (int i = 0; i < 5; i++) c.fill(ax - 4 + i, ay + i, 9 - 2 * i, 1, snewer_ ? C_ACCENT : C_TEXT);
+        font_.draw(c, x + 28, ty + 5, t, 13, snewer_ ? C_ACCENT : C_TEXT);
     }
     draw_footer(c, perm ? "A Once   X Always   Y Reject   B Back"
                      : question ? "A Answer   Y Dismiss   B Back"
-                     : sbusy_ ? "A Ask   X Stop   B Back" : "A Ask   B Back   Up/Down Scroll");
+                     : stuck ? "Y Close OpenCodeNX   A Ask   B Back"
+                     : sbusy_ ? "A Ask   X Stop   B Back   ZR Newest" : "A Ask   B Back   L/R Page   ZR Newest");
 }
 
 void App::draw_keyboard(Canvas& c) {

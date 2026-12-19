@@ -890,7 +890,12 @@ working when the app is closed, and updates it with the app.
   or paused behind the HOME menu after starting from the album), the
   overlay reads the sessions and their last messages straight from the SD
   card, and a message typed there waits and goes as soon as an agent
-  answers (it starts the chat without the app when that's stopped). When its session list doesn't load,
+  answers (it starts the chat without the app when that's stopped). A
+  message that doesn't reach the agent is kept in the chat and goes again
+  once it answers; when that's OpenCodeNX paused behind the HOME menu, Y
+  closes it and the chat agent sends it. The chat scrolls with the d-pad
+  or left stick (held, it speeds up), the right stick, L and R a page, ZR
+  and ZL the newest and oldest, or a finger that drags and flings it. When its session list doesn't load,
   send the `/switch/OpenCodeNX/logs/` folder with the report: it says which request failed and how, and holds no keys.
   (After sleep or a Wi-Fi reconnect, the console's ports could stop
   answering until it restarted, which the overlay showed as this. The

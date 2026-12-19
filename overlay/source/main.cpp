@@ -252,6 +252,12 @@ int main(int argc, char** argv) {
             touching = true;
             tlx = x;
             tly = y;
+            // A finger that started on the panel drags what's under it.
+            if (t0x < ovl::kWidth) {
+                in.touching = true;
+                in.touch_x = x;
+                in.touch_y = y;
+            }
         } else if (touching) {
             touching = false;
             if (abs(tlx - t0x) < 24 && abs(tly - t0y) < 24 && t0x < ovl::kWidth) {
