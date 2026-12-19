@@ -1,6 +1,6 @@
-// devbuild.cpp: finding, downloading, checking and unpacking the newest build
-// of main (see devbuild.hpp).
-#include "devbuild.hpp"
+// devinstaller.cpp: finding, downloading, checking and unpacking the newest build
+// of main (see devinstaller.hpp).
+#include "devinstaller.hpp"
 
 #include <curl/curl.h>
 #include <zlib.h>
@@ -19,14 +19,14 @@
 
 #include "../../src/core/util.hpp"
 
-namespace devbuild {
+namespace devinstaller {
 namespace {
 
 #ifndef OCNX_BUILD
 #define OCNX_BUILD "host"
 #endif
 
-const char* kAgent = "OpenCodeNX-DevBuild/" OCNX_BUILD;
+const char* kAgent = "OpenCodeNX-DevInstaller/" OCNX_BUILD;
 
 bool is_hex(const std::string& s) {
     for (char c : s)
@@ -259,13 +259,13 @@ bool newest_self(const oc::Json& list, Build& out) {
     for (const oc::Json& a : list["artifacts"].elements()) {
         const oc::Json& run = a["workflow_run"];
         std::string sha = run["head_sha"].str(), made = a["created_at"].str();
-        if (a["name"].str() != "OpenCodeNX-DevBuild" || a["expired"].boolean(false) || run["head_branch"].str() != "main") continue;
+        if (a["name"].str() != "OpenCodeNX-DevInstaller" || a["expired"].boolean(false) || run["head_branch"].str() != "main") continue;
         if (sha.size() < 7 || !is_hex(sha.substr(0, 7)) || !a["id"].integer() || (found && made <= out.made)) continue;
         Build b;
         b.artifact = (uint64_t)a["id"].integer();
         b.run = (uint64_t)run["id"].integer();
         b.size = (uint64_t)a["size_in_bytes"].integer();
-        b.name = "OpenCodeNX-DevBuild";
+        b.name = "OpenCodeNX-DevInstaller";
         b.version = "dev-" + sha.substr(0, 7);
         b.commit = sha;
         b.made = made;
@@ -819,4 +819,4 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
     return true;
 }
 
-}  // namespace devbuild
+}  // namespace devinstaller

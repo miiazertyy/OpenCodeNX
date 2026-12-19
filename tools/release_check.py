@@ -7,7 +7,7 @@ The folder (the release job's download of the build's artifact) must hold
 exactly one file, OpenCodeNX.nro, and it must be the app itself: an NRO
 (NRO0 at 0x10), not a zip (GitHub's artifacts are zips; download-artifact
 unpacks them), whose NACP names OpenCodeNX at that version, not OpenCodeNX
-Dev Build (devbuild/, which is never in a release).
+Dev Installer (devinstaller/, which is never in a release).
 
     python3 tools/release_check.py --file <path> <version>
 

@@ -37,15 +37,15 @@ include $(DEVKITPRO)/libnx/switch_rules
 #   of a homebrew executable (.nro). This is intended to be used for sysmodules.
 #   NACP building is skipped as well.
 #---------------------------------------------------------------------------------
-# OpenCodeNX Dev Build: a small homebrew that puts the newest build of main
+# OpenCodeNX Dev Installer: a small homebrew that puts the newest build of main
 # from GitHub Actions on the SD card. CI keeps it as its own artifact; it is
-# never in a release (README.md, "Dev builds").
-TARGET		:=	OpenCodeNX-DevBuild
+# never in a release (README.md, "Dev Installer").
+TARGET		:=	OpenCodeNX-DevInstaller
 BUILD		:=	build
 SOURCES		:=	source
-DATA		:=	data
+DATA		:=
 INCLUDES	:=	include
-APP_TITLE	:=	OpenCodeNX Dev Build
+APP_TITLE	:=	OpenCodeNX Dev Installer
 APP_AUTHOR	:=	miiazertyy
 APP_VERSION	?=	0.0.0-dev
 ICON		:=	../icon.jpg
@@ -91,9 +91,10 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(CURDIR)/../src/core
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) json.cpp util.cpp
+CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) json.cpp util.cpp image.cpp ttf.cpp
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
-BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
+# The screen's fonts: JetBrains Mono as the app has it (romfs/fonts, gzipped).
+BINFILES	:=	jbm_regular.bin jbm_bold.bin
 
 #---------------------------------------------------------------------------------
 # use CXX for linking C++ projects, CC for standard C
@@ -226,6 +227,12 @@ $(OFILES_SRC)	: $(HFILES_BIN)
 #---------------------------------------------------------------------------------
 	@echo $(notdir $<)
 	@$(bin2o)
+
+jbm_regular.bin : $(TOPDIR)/../romfs/fonts/JetBrainsMono-Regular.ttf.gz
+	@cp $< $@
+
+jbm_bold.bin : $(TOPDIR)/../romfs/fonts/JetBrainsMono-Bold.ttf.gz
+	@cp $< $@
 
 -include $(DEPENDS)
 

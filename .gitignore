@@ -36,4 +36,5 @@ node_modules/
 /agentd/*.nso
 /agentd/*.elf
 /agentd/*.map
-/devbuild/build/
+/devinstaller/build/
+/devinstaller/old-name/

@@ -5,7 +5,7 @@ name: build
 # tag like 0.2.0 (named 0.2.0 too), or push such a tag, and this builds that
 # version and attaches OpenCodeNX.nro to the release; the app's updater finds
 # it there. A release holds that one file, unpacked: the release job checks.
-# OpenCodeNX Dev Build (devbuild/) is an artifact of the other builds only. The tag is the only place the version is written: the app, the
+# OpenCodeNX Dev Installer (devinstaller/) is an artifact of the other builds only. The tag is the only place the version is written: the app, the
 # Homebrew Menu and the WebUI all show it, and there is no number to bump in
 # the code.
 
@@ -128,23 +128,38 @@ jobs:
           path: OpenCodeNX.elf
           retention-days: 30
           if-no-files-found: warn
-      # OpenCodeNX Dev Build (devbuild/): the small app that downloads the
+      # OpenCodeNX Dev Installer (devinstaller/): the small app that downloads the
       # newest build of main onto the SD card and starts it. It is its own
       # artifact, for builds between releases, and never in a release (the
       # release job checks), so a version tag doesn't build it.
-      - name: Build OpenCodeNX Dev Build
+      - name: Build OpenCodeNX Dev Installer
         if: github.ref_type != 'tag'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          make -C devbuild -j"$(nproc)" APP_VERSION="$VERSION"
-          head -c 20 devbuild/OpenCodeNX-DevBuild.nro | tail -c 4 | grep -q NRO0
-          echo "### OpenCodeNX Dev Build: $(numfmt --to=si --suffix=B "$(stat -c %s devbuild/OpenCodeNX-DevBuild.nro)")" >> "$GITHUB_STEP_SUMMARY"
+          make -C devinstaller -j"$(nproc)" APP_VERSION="$VERSION"
+          head -c 20 devinstaller/OpenCodeNX-DevInstaller.nro | tail -c 4 | grep -q NRO0
+          echo "### OpenCodeNX Dev Installer: $(numfmt --to=si --suffix=B "$(stat -c %s devinstaller/OpenCodeNX-DevInstaller.nro)")" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: github.ref_type != 'tag'
+        with:
+          name: OpenCodeNX-DevInstaller
+          path: devinstaller/OpenCodeNX-DevInstaller.nro
+          if-no-files-found: error
+      # The Dev Installer was called the Dev Build, and a Dev Build updates
+      # itself from this artifact: it gets the Dev Installer under its old
+      # name, which then moves itself to its own folder.
+      - name: The Dev Installer under its old name
+        if: github.ref_type != 'tag'
+        run: |
+          mkdir -p devinstaller/old-name
+          cp devinstaller/OpenCodeNX-DevInstaller.nro devinstaller/old-name/OpenCodeNX-DevBuild.nro
       - uses: actions/upload-artifact@v4
         if: github.ref_type != 'tag'
         with:
           name: OpenCodeNX-DevBuild
-          path: devbuild/OpenCodeNX-DevBuild.nro
+          path: devinstaller/old-name/OpenCodeNX-DevBuild.nro
+          retention-days: 30
           if-no-files-found: error
 
   host:
@@ -286,7 +301,7 @@ jobs:
           sparse-checkout: tools/release_check.py
           sparse-checkout-cone-mode: false
       # download-artifact unpacks the artifact's zip into release/: the NRO
-      # itself, which is all a release gets (never a zip, never the Dev Build).
+      # itself, which is all a release gets (never a zip, never the Dev Installer).
       - uses: actions/download-artifact@v4
         with:
           name: OpenCodeNX-${{ needs.switch.outputs.version }}

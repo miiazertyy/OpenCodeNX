@@ -1,31 +1,104 @@
-// main.cpp: OpenCodeNX Dev Build's screen on the console (libnx's text
-// console). It downloads the newest build of main, puts it in place of the
-// OpenCodeNX on the SD card and starts it (see devbuild.hpp).
+// main.cpp: OpenCodeNX Dev Installer on the console. It downloads the newest
+// build of main, puts it in place of the OpenCodeNX on the SD card and starts
+// it (see devinstaller.hpp); what it's doing is on a screen in OpenCode's
+// look (screen.hpp), drawn into libnx's framebuffer.
 #include <switch.h>
 
 #include <curl/curl.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include <zlib.h>
 
 #include <cstdio>
 #include <cstring>
 #include <string>
 
-#include "devbuild.hpp"
+#include "devinstaller.hpp"
+#include "jbm_bold_bin.h"
+#include "jbm_regular_bin.h"
+#include "screen.hpp"
 
 namespace {
 
 const char* kDir = "sdmc:/switch/OpenCodeNX";
 const char* kTokenFile = "sdmc:/switch/OpenCodeNX/github-token.txt";
+// Where the Dev Installer was called the Dev Build.
+const char* kOldDir = "sdmc:/switch/OpenCodeNX-DevBuild";
+const char* kOldNro = "sdmc:/switch/OpenCodeNX-DevBuild/OpenCodeNX-DevBuild.nro";
 
 PadState g_pad;
+const char* kOwnDir = "sdmc:/switch/OpenCodeNX-DevInstaller";
+const char* kOwnNro = "sdmc:/switch/OpenCodeNX-DevInstaller/OpenCodeNX-DevInstaller.nro";
+
 // This app's own .nro (argv[0] from the Homebrew Menu), and whether it was
 // started by an older copy of itself that just put it in place.
-std::string g_self = "sdmc:/switch/OpenCodeNX-DevBuild/OpenCodeNX-DevBuild.nro";
+std::string g_self = kOwnNro;
 bool g_updated = false;
+
+// The screen.
+Framebuffer g_fb;
+bool g_fb_ok = false;
+oc::img::Surface* g_surface = nullptr;
+devinstaller::Fonts g_fonts;
+std::string g_regular, g_bold;   // the fonts' bytes, unzipped (TtfFont keeps pointers)
+devinstaller::View g_view;
+u64 g_drawn = 0;                 // tick of the last frame
 
 bool exists(const std::string& p) {
     struct stat st;
     return stat(p.c_str(), &st) == 0;
+}
+
+// The fonts are gzipped as the app keeps them (romfs/fonts).
+std::string gunzip(const u8* data, size_t size) {
+    std::string out;
+    z_stream z = {};
+    if (inflateInit2(&z, 16 + MAX_WBITS) != Z_OK) return out;
+    z.next_in = const_cast<Bytef*>(data);
+    z.avail_in = (uInt)size;
+    char buf[65536];
+    int r;
+    do {
+        z.next_out = (Bytef*)buf;
+        z.avail_out = sizeof buf;
+        r = inflate(&z, Z_NO_FLUSH);
+        out.append(buf, sizeof buf - z.avail_out);
+    } while (r == Z_OK);
+    inflateEnd(&z);
+    if (r != Z_STREAM_END) out.clear();
+    return out;
+}
+
+void show() {
+    if (!g_fb_ok) return;
+    devinstaller::draw(*g_surface, g_fonts, g_view);
+    u32 stride = 0;
+    u8* dst = (u8*)framebufferBegin(&g_fb, &stride);
+    const u8* src = (const u8*)g_surface->pixels();
+    const int w = g_surface->width(), h = g_surface->height();
+    for (int y = 0; y < h; y++) memcpy(dst + (size_t)y * stride, src + (size_t)y * w * 4, (size_t)w * 4);
+    framebufferEnd(&g_fb);
+    g_drawn = armGetSystemTick();
+}
+
+// While a download runs: a frame at most every 100 ms.
+void show_soon() {
+    if (armTicksToNs(armGetSystemTick() - g_drawn) >= 100000000ull) show();
+}
+
+void status(const std::string& s) {
+    g_view.status = s;
+    show();
+}
+
+void note(devinstaller::View::Kind k, const std::string& s) {
+    g_view.notes.push_back({k, s});
+    show();
+}
+
+void keys(std::initializer_list<std::pair<std::string, std::string>> k) {
+    g_view.keys.assign(k.begin(), k.end());
+    show();
 }
 
 // Where OpenCodeNX is: its own folder, else /switch, else its own folder.
@@ -48,7 +121,7 @@ std::string read_token() {
     return t;
 }
 
-// Buttons pressed since the last frame (0 when HOME closed the app).
+// Buttons pressed since the last frame (B when HOME closed the app).
 u64 buttons() {
     if (!appletMainLoop()) return HidNpadButton_B;
     padUpdate(&g_pad);
@@ -59,74 +132,80 @@ u64 wait_for(u64 mask) {
     while (true) {
         u64 b = buttons() & mask;
         if (b) return b;
-        consoleUpdate(nullptr);
+        svcSleepThread(16000000ull);
     }
 }
 
-void heading() {
-    consoleClear();
-    printf("\x1b[1;1H\x1b[36mOpenCodeNX Dev Build\x1b[0m  %s\n", OCNX_BUILD);
-    printf("Downloads the newest build of main from GitHub Actions, installs it and starts it.\n");
-    printf("Releases come through OpenCodeNX's own updater; this is for the builds in between.\n\n");
-}
-
 void fail(const std::string& what, const std::string& why) {
-    printf("\n\x1b[31m%s\x1b[0m\n%s\n\nPress B to leave.\n", what.c_str(), why.c_str());
-    consoleUpdate(nullptr);
+    g_view.task.clear();
+    note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
+    status("Stopped");
+    keys({{"B", "Leave"}});
     wait_for(HidNpadButton_B);
 }
 
-void bar(uint64_t done, uint64_t total) {
-    int width = 50;
-    int fill = total ? (int)(done * width / total) : 0;
-    if (fill > width) fill = width;
-    printf("\r[");
-    for (int i = 0; i < width; i++) putchar(i < fill ? '#' : '.');
-    printf("] %5.1f / %.1f MB ", done / 1048576.0, total / 1048576.0);
-    consoleUpdate(nullptr);
+std::string mb(uint64_t n) {
+    char b[32];
+    snprintf(b, sizeof b, "%.1f MB", n / 1048576.0);
+    return b;
 }
+
+// A download's progress callback: the bar, its speed, and B stops it.
+struct Progress {
+    u64 started = armGetSystemTick();
+    bool operator()(uint64_t done, uint64_t total) {
+        g_view.done = done;
+        g_view.total = total;
+        double s = armTicksToNs(armGetSystemTick() - started) / 1e9;
+        g_view.rate = s > 0.3 ? done / s : 0;
+        show_soon();
+        return !(buttons() & HidNpadButton_B);
+    }
+};
 
 // OpenCodeNX starts when this closes (the Homebrew Menu loads it next).
 bool launch(const std::string& target) {
     if (!envHasNextLoad()) {
-        printf("\nStart OpenCodeNX from the Homebrew Menu (this loader can't start it from here).\nPress B to leave.\n");
-        consoleUpdate(nullptr);
+        note(devinstaller::View::Info, "Start OpenCodeNX from the Homebrew Menu; this loader starts nothing itself.");
+        status("Done");
+        keys({{"B", "Leave"}});
         wait_for(HidNpadButton_B);
         return false;
     }
-    printf("\nStarting OpenCodeNX...\n");
-    consoleUpdate(nullptr);
+    status("Starting OpenCodeNX...");
+    keys({});
     envSetNextLoad(target.c_str(), target.c_str());
     svcSleepThread(800000000ull);
     return true;
 }
 
-// A newer Dev Build: it takes this one's place and starts instead of it.
-bool update_self(const devbuild::Source& src, const devbuild::Build& b) {
-    printf("A newer Dev Build is out: \x1b[33m%s\x1b[0m (this is %s). Updating it first (B skips)...\n", b.version.c_str(), OCNX_BUILD);
-    consoleUpdate(nullptr);
-    devbuild::Fetch opt;
-    opt.entry = devbuild::kSelf;
+// A newer Dev Installer: it takes this one's place and starts instead of it.
+bool update_self(const devinstaller::Source& src, const devinstaller::Build& b) {
+    status("Updating the Dev Installer to " + b.version + " first");
+    g_view.task = "Dev Installer " + b.version;
+    g_view.done = 0;
+    g_view.total = b.size;
+    keys({{"B", "Skip"}});
+    devinstaller::Fetch opt;
+    opt.entry = devinstaller::kSelf;
     std::string err, fresh = g_self + ".new";
-    bool ok = devbuild::fetch_nro(src, devbuild::zip_url(src, b), b.size, b.sha256, fresh, [](uint64_t done, uint64_t total) {
-        bar(done, total);
-        return !(buttons() & HidNpadButton_B);
-    }, err, opt);
-    printf("\n");
-    std::string got = ok ? devbuild::nro_version(fresh) : "";
+    bool ok = devinstaller::fetch_nro(src, devinstaller::zip_url(src, b), b.size, b.sha256, fresh, Progress(), err, opt);
+    g_view.task.clear();
+    std::string got = ok ? devinstaller::nro_version(fresh) : "";
     if (ok && !got.empty() && got != b.version) { ok = false; err = "it says it is " + got + ", not " + b.version; }
-    if (ok) ok = devbuild::install(fresh, g_self, err);
+    if (ok) ok = devinstaller::install(fresh, g_self, err);
     remove(fresh.c_str());
     if (!ok) {
-        printf("\x1b[31mThe Dev Build didn't update\x1b[0m (%s). Going on with this one.\n\n", err.c_str());
+        note(devinstaller::View::Warn, "The Dev Installer didn't update (" + err + "). Going on with this one.");
         return false;
     }
     if (!envHasNextLoad()) {
-        printf("Dev Build %s is in place for the next time you open it. Going on with this one.\n\n", b.version.c_str());
+        note(devinstaller::View::Ok, "Dev Installer " + b.version + " is in place for the next time you open it.");
         return false;
     }
-    printf("\x1b[32mDev Build %s is in place.\x1b[0m Starting it...\n", b.version.c_str());
-    consoleUpdate(nullptr);
+    note(devinstaller::View::Ok, "Dev Installer " + b.version + " is in place.");
+    status("Starting the new Dev Installer...");
+    keys({});
     // --updated: the new one doesn't look for itself again.
     envSetNextLoad(g_self.c_str(), (g_self + " --updated").c_str());
     svcSleepThread(500000000ull);
@@ -137,69 +216,93 @@ bool update_self(const devbuild::Source& src, const devbuild::Build& b) {
 // one, or nothing.
 bool fall_back(const std::string& target, const std::string& what, const std::string& why) {
     if (!exists(target)) { fail(what, why); return false; }
-    printf("\n\x1b[31m%s\x1b[0m\n%s\n\nA: start the OpenCodeNX on the SD card    B: leave\n", what.c_str(), why.c_str());
-    consoleUpdate(nullptr);
+    g_view.task.clear();
+    note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
+    status("The OpenCodeNX on the SD card can start instead");
+    keys({{"A", "Start the one on the SD card"}, {"B", "Leave"}});
     if (wait_for(HidNpadButton_A | HidNpadButton_B) & HidNpadButton_B) return false;
     return launch(target);
 }
 
+// The Dev Build of before is this app under its old name: it goes, so
+// there's one of it. Started as it (a Dev Build updated itself to this),
+// this moves to its own name and folder.
+void remove_old_name() {
+    if (!exists(kOldNro)) return;
+    if (g_self == kOldNro) {
+        mkdir(kOwnDir, 0777);
+        remove(kOwnNro);
+        if (rename(kOldNro, kOwnNro) != 0) return;
+        rmdir(kOldDir);
+        g_self = kOwnNro;
+        note(devinstaller::View::Ok, std::string("The Dev Build is the Dev Installer now, in ") + (kOwnDir + 5) + ".");
+        return;
+    }
+    remove(kOldNro);
+    rmdir(kOldDir);
+    note(devinstaller::View::Info, "The old Dev Build is gone from the SD card; this Dev Installer takes its place.");
+}
+
 // Downloads and installs the newest build of main, then starts OpenCodeNX.
 bool run() {
-    heading();
-    devbuild::Source src;
+    devinstaller::Source src;
     src.token = read_token();
     std::string target = app_path();
-    std::string have = devbuild::nro_version(target);
-    printf("On the SD card: %s\n", exists(target) ? (target + "  (" + (have.empty() ? "version unknown" : have) + ")").c_str()
-                                                  : (target + "  (not there yet)").c_str());
-    printf("Asking GitHub for the newest build...\n");
-    consoleUpdate(nullptr);
+    std::string have = devinstaller::nro_version(target);
+    if (g_updated) note(devinstaller::View::Ok, "The Dev Installer updated itself to " + std::string(OCNX_BUILD) + ".");
+    remove_old_name();
+    status("Asking GitHub for the newest build of main...");
+    keys({{"B", "Leave"}});
 
     oc::Json list, run;
     std::string err;
-    std::string path = std::string("/repos/") + devbuild::kRepo + "/actions/artifacts?per_page=100";
-    if (!devbuild::get_json(src, path, list, err)) return fall_back(target, "GitHub's list of builds didn't load.", err);
-    // The Dev Build itself first.
-    devbuild::Build self;
-    if (g_updated) printf("The Dev Build updated itself to %s.\n", OCNX_BUILD);
-    else if (devbuild::newest_self(list, self) && self.version != OCNX_BUILD && update_self(src, self)) return true;
-    devbuild::Build b;
-    if (!devbuild::newest_build(list, b, err)) return fall_back(target, "There's no build to install.", err);
+    std::string path = std::string("/repos/") + devinstaller::kRepo + "/actions/artifacts?per_page=100";
+    if (!devinstaller::get_json(src, path, list, err)) return fall_back(target, "GitHub's list of builds didn't load.", err);
+    // The Dev Installer itself first.
+    devinstaller::Build self;
+    if (!g_updated && devinstaller::newest_self(list, self) && self.version != OCNX_BUILD && update_self(src, self)) return true;
+    devinstaller::Build b;
+    if (!devinstaller::newest_build(list, b, err)) return fall_back(target, "There's no build to install.", err);
     std::string state = "unknown";
-    if (devbuild::get_json(src, std::string("/repos/") + devbuild::kRepo + "/actions/runs/" + std::to_string(b.run), run, err))
-        state = devbuild::run_state(run);
+    if (devinstaller::get_json(src, std::string("/repos/") + devinstaller::kRepo + "/actions/runs/" + std::to_string(b.run), run, err))
+        state = devinstaller::run_state(run);
 
-    printf("\nNewest build:   \x1b[33m%s\x1b[0m\n", b.version.c_str());
-    printf("  commit        %s\n", b.commit.substr(0, 12).c_str());
+    g_view.build = b.version;
+    g_view.checks = state;
+    std::string commit = b.commit.substr(0, 7);
     if (run["head_commit"]["message"].is_string()) {
         std::string msg = run["head_commit"]["message"].str();
-        msg = msg.substr(0, msg.find('\n'));
-        if (msg.size() > 70) msg = msg.substr(0, 67) + "...";
-        printf("                %s\n", msg.c_str());
+        commit += "  " + msg.substr(0, msg.find('\n'));
     }
-    printf("  made          %s\n", b.made.c_str());
-    printf("  download      %.1f MB, from %s\n", b.size / 1048576.0, src.token.empty() ? "nightly.link" : "GitHub (with your token)");
-    printf("  its checks    %s%s\x1b[0m\n", state == "passed" ? "\x1b[32m" : state == "failed" ? "\x1b[31m" : "\x1b[33m", state.c_str());
-    if (b.sha256.empty()) printf("  (GitHub gave no SHA-256 for it, so the download is checked by its size and CRC-32 only)\n");
+    g_view.rows = {{"commit", commit},
+                   {"made", b.made},
+                   {"download", mb(b.size) + (src.token.empty() ? " from nightly.link" : " from GitHub, with your token")},
+                   {"on the SD card", exists(target) ? (have.empty() ? "a version it doesn't say" : have) : "nothing yet"}};
+    if (b.sha256.empty()) note(devinstaller::View::Info, "GitHub gave no SHA-256 for it: the download is checked by its size and CRC-32.");
     if (have == b.version) {
-        printf("\nThat's the build on the SD card already.\n");
+        note(devinstaller::View::Ok, "That's the build on the SD card already.");
         return launch(target);
     }
     if (state == "failed") {
-        printf("\n\x1b[31mIts checks failed on GitHub.\x1b[0m It may not work.\nA: install it anyway    %sB: leave\n",
-               exists(target) ? "X: start the one on the SD card    " : "");
-        consoleUpdate(nullptr);
+        note(devinstaller::View::Error, "Its checks failed on GitHub. It may not work.");
+        status("Install it anyway?");
+        if (exists(target)) keys({{"A", "Install anyway"}, {"X", "Start the one on the SD card"}, {"B", "Leave"}});
+        else keys({{"A", "Install anyway"}, {"B", "Leave"}});
         u64 k = wait_for(HidNpadButton_A | HidNpadButton_B | (exists(target) ? HidNpadButton_X : 0));
         if (k & HidNpadButton_B) return false;
         if (k & HidNpadButton_X) return launch(target);
     }
 
     mkdir(kDir, 0777);
-    std::string unpacked = target + ".devbuild";
-    printf("\nDownloading over %d connections and unpacking as it comes (B stops)...\n", devbuild::Fetch().connections);
+    std::string unpacked = target + ".devinstaller";
+    status("Downloading over " + std::to_string(devinstaller::Fetch().connections) + " connections, unpacking as it comes");
+    g_view.task = "OpenCodeNX " + b.version;
+    g_view.done = 0;
+    g_view.total = b.size;
+    keys({{"B", "Stop"}});
     appletSetAutoSleepDisabled(true);
     appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);   // TLS is the console's bottleneck
-    devbuild::Fetch opt;
+    devinstaller::Fetch opt;
     // Each connection on a core of its own: they decrypt in parallel.
     static u64 cores = 0;
     svcGetInfo(&cores, InfoType_CoreMask, CUR_PROCESS_HANDLE, 0);
@@ -210,27 +313,27 @@ bool run() {
         if (n) svcSetThreadCoreMask(CUR_THREAD_HANDLE, list[w % n], (u32)cores);
     };
     u64 started = armGetSystemTick();
-    bool ok = devbuild::fetch_nro(src, devbuild::zip_url(src, b), b.size, b.sha256, unpacked, [](uint64_t done, uint64_t total) {
-        bar(done, total);
-        return !(buttons() & HidNpadButton_B);
-    }, err, opt);
+    bool ok = devinstaller::fetch_nro(src, devinstaller::zip_url(src, b), b.size, b.sha256, unpacked, Progress(), err, opt);
     double secs = armTicksToNs(armGetSystemTick() - started) / 1e9;
     appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
     appletSetAutoSleepDisabled(false);
-    printf("\n");
-    if (!ok) return fall_back(target, err == "stopped" ? "The download stopped." : "It didn't download or unpack.", err);
-    printf("Downloaded and unpacked in %.1f s (%.1f MB/s)%s.\n", secs, secs > 0 ? b.size / 1048576.0 / secs : 0.0,
-           b.sha256.empty() ? "" : "; its SHA-256 matches GitHub's");
-    std::string got = devbuild::nro_version(unpacked);
+    if (!ok) return fall_back(target, err == "stopped" ? "The download stopped." : "It didn't download or unpack.", err == "stopped" ? "" : err);
+    g_view.task.clear();
+    char took[128];
+    snprintf(took, sizeof took, "Downloaded and unpacked in %.1f s (%.1f MB/s)%s.", secs, secs > 0 ? b.size / 1048576.0 / secs : 0.0,
+             b.sha256.empty() ? "" : "; its SHA-256 matches GitHub's");
+    note(devinstaller::View::Ok, took);
+    std::string got = devinstaller::nro_version(unpacked);
     if (!got.empty() && got != b.version) {
         remove(unpacked.c_str());
-        return fall_back(target, "The build isn't the one GitHub named.", "it says it is " + got + ", not " + b.version);
+        return fall_back(target, "The build isn't the one GitHub named:", "it says it is " + got + ", not " + b.version + ".");
     }
-    if (!devbuild::install(unpacked, target, err)) {
+    if (!devinstaller::install(unpacked, target, err)) {
         remove(unpacked.c_str());
         return fall_back(target, "It didn't install.", err);
     }
-    printf("\n\x1b[32mOpenCodeNX %s is installed\x1b[0m in %s.\n", b.version.c_str(), target.c_str());
+    g_view.rows.back().second = b.version;
+    note(devinstaller::View::Ok, "OpenCodeNX " + b.version + " is installed in " + target.substr(5) + ".");
     return launch(target);
 }
 
@@ -240,9 +343,19 @@ int main(int argc, char** argv) {
     if (argc > 0 && argv[0] && strncmp(argv[0], "sdmc:/", 6) == 0 && strstr(argv[0], ".nro")) g_self = argv[0];
     for (int i = 1; i < argc; i++)
         if (argv[i] && strcmp(argv[i], "--updated") == 0) g_updated = true;
-    consoleInit(nullptr);
     padConfigureInput(1, HidNpadStyleSet_NpadStandard);
     padInitializeDefault(&g_pad);
+
+    g_regular = gunzip(jbm_regular_bin, jbm_regular_bin_size);
+    g_bold = gunzip(jbm_bold_bin, jbm_bold_bin_size);
+    g_fonts.regular.add((const uint8_t*)g_regular.data(), g_regular.size());
+    g_fonts.bold.add((const uint8_t*)g_bold.data(), g_bold.size());
+    g_surface = new oc::img::Surface(1280, 720);
+    g_fb_ok = R_SUCCEEDED(framebufferCreate(&g_fb, nwindowGetDefault(), 1280, 720, PIXEL_FORMAT_RGBA_8888, 2)) &&
+              R_SUCCEEDED(framebufferMakeLinear(&g_fb));
+    g_view.version = OCNX_BUILD;
+    status("Starting the network...");
+
     // Bigger socket buffers than libnx's: a download over Wi-Fi keeps more
     // in flight.
     SocketInitConfig sc = *socketGetDefaultInitConfig();
@@ -252,14 +365,11 @@ int main(int argc, char** argv) {
     sc.num_bsd_sessions = 8;
     bool net = R_SUCCEEDED(socketInitialize(&sc)) || R_SUCCEEDED(socketInitializeDefault());
     curl_global_init(CURL_GLOBAL_DEFAULT);
-    if (!net) {
-        heading();
-        fail("The network didn't start.", "Check the console's internet connection and try again.");
-    } else {
-        run();
-    }
+    if (!net) fail("The network didn't start.", "Check the console's internet connection and try again.");
+    else run();
     curl_global_cleanup();
     if (net) socketExit();
-    consoleExit(nullptr);
+    if (g_fb_ok) framebufferClose(&g_fb);
+    delete g_surface;
     return 0;
 }

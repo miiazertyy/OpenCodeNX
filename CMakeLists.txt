@@ -28,7 +28,8 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   overlay/source/ovl_app.cpp
   overlay/source/ovl_draw.cpp
   overlay/source/ovl_net.cpp
-  devbuild/source/devbuild.cpp
+  devinstaller/source/devinstaller.cpp
+  devinstaller/source/screen.cpp
 )
 
 # The One True AWK, run inside the app (src/third_party/awk/nxawk.h).

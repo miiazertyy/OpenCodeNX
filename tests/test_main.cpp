@@ -75,7 +75,8 @@
 #include "ui/scroll.hpp"
 #include "../sysmodule/source/backend_fake.hpp"
 #include "../overlay/source/ovl.hpp"
-#include "../devbuild/source/devbuild.hpp"
+#include "../devinstaller/source/devinstaller.hpp"
+#include "../devinstaller/source/screen.hpp"
 
 using namespace oc;
 
@@ -11964,7 +11965,7 @@ TEST(overlay_log) {
     vfs::remove_tree("/ovl_log");
 }
 
-// OpenCodeNX Dev Build (devbuild/): finding the newest build of main in
+// OpenCodeNX Dev Installer (devinstaller/): finding the newest build of main in
 // GitHub's artifact list, downloading its zip, unpacking OpenCodeNX.nro from
 // it and putting it in the app's place.
 namespace {
@@ -11983,7 +11984,7 @@ std::string devb_nro(const std::string& version, size_t pad) {
     std::string nacp(0x4000, '\0');
     memcpy(&nacp[0x3060], version.data(), std::min<size_t>(version.size(), 0x10));
     n += aset + nacp;
-    for (size_t i = 0; i < pad; i++) n += (char)("OpenCodeNX dev build "[i % 21] ^ (i / 997 % 7));
+    for (size_t i = 0; i < pad; i++) n += (char)("OpenCodeNX dev installer "[i % 21] ^ (i / 997 % 7));
     return n;
 }
 
@@ -12077,7 +12078,7 @@ bool devb_exists(const std::string& path) {
 
 }  // namespace
 
-TEST(dev_build_nro) {
+TEST(dev_installer_nro) {
     // ---- the newest build of main, from GitHub's artifact list ----
     auto art = [](uint64_t id, const std::string& name, const std::string& made, const std::string& branch,
                   bool expired = false, const std::string& digest = "") {
@@ -12102,12 +12103,12 @@ TEST(dev_build_nro) {
     list["artifacts"].push_back(art(4, "OpenCodeNX-dev-4444444", "2026-12-18T12:00:00Z", "a-pull-request"));
     list["artifacts"].push_back(art(5, "OpenCodeNX-dev-5555555", "2026-12-18T13:00:00Z", "main", true));
     list["artifacts"].push_back(art(6, "OpenCodeNX-0.2.0", "2026-12-18T14:00:00Z", "0.2.0"));
-    list["artifacts"].push_back(art(7, "OpenCodeNX-DevBuild", "2026-12-18T15:00:00Z", "main"));
+    list["artifacts"].push_back(art(7, "OpenCodeNX-DevInstaller", "2026-12-18T15:00:00Z", "main"));
     list["artifacts"].push_back(art(8, "OpenCodeNX-dev-88888zz", "2026-12-18T16:00:00Z", "main"));
     list["artifacts"].push_back(art(9, "OpenCodeNX-dev-9e701dc", "2026-12-18T09:00:00Z", "main", false, "sha256:" + hex64));
-    devbuild::Build b;
+    devinstaller::Build b;
     std::string err;
-    CHECK(devbuild::newest_build(list, b, err));
+    CHECK(devinstaller::newest_build(list, b, err));
     CHECK_EQ(b.artifact, (uint64_t)9);
     CHECK_EQ(b.run, (uint64_t)90);
     CHECK_EQ(b.size, (uint64_t)1009);
@@ -12116,14 +12117,14 @@ TEST(dev_build_nro) {
     CHECK_EQ(b.sha256, hex64);
     CHECK(starts_with(b.commit, "9e701dc"));
     list["artifacts"].push_back(art(10, "OpenCodeNX-dev-abcdef0", "2026-12-18T09:30:00Z", "main", false, "md5:00"));
-    CHECK(devbuild::newest_build(list, b, err) && b.artifact == 10 && b.sha256.empty());
+    CHECK(devinstaller::newest_build(list, b, err) && b.artifact == 10 && b.sha256.empty());
     Json none = Json::parse_or("{\"total_count\":0,\"artifacts\":[]}");
-    CHECK(!devbuild::newest_build(none, b, err) && contains(err, "no build of main"));
-    CHECK(!devbuild::newest_build(Json::parse_or("{\"message\":\"Not Found\"}"), b, err));
+    CHECK(!devinstaller::newest_build(none, b, err) && contains(err, "no build of main"));
+    CHECK(!devinstaller::newest_build(Json::parse_or("{\"message\":\"Not Found\"}"), b, err));
 
-    // The Dev Build itself: the newest OpenCodeNX-DevBuild of main.
+    // The Dev Installer itself: the newest OpenCodeNX-DevInstaller of main.
     auto self_art = [&](uint64_t id, const std::string& made, const std::string& branch, bool expired, const std::string& sha) {
-        Json a = art(id, "OpenCodeNX-DevBuild", made, branch, expired, "sha256:" + hex64);
+        Json a = art(id, "OpenCodeNX-DevInstaller", made, branch, expired, "sha256:" + hex64);
         a["workflow_run"]["head_sha"] = sha;
         return a;
     };
@@ -12134,39 +12135,39 @@ TEST(dev_build_nro) {
     selfs["artifacts"].push_back(self_art(22, "2026-12-18T13:00:00Z", "main", true, "ddddddd" + std::string(33, '0')));
     selfs["artifacts"].push_back(self_art(23, "2026-12-18T11:00:00Z", "main", false, "bbbbbbb" + std::string(33, '0')));
     selfs["artifacts"].push_back(art(24, "OpenCodeNX-dev-1234567", "2026-12-18T14:00:00Z", "main"));
-    devbuild::Build sb;
-    CHECK(devbuild::newest_self(selfs, sb));
-    CHECK(sb.artifact == 23 && sb.version == "dev-bbbbbbb" && sb.name == "OpenCodeNX-DevBuild" && sb.sha256 == hex64 && sb.size == 1023);
-    CHECK(!devbuild::newest_self(list, sb));   // its one has no commit id
-    CHECK(!devbuild::newest_self(none, sb));
+    devinstaller::Build sb;
+    CHECK(devinstaller::newest_self(selfs, sb));
+    CHECK(sb.artifact == 23 && sb.version == "dev-bbbbbbb" && sb.name == "OpenCodeNX-DevInstaller" && sb.sha256 == hex64 && sb.size == 1023);
+    CHECK(!devinstaller::newest_self(list, sb));   // its one has no commit id
+    CHECK(!devinstaller::newest_self(none, sb));
 
-    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"success\"}")), std::string("passed"));
-    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"failure\"}")), std::string("failed"));
-    CHECK_EQ(devbuild::run_state(Json::parse_or("{\"status\":\"in_progress\",\"conclusion\":null}")), std::string("still running"));
-    CHECK_EQ(devbuild::run_state(Json::parse_or("{}")), std::string("unknown"));
+    CHECK_EQ(devinstaller::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"success\"}")), std::string("passed"));
+    CHECK_EQ(devinstaller::run_state(Json::parse_or("{\"status\":\"completed\",\"conclusion\":\"failure\"}")), std::string("failed"));
+    CHECK_EQ(devinstaller::run_state(Json::parse_or("{\"status\":\"in_progress\",\"conclusion\":null}")), std::string("still running"));
+    CHECK_EQ(devinstaller::run_state(Json::parse_or("{}")), std::string("unknown"));
 
-    devbuild::Source src;
-    devbuild::Build b9;
+    devinstaller::Source src;
+    devinstaller::Build b9;
     b9.artifact = 17247236805;
-    CHECK_EQ(devbuild::zip_url(src, b9), std::string("https://nightly.link/miiazertyy/OpenCodeNX/actions/artifacts/17247236805.zip"));
+    CHECK_EQ(devinstaller::zip_url(src, b9), std::string("https://nightly.link/miiazertyy/OpenCodeNX/actions/artifacts/17247236805.zip"));
     src.token = "t";
-    CHECK_EQ(devbuild::zip_url(src, b9), std::string("https://api.github.com/repos/miiazertyy/OpenCodeNX/actions/artifacts/17247236805/zip"));
+    CHECK_EQ(devinstaller::zip_url(src, b9), std::string("https://api.github.com/repos/miiazertyy/OpenCodeNX/actions/artifacts/17247236805/zip"));
 
     // ---- unpacking OpenCodeNX.nro from the artifact's zip ----
     vfs::mkdirs("/devb");
     std::string dir = vfs::real("/devb");
     std::string nro = devb_nro("dev-9e701dc", 300000);
-    std::string zip = dir + "/a.zip", out = dir + "/OpenCodeNX.nro.devbuild";
+    std::string zip = dir + "/a.zip", out = dir + "/OpenCodeNX.nro.devinstaller";
     auto unpack = [&](const std::vector<DevbEntry>& es) {
         devb_write(zip, devb_zip(es));
         err.clear();
-        return devbuild::unpack_nro(zip, out, err);
+        return devinstaller::unpack_nro(zip, out, err);
     };
     DevbEntry e{"OpenCodeNX.nro", nro};
     CHECK(unpack({e}));
     CHECK(devb_read(out) == nro);
-    CHECK(devbuild::is_nro(out));
-    CHECK_EQ(devbuild::nro_version(out), std::string("dev-9e701dc"));
+    CHECK(devinstaller::is_nro(out));
+    CHECK_EQ(devinstaller::nro_version(out), std::string("dev-9e701dc"));
     CHECK(!devb_exists(out + ".part"));
     // Stored, without a descriptor, with zip64 sizes, after another file.
     DevbEntry stored = e, z64 = e, readme{"README.txt", "hello"};
@@ -12187,16 +12188,16 @@ TEST(dev_build_nro) {
     CHECK(!devb_exists(out + ".part"));
     CHECK(!unpack({readme}) && err == "the build has no OpenCodeNX.nro in it (it has README.txt)");
     devb_write(zip, nro);
-    CHECK(!devbuild::unpack_nro(zip, out, err) && contains(err, "isn't a zip"));
+    CHECK(!devinstaller::unpack_nro(zip, out, err) && contains(err, "isn't a zip"));
     std::string cut = devb_zip({e});
     devb_write(zip, cut.substr(0, cut.size() / 2) + cut.substr(cut.size() - 22));
-    CHECK(!devbuild::unpack_nro(zip, out, err));
-    CHECK_EQ(devbuild::nro_version(zip), std::string(""));
+    CHECK(!devinstaller::unpack_nro(zip, out, err));
+    CHECK_EQ(devinstaller::nro_version(zip), std::string(""));
     // A real artifact zip from GitHub, when one is given.
-    if (const char* real = getenv("OCNX_DEVBUILD_ZIP")) {
-        CHECK(devbuild::unpack_nro(real, out, err));
-        CHECK(devbuild::is_nro(out) && starts_with(devbuild::nro_version(out), "dev-"));
-        printf("    %s: OpenCodeNX.nro %s, SHA-256 %s%s\n", real, devbuild::nro_version(out).c_str(),
+    if (const char* real = getenv("OCNX_DEVINSTALLER_ZIP")) {
+        CHECK(devinstaller::unpack_nro(real, out, err));
+        CHECK(devinstaller::is_nro(out) && starts_with(devinstaller::nro_version(out), "dev-"));
+        printf("    %s: OpenCodeNX.nro %s, SHA-256 %s%s\n", real, devinstaller::nro_version(out).c_str(),
                sha256_hex(devb_read(out)).c_str(), err.empty() ? "" : (", " + err).c_str());
     }
 
@@ -12204,15 +12205,15 @@ TEST(dev_build_nro) {
     std::string target = dir + "/OpenCodeNX.nro";
     devb_write(target, "the copy before");
     devb_write(out, nro);
-    CHECK(devbuild::install(out, target, err));
+    CHECK(devinstaller::install(out, target, err));
     CHECK(devb_read(target) == nro && !devb_exists(out) && !devb_exists(target + ".old"));
     devb_write(out, "not an nro");
-    CHECK(!devbuild::install(out, target, err) && contains(err, "isn't a Switch app"));
+    CHECK(!devinstaller::install(out, target, err) && contains(err, "isn't a Switch app"));
     CHECK(devb_read(target) == nro);
     std::string fresh = dir + "/fresh/OpenCodeNX.nro";
     vfs::mkdirs("/devb/fresh");
     devb_write(out, nro);
-    CHECK(devbuild::install(out, fresh, err) && devb_read(fresh) == nro);
+    CHECK(devinstaller::install(out, fresh, err) && devb_read(fresh) == nro);
 
     // ---- GitHub and nightly.link, pretended ----
     http::global_init();
@@ -12283,7 +12284,7 @@ TEST(dev_build_nro) {
     std::map<std::string, std::string> blobs = {{"/blob/77.zip", the_zip}, {"/blob/big.zip", big_zip},
                                                 {"/blob/odd.zip", devb_zip({DevbEntry{"README.txt", "hello"}, e})},
                                                 {"/blob/crc.zip", devb_zip({crc_wrong})},
-                                                {"/blob/self.zip", devb_zip({DevbEntry{"OpenCodeNX-DevBuild.nro", devb_nro("dev-bbbbbbb", 90000)}})}};
+                                                {"/blob/self.zip", devb_zip({DevbEntry{"OpenCodeNX-DevInstaller.nro", devb_nro("dev-bbbbbbb", 90000)}})}};
     std::atomic<bool> ranges{false}, cut_parts{false};
     std::atomic<int> asked{0};
     Pretend gh;
@@ -12318,34 +12319,34 @@ TEST(dev_build_nro) {
         return reply("404 Not Found", "{\"message\":\"Not Found\"}");
     };
     CHECK(gh.start());
-    devbuild::Source pre;
+    devinstaller::Source pre;
     pre.api = "http://127.0.0.1:" + std::to_string(gh.port);
     pre.proxy = pre.api + "/proxy";
     Json got;
-    CHECK(devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
+    CHECK(devinstaller::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
     CHECK(contains(gh.last(), "Accept: application/vnd.github+json") && !contains(gh.last(), "Authorization"));
-    CHECK(contains(gh.last(), "User-Agent: OpenCodeNX-DevBuild/"));
-    devbuild::Build nb;
-    CHECK(devbuild::newest_build(got, nb, err) && nb.artifact == 77 && nb.sha256 == zip_sha);
+    CHECK(contains(gh.last(), "User-Agent: OpenCodeNX-DevInstaller/"));
+    devinstaller::Build nb;
+    CHECK(devinstaller::newest_build(got, nb, err) && nb.artifact == 77 && nb.sha256 == zip_sha);
     Json run;
-    CHECK(devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/runs/770", run, err) && devbuild::run_state(run) == "passed");
-    CHECK(!devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/nothing", run, err) && err == "GitHub answered 404: Not Found");
+    CHECK(devinstaller::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/runs/770", run, err) && devinstaller::run_state(run) == "passed");
+    CHECK(!devinstaller::get_json(pre, "/repos/miiazertyy/OpenCodeNX/nothing", run, err) && err == "GitHub answered 404: Not Found");
     mode = 1;
-    CHECK(!devbuild::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
+    CHECK(!devinstaller::get_json(pre, "/repos/miiazertyy/OpenCodeNX/actions/artifacts?per_page=100", got, err));
     CHECK(starts_with(err, "GitHub answered 403: API rate limit exceeded") && contains(err, "within the hour"));
     mode = 0;
 
     std::string dl = dir + "/dl.zip";
     uint64_t last_done = 0, calls = 0;
     auto progress = [&](uint64_t done, uint64_t) { last_done = done; calls++; return true; };
-    CHECK(devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
     CHECK(devb_read(dl) == the_zip && !devb_exists(dl + ".part"));
     CHECK(calls > 0 && last_done == the_zip.size());
     CHECK(contains(gh.last(), "GET /blob/77.zip"));
-    CHECK(devbuild::unpack_nro(dl, out, err) && devb_read(out) == nro);
+    CHECK(devinstaller::unpack_nro(dl, out, err) && devb_read(out) == nro);
     // With a token it comes from GitHub's API, signed in.
     pre.token = "ghp_pretend";
-    CHECK(devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
     {
         std::lock_guard<std::mutex> g(gh.mu);
         bool signed_in = false;
@@ -12356,15 +12357,15 @@ TEST(dev_build_nro) {
     pre.token.clear();
     // A zip that isn't the one GitHub made, the wrong size, gone, stopped.
     std::string other = std::string(64, 'f');
-    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, other, progress, err) && contains(err, "SHA-256 differs"));
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, other, progress, err) && contains(err, "SHA-256 differs"));
     CHECK(!devb_exists(dl + ".part"));
-    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size + 10, "", progress, err) && contains(err, "stopped at"));
-    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size - 10, "", progress, err) && contains(err, "bigger than GitHub said"));
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size + 10, "", progress, err) && contains(err, "stopped at"));
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size - 10, "", progress, err) && contains(err, "bigger than GitHub said"));
     mode = 2;
-    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
     CHECK(err == "the download answered 404 (the build may have expired; try again)");
     mode = 0;
-    CHECK(!devbuild::download(pre, devbuild::zip_url(pre, nb), dl, nb.size, nb.sha256, [](uint64_t, uint64_t) { return false; }, err) && err == "stopped");
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, [](uint64_t, uint64_t) { return false; }, err) && err == "stopped");
     CHECK(!devb_exists(dl + ".part"));
 
     // ---- the fast way: in parts over several connections, unpacked as it comes ----
@@ -12375,7 +12376,7 @@ TEST(dev_build_nro) {
         return n;
     };
     auto requests = [&] { std::lock_guard<std::mutex> g(gh.mu); return gh.requests.size(); };
-    devbuild::Fetch fo;
+    devinstaller::Fetch fo;
     fo.chunk = 65536;
     std::atomic<int> threads{0};
     fo.on_thread = [&](int) { threads++; };
@@ -12383,7 +12384,7 @@ TEST(dev_build_nro) {
     ranges = true;
     size_t r0 = requests();
     last_done = 0;
-    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo));
+    CHECK(devinstaller::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo));
     CHECK(err.empty());
     CHECK(devb_read(out) == big_nro && !devb_exists(out + ".part") && !devb_exists(out + ".zip"));
     CHECK(count(r0, "Range: bytes=") >= 9);
@@ -12392,45 +12393,117 @@ TEST(dev_build_nro) {
     // Through nightly.link: asked once, then the rest from where it sent it on.
     fo.chunk = 2048;
     r0 = requests();
-    CHECK(devbuild::fetch_nro(pre, devbuild::zip_url(pre, nb), nb.size, nb.sha256, out, progress, err, fo) && devb_read(out) == nro);
+    CHECK(devinstaller::fetch_nro(pre, devinstaller::zip_url(pre, nb), nb.size, nb.sha256, out, progress, err, fo) && devb_read(out) == nro);
     CHECK_EQ(count(r0, "GET /proxy/"), 1);
     CHECK(count(r0, "GET /blob/77.zip") >= 2);
     // Parts that break are asked for again from where they stopped.
     fo.chunk = 65536;
     cut_parts = true;
-    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
+    CHECK(devinstaller::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
     cut_parts = false;
     // A server that doesn't take ranges: all of it over one connection.
     ranges = false;
     r0 = requests();
-    CHECK(devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
+    CHECK(devinstaller::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, progress, err, fo) && devb_read(out) == big_nro);
     CHECK_EQ(count(r0, "GET /blob/big.zip"), 1);
     ranges = true;
     // Another file first: unpacked the usual way. Then what goes wrong, and
     // nothing is left behind.
     std::string odd = blobs["/blob/odd.zip"];
-    CHECK(devbuild::fetch_nro(pre, pre.api + "/blob/odd.zip", odd.size(), sha256_hex(odd), out, progress, err, fo) && devb_read(out) == nro);
+    CHECK(devinstaller::fetch_nro(pre, pre.api + "/blob/odd.zip", odd.size(), sha256_hex(odd), out, progress, err, fo) && devb_read(out) == nro);
     devb_write(out, "the copy before");
-    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size(), other, out, progress, err, fo) && contains(err, "SHA-256 differs"));
-    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size() + 5, "", out, progress, err, fo) && contains(err, "GitHub said"));
-    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/crc.zip", blobs["/blob/crc.zip"].size(), "", out, progress, err, fo) && contains(err, "CRC-32"));
-    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/none.zip", 5000, "", out, progress, err, fo));
+    CHECK(!devinstaller::fetch_nro(pre, big_url, big_zip.size(), other, out, progress, err, fo) && contains(err, "SHA-256 differs"));
+    CHECK(!devinstaller::fetch_nro(pre, big_url, big_zip.size() + 5, "", out, progress, err, fo) && contains(err, "GitHub said"));
+    CHECK(!devinstaller::fetch_nro(pre, pre.api + "/blob/crc.zip", blobs["/blob/crc.zip"].size(), "", out, progress, err, fo) && contains(err, "CRC-32"));
+    CHECK(!devinstaller::fetch_nro(pre, pre.api + "/blob/none.zip", 5000, "", out, progress, err, fo));
     CHECK_EQ(err, std::string("the download answered 404 (the build may have expired; try again)"));
-    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, [](uint64_t, uint64_t) { return false; }, err, fo) && err == "stopped");
-    // The Dev Build's own zip: its .nro by name.
-    std::string self_zip = blobs["/blob/self.zip"], self_out = dir + "/OpenCodeNX-DevBuild.nro.new";
-    CHECK(!devbuild::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), "", self_out, progress, err, fo));
-    CHECK_EQ(err, std::string("the build has no OpenCodeNX.nro in it (it has OpenCodeNX-DevBuild.nro)"));
-    fo.entry = devbuild::kSelf;
-    CHECK(devbuild::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), sha256_hex(self_zip), self_out, progress, err, fo));
-    CHECK(devbuild::nro_version(self_out) == "dev-bbbbbbb" && !devb_exists(self_out + ".part"));
-    std::string self_path = dir + "/OpenCodeNX-DevBuild.nro";
+    CHECK(!devinstaller::fetch_nro(pre, big_url, big_zip.size(), big_sha, out, [](uint64_t, uint64_t) { return false; }, err, fo) && err == "stopped");
+    // The Dev Installer's own zip: its .nro by name.
+    std::string self_zip = blobs["/blob/self.zip"], self_out = dir + "/OpenCodeNX-DevInstaller.nro.new";
+    CHECK(!devinstaller::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), "", self_out, progress, err, fo));
+    CHECK_EQ(err, std::string("the build has no OpenCodeNX.nro in it (it has OpenCodeNX-DevInstaller.nro)"));
+    fo.entry = devinstaller::kSelf;
+    CHECK(devinstaller::fetch_nro(pre, pre.api + "/blob/self.zip", self_zip.size(), sha256_hex(self_zip), self_out, progress, err, fo));
+    CHECK(devinstaller::nro_version(self_out) == "dev-bbbbbbb" && !devb_exists(self_out + ".part"));
+    std::string self_path = dir + "/OpenCodeNX-DevInstaller.nro";
     devb_write(self_path, devb_nro("dev-aaaaaaa", 100));
-    CHECK(devbuild::install(self_out, self_path, err) && devbuild::nro_version(self_path) == "dev-bbbbbbb");
-    fo.entry = devbuild::kNro;
+    CHECK(devinstaller::install(self_out, self_path, err) && devinstaller::nro_version(self_path) == "dev-bbbbbbb");
+    fo.entry = devinstaller::kNro;
     ranges = false;
-    CHECK(!devbuild::fetch_nro(pre, big_url, big_zip.size() - 5, "", out, progress, err, fo) && contains(err, "bigger than GitHub said"));
+    CHECK(!devinstaller::fetch_nro(pre, big_url, big_zip.size() - 5, "", out, progress, err, fo) && contains(err, "bigger than GitHub said"));
     CHECK(devb_read(out) == "the copy before" && !devb_exists(out + ".part"));
+}
+
+// The Dev Installer's screen, in OpenCode's look. OCNX_SCREEN_PNG=<path>
+// keeps a picture of it.
+TEST(dev_installer_screen) {
+    auto font = [](const char* name, std::string& out) {
+        std::ifstream f(std::string(OC_SOURCE_DIR) + "/romfs/fonts/" + name, std::ios::binary);
+        std::string gz((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        return zip::gunzip(gz, out);
+    };
+    static std::string regular, bold;
+    CHECK(font("JetBrainsMono-Regular.ttf.gz", regular) && font("JetBrainsMono-Bold.ttf.gz", bold));
+    devinstaller::Fonts fonts;
+    CHECK(fonts.regular.add((const uint8_t*)regular.data(), regular.size()) &&
+          fonts.bold.add((const uint8_t*)bold.data(), bold.size()));
+    img::Surface s(1280, 720);
+    auto at = [&](int x, int y) { return img::to_argb(s.pixels()[y * 1280 + x]) & 0xFFFFFF; };
+    auto any = [&](uint32_t c) {
+        for (int i = 0; i < 1280 * 720; i++)
+            if ((img::to_argb(s.pixels()[i]) & 0xFFFFFF) == c) return true;
+        return false;
+    };
+    // The longest run of a colour from x on any row.
+    auto run_from = [&](int x, uint32_t c) {
+        int best = 0;
+        for (int y = 0; y < 720; y++) {
+            int n = 0;
+            while (x + n < 1280 && at(x + n, y) == c) n++;
+            best = std::max(best, n);
+        }
+        return best;
+    };
+
+    devinstaller::View v;
+    v.version = "dev-1234567";
+    v.status = "Asking GitHub for the newest build of main...";
+    v.keys = {{"B", "Leave"}};
+    devinstaller::draw(s, fonts, v);
+    CHECK(at(5, 5) == 0x0A0A0A);
+    CHECK(at((1280 - 49 * 8) / 2 + 41 * 8 + 2, 44 + 10 + 2) == 0xFAB283);   // the "n" of nx
+    CHECK(at((1280 - 49 * 8) / 2 + 21 * 8 + 2, 44 + 10 + 2) == 0xEEEEEE);   // the "c" of code
+    CHECK(at(5, 700) == 0x141414 && at(5, 664) == 0x3C3C3C);                  // the key bar
+    CHECK(!any(0xE06C75) && run_from(180, 0xFAB283) == 0);                    // no error, no panel
+
+    v.build = "dev-bb06336";
+    v.checks = "passed";
+    v.rows = {{"commit", "bb06336  A tap on a Read, Write or Edit line opens its file on the console"},
+              {"made", "2026-12-19 10:42"},
+              {"download", "28.7 MB from nightly.link"},
+              {"on the SD card", "dev-dd2dde7"}};
+    v.task = "OpenCodeNX dev-bb06336";
+    v.total = 30000000;
+    v.done = 15000000;
+    v.rate = 15.2 * 1048576;
+    v.status = "Downloading over 4 connections, unpacking as it comes";
+    v.notes = {{devinstaller::View::Info, "GitHub gave no SHA-256 for it: the download is checked by its size and CRC-32."},
+               {devinstaller::View::Error, "Its checks failed on GitHub. It may not work."}};
+    v.keys = {{"A", "Install anyway"}, {"X", "Start the one on the SD card"}, {"B", "Leave"}};
+    devinstaller::draw(s, fonts, v);
+    CHECK(run_from(180, 0xFAB283) >= 459 && run_from(180, 0xFAB283) <= 461);  // half the bar: 920 / 2
+    CHECK(run_from(180 + 461, 0x1E1E1E) >= 455);                              // the rest of its track
+    CHECK(any(0x7FD88F) && any(0xE06C75) && any(0x5C9CF5));                   // checks passed, notes
+    CHECK(at(181, 200) == 0xFAB283 || at(181, 260) == 0xFAB283);              // the panel's bar
+    // A long story keeps the newest notes and stays off the key bar.
+    for (int i = 0; i < 40; i++) v.notes.push_back({devinstaller::View::Ok, "note " + std::to_string(i)});
+    devinstaller::draw(s, fonts, v);
+    CHECK(at(5, 700) == 0x141414 && at(200, 690) != 0x7FD88F);
+    if (const char* keep = getenv("OCNX_SCREEN_PNG")) {
+        v.notes.resize(2);
+        devinstaller::draw(s, fonts, v);
+        std::ofstream(keep, std::ios::binary) << img::png_encode(s.image());
+    }
 }
 
 // The icons of homebrew .nro files are JPEGs.

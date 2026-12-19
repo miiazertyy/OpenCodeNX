@@ -940,7 +940,7 @@ version and icon in the homebrew menu. Its sources sit next to it in
    [latest release](https://github.com/miiazertyy/OpenCodeNX/releases/latest).
    (Development builds are in the
    [build workflow](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)'s
-   artifacts. [OpenCodeNX Dev Build](devbuild/README.md), a small app of its
+   artifacts. [OpenCodeNX Dev Installer](devinstaller/README.md), a small app of its
    own, downloads the newest one onto the SD card and starts it.)
 2. Put it in `/switch/OpenCodeNX/` on your SD card.
 3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
@@ -1009,7 +1009,7 @@ made ahead of use go while empty).
 
 | File or folder | Holds |
 |---|---|
-| `OpenCodeNX.nro` | The app itself, where the Homebrew Menu finds it (+ › Updates and the Dev Build install it here) |
+| `OpenCodeNX.nro` | The app itself, where the Homebrew Menu finds it (+ › Updates and the Dev Installer install it here) |
 | `cache/` | The model catalog from models.dev and OpenCode Zen (`models.tsv.gz`), refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
 | `python/` | CPython, unpacked the first time `python3` runs |
 | `tcc/` | TinyCC's headers and libraries, from the app |
@@ -1073,7 +1073,7 @@ app, the Homebrew Menu and the WebUI all show it) and attaches
 `OpenCodeNX.nro`, which the app's updater then finds. It is the only file a
 release needs: CPython and the console-control sysmodule are inside it. The
 workflow checks that a release gets that one file, unpacked (an NRO, not a
-zip, and not the Dev Build), takes any other file off the release, and checks
+zip, and not the Dev Installer), takes any other file off the release, and checks
 the copy GitHub then serves. (GitHub's own "Source code" archives show on
 every release; they aren't files on it.) Pushing a tag
 (`git tag -a 0.2.0 -m "What's new" && git push origin 0.2.0`) does the same

@@ -1,9 +1,9 @@
-# OpenCodeNX Dev Build
+# OpenCodeNX Dev Installer
 
 A small homebrew app for the builds between releases. Start it from the
 Homebrew Menu, and it:
 
-0. updates itself: when a newer `OpenCodeNX-DevBuild` is out (from a later
+0. updates itself: when a newer `OpenCodeNX-DevInstaller` is out (from a later
    commit of `main`), it downloads it, puts it in its own place, starts it,
    and the new one goes on from step 1;
 1. asks GitHub for the newest build of `main` (the
@@ -23,16 +23,29 @@ straight away. It asks first only when the build's checks failed on GitHub.
 **B** stops a download, and when GitHub can't be reached, **A** starts the
 copy already on the SD card.
 
+Its screen looks like OpenCode: the OpenCode wordmark on OpenCode's dark
+theme, JetBrains Mono (the font the app uses), the newest build in a square
+panel with a bar down its left side, a progress bar with the speed under it,
+coloured notes for what happened, and the keys along the bottom.
+
+It used to be called the Dev Build. A Dev Build that updates itself gets
+the Dev Installer (the build workflow also keeps it under the old name,
+`OpenCodeNX-DevBuild`, for 30 days), which then moves itself to
+`/switch/OpenCodeNX-DevInstaller/`. When the old
+`/switch/OpenCodeNX-DevBuild/OpenCodeNX-DevBuild.nro` is on the SD card next
+to the Dev Installer, the Dev Installer takes it off, so the Homebrew Menu
+lists one of them.
+
 Releases don't need it: OpenCodeNX's own updater (**+ › Updates**) offers them.
-The Dev Build is never in a release. It is an artifact of the build workflow,
-`OpenCodeNX-DevBuild`.
+The Dev Installer is never in a release. It is an artifact of the build workflow,
+`OpenCodeNX-DevInstaller`.
 
 ## Getting it
 
-Download `OpenCodeNX-DevBuild.zip` from a build of `main`, or from
-[nightly.link](https://nightly.link/miiazertyy/OpenCodeNX/workflows/build.yml/main/OpenCodeNX-DevBuild.zip)
-without signing in to GitHub. Unzip it, and put `OpenCodeNX-DevBuild.nro` in
-`/switch/OpenCodeNX-DevBuild/` on the SD card. It gets a folder of its own
+Download `OpenCodeNX-DevInstaller.zip` from a build of `main`, or from
+[nightly.link](https://nightly.link/miiazertyy/OpenCodeNX/workflows/build.yml/main/OpenCodeNX-DevInstaller.zip)
+without signing in to GitHub. Unzip it, and put `OpenCodeNX-DevInstaller.nro` in
+`/switch/OpenCodeNX-DevInstaller/` on the SD card. It gets a folder of its own
 because the Homebrew Menu lists one app per folder.
 
 ## Where the download comes from
@@ -45,7 +58,7 @@ check means the zip is the one GitHub made, whoever passes it on.
 With a GitHub token in `/switch/OpenCodeNX/github-token.txt` (a fine-grained
 token with no permissions is enough for a public repository), the zip comes
 straight from GitHub instead. Without a token, GitHub answers 60 requests an
-hour per address, and each start uses two (three when the Dev Build updates
+hour per address, and each start uses two (three when the Dev Installer updates
 itself first).
 
 ## How it downloads fast
@@ -64,10 +77,16 @@ NRO's CRC-32 and its size all match. At the end it shows how long it took.
 ## Building it
 
 ```bash
-make -C devbuild
+make -C devinstaller
 ```
 
 It needs devkitPro with `switch-curl` and `switch-zlib`. The code that finds,
-downloads, checks and unpacks the build is in `source/devbuild.cpp`, which
-the host tests run against a pretend GitHub (`dev_build_nro` in
-`tests/test_main.cpp`). `source/main.cpp` is its screen.
+downloads, checks and unpacks the build is in `source/devinstaller.cpp`, which
+the host tests run against a pretend GitHub (`dev_installer_nro` in
+`tests/test_main.cpp`). `source/screen.cpp` draws the screen into a picture
+without a GPU, so the host tests draw it too (`dev_installer_screen`;
+`OCNX_SCREEN_PNG=screen.png ./build/oc_tests dev_installer_screen` keeps a
+picture of it), and `source/main.cpp` puts it in libnx's framebuffer.
+
+The fonts are the app's JetBrains Mono (`romfs/fonts`), built into the NRO;
+they're under the SIL Open Font License 1.1 (`romfs/fonts/OFL.txt`).

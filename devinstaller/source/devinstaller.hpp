@@ -1,4 +1,4 @@
-// devbuild.hpp: OpenCodeNX Dev Build, a small homebrew that puts the newest
+// devinstaller.hpp: OpenCodeNX Dev Installer, a small homebrew that puts the newest
 // build of `main` from GitHub Actions on the SD card, between releases.
 //
 // GitHub keeps each build's OpenCodeNX.nro as an artifact, a zip named
@@ -22,11 +22,11 @@
 
 #include "../../src/core/json.hpp"
 
-namespace devbuild {
+namespace devinstaller {
 
 constexpr const char* kRepo = "miiazertyy/OpenCodeNX";
 constexpr const char* kNro = "OpenCodeNX.nro";
-constexpr const char* kSelf = "OpenCodeNX-DevBuild.nro";   // the Dev Build itself
+constexpr const char* kSelf = "OpenCodeNX-DevInstaller.nro";   // the Dev Installer itself
 
 // Where the requests go (tests point them at a pretend server).
 struct Source {
@@ -47,7 +47,7 @@ struct Build {
 // The newest build of main in GitHub's artifact list: named
 // OpenCodeNX-dev-<7 hex digits>, not expired, made by a push to main.
 bool newest_build(const oc::Json& list, Build& out, std::string& err);
-// The newest Dev Build itself: the artifact OpenCodeNX-DevBuild of a push to
+// The newest Dev Installer itself: the artifact OpenCodeNX-DevInstaller of a push to
 // main, not expired. Its version is "dev-" and its commit's first 7 digits,
 // as the build workflow gives it.
 bool newest_self(const oc::Json& list, Build& out);
@@ -92,4 +92,4 @@ std::string nro_version(const std::string& path);
 // renamed to target, and the old copy is removed. A failure puts it back.
 bool install(const std::string& new_path, const std::string& target, std::string& err);
 
-}  // namespace devbuild
+}  // namespace devinstaller
