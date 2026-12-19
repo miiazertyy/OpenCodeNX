@@ -274,6 +274,19 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .conmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; color: var(--muted); }
 .conmeta .sp { flex: 1; }
 .conon { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 24px 24px; font-size: 13px; color: var(--muted); }
+.conon .cbtns { display: flex; gap: 8px; }
+.cwarn { font-size: 12px; color: var(--faint); }
+.capp { color: var(--text); font-weight: var(--w-medium); }
+.cstat { display: inline-flex; align-items: center; gap: 0; }
+.csep::before { content: "·"; margin: 0 6px; color: var(--faint); }
+.ckeys { display: inline-flex; align-items: center; gap: 4px; color: var(--faint); cursor: help; }
+.ckeys svg { width: 14px; height: 14px; color: var(--icon-faint); }
+.conlive { flex-direction: column; align-items: stretch; gap: 6px; }
+.conlive .crow { display: flex; align-items: center; gap: 8px; }
+.conlive .crow .sp { flex: 1; }
+.conlive .copts { flex-wrap: wrap; gap: 4px 16px; }
+.conlive .copts:empty { display: none; }
+.cfoot { border-top: 1px solid var(--bm); margin-top: 2px; padding-top: 8px; }
 .tk { border-bottom: 1px solid var(--bm); }
 .tk summary { display: flex; align-items: center; gap: 8px; padding: 6px 4px; cursor: pointer; list-style: none; }
 .tk summary::-webkit-details-marker { display: none; }
@@ -2565,24 +2578,23 @@ function conPad() {
 function consoleHTML() {
   const c = R.con;
   if (!c) return `<div class="pnote">Loading…</div>`;
-  const warn = "Using console control in online games can get the console banned from Nintendo's online services.";
-  if (!c.here && !c.remote && !c.running) return pempty("gamepad", "No console here", 'This OpenCodeNX runs on a computer. To use a console from here, turn on Console control on the console with "Also from the local network", then put its address and token in opencodenx.json: "console": {"url": "http://CONSOLE-IP:4097", "token": "…"}.');
-  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "Turning it on installs and starts the OpenCodeNX sysmodule, which lets the agent see the screen, press buttons and read or change the running game's memory while a game runs. It needs Atmosphère. " + warn) +
-    `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> Also from the local network</label><button class="btn pri" data-con="enable">Turn on console control</button></div>`;
-  if (!c.running) return `<div class="pnote">The OpenCodeNX sysmodule isn't answering${c.url ? " at " + esc(c.url) : ""}. It needs Atmosphère, and starts with the console once it's on.</div>` +
-    (c.remote ? "" : `<div class="conon"><button class="btn" data-con="enable">Start it</button><button class="btn" data-con="disable">Turn off</button></div>`);
+  if (!c.here && !c.remote && !c.running) return pempty("gamepad", "No console here", 'Add the console\'s address and token to opencodenx.json as "console": {"url", "token"}.');
+  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "The agent sees the screen, presses buttons and reads game memory. Needs Atmosphère.") +
+    `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> Also from the local network</label><button class="btn pri" data-con="enable">Turn on</button>` +
+    `<span class="cwarn">Online games can get the console banned</span></div>`;
+  if (!c.running) return pempty("gamepad", "The sysmodule isn't answering", c.url ? esc(c.url) : "It starts with the console once it's on.") +
+    (c.remote ? "" : `<div class="conon"><div class="cbtns"><button class="btn pri" data-con="enable">Start it</button><button class="btn" data-con="disable">Turn off</button></div></div>`);
   const st = R.conStatus || {};
   const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : "HOME menu";
-  let h = `<div class="rsum"><span>${app}</span><span class="sp"></span><span>${st.firmware ? "Firmware " + esc(st.firmware) + (st.simulated ? " · simulated" : "") : ""}</span></div>`;
-  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="The console's screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
+  let h = `<div class="rsum"><span class="capp">${app}</span><span class="sp"></span><span>${st.firmware ? esc(st.firmware) + (st.simulated ? " · simulated" : "") : ""}</span></div>`;
+  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
   h += conPad() + `<div class="conmeta conlive" id="conlive">${liveHTML()}</div>`;
-  if (c.here) h += `<div class="conmeta"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Also from the local network${c.lan && c.address ? " (" + esc(c.address) + ":" + c.port + ")" : ""}</label><span class="sp"></span>` +
+  if (c.here) h += `<div class="conmeta cfoot"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Local network${c.lan && c.address ? " · " + esc(c.address) + ":" + c.port : ""}</label><span class="sp"></span>` +
     `<button class="btn" data-con="token" title="Copy the token a PC needs">Copy token</button><button class="btn" data-con="disable">Turn off</button></div>`;
-  if (c.here) h += `<div class="pnote">${c.overlay_loader ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, its prompts and tasks, cheats and macros." : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand."}</div>`;
-  return h + `<div class="pnote">Tap, hold or drag on the picture to touch the console's screen there; games may ignore touches while it's docked. ` +
-    `Keys (by where they are on a US keyboard): WASD left stick, TFGH right stick, arrows D-pad, L A, K B, I X, J Y, Q L, E R, U ZL, O ZR, Enter +, Backspace −, Home HOME, C LS, N RS. ` +
-    `A controller plugged into this computer works too (buttons by position). ${warn}</div>`;
+  return h;
 }
+// The keyboard's keys, by where they are on a US keyboard (a tooltip).
+const CON_KEYS = "WASD left stick · TFGH right stick · arrows D-pad · L A · K B · I X · J Y · Q L · E R · U ZL · O ZR · Enter + · Backspace − · Home HOME · C LS · N RS. A controller plugged in works too.";
 let conBusy = false, conTick = 0;
 async function conFrame() {
   if (conBusy || !conOpen() || document.hidden) return;
@@ -2636,13 +2648,15 @@ const LV = { h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false,
 const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
 const lvSend = o => { if (LV.ok) LV.ws.send(JSON.stringify(o)); };
 function liveHTML() {
-  const st = LV.ok ? `<span class="dot on"></span>Live: buttons stay down while you hold them` : LV.ws ? `<span class="dot"></span>Connecting…` :
-    `<span class="dot"></span>Taps only: the live controller didn't connect (an older sysmodule? Restart it in Settings › Console control)`;
-  const pic = LV.video === "h264" ? "game video" + (LV.vsrc ? " from " + esc(LV.vsrc) : "") : "live picture" + (LV.h264 && LV.vwhy ? " (" + esc(LV.vwhy) + ")" : "");
-  return `<span>${st}${LV.vok ? " · " + pic : ""}${LV.gp ? " · " + esc(LV.gp.slice(0, 40)) : ""}</span><span class="sp"></span>` +
-    `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Keys type on the console</label>` +
+  const st = LV.ok ? `<span class="dot on"></span>Live` : LV.ws ? `<span class="dot"></span>Connecting…` :
+    `<span class="dot" title="The live controller didn't connect: restart the sysmodule in Settings › Console control"></span>Taps only`;
+  const pic = LV.video === "h264" ? "Game video" + (LV.vsrc ? " · " + esc(LV.vsrc) : "") : "Picture";
+  const why = LV.video !== "h264" && LV.h264 && LV.vwhy ? ` title="${esc(LV.vwhy)}"` : "";
+  return `<div class="crow"><span class="cstat">${st}${LV.vok ? `<span class="csep"${why}>${pic}</span>` : ""}${LV.gp ? `<span class="csep">${esc(LV.gp.slice(0, 40))}</span>` : ""}</span>` +
+    `<span class="sp"></span><span class="ckeys" title="${CON_KEYS}">${icon("help")} Keys</span></div><div class="crow copts">` +
+    `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Type on the console</label>` +
     (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "") +
-    (LV.canSound && LV.h264 ? `<label title="The game's sound, from Switch Frame Tap (with its Game audio on)"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> Game sound</label>` : "");
+    (LV.canSound && LV.h264 ? `<label title="The game's sound, from Switch Frame Tap (with its Game audio on)"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> Game sound</label>` : "") + `</div>`;
 }
 function renderLive() { const el = $("#conlive"); if (el) el.innerHTML = liveHTML(); }
 function lvConnect() {

@@ -3091,6 +3091,7 @@ void App::open(const std::string& what) {
     else if (what == "connect") open_connect();
     else if (what == "phone") open_phone();
     else if (what == "console") open_console_info();
+    else if (what == "console-control") open_console_control();
     else if (what == "update") open_update();
     else if (starts_with(what, "phone-connect:")) open_phone_connect(what.substr(14), false);
     else if (what == "openrouter") open_phone_connect("openrouter", true);
@@ -4656,51 +4657,52 @@ void App::open_console_control(bool refresh) {
         it.detail = detail;
         return it;
     };
-    auto note = [](const std::string& label) {
-        ListItem it;
-        it.note = true;
-        it.label = label;
+    auto colored = [](ListItem it, uint32_t c) {
+        it.has_color = true;
+        it.color = c;
         return it;
     };
-    // Notes are one row each: long ones go on several.
-    auto notes = [&](const std::string& text) {
-        for (const auto& line : wrap_words(text, 74)) l.items.push_back(note(line));
-    };
     bool on = st["enabled"].boolean() && st["boot"].boolean();
+    bool running = st["running"].boolean();
     std::string problem = st["problem"].str();
-    std::string state = console_busy_ ? "working…" : !have ? "checking…" : !on ? "off" : st["running"].boolean() ? "on, running"
-                                                                           : problem.empty() ? "on, starting" : "on, not answering";
-    l.items.push_back(item("on", "Console control", state));
-    if (have && on && !st["running"].boolean() && !console_busy_) {
-        if (!problem.empty()) notes(problem);
-        l.items.push_back(item("restart", "Restart the sysmodule", "stop it and start it again"));
-    }
-    if (have && on) {
-        std::string b = st["build"].str(), ab = st["app_build"].str();
-        notes(st["running"].boolean() ? "Sysmodule build " + (b.empty() ? std::string("(older, without one)") : b) + "; this app " + ab + "."
-                                      : "This app is build " + ab + ".");
-    }
+    std::string state = console_busy_ ? "working…" : !have ? "checking…" : !on ? "off" : running ? "on" : problem.empty() ? "starting" : "not answering";
+    l.items.push_back(colored(item("on", "Console control", state), !have || console_busy_ ? th_->border : !on ? th_->border : running ? th_->success : th_->error));
     l.items.push_back(item("lan", "Also from the local network", st["lan"].boolean() ? "on" : "off"));
     if (on) {
-        l.items.push_back(item("token", "Token (a PC needs it)", st["token"].str()));
+        l.items.push_back(item("token", "Token for a PC", st["token"].str()));
         if (st["lan"].boolean())
             l.items.push_back(item("addr", "Address", platform::local_ip() + ":" + std::to_string((int)st["port"].integer(console::kPort))));
     }
-    notes("Lets the agent see the screen, press buttons, type and read or change the running game's memory "
-          "through the OpenCodeNX sysmodule, which keeps working while a game runs. It needs Atmosphere.");
-    if (on)
-        notes(st["overlay_loader"].boolean()
-                  ? "In a game, the overlay menu (Tesla or Ultrahand) has OpenCodeNX: the agent, cheats and macros."
-                  : "The in-game overlay is in /switch/.overlays; it needs nx-ovlloader with the Tesla menu or Ultrahand.");
-    notes("Using it in online games can get the console banned from Nintendo's online services.");
+    if (have && on) {
+        std::string b = st["build"].str();
+        l.items.push_back(item("sysmodule", "Sysmodule", running ? (b.empty() ? "running" : "build " + b) : "not answering"));
+        if (!running && !console_busy_) l.items.push_back(item("restart", "Restart the sysmodule", ""));
+        l.items.push_back(item("overlay", "In-game overlay", st["overlay_loader"].boolean() ? "in the Tesla or Ultrahand menu" : "needs nx-ovlloader"));
+    }
+    ListItem warn;
+    warn.note = true;
+    warn.label = "Online games can get the console banned";
+    l.items.push_back(warn);
     int gen = console_gen_;
     l.tick = [this, gen] {
         if (console_gen_ != gen && !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "console")
             open_console_control(false);
     };
-    l.on_pick = [this, on, st](const ListItem& it) {
+    l.on_pick = [this, on, st, problem](const ListItem& it) {
         if (it.id == "token") {
             toast("Token: " + st["token"].str(), th_->info);
+            return;
+        }
+        if (it.id == "sysmodule") {
+            toast(st["running"].boolean() ? "Sysmodule " + st["build"].str() + ", this app " + st["app_build"].str()
+                                          : problem.empty() ? std::string("The sysmodule isn't answering yet") : problem,
+                  st["running"].boolean() ? th_->info : th_->error);
+            return;
+        }
+        if (it.id == "overlay") {
+            toast(st["overlay_loader"].boolean() ? "In a game, the overlay menu has OpenCodeNX: the agent, cheats and macros"
+                                                 : "The overlay is in /switch/.overlays: it needs nx-ovlloader with Tesla or Ultrahand",
+                  th_->info);
             return;
         }
         if (it.id == "restart" && !console_busy_) {

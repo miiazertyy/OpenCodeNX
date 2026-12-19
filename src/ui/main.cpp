@@ -620,7 +620,7 @@ static void usage() {
         "  --session ID        open a session\n"
         "  --prompt TEXT       send a prompt at start (again: queued behind it)\n"
         "  --open NAME         open palette|sessions|models|agents|settings|themes|connect|help|commands|phone|\n"
-        "                      phone-connect:<provider>|openrouter|console\n"
+        "                      phone-connect:<provider>|openrouter|console|console-control\n"
         "  --theme NAME        use a theme\n"
         "  --no-server         do not start the Web UI server\n"
         "  --soft              draw with the CPU into pixels in memory, as the console's framebuffer mode does\n"
