@@ -14,6 +14,12 @@ struct Request {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;
     std::string body;
+    // Or a body written while it goes, for one too big to hold whole (a long
+    // chat's model request, in the chat agent's few MB): body_size bytes, from
+    // the pieces body_piece(i, out) appends for i = 0, 1, ... until it
+    // returns false.
+    size_t body_size = 0;
+    std::function<bool(size_t i, std::string& out)> body_piece;
     std::string user_agent;         // overrides the global UA when set
     long timeout_sec = 0;           // whole transfer; 0 = none
     long connect_timeout_sec = 20;

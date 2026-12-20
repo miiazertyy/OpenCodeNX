@@ -26,8 +26,9 @@ public:
     }
 
     // Our history in the Responses API's "input" items, a message at a time.
-    static void input_items(const Request& req, const ItemSink& put) {
-        for (const auto& m : req.messages) {
+    // A message's input items.
+    static void input_items(const Message& m, const ItemSink& put) {
+        {
             switch (m.role) {
                 case Role::System: {
                     Json j = Json::object();
@@ -211,7 +212,9 @@ public:
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
-        hr.body = body_with_list(std::move(body), "input", [&](const ItemSink& put) { input_items(req, put); });
+        body_with_list(hr, std::move(body), "input", req.units(), [&req](size_t i, const ItemSink& put) {
+            req.each_in(i, [&](const Message& m) { input_items(m, put); });
+        });
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;
         hr.cancel = cancel;

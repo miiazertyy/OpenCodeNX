@@ -15,6 +15,10 @@
 #include "json.hpp"
 #include "util.hpp"
 
+namespace oc::http {
+struct Request;
+}
+
 namespace oc::llm {
 
 struct ToolSpec {
@@ -64,6 +68,16 @@ struct Request {
     std::string model;
     std::string system;
     std::vector<Message> messages;
+    // The chat's messages made as the request is written, so a long chat's
+    // are never all copied in memory (the chat agent's few MB): history(i,
+    // out) puts the messages of the chat's i-th, for i = 0 .. history_units-1,
+    // ahead of `messages`.
+    size_t history_units = 0;
+    std::function<void(size_t i, std::vector<Message>& out)> history;
+    // The history's units, then one for each of `messages`; each_in calls fn
+    // with a unit's messages.
+    size_t units() const { return (history ? history_units : 0) + messages.size(); }
+    void each_in(size_t unit, const std::function<void(const Message&)>& fn) const;
     std::vector<ToolSpec> tools;
     double temperature = -1;      // < 0: provider default
     double top_p = -1;
@@ -137,7 +151,13 @@ std::string extract_error_message(const std::string& body, long status);
 // time: `each` hands every item to the function it gets, and is called twice
 // (to size the text, then to write it). The whole list as JSON took more
 // than the chat agent has for a long chat. `body` is freed before.
+// All of a request's messages in one list, its history's included.
+std::vector<Message> all_messages(const Request& req);
 using ItemSink = std::function<void(const Json&)>;
-std::string body_with_list(Json body, const char* key, const std::function<void(const ItemSink&)>& each);
+// Sets hr's body: `body` with its `key` holding the items each(i, put) puts
+// for i = 0 .. units-1, written while the request goes, so a long chat's
+// request is never whole in memory (the chat agent's few MB).
+void body_with_list(http::Request& hr, Json body, const char* key, size_t units,
+                    std::function<void(size_t i, const ItemSink& put)> each);
 
 }  // namespace oc::llm

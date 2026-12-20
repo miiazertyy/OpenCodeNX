@@ -33,27 +33,63 @@ std::string extract_error_message(const std::string& body, long status) {
     return "HTTP " + std::to_string(status) + ": " + t;
 }
 
-std::string body_with_list(Json body, const char* key, const std::function<void(const ItemSink&)>& each) {
+void Request::each_in(size_t unit, const std::function<void(const Message&)>& fn) const {
+    size_t h = history ? history_units : 0;
+    if (unit >= h) {
+        fn(messages[unit - h]);
+        return;
+    }
+    std::vector<Message> made;
+    history(unit, made);
+    for (const auto& m : made) fn(m);
+}
+
+std::vector<Message> all_messages(const Request& req) {
+    std::vector<Message> out;
+    for (size_t i = 0; i < req.units(); i++) req.each_in(i, [&](const Message& m) { out.push_back(m); });
+    return out;
+}
+
+void body_with_list(http::Request& hr, Json body, const char* key, size_t units,
+                    std::function<void(size_t i, const ItemSink& put)> each) {
     static const char* kHere = "\x01oc:list\x01";
     body[key] = kHere;
     std::string head = body.dump();
     body = Json();
     std::string mark = json_quote(kHere);
     size_t at = head.find(mark);
-    size_t n = 0, size = 2;
-    each([&](const Json& j) { size += j.dump_size() + (n++ ? 1 : 0); });
-    std::string out;
-    out.reserve(head.size() - mark.size() + size);
-    out.append(head, 0, at);
-    out += '[';
-    n = 0;
-    each([&](const Json& j) {
-        if (n++) out += ',';
-        out += j.dump();
-    });
-    out += ']';
-    out.append(head, at + mark.size(), std::string::npos);
-    return out;
+    struct List {
+        std::string head, tail;
+        size_t units = 0, n = 0;
+        std::function<void(size_t, const ItemSink&)> each;
+    };
+    auto l = std::make_shared<List>();
+    l->tail = head.substr(at + mark.size());
+    head.resize(at);
+    l->head = std::move(head);
+    l->units = units;
+    l->each = std::move(each);
+    size_t n = 0, size = l->head.size() + 2 + l->tail.size();
+    for (size_t i = 0; i < units; i++) l->each(i, [&](const Json& j) { size += j.dump_size() + (n++ ? 1 : 0); });
+    hr.body.clear();
+    hr.body_size = size;
+    // Piece 0 is the head, then one for each unit's items, then the tail.
+    hr.body_piece = [l](size_t i, std::string& out) {
+        if (i == 0) {
+            l->n = 0;
+            out = l->head + "[";
+        } else if (i <= l->units) {
+            l->each(i - 1, [&](const Json& j) {
+                if (l->n++) out += ',';
+                out += j.dump();
+            });
+        } else if (i == l->units + 1) {
+            out = "]" + l->tail;
+        } else {
+            return false;
+        }
+        return true;
+    };
 }
 
 namespace {
@@ -221,14 +257,16 @@ public:
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
-        hr.body = body_with_list(std::move(body), "messages", [&](const ItemSink& put) {
-            if (!req.system.empty()) {
-                Message sys;
-                sys.role = Role::System;
-                sys.text = req.system;
-                put(message_json(sys));
+        bool sys = !req.system.empty();
+        body_with_list(hr, std::move(body), "messages", req.units() + sys, [&req, sys](size_t i, const ItemSink& put) {
+            if (sys && i == 0) {
+                Message m;
+                m.role = Role::System;
+                m.text = req.system;
+                put(message_json(m));
+            } else {
+                req.each_in(i - sys, [&](const Message& m) { put(message_json(m)); });
             }
-            for (auto& m : req.messages) put(message_json(m));
         });
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;

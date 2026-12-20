@@ -380,6 +380,9 @@ private:
     void execute_tool(const std::string& session_id, const std::string& message_id, const std::string& part_id,
                       const AgentInfo& agent, bool& halt);
     std::vector<llm::Message> build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
+    struct HistoryPlan;
+    std::shared_ptr<HistoryPlan> history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
+    void history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, std::vector<llm::Message>& out);
     std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);
     void maybe_title(const std::string& session_id);
     bool summarize(const std::string& session_id, bool automatic, std::string* err);

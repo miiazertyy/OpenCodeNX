@@ -287,13 +287,6 @@ size_t Json::dump_size() const {
     return 0;
 }
 
-std::string Json::dump_sized() const {
-    std::string out;
-    out.reserve(dump_size());
-    dump_to(out, -1, 0);
-    return out;
-}
-
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
 namespace {

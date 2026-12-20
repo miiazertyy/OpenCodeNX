@@ -251,13 +251,17 @@ public:
                 body["system"] = sys;
             }
         }
-        Json msgs = build_messages(req.messages, oauth());
+        std::vector<Message> made;
+        if (req.history) made = all_messages(req);
+        auto msgs = std::make_shared<Json>(build_messages(req.history ? made : req.messages, oauth()));
+        made.clear();
+        made.shrink_to_fit();
         // Cache the conversation prefix: mark the last block of the last message.
-        if (!msgs.empty()) {
-            Json& last = msgs[msgs.size() - 1]["content"];
+        if (!msgs->empty()) {
+            Json& last = (*msgs)[msgs->size() - 1]["content"];
             if (last.is_array() && !last.empty()) last[last.size() - 1]["cache_control"]["type"] = "ephemeral";
         }
-        body["messages"] = std::move(msgs);
+        body["messages"] = Json();   // written in its place when sent, a message at a time
         body["stream"] = true;
         if (!req.tools.empty()) {
             Json tools = Json::array();
@@ -380,10 +384,9 @@ public:
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
         if (oauth()) hr.user_agent = claude::user_agent();
-        // In a string of its size, and the tree freed before it goes: a
-        // long chat's request is a few MB, which the chat agent has once.
-        hr.body = body.dump_sized();
-        body = Json();
+        // Written as it goes: a long chat's request is a few MB, which the
+        // chat agent has once.
+        body_with_list(hr, std::move(body), "messages", msgs->size(), [msgs](size_t i, const ItemSink& put) { put((*msgs)[i]); });
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;
         hr.cancel = cancel;

@@ -814,8 +814,10 @@ working when the app is closed, and updates it with the app.
   enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`,
   with each turn and model call). A long chat fits: its model request is
-  written a message at a time, and a turn that still runs short of memory
-  ends with the reason in the chat, where OpenCodeNX can carry it on.
+  written while it goes, a message at a time, with no copy of the chat in
+  memory, and a turn that still runs short of memory ends with the reason
+  in the chat (and in the log, where it was), where OpenCodeNX can carry
+  it on.
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 * **A task keeps going when OpenCodeNX closes:** if the agent is working
   when you close the app, the sysmodule starts the chat agent and it

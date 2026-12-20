@@ -80,9 +80,6 @@ public:
 
     // Serialisation. indent < 0: compact.
     std::string dump(int indent = -1) const;
-    // Compact, in a string of exactly its size: a model request of a few MB
-    // takes its size once, not up to twice while the string grows.
-    std::string dump_sized() const;
     size_t dump_size() const;   // the compact dump's length in bytes
 
     // Parsing. jsonc = allow // and /* */ comments and trailing commas.

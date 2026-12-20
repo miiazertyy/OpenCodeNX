@@ -3657,7 +3657,7 @@ TEST(engine_turn_that_throws_ends) {
     std::lock_guard<std::mutex> g(nmu);
     std::string all;
     for (const auto& l : notes) all += l + "\n";
-    CHECK(contains(all, "failed: out of memory") && contains(all, "failed: boom"));
+    CHECK(contains(all, "failed: out of memory (model call 1)") && contains(all, "failed: boom (model call 1)"));
     CHECK(contains(all, "model call 1 (fake/m, ") && contains(all, "answered in "));
     CHECK(contains(all, " ended after "));
     vfs::remove_tree("/throw");
@@ -3683,7 +3683,6 @@ TEST(llm_request_body_sized) {
     j["g"] = Json::array();
     j["h"]["nested"]["k\"ey"] = 12345678901234.0;
     CHECK_EQ(j.dump_size(), j.dump().size());
-    CHECK_EQ(j.dump_sized(), j.dump());
     CHECK_EQ(Json().dump_size(), (size_t)4);
 
     ScriptedLlm llm;
@@ -3813,6 +3812,111 @@ TEST(http_no_expect_100) {
     CHECK(!r.ok());
     CHECK_EQ(r.status, 0L);
     CHECK(contains(r.error, "100 Continue"));
+    shutdown(fd, SHUT_RDWR);
+    th.join();
+    close(fd);
+}
+
+// A body written while it goes (a long chat's model request, never whole in
+// memory): its pieces arrive as one body of its size, written again from the
+// start after a redirect; written short, spaces make up the size; written
+// long, the request stops with the reason; what a piece throws (out of
+// memory) comes out of perform.
+TEST(http_body_written_while_it_goes) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0), port = 0;
+    int one = 1;
+    setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    for (int p = 47660; p < 47690 && !port; p++) {
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)p);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+    }
+    CHECK(port && listen(fd, 8) == 0);
+    std::vector<std::string> bodies, paths;
+    std::mutex mu;
+    std::thread th([&] {
+        while (true) {
+            int c = accept(fd, nullptr, nullptr);
+            if (c < 0) return;
+            std::string req;
+            char buf[65536];
+            size_t want = std::string::npos;
+            while (req.size() < want) {
+                ssize_t n = recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                req.append(buf, (size_t)n);
+                size_t h = req.find("\r\n\r\n");
+                if (h != std::string::npos && want == std::string::npos) {
+                    size_t cl = to_lower(req).find("content-length:");
+                    want = h + 4 + (cl == std::string::npos ? 0 : (size_t)atol(req.c_str() + cl + 15));
+                }
+            }
+            size_t h = req.find("\r\n\r\n");
+            std::string path = req.substr(req.find(' ') + 1, req.find(' ', req.find(' ') + 1) - req.find(' ') - 1);
+            {
+                std::lock_guard<std::mutex> g(mu);
+                paths.push_back(path);
+                bodies.push_back(h == std::string::npos ? "" : req.substr(h + 4));
+            }
+            std::string out = path == "/moved" ? "HTTP/1.1 307 Temporary Redirect\r\nLocation: /here\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                               : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+            if (send(c, out.data(), out.size(), MSG_NOSIGNAL) < 0) {}
+            close(c);
+        }
+    });
+    std::string big(70000, 'b');
+    std::vector<std::string> pieces = {"{\"a\":[", "1,", big.substr(0, 30000), big.substr(30000), "]}"};
+    size_t total = 0;
+    for (const auto& p : pieces) total += p.size();
+    auto request = [&](const std::string& path, size_t size) {
+        http::Request req;
+        req.url = "http://127.0.0.1:" + std::to_string(port) + path;
+        req.method = "POST";
+        req.timeout_sec = 20;
+        req.body_size = size;
+        req.body_piece = [&](size_t i, std::string& out) {
+            if (i >= pieces.size()) return false;
+            out += pieces[i];
+            return true;
+        };
+        return http::perform(req);
+    };
+    std::string whole;
+    for (const auto& p : pieces) whole += p;
+    http::Response r = request("/here", total);
+    CHECK(r.ok() && r.body == "ok");
+    r = request("/moved", total);   // POSTed again where it points, from the start
+    CHECK(r.ok() && r.body == "ok");
+    r = request("/short", total + 5);
+    CHECK(r.ok());
+    {
+        std::lock_guard<std::mutex> g(mu);
+        CHECK_EQ(paths.size(), (size_t)4);
+        CHECK(bodies.size() == 4 && bodies[0] == whole && bodies[1] == whole && bodies[2] == whole);
+        CHECK(paths.size() == 4 && paths[1] == "/moved" && paths[2] == "/here");
+        CHECK(bodies.size() == 4 && bodies[3] == whole + "     ");
+    }
+    r = request("/long", total - 3);
+    CHECK(!r.ok() && contains(r.error, "longer than its size"));
+    http::Request req;
+    req.url = "http://127.0.0.1:" + std::to_string(port) + "/throws";
+    req.method = "POST";
+    req.timeout_sec = 20;
+    req.body_size = 100;
+    req.body_piece = [](size_t i, std::string& out) -> bool {
+        if (i) throw std::bad_alloc();
+        out = "{";
+        return true;
+    };
+    bool threw = false;
+    try {
+        http::perform(req);
+    } catch (const std::bad_alloc&) {
+        threw = true;
+    }
+    CHECK(threw);
     shutdown(fd, SHUT_RDWR);
     th.join();
     close(fd);

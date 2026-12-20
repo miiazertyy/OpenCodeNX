@@ -233,12 +233,13 @@ romfs:
 	@$(MAKE) --no-print-directory -C agentd APP_VERSION=$(APP_VERSION)
 	@rm -f $(DATA)/romfs/sysmodule/exefs.nsp.br $(DATA)/romfs/sysmodule/exefs.nsp.gz $(DATA)/romfs/sysmodule/opencodenx.ovl.br $(DATA)/romfs/sysmodule/opencodenx.ovl.gz \
 	       $(DATA)/romfs/sysmodule/agentd.nsp $(DATA)/romfs/sysmodule/agentd.nsp.br $(DATA)/romfs/sysmodule/agentd.nsp.gz
-	@cp sysmodule/OpenCodeNX.nsp $(DATA)/romfs/sysmodule/exefs.nsp
 	@cp overlay/opencodenx.ovl $(DATA)/romfs/sysmodule/opencodenx.ovl
 	@cp sysmodule/toolbox.json $(DATA)/romfs/sysmodule/toolbox.json
 ifneq ($(PYTHON3),)
+	@$(PYTHON3) tools/nsp_uncompress.py sysmodule/OpenCodeNX.nsp $(DATA)/romfs/sysmodule/exefs.nsp
 	@$(PYTHON3) tools/nsp_uncompress.py agentd/OpenCodeNX-chat.nsp $(DATA)/romfs/sysmodule/agentd.nsp
 else
+	@cp sysmodule/OpenCodeNX.nsp $(DATA)/romfs/sysmodule/exefs.nsp
 	@cp agentd/OpenCodeNX-chat.nsp $(DATA)/romfs/sysmodule/agentd.nsp
 endif
 ifneq ($(PYTHON3),)

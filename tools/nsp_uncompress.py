@@ -4,7 +4,8 @@
 Rewrites an ExeFS (PFS0) so that its NSO ("main") has uncompressed
 segments. elf2nso compresses them with LZ4, which Brotli can't shrink much
 further; uncompressed, the app's romfs packs the chat agent in about a
-fifth less space (1.27 MB instead of 1.60 MB with Brotli). Atmosphère's loader reads either form. Every segment is checked
+fifth less space (1.27 MB instead of 1.60 MB with Brotli), and the
+sysmodule in 190 KB instead of 234. Atmosphère's loader reads either form. Every segment is checked
 against the SHA-256 the NSO carries.
 """
 import hashlib

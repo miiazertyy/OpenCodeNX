@@ -35,6 +35,15 @@
 
 namespace oc {
 
+#if OC_TURN_NOTES
+// Where this thread's turn is, for the note of one that runs out of memory
+// (so it takes none).
+static thread_local char t_where[96];
+#define OC_WHERE(...) snprintf(t_where, sizeof t_where, __VA_ARGS__)
+#else
+#define OC_WHERE(...) ((void)0)
+#endif
+
 using Lock = std::unique_lock<std::recursive_mutex>;
 
 
@@ -1102,7 +1111,9 @@ void Engine::turn_failed(const std::string& id, const std::string& what, bool ou
             emit_message(r->info, *m);
         }
 #if OC_TURN_NOTES
-        if (note) note("turn in " + id + " failed: " + (out_of_memory ? std::string("out of memory") : what.empty() ? "an error" : what));
+        if (note)
+            note("turn in " + id + " failed: " + (out_of_memory ? std::string("out of memory") : what.empty() ? "an error" : what) +
+                 (t_where[0] ? " (" + std::string(t_where) + ")" : std::string()));
 #endif
         end_turn(id);
         Json e = Json::object();
@@ -1323,6 +1334,16 @@ void Engine::wait_idle(const std::string& id) {
     }
 }
 
+// What the history of a model call is made from, worked out once: where it
+// starts, which old tool outputs are left out, which pictures go.
+struct Engine::HistoryPlan {
+    size_t start = 0, last_user = 0, skip_images = 0;
+    std::vector<uint32_t> images_before;   // the tools' pictures before each message (from start), with a cap
+    std::set<std::string> pruned;
+    std::string provider;
+    bool send_reasoning = false, anthropic = false, images = false;
+};
+
 bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string* out_text, std::string* err) {
     if (!push_user_message(id, in, false, err)) return false;
 
@@ -1346,6 +1367,7 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
 #if OC_TURN_NOTES
     int64_t t0 = now_ms();
     if (note) note("turn in " + id + " started");
+    t_where[0] = 0;
 #endif
     bool ok = run_loop(id, err);
 #if OC_TURN_NOTES
@@ -1632,6 +1654,7 @@ static llm::ProviderConfig make_llm_config(const ProviderInfo& p, const ModelInf
 bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model, int step_no,
                   bool last_step, bool& keep_going, std::string* err) {
     keep_going = false;
+    OC_WHERE("making model call %d", step_no);
     llm::Request req;
     std::string msg_id;
     std::atomic<bool>* abort_flag = nullptr;
@@ -1646,7 +1669,21 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         if (last_step)
             req.system += "\n\n# Step limit reached\nThis is the last step allowed for this request. Do not call tools. Reply with text "
                           "only: summarise what was done and list what remains, so the user can continue.";
-        req.messages = build_history(s, provider, model);
+        // The chat's messages are made one at a time as the request goes:
+        // the history is never copied whole (a long chat's is MBs, and the
+        // chat agent has a few). Nothing before this turn's new message
+        // changes meanwhile: what would change it waits while it's busy.
+        {
+            auto plan = history_plan(s, provider, model);
+            size_t from = plan->start;
+            req.history_units = s.messages.size() - from;
+            req.history = [this, id, plan, from](size_t i, std::vector<llm::Message>& out) {
+                Lock hl(mu_);
+                auto it = sessions_.find(id);
+                if (it != sessions_.end() && from + i < it->second->info.messages.size())
+                    history_unit(it->second->info, *plan, from + i, out);
+            };
+        }
         if (!last_step) req.tools = tool_specs(id, agent, model);
         req.temperature = agent.temperature >= 0 ? agent.temperature : model.temperature;
         req.top_p = agent.top_p;
@@ -1767,7 +1804,9 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
 
     llm::Result res;
     for (int attempt = 0;; attempt++) {
+        OC_WHERE("model call %d", step_no);
         res = llm_provider->chat(req, cb, abort_flag);
+        OC_WHERE("taking model call %d's answer", step_no);
         if (res.ok() || abort_flag->load()) break;
         if (res.context_overflow) break;
         // Keyless free use refused (limit reached, or not offered here):
@@ -1812,7 +1851,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
             return std::string(b);
         };
         std::string line = "model call " + std::to_string(step_no) + " (" + provider.id + "/" + model.id + ", " +
-                           std::to_string(req.messages.size()) + " messages): ";
+                           std::to_string(req.units()) + " messages): ";
         if (first_word) line += "first word after " + secs(first_word - call_start) + ", ";
         line += aborted ? "stopped" : res.ok() ? "answered" : "failed: " + utf8_truncate(res.error, 300);
         note(line + " in " + secs(now_ms() - call_start));
@@ -2027,6 +2066,7 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         cwd = r->info.cwd;
         abort_flag = &r->abort;
     }
+    OC_WHERE("the %s tool", tool_name.c_str());
     auto finish = [&](const ToolResult& res) {
         // Images go to files of their own (before the lock: it's card I/O),
         // so the session file stays small.
@@ -2432,134 +2472,147 @@ bool Engine::run_subagent(ToolContext& ctx, const std::string& agent, const std:
 
 // ─────────────────────────────── history → request ───────────────────────────────
 
-std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
-    std::vector<llm::Message> out;
+std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
+    auto h = std::make_shared<HistoryPlan>();
+    h->provider = p.id;
+    h->send_reasoning = p.send_reasoning;
+    h->anthropic = model_api(p, m) == "anthropic";
+    h->images = m.images;
     size_t start = 0;
     for (size_t i = s.messages.size(); i > 0; i--) {
         const MessageInfo& mi = s.messages[i - 1];
         if (mi.summary && mi.error.empty() && !mi.plain_text().empty()) { start = i - 1; break; }
     }
-    size_t last_user = 0;
+    h->start = start;
     for (size_t i = start; i < s.messages.size(); i++)
-        if (s.messages[i].role == "user") last_user = i;
+        if (s.messages[i].role == "user") h->last_user = i;
 
     // Images the tools returned: with a cap (the chat agent's few MB),
     // only the newest go to the model.
-    size_t skip_images = 0, images_seen = 0;
-    if (history_images_ > 0) {
+    if (history_images_ > 0 && m.images) {
         size_t n = 0;
-        for (size_t i = start; i < s.messages.size(); i++)
-            for (const auto& part : s.messages[i].parts)
+        for (size_t i = start; i < s.messages.size(); i++) {
+            h->images_before.push_back((uint32_t)n);
+            const MessageInfo& mi = s.messages[i];
+            if (mi.summary || mi.role == "user") continue;
+            for (const auto& part : mi.parts)
                 if (part.type == "tool") n += part.state.metadata["attachments"].size();
-        if (n > (size_t)history_images_) skip_images = n - (size_t)history_images_;
+        }
+        if (n > (size_t)history_images_) h->skip_images = n - (size_t)history_images_;
     }
 
     // Prune old tool outputs: keep the newest ~40k tokens of them.
-    std::set<std::string> pruned;
-    {
-        int64_t acc = 0;
-        for (size_t i = s.messages.size(); i > start; i--) {
-            const MessageInfo& mi = s.messages[i - 1];
-            if (i - 1 >= last_user) continue;   // never the current turn
-            for (auto it = mi.parts.rbegin(); it != mi.parts.rend(); ++it) {
-                if (it->type != "tool") continue;
-                int64_t t = estimate_tokens(it->state.output);
-                acc += t;
-                if (acc > 40000 && it->state.output.size() > 400) pruned.insert(it->id);
-            }
+    int64_t acc = 0;
+    for (size_t i = s.messages.size(); i > start; i--) {
+        const MessageInfo& mi = s.messages[i - 1];
+        if (i - 1 >= h->last_user) continue;   // never the current turn
+        for (auto it = mi.parts.rbegin(); it != mi.parts.rend(); ++it) {
+            if (it->type != "tool") continue;
+            int64_t t = estimate_tokens(it->state.output);
+            acc += t;
+            if (acc > 40000 && it->state.output.size() > 400) h->pruned.insert(it->id);
         }
     }
+    return h;
+}
 
-    for (size_t i = start; i < s.messages.size(); i++) {
-        const MessageInfo& mi = s.messages[i];
-        if (mi.summary) {
-            llm::Message q;
-            q.role = llm::Role::User;
-            q.text = "What have we done so far? (Older messages were compacted into a summary.)";
-            out.push_back(q);
-            llm::Message a;
-            a.role = llm::Role::Assistant;
-            a.text = mi.plain_text();
-            out.push_back(a);
-            continue;
-        }
-        if (mi.role == "user") {
-            llm::Message u;
-            u.role = llm::Role::User;
-            for (const auto& part : mi.parts) {
-                if (part.type == "text") {
-                    if (!u.text.empty()) u.text += "\n\n";
-                    u.text += part.text;
-                } else if (part.type == "file" && starts_with(part.mime, "image/") && !part.data.empty()) {
-                    if (m.images) u.images.push_back({part.mime, part.data});
-                    else u.text += "\n\n[Image " + part.path + " attached, but the current model cannot see images]";
-                }
-            }
-            if (!u.text.empty() || !u.images.empty()) out.push_back(u);
-            continue;
-        }
-        // Assistant.
+// The model's messages for the chat's i-th message (i >= h.start).
+void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, std::vector<llm::Message>& out) {
+    const MessageInfo& mi = s.messages[i];
+    if (mi.summary) {
+        llm::Message q;
+        q.role = llm::Role::User;
+        q.text = "What have we done so far? (Older messages were compacted into a summary.)";
+        out.push_back(q);
         llm::Message a;
         a.role = llm::Role::Assistant;
-        std::vector<const Part*> tools;
-        for (const auto& part : mi.parts) {
-            if (part.type == "text" && !part.text.empty()) {
-                if (!a.text.empty()) a.text += "\n\n";
-                a.text += part.text;
-            } else if (part.type == "reasoning") {
-                bool same_provider = starts_with(mi.model, p.id + "/");
-                if (same_provider && ((p.send_reasoning && i > last_user) || (model_api(p, m) == "anthropic" && !part.signature.empty()))) {
-                    a.reasoning += part.text;
-                    a.reasoning_signature = part.signature;
-                    a.send_reasoning = true;
-                }
-            } else if (part.type == "tool") {
-                tools.push_back(&part);
-                llm::ToolCall tc;
-                tc.id = part.call_id.empty() ? part.id : part.call_id;
-                tc.name = part.tool;
-                tc.arguments = part.state.input.is_object() ? part.state.input.dump() : "{}";
-                a.tool_calls.push_back(tc);
-            }
-        }
-        if (a.text.empty() && a.tool_calls.empty()) continue;
+        a.text = mi.plain_text();
         out.push_back(a);
-        std::vector<llm::Image> images;
-        for (const Part* tp : tools) {
-            llm::Message t;
-            t.role = llm::Role::Tool;
-            t.tool_call_id = tp->call_id.empty() ? tp->id : tp->call_id;
-            t.tool_name = tp->tool;
-            const ToolState& st = tp->state;
-            if (st.status == "completed") t.text = pruned.count(tp->id) ? "[Old tool output cleared to save context. Run the tool again if needed.]" : st.output;
-            else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
-            else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
-            for (const auto& att : st.metadata["attachments"].elements()) {
-                if (!m.images) continue;
-                if (images_seen++ < skip_images) {
-                    t.text += "\n[An image this tool returned is left out to save memory.]";
-                    continue;
-                }
-                llm::Image img{att["mime"].str(), att["data"].str()};
-                if (img.base64.empty() && att["blob"].is_string() && !store_.get_blob(att["blob"].str(), img.base64)) {
-                    t.text += "\n[An image this tool returned is no longer on the SD card.]";
-                    continue;
-                }
-                if (img.base64.empty()) continue;
-                if (model_api(p, m) == "anthropic") t.images.push_back(img);
-                else images.push_back(img);
+        return;
+    }
+    if (mi.role == "user") {
+        llm::Message u;
+        u.role = llm::Role::User;
+        for (const auto& part : mi.parts) {
+            if (part.type == "text") {
+                if (!u.text.empty()) u.text += "\n\n";
+                u.text += part.text;
+            } else if (part.type == "file" && starts_with(part.mime, "image/") && !part.data.empty()) {
+                if (h.images) u.images.push_back({part.mime, part.data});
+                else u.text += "\n\n[Image " + part.path + " attached, but the current model cannot see images]";
             }
-            out.push_back(t);
         }
-        if (!images.empty()) {
-            // OpenAI-style tool messages cannot carry images.
-            llm::Message u;
-            u.role = llm::Role::User;
-            u.text = "(Images returned by the tools above.)";
-            u.images = images;
-            out.push_back(u);
+        if (!u.text.empty() || !u.images.empty()) out.push_back(std::move(u));
+        return;
+    }
+    // Assistant.
+    llm::Message a;
+    a.role = llm::Role::Assistant;
+    std::vector<const Part*> tools;
+    for (const auto& part : mi.parts) {
+        if (part.type == "text" && !part.text.empty()) {
+            if (!a.text.empty()) a.text += "\n\n";
+            a.text += part.text;
+        } else if (part.type == "reasoning") {
+            bool same_provider = starts_with(mi.model, h.provider + "/");
+            if (same_provider && ((h.send_reasoning && i > h.last_user) || (h.anthropic && !part.signature.empty()))) {
+                a.reasoning += part.text;
+                a.reasoning_signature = part.signature;
+                a.send_reasoning = true;
+            }
+        } else if (part.type == "tool") {
+            tools.push_back(&part);
+            llm::ToolCall tc;
+            tc.id = part.call_id.empty() ? part.id : part.call_id;
+            tc.name = part.tool;
+            tc.arguments = part.state.input.is_object() ? part.state.input.dump() : "{}";
+            a.tool_calls.push_back(tc);
         }
     }
+    if (a.text.empty() && a.tool_calls.empty()) return;
+    out.push_back(std::move(a));
+    size_t images_seen = h.images_before.empty() ? 0 : h.images_before[i - h.start];
+    std::vector<llm::Image> images;
+    for (const Part* tp : tools) {
+        llm::Message t;
+        t.role = llm::Role::Tool;
+        t.tool_call_id = tp->call_id.empty() ? tp->id : tp->call_id;
+        t.tool_name = tp->tool;
+        const ToolState& st = tp->state;
+        if (st.status == "completed") t.text = h.pruned.count(tp->id) ? "[Old tool output cleared to save context. Run the tool again if needed.]" : st.output;
+        else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
+        else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
+        for (const auto& att : st.metadata["attachments"].elements()) {
+            if (!h.images) continue;
+            if (images_seen++ < h.skip_images) {
+                t.text += "\n[An image this tool returned is left out to save memory.]";
+                continue;
+            }
+            llm::Image img{att["mime"].str(), att["data"].str()};
+            if (img.base64.empty() && att["blob"].is_string() && !store_.get_blob(att["blob"].str(), img.base64)) {
+                t.text += "\n[An image this tool returned is no longer on the SD card.]";
+                continue;
+            }
+            if (img.base64.empty()) continue;
+            if (h.anthropic) t.images.push_back(img);
+            else images.push_back(img);
+        }
+        out.push_back(std::move(t));
+    }
+    if (!images.empty()) {
+        // OpenAI-style tool messages cannot carry images.
+        llm::Message u;
+        u.role = llm::Role::User;
+        u.text = "(Images returned by the tools above.)";
+        u.images = std::move(images);
+        out.push_back(std::move(u));
+    }
+}
+
+std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
+    auto h = history_plan(s, p, m);
+    std::vector<llm::Message> out;
+    for (size_t i = h->start; i < s.messages.size(); i++) history_unit(s, *h, i, out);
     return out;
 }
 

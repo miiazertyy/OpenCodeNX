@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <mutex>
 
 #include "util.hpp"
@@ -64,27 +65,79 @@ std::string Response::header(const std::string& name) const {
 namespace {
 
 struct Ctx {
-    const Request* req;
-    Response* resp;
+    const Request* req = nullptr;
+    Response* resp = nullptr;
     bool streaming_error_body = false;
     bool told_headers = false;
+    // The body written while it goes (body_piece).
+    std::string piece;
+    size_t piece_at = 0, piece_no = 0, sent = 0;
+    bool more = true;
+    // What a callback threw (out of memory, in the chat agent): it can't go
+    // through curl, so it is thrown again once curl is done.
+    std::exception_ptr thrown;
 };
 
 size_t on_write(char* ptr, size_t size, size_t nmemb, void* ud) {
     Ctx* c = (Ctx*)ud;
     size_t n = size * nmemb;
     if (c->req->cancel && c->req->cancel->load()) { c->resp->cancelled = true; return 0; }
-    if (c->req->on_data && c->resp->status >= 200 && c->resp->status < 300) {
-        if (!c->told_headers) {
-            c->told_headers = true;
-            if (c->req->on_headers && !c->req->on_headers(c->resp->status, c->resp->headers)) { c->resp->cancelled = true; return 0; }
+    try {
+        if (c->req->on_data && c->resp->status >= 200 && c->resp->status < 300) {
+            if (!c->told_headers) {
+                c->told_headers = true;
+                if (c->req->on_headers && !c->req->on_headers(c->resp->status, c->resp->headers)) { c->resp->cancelled = true; return 0; }
+            }
+            if (!c->req->on_data(ptr, n)) { c->resp->cancelled = true; return 0; }
+            return n;
         }
-        if (!c->req->on_data(ptr, n)) { c->resp->cancelled = true; return 0; }
-        return n;
+        if (c->resp->body.size() + n > c->req->max_body) return 0;
+        c->resp->body.append(ptr, n);
+    } catch (...) {
+        c->thrown = std::current_exception();
+        return 0;
     }
-    if (c->resp->body.size() + n > c->req->max_body) return 0;
-    c->resp->body.append(ptr, n);
     return n;
+}
+
+size_t on_read(char* buf, size_t size, size_t nitems, void* ud) {
+    Ctx* c = (Ctx*)ud;
+    size_t room = size * nitems, n = 0, total = c->req->body_size;
+    try {
+        while (n < room && c->sent < total) {
+            if (c->piece_at == c->piece.size()) {
+                c->piece.clear();
+                c->piece_at = 0;
+                if (c->more) c->more = c->req->body_piece(c->piece_no++, c->piece);
+                // Written short of its size: JSON takes spaces at the end.
+                if (c->piece.empty() && !c->more) c->piece.assign(std::min(room - n, total - c->sent), ' ');
+            }
+            size_t k = std::min(std::min(room - n, c->piece.size() - c->piece_at), total - c->sent);
+            memcpy(buf + n, c->piece.data() + c->piece_at, k);
+            c->piece_at += k;
+            c->sent += k;
+            n += k;
+        }
+    } catch (...) {
+        c->thrown = std::current_exception();
+        return CURL_READFUNC_ABORT;
+    }
+    if (c->sent == total && (c->piece_at < c->piece.size() || (c->more && c->req->body_piece(c->piece_no, c->piece)))) {
+        c->resp->error = "the request came out longer than its size";
+        return CURL_READFUNC_ABORT;
+    }
+    return n;
+}
+
+// curl goes back to the start of the body (a redirect, or a connection that
+// had closed).
+int on_seek(void* ud, curl_off_t offset, int origin) {
+    Ctx* c = (Ctx*)ud;
+    if (offset != 0 || origin != SEEK_SET) return CURL_SEEKFUNC_CANTSEEK;
+    c->piece.clear();
+    c->piece_at = c->piece_no = c->sent = 0;
+    c->more = true;
+    return CURL_SEEKFUNC_OK;
 }
 
 size_t on_header(char* buf, size_t size, size_t nitems, void* ud) {
@@ -119,7 +172,9 @@ Response perform(const Request& req) {
     Response resp;
     CURL* curl = curl_easy_init();
     if (!curl) { resp.error = "curl_easy_init failed"; return resp; }
-    Ctx ctx{&req, &resp};
+    Ctx ctx;
+    ctx.req = &req;
+    ctx.resp = &resp;
 
     std::string ua, ca;
     bool verify;
@@ -166,11 +221,19 @@ Response perform(const Request& req) {
     // screenshots) and waits for "HTTP/1.1 100 Continue". Some servers and
     // proxies answer that and then drop the request, which left a turn
     // failed with "HTTP 100": the body goes at once instead.
-    if (!has_expect && (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty()))
+    bool written = (bool)req.body_piece;
+    if (!has_expect && (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty() || written))
         hdrs = curl_slist_append(hdrs, "Expect:");
     if (hdrs) curl_easy_setopt(curl, CURLOPT_HTTPHEADER, hdrs);
 
-    if (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty()) {
+    if (written) {
+        curl_easy_setopt(curl, CURLOPT_POST, 1L);
+        curl_easy_setopt(curl, CURLOPT_READFUNCTION, on_read);
+        curl_easy_setopt(curl, CURLOPT_READDATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_SEEKFUNCTION, on_seek);
+        curl_easy_setopt(curl, CURLOPT_SEEKDATA, &ctx);
+        curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req.body_size);
+    } else if (req.method == "POST" || req.method == "PUT" || req.method == "PATCH" || !req.body.empty()) {
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, req.body.data());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDSIZE_LARGE, (curl_off_t)req.body.size());
     }
@@ -201,7 +264,7 @@ Response perform(const Request& req) {
         for (auto* c = jar; c; c = c->next) req.cookies->push_back(c->data);
         curl_slist_free_all(jar);
     }
-    if (rc != CURLE_OK) {
+    if (rc != CURLE_OK && resp.error.empty()) {
         if (resp.cancelled) resp.error = "cancelled";
         else if (rc == CURLE_WRITE_ERROR && resp.body.size() >= req.max_body) resp.error = "response too large";
         else resp.error = curl_easy_strerror(rc);
@@ -211,6 +274,7 @@ Response perform(const Request& req) {
                      (rc == CURLE_OK ? std::string("nothing") : std::string(curl_easy_strerror(rc)));
     if (hdrs) curl_slist_free_all(hdrs);
     curl_easy_cleanup(curl);
+    if (ctx.thrown) std::rethrow_exception(ctx.thrown);
     return resp;
 }
 
