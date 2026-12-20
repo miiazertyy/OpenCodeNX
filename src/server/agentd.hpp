@@ -25,6 +25,8 @@ struct Options {
     // A chat bigger than this is read lean (SessionStore::Lean): its long
     // texts cut short in memory, its oldest messages squeezed.
     size_t chat_budget = 2u << 20;
+    // Called once it has decided to quit, before it saves and stops.
+    std::function<void()> on_quit;
 };
 constexpr uint64_t kMemoryQuitBelow = 5ull << 20;
 // Under this many of the system's shared threads left, it quits too.

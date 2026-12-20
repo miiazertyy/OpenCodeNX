@@ -10718,6 +10718,64 @@ TEST(ocnxd_dead_port) {
 // OpenCodeNX paused behind the HOME menu holds its port and answers nothing:
 // the overlay asks the sysmodule to close it (by the process it said it is),
 // only while it still doesn't answer, and never the chat agent.
+// A chat agent that said it quit but whose process stayed (a thread
+// waiting in a socket call kept it from ending, with its memory and
+// threads; the console froze when a game started next): once the port has
+// been the sysmodule's again for 30 s, the sysmodule stops it.
+TEST(ocnxd_stops_agent_left_behind) {
+    using namespace ocnxd;
+    vfs::remove_tree("/ocor");
+    vfs::mkdirs("/ocor/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocor");
+    std::string conf = root + "/switch/OpenCodeNX/console-control.json";
+    auto free_port = [](int from) {
+        for (int p = from; p < from + 40; p++) {
+            int fd = socket(AF_INET, SOCK_STREAM, 0);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            bool ok = bind(fd, (sockaddr*)&a, sizeof a) == 0;
+            close(fd);
+            if (ok) return p;
+        }
+        return 0;
+    };
+    int api = free_port(48411), webp = free_port(48461);
+    CHECK(api && webp);
+    const std::string key = "abcdefabcdefabcdef78";
+    vfs::write_file("/ocor/switch/OpenCodeNX/console-control.json",
+                    "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": true, \"port\": " + std::to_string(webp) + "}}");
+    FakeBackend be;
+    std::atomic<bool> alive{true};
+    std::atomic<int> stops{0};
+    be.is_running = [&](uint64_t id) { return id == kChatAgent && alive.load(); };
+    be.on_stop = [&](uint64_t id) {
+        if (id != kChatAgent) return;
+        stops++;
+        alive = false;
+    };
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    std::thread th([&] { srv.run(conf); });
+    // The sysmodule answers on the WebUI's port: the agent has let go of it.
+    int st = 0;
+    for (int i = 0; i < 100 && st == 0; i++) {
+        http_call(webp, "GET", "/", "", "", &st);
+        if (st == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    CHECK(st != 0);
+    std::this_thread::sleep_for(std::chrono::seconds(20));
+    CHECK(alive.load() && stops == 0);   // not before 30 s
+    for (int i = 0; i < 200 && alive.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!alive.load() && stops == 1);
+    std::string log;
+    vfs::read_file("/ocor/switch/OpenCodeNX/logs/sysmodule.log", log);
+    CHECK(contains(log, "chat agent: still here 30 s after it gave the port back, so it was stopped"));
+    srv.stop();
+    th.join();
+    vfs::remove_tree("/ocor");
+}
+
 TEST(ocnxd_agent_close) {
     using namespace ocnxd;
     vfs::mkdirs("/ocac/switch/OpenCodeNX");

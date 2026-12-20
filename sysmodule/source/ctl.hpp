@@ -527,6 +527,7 @@ private:
     std::string agent_state();         // "", "starting", or why it didn't start
     std::mutex agent_mu_;
     uint64_t agent_started_ = 0, agent_retry_ = 0;
+    uint64_t agent_orphan_since_ = 0;   // the agent alive with the port back here: since when
     std::string agent_error_;
     std::mutex moved_mu_;
     uint64_t moved_at_ = 0;

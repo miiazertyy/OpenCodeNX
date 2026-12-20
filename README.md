@@ -801,14 +801,17 @@ working when the app is closed, and updates it with the app.
   second, smaller service, OpenCodeNX-chat, which runs the agent and the
   WebUI on its own; the page says "Starting the chat…" for a few seconds.
   It stops 5 minutes after its last message once the agent is done, and
-  as soon as the app opens (the WebUI then carries on in the app). It
-  reads your sessions, settings and sign-ins from the SD card, and offers
-  only the models of the providers you've connected. Its tools are the
-  files, the web, `bash` with nxsh's own commands, and the console;
-  `git`, `node`, `python3`, `lua`, `tcc` and `ssh` run in the app. It
-  takes 6 to 12 MB of the console's system memory, which other sysmodules
-  share, and starts only when 10 MB more stay free for games: when there
-  isn't enough, the page says so (the reason is in
+  as soon as the app opens (the WebUI then carries on in the app). When
+  it stops, its process ends for sure: if something in it hangs, it ends
+  itself 20 seconds later, and the sysmodule stops one still there, so
+  the next game or homebrew starts normally. It reads your sessions,
+  settings and sign-ins from the SD card, and offers only the models of
+  the providers you've connected. Its tools are the files, the web,
+  `bash` with nxsh's own commands, and the console; `git`, `node`,
+  `python3`, `lua`, `tcc` and `ssh` run in the app. It takes 6 to 12 MB
+  of the console's system memory, which other sysmodules share, and
+  starts only when 10 MB more stay free for games: when there isn't
+  enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`,
   with each turn and model call). A long chat fits: its model request is
   written a message at a time, and a turn that still runs short of memory

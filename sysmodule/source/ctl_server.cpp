@@ -289,9 +289,32 @@ bool Server::memory_step(bool force) {
     }
     if (!force && mem_checked_ && t - mem_checked_ < 1000) return true;
     mem_checked_ = t;
+    bool agent = be_.program_running(kChatAgent);
+    // The chat agent gave the port back (it quit) and its process is still
+    // here: something kept it from ending, with its memory and threads, and
+    // the console froze when a game started next. It is stopped.
+    if (agent && web_fd_ >= 0) {
+        uint64_t started;
+        {
+            std::lock_guard<std::mutex> g(agent_mu_);
+            started = agent_started_;
+        }
+        if (started && t - started < 60000) {
+            agent_orphan_since_ = 0;
+        } else if (!agent_orphan_since_) {
+            agent_orphan_since_ = t;
+        } else if (t - agent_orphan_since_ >= 30000) {
+            agent_orphan_since_ = 0;
+            be_.program_stop(kChatAgent);
+            agent = be_.program_running(kChatAgent);
+            note(agent ? "chat agent: still here after it gave the port back, and it didn't stop"
+                       : "chat agent: still here 30 s after it gave the port back, so it was stopped");
+        }
+    } else {
+        agent_orphan_since_ = 0;
+    }
     uint64_t free = 0;
     if (!be_.system_memory(free)) return true;
-    bool agent = be_.program_running(kChatAgent);
     low_memory_ = free < kChatStopBelow;
     // Threads, events and sessions: shared too, and as fatal to run out of.
     Backend::Limits lim;

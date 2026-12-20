@@ -24,6 +24,22 @@ constexpr const char* kData = "/switch/OpenCodeNX";
 // too little for a long chat and a turn: it takes 12 when 22 are free.
 constexpr u64 kHeapMax = 12ull << 20, kHeapMin = 6ull << 20, kLeave = 10ull << 20;
 u64 g_heap = 0, g_free = 0;
+
+// The way out, whatever holds it up. A thread still waiting in a socket call
+// (a browser's connection, say) kept socketExit waiting for the network
+// service's buffers back, for good: the process stayed, with its memory and
+// threads, after "quit", and the console froze when a game or app started
+// next. Once it quits, this ends the process if it is still here 20 s later.
+std::atomic<bool> g_quitting{false};
+std::string g_log;
+Thread g_watchdog;
+
+void watchdog(void*) {
+    while (!g_quitting.load()) svcSleepThread(500'000'000);
+    for (int i = 0; i < 40; i++) svcSleepThread(500'000'000);
+    oc::agentd::log_line(g_log, "exit: still here 20 s after quitting (something didn't end): the process ends now");
+    svcExitProcess();
+}
 }  // namespace
 
 extern "C" {
@@ -115,6 +131,7 @@ int main(int, char**) {
     // model list), the app copies here.
     vfs::set_romfs(std::string("sdmc:") + kData + "/agentd/romfs");
     std::string log = std::string(kData) + "/logs/agentd.log";
+    g_log = log;
     std::string err_file = std::string(kData) + "/agentd/error.txt";
     vfs::remove_file(err_file);
     if (g_heap < kHeapMin) {
@@ -133,8 +150,20 @@ int main(int, char**) {
     o.root = "/";
     o.log_path = log;
     o.chat_budget = g_heap / 5;   // a turn takes about three times the chat
+    // Above the agent's own threads (59) and its main thread (44).
+    bool guarded = R_SUCCEEDED(threadCreate(&g_watchdog, watchdog, nullptr, nullptr, 0x4000, 0x2A, -2)) &&
+                   R_SUCCEEDED(threadStart(&g_watchdog));
+    o.on_quit = [] { g_quitting = true; };
     agentd::log_line(log, "started with " + std::to_string(g_heap >> 20) + " MB (" + std::to_string(g_free >> 20) + " MB were free)");
     int rc = agentd::run(o);
+    g_quitting = true;
+    // A thread that hasn't ended by now waits in a socket call: closing the
+    // services under it would wait for good, so the kernel closes them.
+    if (!platform::wait_threads(3000)) {
+        agentd::log_line(log, "exit: " + std::to_string(platform::live_threads()) + " threads still waiting: the process ends without them");
+        svcExitProcess();
+    }
+    if (!guarded) agentd::log_line(log, "exit: (no watchdog thread)");
     platform::shutdown();
     return rc;
 }

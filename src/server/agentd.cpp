@@ -125,6 +125,7 @@ int run(const Options& o, const std::atomic<bool>* stop) {
             break;
         }
     }
+    if (o.on_quit) o.on_quit();
     // A turn still running is cut off: whoever runs next (OpenCodeNX
     // opening, or this agent started again) carries it on.
     if (eng.save_resume()) log_line(log, "a task was running: OpenCodeNX carries it on when it opens");
