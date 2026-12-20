@@ -25,6 +25,14 @@
 #include "vfs.hpp"
 #include "logs.hpp"
 
+// The turn's notes (logs/agentd.log): the chat agent writes them, and the
+// tests read them; the app, which has its own logs, leaves them out (size).
+#if defined(OCNX_AGENTD) || !defined(__SWITCH__)
+#define OC_TURN_NOTES 1
+#else
+#define OC_TURN_NOTES 0
+#endif
+
 namespace oc {
 
 using Lock = std::unique_lock<std::recursive_mutex>;
@@ -1029,12 +1037,86 @@ void Engine::worker(const std::string& id) {
             emit("session.queue", queue_json(id, r->queue));
         }
         std::string err;
-        if (!run_turn(id, in, nullptr, &err) && !err.empty()) {
+        bool ok = false, failed = false, memory = false;
+        std::string what;
+        // A thread's exception used to end it without a word: the session
+        // stayed busy for good ("Working" in the overlay, Stop doing
+        // nothing) and the next prompts waited behind it.
+        try {
+            ok = run_turn(id, in, nullptr, &err);
+        } catch (const std::bad_alloc&) {
+            failed = memory = true;
+        } catch (const std::exception& e) {
+            failed = true;
+            try { what = e.what(); } catch (...) {}
+        } catch (...) {
+            failed = true;
+        }
+        if (failed) {
+            turn_failed(id, what, memory);
+            continue;
+        }
+        if (!ok && !err.empty()) {
             Json p = Json::object();
             p["sessionID"] = id;
             p["error"] = err;
             emit("session.error", p);
         }
+    }
+}
+
+void Engine::turn_failed(const std::string& id, const std::string& what, bool out_of_memory) {
+    try {
+        std::string why;
+        {
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            if (!r) return;
+            bool lean = r->info.lean;
+            why = out_of_memory ? (lean ? "Not enough memory for this turn in the chat agent: this chat is too big for it. Open OpenCodeNX "
+                                          "to carry on in it, or start a new session."
+                                        : "Not enough memory for this turn: try again, or start a new session.")
+                                : "The turn stopped on an error" + (what.empty() ? std::string(".") : ": " + what);
+            MessageInfo* m = nullptr;
+            if (!r->info.messages.empty() && r->info.messages.back().role == "assistant" && !r->info.messages.back().completed)
+                m = &r->info.messages.back();
+            if (!m) {
+                MessageInfo n;
+                n.id = new_id("msg");
+                n.role = "assistant";
+                n.agent = r->info.agent;
+                n.created = now_ms();
+                r->info.messages.push_back(n);
+                m = &r->info.messages.back();
+            }
+            m->completed = now_ms();
+            m->error = why;
+            m->finish = "error";
+            for (auto& p : m->parts) {
+                if (!p.time_end) p.time_end = m->completed;
+                if (p.type == "tool" && (p.state.status == "pending" || p.state.status == "running")) {
+                    p.state.status = "error";
+                    p.state.error = why;
+                }
+            }
+            emit_message(r->info, *m);
+        }
+#if OC_TURN_NOTES
+        if (note) note("turn in " + id + " failed: " + (out_of_memory ? std::string("out of memory") : what.empty() ? "an error" : what));
+#endif
+        end_turn(id);
+        Json e = Json::object();
+        e["sessionID"] = id;
+        e["error"] = why;
+        emit("session.error", e);
+    } catch (...) {
+        // Short of memory even now: at least the session is free again.
+        Lock lk(mu_);
+        if (SessionRt* r = rt(id)) {
+            r->busy = false;
+            r->abort = false;
+        }
+        cv_.notify_all();
     }
 }
 
@@ -1110,7 +1192,18 @@ bool Engine::prompt_sync(const PromptInput& in, std::string* out_text, std::stri
         while (r->worker_running) cv_.wait_for(lk, std::chrono::milliseconds(100));
         r->worker_running = true;
     }
-    bool ok = run_turn(in.session_id, in, out_text, err);
+    bool ok = false;
+    try {
+        ok = run_turn(in.session_id, in, out_text, err);
+    } catch (const std::bad_alloc&) {
+        // A subagent's turn, in its parent's thread: this session ends
+        // too, and the parent's turn learns why.
+        turn_failed(in.session_id, "", true);
+        if (err) *err = "Not enough memory for the subagent's turn";
+    } catch (...) {
+        turn_failed(in.session_id, "", false);
+        if (err) *err = "The subagent's turn stopped on an error";
+    }
     Lock lk(mu_);
     if (SessionRt* r = rt(in.session_id)) {
         r->worker_running = false;
@@ -1241,24 +1334,45 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
             r->info.title_generated = true;   // claimed
             helpers_++;
             platform::spawn_thread([this, id] {
-                maybe_title(id);
+                try {
+                    maybe_title(id);
+                } catch (...) {
+                }
                 helpers_--;
             });
         }
     }
 
+#if OC_TURN_NOTES
+    int64_t t0 = now_ms();
+    if (note) note("turn in " + id + " started");
+#endif
     bool ok = run_loop(id, err);
+#if OC_TURN_NOTES
+    if (note) {
+        char took[32];
+        snprintf(took, sizeof took, "%.1f s", (double)(now_ms() - t0) / 1000.0);
+        note("turn in " + id + (ok ? std::string(" ended after ") + took
+                                   : std::string(" failed after ") + took + ": " + (err && !err->empty() ? *err : std::string("no reason given"))));
+    }
+#endif
+    if (out_text) {
+        Lock lk(mu_);
+        const MessageInfo* last = rt(id) ? rt(id)->info.last_assistant() : nullptr;
+        *out_text = last ? last->plain_text() : "";
+    }
+    end_turn(id);
+    return ok;
+}
 
-    Lock lk(mu_);
+// The session idle again, its turn over (or cut short).
+void Engine::end_turn(const std::string& id) {
+    Lock lk(mu_);   // held throughout: a prompt sent now is "busy" after this "idle"
     SessionRt* r = rt(id);
-    if (!r) return ok;
+    if (!r) return;
     r->busy = false;
     r->abort = false;
     touch(*r);
-    if (out_text) {
-        const MessageInfo* last = r->info.last_assistant();
-        *out_text = last ? last->plain_text() : "";
-    }
     set_activity(id, "");
     Json st = Json::object();
     st["sessionID"] = id;
@@ -1266,7 +1380,6 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
     emit("session.status", st);
     emit("session.idle", Json::object().set("sessionID", id));
     cv_.notify_all();
-    return ok;
 }
 
 bool Engine::push_user_message(const std::string& id, const PromptInput& in, bool steer, std::string* err) {
@@ -1573,6 +1686,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     auto llm_provider = llm::make_provider(pc);
 
     // Streaming state.
+    [[maybe_unused]] int64_t call_start = now_ms(), first_word = 0;
     std::string text_part, reasoning_part;
     std::map<int, std::string> tool_parts;   // stream index -> part id
     int64_t last_emit = 0;
@@ -1587,6 +1701,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         r->version++;
     };
     auto append = [&](std::string& part_id, const char* type, const std::string& delta) {
+        if (!first_word) first_word = now_ms();
         with_msg([&](SessionInfo& s, MessageInfo& m) {
             Part* p = part_id.empty() ? nullptr : s.part(m.id, part_id);
             if (!p) {
@@ -1620,6 +1735,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     };
     cb.on_reasoning = [&](const std::string& d) { append(reasoning_part, "reasoning", d); };
     cb.on_tool_start = [&](int index, const std::string& call_id, const std::string& name) {
+        if (!first_word) first_word = now_ms();
         with_msg([&](SessionInfo& s, MessageInfo& m) {
             Part p;
             p.id = new_id("prt");
@@ -1688,6 +1804,20 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     }
 
     bool aborted = abort_flag->load();
+#if OC_TURN_NOTES
+    if (note) {
+        auto secs = [](int64_t ms) {
+            char b[32];
+            snprintf(b, sizeof b, "%.1f s", (double)ms / 1000.0);
+            return std::string(b);
+        };
+        std::string line = "model call " + std::to_string(step_no) + " (" + provider.id + "/" + model.id + ", " +
+                           std::to_string(req.messages.size()) + " messages): ";
+        if (first_word) line += "first word after " + secs(first_word - call_start) + ", ";
+        line += aborted ? "stopped" : res.ok() ? "answered" : "failed: " + utf8_truncate(res.error, 300);
+        note(line + " in " + secs(now_ms() - call_start));
+    }
+#endif
     {
         std::string held = leak.flush();
         std::vector<llm::ToolCall> leaked;

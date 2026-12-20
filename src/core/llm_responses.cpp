@@ -25,16 +25,15 @@ public:
         return h;
     }
 
-    // Our history in the Responses API's "input" items.
-    static Json input_items(const Request& req) {
-        Json in = Json::array();
+    // Our history in the Responses API's "input" items, a message at a time.
+    static void input_items(const Request& req, const ItemSink& put) {
         for (const auto& m : req.messages) {
             switch (m.role) {
                 case Role::System: {
                     Json j = Json::object();
                     j["role"] = "developer";
                     j["content"] = m.text;
-                    in.push_back(j);
+                    put(j);
                     break;
                 }
                 case Role::User: {
@@ -54,7 +53,7 @@ public:
                         parts.push_back(p);
                     }
                     j["content"] = parts;
-                    in.push_back(j);
+                    put(j);
                     break;
                 }
                 case Role::Assistant: {
@@ -62,7 +61,7 @@ public:
                         Json j = Json::object();
                         j["role"] = "assistant";
                         j["content"] = m.text;
-                        in.push_back(j);
+                        put(j);
                     }
                     for (const auto& tc : m.tool_calls) {
                         Json c = Json::object();
@@ -70,7 +69,7 @@ public:
                         c["call_id"] = tc.id;
                         c["name"] = tc.name;
                         c["arguments"] = tc.arguments.empty() ? std::string("{}") : tc.arguments;
-                        in.push_back(c);
+                        put(c);
                     }
                     break;
                 }
@@ -79,19 +78,18 @@ public:
                     o["type"] = "function_call_output";
                     o["call_id"] = m.tool_call_id;
                     o["output"] = m.text.empty() ? std::string("(no output)") : m.text;
-                    in.push_back(o);
+                    put(o);
                     break;
                 }
             }
         }
-        return in;
     }
 
     static Json body_for(const Request& req) {
         Json body = Json::object();
         body["model"] = req.model;
         if (!req.system.empty()) body["instructions"] = req.system;
-        body["input"] = input_items(req);
+        body["input"] = Json();   // written in its place when sent, one item at a time
         body["stream"] = true;
         body["store"] = false;   // stateless: the whole history is sent each time
         if (!req.tools.empty()) {
@@ -213,7 +211,7 @@ public:
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
-        hr.body = body.dump();
+        hr.body = body_with_list(std::move(body), "input", [&](const ItemSink& put) { input_items(req, put); });
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;
         hr.cancel = cancel;

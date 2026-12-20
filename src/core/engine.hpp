@@ -371,6 +371,10 @@ private:
     // it joins the running turn, between two steps.
     bool push_user_message(const std::string& session_id, const PromptInput& in, bool steer, std::string* err);
     bool run_turn(const std::string& session_id, const PromptInput& in, std::string* out_text, std::string* err);
+    // A turn that threw (out of memory, most often in the chat agent): its
+    // session goes back to idle with the reason in the chat.
+    void turn_failed(const std::string& session_id, const std::string& what, bool out_of_memory);
+    void end_turn(const std::string& session_id);
     bool step(const std::string& session_id, const AgentInfo& agent, const ProviderInfo& provider, const ModelInfo& model,
               int step_no, bool last_step, bool& keep_going, std::string* err);
     void execute_tool(const std::string& session_id, const std::string& message_id, const std::string& part_id,

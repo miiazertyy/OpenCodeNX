@@ -809,7 +809,10 @@ working when the app is closed, and updates it with the app.
   takes 6 to 12 MB of the console's system memory, which other sysmodules
   share, and starts only when 10 MB more stay free for games: when there
   isn't enough, the page says so (the reason is in
-  `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`).
+  `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`,
+  with each turn and model call). A long chat fits: its model request is
+  written a message at a time, and a turn that still runs short of memory
+  ends with the reason in the chat, where OpenCodeNX can carry it on.
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 * **A task keeps going when OpenCodeNX closes:** if the agent is working
   when you close the app, the sysmodule starts the chat agent and it
@@ -1022,7 +1025,7 @@ holds a key or a token). Each keeps its last 64 KB; the older part goes to
 | `logs/exit.log` | How far the app's last exit got (when it closes with an error, the step it stopped at) |
 | `logs/server.log` | The app's WebUI port: when it stopped working and was opened again |
 | `logs/console-control.log` | Why console control wasn't answering, as **+ › Console control** said it |
-| `logs/agentd.log` | The chat agent (the app closed): when it started and stopped, and why |
+| `logs/agentd.log` | The chat agent (the app closed): when it started and stopped, and why; each turn and model call |
 | `logs/sysmodule.log` | The sysmodule: its ports, the WebUI's port while the app is closed, the chat agent, memory |
 | `logs/overlay.log` | The in-game overlay: what it asked and how each request failed |
 

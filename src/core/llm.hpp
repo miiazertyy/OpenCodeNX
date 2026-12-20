@@ -133,5 +133,11 @@ std::unique_ptr<Provider> make_provider(const ProviderConfig& cfg);
 // Helpers shared by providers.
 bool looks_like_context_overflow(const std::string& msg);
 std::string extract_error_message(const std::string& body, long status);
+// A request's text with its list of messages at `key` written one item at a
+// time: `each` hands every item to the function it gets, and is called twice
+// (to size the text, then to write it). The whole list as JSON took more
+// than the chat agent has for a long chat. `body` is freed before.
+using ItemSink = std::function<void(const Json&)>;
+std::string body_with_list(Json body, const char* key, const std::function<void(const ItemSink&)>& each);
 
 }  // namespace oc::llm

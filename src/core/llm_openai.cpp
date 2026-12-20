@@ -1,4 +1,5 @@
 // llm_openai.cpp — OpenAI-compatible Chat Completions with streaming tools.
+#include <functional>
 #include <map>
 
 #include "http.hpp"
@@ -30,6 +31,29 @@ std::string extract_error_message(const std::string& body, long status) {
     if (t.size() > 400) t = utf8_truncate(t, 400) + "…";
     if (t.empty()) return "HTTP " + std::to_string(status);
     return "HTTP " + std::to_string(status) + ": " + t;
+}
+
+std::string body_with_list(Json body, const char* key, const std::function<void(const ItemSink&)>& each) {
+    static const char* kHere = "\x01oc:list\x01";
+    body[key] = kHere;
+    std::string head = body.dump();
+    body = Json();
+    std::string mark = json_quote(kHere);
+    size_t at = head.find(mark);
+    size_t n = 0, size = 2;
+    each([&](const Json& j) { size += j.dump_size() + (n++ ? 1 : 0); });
+    std::string out;
+    out.reserve(head.size() - mark.size() + size);
+    out.append(head, 0, at);
+    out += '[';
+    n = 0;
+    each([&](const Json& j) {
+        if (n++) out += ',';
+        out += j.dump();
+    });
+    out += ']';
+    out.append(head, at + mark.size(), std::string::npos);
+    return out;
 }
 
 namespace {
@@ -107,15 +131,7 @@ public:
         Result res;
         Json body = Json::object();
         body["model"] = req.model;
-        Json msgs = Json::array();
-        if (!req.system.empty()) {
-            Message sys;
-            sys.role = Role::System;
-            sys.text = req.system;
-            msgs.push_back(message_json(sys));
-        }
-        for (auto& m : req.messages) msgs.push_back(message_json(m));
-        body["messages"] = msgs;
+        body["messages"] = Json();   // written in its place below, one at a time
         body["stream"] = true;
         body["stream_options"]["include_usage"] = true;
         if (!req.tools.empty()) {
@@ -205,7 +221,15 @@ public:
         hr.headers = headers();
         hr.headers.emplace_back("Accept", "text/event-stream");
         for (auto& h : req.extra_headers) hr.headers.push_back(h);
-        hr.body = body.dump();
+        hr.body = body_with_list(std::move(body), "messages", [&](const ItemSink& put) {
+            if (!req.system.empty()) {
+                Message sys;
+                sys.role = Role::System;
+                sys.text = req.system;
+                put(message_json(sys));
+            }
+            for (auto& m : req.messages) put(message_json(m));
+        });
         hr.timeout_sec = cfg_.timeout_sec;
         hr.low_speed_time_sec = cfg_.idle_timeout_sec;
         hr.cancel = cancel;

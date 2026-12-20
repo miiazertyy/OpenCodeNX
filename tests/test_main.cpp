@@ -3590,6 +3590,170 @@ TEST(engine_lean_chat) {
 // A POST with a big body (a chat with screenshots) goes without "Expect:
 // 100-continue", and a server that answers only "100 Continue" gives a
 // network error the providers retry, not "HTTP 100".
+// A turn whose thread throws (out of memory, in the chat agent) ends: the
+// session is idle again with the reason in the chat, and the next prompt
+// gets its answer. It used to stay busy for good ("Working", Stop doing
+// nothing, the next prompts waiting behind it).
+TEST(engine_turn_that_throws_ends) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm llm;
+    llm.replies = {text_reply("one"), text_reply("two"), text_reply("Answered")};
+    CHECK(llm.start());
+    const std::string data = "/throw/data";
+    vfs::remove_tree("/throw");
+    vfs::mkdirs(data + "/sessions");
+    vfs::write_file(data + "/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    std::vector<std::string> notes;
+    std::mutex nmu;
+    {
+        Engine e;
+        e.note = [&](const std::string& l) {
+            std::lock_guard<std::mutex> g(nmu);
+            notes.push_back(l);
+        };
+        e.init(data, "/throw");
+        e.config().auto_approve = true;
+        e.config().auto_compact = false;
+        std::string id = e.create_session();
+        std::atomic<int> mode{0};   // 1: out of memory, 2: another error, then nothing
+        std::atomic<int> errors{0};
+        e.subscribe([&](const Event& ev) {
+            if (ev.type == "session.error" && ev.properties["sessionID"].str() == id) errors++;
+            if (ev.type != "message.part.delta") return;
+            int m = mode.exchange(0);
+            if (m == 1) throw std::bad_alloc();
+            if (m == 2) throw std::runtime_error("boom");
+        });
+        auto turn = [&](const std::string& text) {
+            PromptInput in;
+            in.session_id = id;
+            in.text = text;
+            std::string err;
+            CHECK(e.prompt(in, &err));
+            for (int i = 0; i < 500 && e.busy(id); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            CHECK(!e.busy(id));
+            e.wait_idle(id);
+            SessionInfo s;
+            CHECK(e.session_copy(id, s));
+            return s.messages.empty() ? MessageInfo() : s.messages.back();
+        };
+        mode = 1;
+        MessageInfo m = turn("first");
+        CHECK(m.role == "assistant" && m.completed > 0 && m.finish == "error");
+        CHECK_EQ(m.error, std::string("Not enough memory for this turn: try again, or start a new session."));
+        mode = 2;
+        m = turn("second");
+        CHECK_EQ(m.error, std::string("The turn stopped on an error: boom"));
+        m = turn("third");
+        CHECK(m.error.empty() && m.plain_text() == "Answered");
+        CHECK_EQ(errors.load(), 2);
+        e.shutdown();
+    }
+    std::lock_guard<std::mutex> g(nmu);
+    std::string all;
+    for (const auto& l : notes) all += l + "\n";
+    CHECK(contains(all, "failed: out of memory") && contains(all, "failed: boom"));
+    CHECK(contains(all, "model call 1 (fake/m, ") && contains(all, "answered in "));
+    CHECK(contains(all, " ended after "));
+    vfs::remove_tree("/throw");
+}
+
+// A model request's text: written at its exact size, and the OpenAI list
+// of messages put in place one at a time reads as the whole list did.
+TEST(llm_request_body_sized) {
+    Json j = Json::object();
+    j["a"] = "plain";
+    j["b"] = std::string("quote \" back \\ nl \n tab \t ctl \x01 \x1f bell \b ff \f");
+    j["c"] = "é ü 日本 🎉";
+    j["d"] = std::string("bad \xff\xfe utf8");
+    j["e"] = Json::array();
+    j["e"].push_back(1);
+    j["e"].push_back(-2.5);
+    j["e"].push_back(1e300);
+    j["e"].push_back(0.1);
+    j["e"].push_back(nullptr);
+    j["e"].push_back(true);
+    j["e"].push_back(false);
+    j["f"] = Json::object();
+    j["g"] = Json::array();
+    j["h"]["nested"]["k\"ey"] = 12345678901234.0;
+    CHECK_EQ(j.dump_size(), j.dump().size());
+    CHECK_EQ(j.dump_sized(), j.dump());
+    CHECK_EQ(Json().dump_size(), (size_t)4);
+
+    ScriptedLlm llm;
+    llm.replies = {"data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+    CHECK(llm.start());
+    llm::ProviderConfig pc;
+    pc.id = "fake";
+    pc.api = "openai-compatible";
+    pc.base_url = "http://127.0.0.1:" + std::to_string(llm.port) + "/v1";
+    auto p = llm::make_provider(pc);
+    llm::Request req;
+    req.model = "m";
+    req.system = "You are \"here\".";
+    for (int i = 0; i < 5; i++) {
+        llm::Message u;
+        u.role = llm::Role::User;
+        u.text = "ask " + std::to_string(i) + " \x01oc:messages\x01";
+        req.messages.push_back(u);
+        llm::Message a;
+        a.role = llm::Role::Assistant;
+        a.text = "answer " + std::to_string(i);
+        req.messages.push_back(a);
+    }
+    llm::ToolSpec t;
+    t.name = "read";
+    t.description = "Reads";
+    t.parameters = Json::object().set("type", "object");
+    req.tools.push_back(t);
+    llm::Callbacks cb;
+    llm::Result r = p->chat(req, cb, nullptr);
+    CHECK(r.ok() && r.text == "ok");
+    CHECK_EQ(llm.bodies.size(), (size_t)1);
+    Json b;
+    CHECK(Json::parse(llm.bodies[0], b, nullptr, false));
+    std::vector<std::string> keys;
+    for (const auto& m : b.items()) keys.push_back(m.first);
+    CHECK(keys.size() >= 4 && keys[0] == "model" && keys[1] == "messages" && keys[2] == "stream");
+    CHECK_EQ(b["messages"].size(), (size_t)11);
+    CHECK(b["messages"][0]["role"].str() == "system" && b["messages"][0]["content"].str() == "You are \"here\".");
+    CHECK(b["messages"][1]["content"].str() == "ask 0 \x01oc:messages\x01" && b["messages"][10]["content"].str() == "answer 4");
+    CHECK(b["tools"][0]["function"]["name"].str() == "read");
+    // The Responses API's input items, the same way.
+    ScriptedLlm rl;
+    rl.replies = {"data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n"
+                  "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"};
+    CHECK(rl.start());
+    pc.api = "openai-responses";
+    pc.base_url = "http://127.0.0.1:" + std::to_string(rl.port) + "/v1";
+    llm::ToolCall tc;
+    tc.id = "call_1";
+    tc.name = "read";
+    tc.arguments = "{\"filePath\":\"a\"}";
+    req.messages[9].tool_calls.push_back(tc);
+    llm::Message out;
+    out.role = llm::Role::Tool;
+    out.tool_call_id = "call_1";
+    out.text = "file text";
+    req.messages.push_back(out);
+    r = llm::make_provider(pc)->chat(req, cb, nullptr);
+    CHECK_EQ(rl.bodies.size(), (size_t)1);
+    CHECK(Json::parse(rl.bodies[0], b, nullptr, false));
+    keys.clear();
+    for (const auto& m : b.items()) keys.push_back(m.first);
+    CHECK(keys.size() >= 4 && keys[0] == "model" && keys[1] == "instructions" && keys[2] == "input" && keys[3] == "stream");
+    CHECK_EQ(b["input"].size(), (size_t)12);
+    CHECK(b["input"][0]["content"][0]["text"].str() == "ask 0 \x01oc:messages\x01");
+    CHECK(b["input"][10]["type"].str() == "function_call" && b["input"][10]["call_id"].str() == "call_1");
+    CHECK(b["input"][11]["type"].str() == "function_call_output" && b["input"][11]["output"].str() == "file text");
+}
+
 TEST(http_no_expect_100) {
     int fd = socket(AF_INET, SOCK_STREAM, 0), port = 0;
     int one = 1;

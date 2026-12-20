@@ -240,6 +240,60 @@ std::string Json::dump(int indent) const {
     return out;
 }
 
+// What append_escaped writes, counted.
+static size_t escaped_size(std::string_view s) {
+    size_t n = 2;
+    for (size_t i = 0; i < s.size(); i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c >= 0x80) {
+            size_t k = utf8_seq(s, i);
+            if (k) {
+                n += k;
+                i += k - 1;
+            } else {
+                n += 3;
+            }
+            continue;
+        }
+        if (c == '"' || c == '\\' || c == '\n' || c == '\r' || c == '\t' || c == '\b' || c == '\f') n += 2;
+        else n += c < 0x20 ? 6 : 1;
+    }
+    return n;
+}
+
+size_t Json::dump_size() const {
+    switch (type_) {
+        case Type::Null: return 4;
+        case Type::Bool: return b_ ? 4 : 5;
+        case Type::Number: {
+            std::string t;
+            append_number(t, n_);
+            return t.size();
+        }
+        case Type::String: return escaped_size(s_);
+        case Type::Array: {
+            if (a_.empty()) return 2;
+            size_t n = 1 + a_.size();   // [ , ... ]
+            for (const auto& v : a_) n += v.dump_size();
+            return n;
+        }
+        case Type::Object: {
+            if (o_.empty()) return 2;
+            size_t n = 1 + o_.size();   // { , ... }
+            for (const auto& m : o_) n += escaped_size(m.first) + 1 + m.second.dump_size();
+            return n;
+        }
+    }
+    return 0;
+}
+
+std::string Json::dump_sized() const {
+    std::string out;
+    out.reserve(dump_size());
+    dump_to(out, -1, 0);
+    return out;
+}
+
 // ─── Parsing ─────────────────────────────────────────────────────────────────
 
 namespace {
