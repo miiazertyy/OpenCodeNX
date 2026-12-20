@@ -223,6 +223,8 @@ public:
         http::Response r = http::perform(hr);
         sse.finish();
         res.http_status = r.status;
+        res.sent_bytes = hr.body_size;
+        res.sent_at = r.sent_at;
 
         if (r.cancelled || (cancel && cancel->load())) {
             res.finish_reason = "cancelled";

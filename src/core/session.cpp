@@ -1122,6 +1122,24 @@ struct MessageSink : Slim::Sink {
 
 }  // namespace
 
+size_t SessionStore::squeeze_oldest(std::vector<MessageInfo>& msgs, size_t want, size_t* n) {
+    size_t last_user = 0, went = 0, count = 0;
+    for (size_t i = 0; i < msgs.size(); i++)
+        if (msgs[i].role == "user") last_user = i;
+    for (size_t i = 0; i < last_user && went < want; i++) {
+        MessageInfo& m = msgs[i];
+        size_t before = approx_size(m);
+        squeeze(m);
+        for (auto& p : m.parts) p.signature.clear();
+        size_t after = approx_size(m);
+        if (after >= before) continue;   // squeezed already
+        went += before - after;
+        count++;
+    }
+    if (n) *n = count;
+    return went;
+}
+
 // The messages are read one at a time (Slim with a MessageSink), then the
 // log is replayed over the file a line at a time: "s" lines replace
 // everything but the messages (and the redo list, when they leave it out),

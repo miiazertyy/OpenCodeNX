@@ -1,7 +1,9 @@
 // platform_switch.cpp — the platform layer on the Nintendo Switch (libnx).
 #include <arpa/inet.h>
+#include <malloc.h>
 #include <pthread.h>
 #include <switch.h>
+#include <unistd.h>
 
 #include <atomic>
 #include <condition_variable>
@@ -15,6 +17,9 @@
 #include "core/util.hpp"
 #include "core/vfs.hpp"
 #include "platform/platform.hpp"
+
+// libnx's heap (switch_init): where it ends.
+extern "C" char* fake_heap_end;
 
 namespace oc::platform {
 
@@ -879,6 +884,29 @@ __attribute__((noinline)) bool try_spawn_thread(std::function<void()> fn, size_t
 }
 
 int live_threads() { return g_live.load(); }
+
+HeapInfo heap_info() {
+    HeapInfo h;
+    struct mallinfo mi = mallinfo();
+    h.used = mi.uordblks;
+    h.free = mi.fordblks;
+    char* top = (char*)sbrk(0);
+    if (top != (char*)-1 && fake_heap_end > top) h.untouched = (size_t)(fake_heap_end - top);
+    // The biggest block: asked for, halving the gap, to 16 KB.
+    size_t lo = 0, hi = h.free + h.untouched + 1;
+    while (hi - lo > 16384) {
+        size_t mid = lo + (hi - lo) / 2;
+        void* p = malloc(mid);
+        if (p) {
+            free(p);
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    h.biggest = lo;
+    return h;
+}
 
 bool wait_threads(int timeout_ms) {
     for (int waited = 0; g_live.load() > 0 || reap() > 0; waited += 10) {

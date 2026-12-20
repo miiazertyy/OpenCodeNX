@@ -118,6 +118,7 @@ size_t on_read(char* buf, size_t size, size_t nitems, void* ud) {
             c->sent += k;
             n += k;
         }
+        if (c->sent == total && !c->resp->sent_at) c->resp->sent_at = now_ms();
     } catch (...) {
         c->thrown = std::current_exception();
         return CURL_READFUNC_ABORT;
@@ -137,6 +138,7 @@ int on_seek(void* ud, curl_off_t offset, int origin) {
     c->piece.clear();
     c->piece_at = c->piece_no = c->sent = 0;
     c->more = true;
+    c->resp->sent_at = 0;
     return CURL_SEEKFUNC_OK;
 }
 

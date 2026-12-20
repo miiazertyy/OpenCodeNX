@@ -107,6 +107,8 @@ struct Result {
     Usage usage;
     std::string error;
     long http_status = 0;
+    size_t sent_bytes = 0;         // the request's size, and when it was all sent (now_ms)
+    int64_t sent_at = 0;
     bool retryable = false;
     bool context_overflow = false;
     bool streamed_anything = false;

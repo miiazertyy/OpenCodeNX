@@ -50,6 +50,7 @@ struct Response {
     long new_connections = 0;   // 0 when an open connection was reused
     std::string status_line;    // "HTTP/1.1 200 OK"
     std::string redirect_url;   // where a 3xx points, resolved (when not followed)
+    int64_t sent_at = 0;        // when a body_piece body was all sent (now_ms)
     bool ok() const { return error.empty() && status >= 200 && status < 300; }
     std::string header(const std::string& name) const;   // case-insensitive
 };

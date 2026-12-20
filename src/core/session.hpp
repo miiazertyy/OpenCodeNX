@@ -158,6 +158,11 @@ public:
     // The messages are read one at a time (and each of their parts), so a
     // long chat never sits in memory as JSON whole.
     bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr, const Lean* lean = nullptr) const;
+    // Squeezes the oldest messages (up to the last of the user's, whose turn
+    // is kept) to their gist until about `want` bytes went; says how many
+    // were squeezed and returns the bytes that went. They are marked cut,
+    // so they are never written back.
+    static size_t squeeze_oldest(std::vector<MessageInfo>& msgs, size_t want, size_t* n = nullptr);
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
     void flush_index() const;   // writes the index if it changed

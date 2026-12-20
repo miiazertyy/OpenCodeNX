@@ -813,11 +813,14 @@ working when the app is closed, and updates it with the app.
   starts only when 10 MB more stay free for games: when there isn't
   enough, the page says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`,
-  with each turn and model call). A long chat fits: its model request is
-  written while it goes, a message at a time, with no copy of the chat in
-  memory, and a turn that still runs short of memory ends with the reason
-  in the chat (and in the log, where it was), where OpenCodeNX can carry
-  it on.
+  with each turn and model call: the request's size and how long it took
+  to send, when the first word came, and the memory left). A long chat
+  fits: its model request is written while it goes, a message at a time,
+  with no copy of the chat in memory. A model call that runs short of
+  memory squeezes the chat's oldest messages to their gist in memory
+  (the SD card keeps them whole) and is made again; a turn that still
+  runs short ends with the reason in the chat (and in the log, where it
+  was), where OpenCodeNX can carry it on.
   **Phone & PC › Chat with OpenCodeNX closed** turns it off.
 * **A task keeps going when OpenCodeNX closes:** if the agent is working
   when you close the app, the sysmodule starts the chat agent and it

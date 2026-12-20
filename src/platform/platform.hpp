@@ -129,6 +129,12 @@ bool wait_threads(int timeout_ms);
 // Where the running ones were started: "3 threads: +0x1a2b40 x2, +0x88c10"
 // (offsets of the callers from spawn_thread itself, for the .elf's symbols).
 std::string live_thread_report();
+// malloc's heap: in use, free inside it, not reached yet, and the biggest
+// block it could give now (0 where that isn't known).
+struct HeapInfo {
+    size_t used = 0, free = 0, untouched = 0, biggest = 0;
+};
+HeapInfo heap_info();
 // Pauses and closes the threads still running after wait_threads gave up,
 // so none of them runs once the app's code is gone; returns how many.
 int stop_threads();

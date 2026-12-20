@@ -44,6 +44,20 @@ static thread_local char t_where[96];
 #define OC_WHERE(...) ((void)0)
 #endif
 
+#if OC_TURN_NOTES
+// The heap, for the notes: "heap 7.1 MB used, 0.9 MB free + 3.2 MB untouched, biggest 3.4 MB".
+static std::string heap_text() {
+    platform::HeapInfo h = platform::heap_info();
+    auto mb = [](size_t n) {
+        char b[24];
+        snprintf(b, sizeof b, "%.1f MB", (double)n / 1048576.0);
+        return std::string(b);
+    };
+    return "heap " + mb(h.used) + " used, " + mb(h.free) + " free + " + mb(h.untouched) + " untouched" +
+           (h.biggest ? ", biggest block " + mb(h.biggest) : std::string());
+}
+#endif
+
 using Lock = std::unique_lock<std::recursive_mutex>;
 
 
@@ -574,7 +588,11 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
                                              (r->info.dropped ? std::string(", the ") + std::to_string(r->info.dropped) + " oldest messages left out" : "") + ")"
                                        : "";
         note("chat " + id + " opened in " + std::to_string(took) + " ms: " + kb(fst.size) + " + " + kb(lst.size) + " of log, " +
-             std::to_string(r->info.messages.size()) + " messages" + how);
+             std::to_string(r->info.messages.size()) + " messages" + how
+#if OC_TURN_NOTES
+             + "; " + heap_text()
+#endif
+        );
     }
     // A crash or power loss mid-run leaves tools "running": close them.
     for (auto& m : r->info.messages)
@@ -1113,7 +1131,7 @@ void Engine::turn_failed(const std::string& id, const std::string& what, bool ou
 #if OC_TURN_NOTES
         if (note)
             note("turn in " + id + " failed: " + (out_of_memory ? std::string("out of memory") : what.empty() ? "an error" : what) +
-                 (t_where[0] ? " (" + std::string(t_where) + ")" : std::string()));
+                 (t_where[0] ? " (" + std::string(t_where) + ")" : std::string()) + "; " + heap_text());
 #endif
         end_turn(id);
         Json e = Json::object();
@@ -1657,6 +1675,14 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     OC_WHERE("making model call %d", step_no);
     llm::Request req;
     std::string msg_id;
+    // Where a model call's time goes (the chat agent's notes): waiting for
+    // the session, and making its messages, as the request is written.
+    struct Writing {
+        int step = 0, pass = 0;
+        int64_t wait_us = 0, make_us = 0;
+    };
+    auto writing = std::make_shared<Writing>();
+    writing->step = step_no;
     std::atomic<bool>* abort_flag = nullptr;
     {
         Lock lk(mu_);
@@ -1677,11 +1703,21 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
             auto plan = history_plan(s, provider, model);
             size_t from = plan->start;
             req.history_units = s.messages.size() - from;
-            req.history = [this, id, plan, from](size_t i, std::vector<llm::Message>& out) {
+            size_t units = req.history_units;
+            req.history = [this, id, plan, from, units, writing](size_t i, std::vector<llm::Message>& out) {
+                if (i == 0) {
+                    writing->pass++;
+                    OC_WHERE("model call %d: %s its request", writing->step, writing->pass == 1 ? "sizing" : "writing");
+                }
+                int64_t t0 = now_us();
                 Lock hl(mu_);
+                int64_t t1 = now_us();
                 auto it = sessions_.find(id);
                 if (it != sessions_.end() && from + i < it->second->info.messages.size())
                     history_unit(it->second->info, *plan, from + i, out);
+                writing->wait_us += t1 - t0;
+                writing->make_us += now_us() - t1;
+                if (i + 1 == units && writing->pass >= 2) OC_WHERE("model call %d: waiting for its answer", writing->step);
             };
         }
         if (!last_step) req.tools = tool_specs(id, agent, model);
@@ -1738,7 +1774,10 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         r->version++;
     };
     auto append = [&](std::string& part_id, const char* type, const std::string& delta) {
-        if (!first_word) first_word = now_ms();
+        if (!first_word) {
+            first_word = now_ms();
+            OC_WHERE("model call %d: reading its answer", step_no);
+        }
         with_msg([&](SessionInfo& s, MessageInfo& m) {
             Part* p = part_id.empty() ? nullptr : s.part(m.id, part_id);
             if (!p) {
@@ -1772,7 +1811,10 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     };
     cb.on_reasoning = [&](const std::string& d) { append(reasoning_part, "reasoning", d); };
     cb.on_tool_start = [&](int index, const std::string& call_id, const std::string& name) {
-        if (!first_word) first_word = now_ms();
+        if (!first_word) {
+            first_word = now_ms();
+            OC_WHERE("model call %d: reading its answer", step_no);
+        }
         with_msg([&](SessionInfo& s, MessageInfo& m) {
             Part p;
             p.id = new_id("prt");
@@ -1802,10 +1844,38 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         });
     };
 
+    // Drops what was streamed so far, to make the call again.
+    auto restart = [&] {
+        with_msg([&](SessionInfo&, MessageInfo& m) { m.parts.clear(); });
+        leak = llm::LeakFilter();
+        text_part.clear();
+        reasoning_part.clear();
+        tool_parts.clear();
+        first_word = 0;
+        writing->pass = 0;
+    };
     llm::Result res;
+    int squeezes = 0;
     for (int attempt = 0;; attempt++) {
         OC_WHERE("model call %d", step_no);
-        res = llm_provider->chat(req, cb, abort_flag);
+        try {
+            res = llm_provider->chat(req, cb, abort_flag);
+        } catch (const std::bad_alloc&) {
+            // Short of memory (the chat agent, in a long chat read lean):
+            // the oldest messages are squeezed to their gist in memory (the
+            // files keep them whole), and the call is made again.
+            size_t n = 0, went = squeezes < 2 ? squeeze_for_memory(id, &n) : 0;
+            if (!went) throw;
+            squeezes++;
+            restart();
+#if OC_TURN_NOTES
+            if (note)
+                note("short of memory at model call " + std::to_string(step_no) + ": " + std::to_string(n) + " old messages squeezed (" +
+                     std::to_string(went / 1024) + " KB), trying again; " + heap_text());
+#endif
+            attempt--;
+            continue;
+        }
         OC_WHERE("taking model call %d's answer", step_no);
         if (res.ok() || abort_flag->load()) break;
         if (res.context_overflow) break;
@@ -1821,11 +1891,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         if (!res.retryable || attempt >= 5) break;
         // Retry with backoff; drop what was streamed so far.
         int64_t delay = std::min<int64_t>(30000, 2000LL << attempt);
-        with_msg([&](SessionInfo&, MessageInfo& m) { m.parts.clear(); });
-        leak = llm::LeakFilter();
-        text_part.clear();
-        reasoning_part.clear();
-        tool_parts.clear();
+        restart();
         Json st = Json::object();
         st["sessionID"] = id;
         st["status"] = "retry";
@@ -1852,9 +1918,16 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         };
         std::string line = "model call " + std::to_string(step_no) + " (" + provider.id + "/" + model.id + ", " +
                            std::to_string(req.units()) + " messages): ";
+        // The request: its size, when it was all sent, and how much of that
+        // was waiting for the session and making its messages.
+        if (res.sent_bytes)
+            line += std::to_string((res.sent_bytes + 1023) / 1024) + " KB sent" +
+                    (res.sent_at ? " after " + secs(res.sent_at - call_start) : std::string(", not all")) + " (made in " +
+                    secs(writing->make_us / 1000) + (writing->wait_us >= 100000 ? ", waited " + secs(writing->wait_us / 1000) : std::string()) +
+                    "), ";
         if (first_word) line += "first word after " + secs(first_word - call_start) + ", ";
         line += aborted ? "stopped" : res.ok() ? "answered" : "failed: " + utf8_truncate(res.error, 300);
-        note(line + " in " + secs(now_ms() - call_start));
+        note(line + " in " + secs(now_ms() - call_start) + "; " + heap_text());
     }
 #endif
     {
@@ -2471,6 +2544,15 @@ bool Engine::run_subagent(ToolContext& ctx, const std::string& agent, const std:
 }
 
 // ─────────────────────────────── history → request ───────────────────────────────
+
+size_t Engine::squeeze_for_memory(const std::string& id, size_t* n) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r || !r->info.lean) return 0;
+    size_t went = SessionStore::squeeze_oldest(r->info.messages, 1u << 20, n);
+    if (went) r->version++;
+    return went;
+}
 
 std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
     auto h = std::make_shared<HistoryPlan>();

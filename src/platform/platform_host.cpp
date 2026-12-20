@@ -2,6 +2,7 @@
 // Console-only features are simulated so the agent can be tested end to end.
 #include <arpa/inet.h>
 #include <ifaddrs.h>
+#include <malloc.h>
 #include <netinet/in.h>
 #include <pthread.h>
 #include <sys/utsname.h>
@@ -317,6 +318,16 @@ bool try_spawn_thread(std::function<void()> fn, size_t stack_size) {
 }
 
 int live_threads() { return g_live.load(); }
+
+HeapInfo heap_info() {
+    HeapInfo h;
+#if defined(__GLIBC__) && (__GLIBC__ > 2 || __GLIBC_MINOR__ >= 33)
+    struct mallinfo2 mi = mallinfo2();
+    h.used = mi.uordblks + mi.hblkhd;
+    h.free = mi.fordblks;
+#endif
+    return h;
+}
 
 bool wait_threads(int timeout_ms) {
     for (int waited = 0; g_live.load() > 0; waited += 10) {

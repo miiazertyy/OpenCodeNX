@@ -3466,7 +3466,7 @@ TEST(engine_lean_chat) {
                "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
     };
     ScriptedLlm llm;
-    llm.replies = {text_reply("Done on the console")};
+    llm.replies = {text_reply("Done on the console"), text_reply("Done on the console")};
     CHECK(llm.start());
     const std::string data = "/lean/data";
     vfs::remove_tree("/lean");
@@ -3529,6 +3529,12 @@ TEST(engine_lean_chat) {
         for (int p = 47801; p < 47821 && !port; p++)
             if (srv.start(p, "")) port = p;
         CHECK(port != 0);
+        // Short of memory as the first answer comes: the old messages are
+        // squeezed in memory and the call made again.
+        std::atomic<bool> short_once{true};
+        e.subscribe([&](const Event& ev) {
+            if (ev.type == "message.part.delta" && short_once.exchange(false)) throw std::bad_alloc();
+        });
         PromptInput in;
         in.session_id = "ses_big";
         in.text = "carry on";
@@ -3538,8 +3544,11 @@ TEST(engine_lean_chat) {
         SessionInfo si;
         CHECK(e.session_copy("ses_big", si));
         CHECK(si.lean && si.messages.size() == 62 && si.messages.back().plain_text() == "Done on the console");
-        // What it sent the model: the old outputs cut short, with the note.
-        CHECK(!llm.bodies.empty() && contains(llm.bodies[0], "left out here to fit") && llm.bodies[0].size() < 200000);
+        CHECK(si.messages.back().parts.size() == 1 && si.messages.back().error.empty());
+        // What it sent the model: the old outputs cut short, with the note;
+        // the second time, squeezed more.
+        CHECK(llm.bodies.size() == 2 && contains(llm.bodies[0], "left out here to fit") && llm.bodies[0].size() < 200000);
+        CHECK(llm.bodies.size() == 2 && llm.bodies[1].size() < llm.bodies[0].size() && contains(llm.bodies[1], "carry on"));
         CHECK(!e.undo("ses_big", &err) && contains(err, "open OpenCodeNX"));
         CHECK(e.fork_session("ses_big", "").empty());
         int status = 0;
@@ -3552,12 +3561,13 @@ TEST(engine_lean_chat) {
     }
     {
         std::lock_guard<std::mutex> g(nmu);
-        bool lean_said = false, broken_said = false;
+        bool lean_said = false, broken_said = false, squeezed_said = false;
         for (const auto& l : notes) {
-            lean_said = lean_said || (contains(l, "chat ses_big opened") && contains(l, "read lean"));
+            lean_said = lean_said || (contains(l, "chat ses_big opened") && contains(l, "read lean") && contains(l, "; heap "));
             broken_said = broken_said || contains(l, "chat ses_broken didn't open");
+            squeezed_said = squeezed_said || (contains(l, "short of memory at model call 1: ") && contains(l, "old messages squeezed"));
         }
-        CHECK(lean_said && broken_said);
+        CHECK(lean_said && broken_said && squeezed_said);
     }
     // The file as it was; the log has the turn, and nothing cut short.
     std::string file_now, log;
@@ -3657,8 +3667,9 @@ TEST(engine_turn_that_throws_ends) {
     std::lock_guard<std::mutex> g(nmu);
     std::string all;
     for (const auto& l : notes) all += l + "\n";
-    CHECK(contains(all, "failed: out of memory (model call 1)") && contains(all, "failed: boom (model call 1)"));
-    CHECK(contains(all, "model call 1 (fake/m, ") && contains(all, "answered in "));
+    CHECK(contains(all, "failed: out of memory (model call 1: reading its answer); heap ") &&
+          contains(all, "failed: boom (model call 1: reading its answer)"));
+    CHECK(contains(all, "model call 1 (fake/m, ") && contains(all, " KB sent after ") && contains(all, "answered in "));
     CHECK(contains(all, " ended after "));
     vfs::remove_tree("/throw");
 }

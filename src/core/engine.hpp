@@ -383,6 +383,9 @@ private:
     struct HistoryPlan;
     std::shared_ptr<HistoryPlan> history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
     void history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, std::vector<llm::Message>& out);
+    // Short of memory in a chat read lean: its oldest messages squeezed in
+    // memory; the bytes that went (0: nothing to squeeze, or not lean).
+    size_t squeeze_for_memory(const std::string& id, size_t* n);
     std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);
     void maybe_title(const std::string& session_id);
     bool summarize(const std::string& session_id, bool automatic, std::string* err);
