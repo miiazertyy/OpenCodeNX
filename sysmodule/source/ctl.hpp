@@ -439,7 +439,22 @@ private:
 public:
     void pick_step();   // serve() calls it; public for tests
     void dot_step();    // the same, for the dot on the screen
+    void through_step();   // the same: the overlay takes the controller back 2 s after the last input
 private:
+    // OpenCodeNX's overlay takes the controller from the game while its
+    // panel is open. The agent's presses, sticks, touches and keys still go
+    // to the game behind it: the overlay lets go of the controller while
+    // they come (and only shows what happens), then takes it back. It says
+    // how it is every half second (GET /v1/overlay?state=: 0 hidden, 1 it
+    // holds the controller, 2 it let go) and hears whether to let go.
+    // through() comes before input: it waits (2 s at most) for the overlay
+    // to let go, or, for input meant for the overlay, to take it back.
+    void through(bool to_overlay);
+    std::mutex ovl_mu_;
+    std::condition_variable ovl_cv_;
+    int ovl_state_ = 0;
+    uint64_t ovl_seen_ = 0, through_last_ = 0;
+    bool through_ = false;
     struct Pick {
         uint64_t until = 0, seen = 0, next = 0;
         int target = 0, count = 1, tries = 0;

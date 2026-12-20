@@ -899,6 +899,14 @@ working when the app is closed, and updates it with the app.
   too: + in a session, or the Model row for new sessions, lists the recent
   models, the free ones and each connected provider's (a provider with
   many opens on its own list); the session's model shows under its title.
+  The WebUI's address is at the top right, as in the app: tap it (or ZR
+  on the home screen) for a QR code to open it on a phone. While the
+  agent presses buttons, moves the sticks or touches the screen, the panel
+  can stay open: its input goes to the game behind it, and the panel lets
+  go of the controller and shows what happens ("The agent is playing" at
+  the top), then takes the controller back 2 seconds after its last
+  input. The agent can also use the panel itself when it means to (the
+  console tool's `overlay: true`).
   When its session list doesn't load,
   send the `/switch/OpenCodeNX/logs/` folder with the report: it says which request failed and how, and holds no keys.
   (After sleep or a Wi-Fi reconnect, the console's ports could stop

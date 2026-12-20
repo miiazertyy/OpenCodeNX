@@ -608,6 +608,24 @@ void Server::web_step() {
 // was: all the way left, then right to the one wanted, then A. Tried three
 // times at most, each after the picker has been up for a moment; done once
 // it closes.
+void Server::through(bool to_overlay) {
+    std::unique_lock<std::mutex> g(ovl_mu_);
+    through_last_ = be_.now_ms();
+    through_ = !to_overlay;
+    // An overlay that said nothing for 5 s is closed (or an older one).
+    if (!ovl_state_ || through_last_ - ovl_seen_ > 5000) return;
+    int want = to_overlay ? 1 : 2;
+    if (ovl_state_ == want) return;
+    if (!ovl_cv_.wait_for(g, std::chrono::milliseconds(2000), [&] { return ovl_state_ == want || ovl_state_ == 0; }))
+        ovl_state_ = 0;   // it didn't answer: not waited for again until it says something
+}
+
+void Server::through_step() {
+    std::lock_guard<std::mutex> g(ovl_mu_);
+    if (!through_ || be_.now_ms() - through_last_ < 2000 || input_.busy() || input_.live_held()) return;
+    through_ = false;
+}
+
 void Server::pick_step() {
     Pick p;
     {
@@ -785,6 +803,7 @@ void Server::serve() {
         timed("checking the system's memory", t);
         t = real_ms();
         input_.idle(kPadIdleMs);
+        through_step();
         timed("letting go of the virtual controller", t);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
             checked = real_ms();
@@ -1552,8 +1571,22 @@ void Server::handle(const std::string& method, const std::string& path, const st
         type = "image/jpeg";
         out = std::move(jpg);
         return;
+    } else if (path == "/v1/overlay" && get) {
+        // The overlay, every half second while its panel is open.
+        std::lock_guard<std::mutex> g(ovl_mu_);
+        int st = std::atoi(query_get(query, "state").c_str());
+        uint64_t now = be_.now_ms();
+        // Opened again: input that has ended (a macro it played as it hid)
+        // doesn't make it let go of the controller.
+        if (st == 1 && (ovl_state_ == 0 || now - ovl_seen_ > 5000) && !input_.busy() && !input_.live_held()) through_ = false;
+        ovl_state_ = st;
+        ovl_seen_ = now;
+        ovl_cv_.notify_all();
+        res["through"] = through_;
     } else if (path == "/v1/input" && post) {
         Json rep;
+        std::string_view to_ovl;
+        through(json_member(body, "overlay", to_ovl) && to_ovl == "true");
         controlled();
         bool ran = input_.run_text(steps_text, rep, err);
         controlled();

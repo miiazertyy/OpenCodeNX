@@ -29,6 +29,8 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   overlay/source/ovl_draw.cpp
   overlay/source/ovl_net.cpp
   overlay/source/ovl_disk.cpp
+  overlay/source/ovl_qr.cpp
+  src/ui/qrcodegen.cpp            # for the tests: the overlay's QR codes are checked against it
   devinstaller/source/devinstaller.cpp
   devinstaller/source/screen.cpp
 )
@@ -165,6 +167,7 @@ if(PkgConfig_FOUND)
   pkg_check_modules(SDL2 IMPORTED_TARGET sdl2 SDL2_ttf)
 endif()
 file(GLOB UI_SOURCES CONFIGURE_DEPENDS src/ui/*.cpp)
+list(REMOVE_ITEM UI_SOURCES ${CMAKE_SOURCE_DIR}/src/ui/qrcodegen.cpp)   # in occore: the overlay's QR codes are checked against it
 if(SDL2_FOUND AND UI_SOURCES)
   add_executable(opencodenx-ui ${UI_SOURCES})
   target_link_libraries(opencodenx-ui PRIVATE occore PkgConfig::SDL2)

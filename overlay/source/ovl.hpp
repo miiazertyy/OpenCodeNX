@@ -59,6 +59,10 @@ private:
 // ── Text, from TrueType fonts (the console's system fonts) ──
 using Font = oc::TtfFont;
 
+// A QR code's modules for text (n x n, 1 dark), n = 0 when it doesn't fit
+// (213 bytes at most); force_mask (0-7) is for tests (ovl_qr.cpp).
+std::vector<uint8_t> qr_modules(const std::string& text, int& n, int force_mask = -1);
+
 // Next code point of UTF-8 text at i (advances i).
 uint32_t utf8_next(const std::string& s, size_t& i);
 
@@ -101,6 +105,9 @@ struct Env {
     std::string ocnxd_token;
     std::string combo = "L+DDOWN+RS";
     bool sync = false;               // tests: run requests on the calling thread
+    // The console's address on the network ("" offline), for the WebUI's
+    // address at the top right; main.cpp asks nifm.
+    std::function<std::string()> local_ip;
     int timeout_ms = 8000;           // a request without an answer by then failed
 };
 
@@ -119,6 +126,12 @@ public:
     std::string banner() const;
     void draw_banner(Canvas& c);
     bool wants_exit() const { return exit_; }
+    // The agent's input goes to the game behind the open panel (the
+    // sysmodule says so, GET /v1/overlay): main.cpp lets go of the
+    // controller, and the panel only shows what happens.
+    bool through() const { return shown_ && through_; }
+    // Tells the sysmodule the panel is gone (as the overlay closes).
+    void goodbye();
     void set_timeout_ms(int ms) { env_.timeout_ms = ms; }   // tests
     // Tests: waits until no request is in flight.
     void settle(int timeout_ms = 5000);
@@ -147,6 +160,7 @@ private:
     void request(const std::string& method, const std::string& url, const std::string& body,
                  const std::string& bearer, std::function<void(Reply&)> done);
     void refresh(uint64_t now);
+    void poll_through(uint64_t now);
     void refresh_agent_lists();
     void refresh_session();
     // The sessions on the SD card (ovl_disk.hpp): the list, or the open
@@ -170,6 +184,19 @@ private:
     void draw_session(Canvas& c);
     void draw_keyboard(Canvas& c);
     void draw_footer(Canvas& c, const std::string& hints);
+    // The WebUI's address at the top right (as in the app): a tap on it, or
+    // ZR on the home screen, shows it as a QR code to open on a phone.
+    std::string webui_url() const;
+    void draw_webui_chip(Canvas& c);
+    void draw_qr(Canvas& c);
+    std::string ip_;
+    uint64_t ip_at_ = 0;
+    int web_port_ = 0;     // console-control.json's WebUI port (when it's on)
+    int chip_x_ = 0;       // where the chip starts, for taps
+    bool qr_open_ = false;
+    std::string qr_text_;  // the QR code drawn, and its modules
+    std::vector<uint8_t> qr_mods_;
+    int qr_n_ = 0;
     void draw_list(Canvas& c, int top, int bottom) { draw_rows(c, top, bottom, rows_, sel_, scroll_); }
     void draw_rows(Canvas& c, int top, int bottom, const std::vector<Row>& rows, int sel, int scroll);
     // The model picker (S_MODELS): the agent's GET /model/choices, for the
@@ -189,6 +216,12 @@ private:
     Env env_;
     Font& font_;
     bool shown_ = true, exit_ = false;
+    // What the sysmodule last heard (0 hidden, 1 holding the controller, 2
+    // let go), whether the agent's input goes through, the next time it's
+    // asked, and an older sysmodule that doesn't know the question.
+    int through_said_ = 0;
+    bool through_ = false, through_asking_ = false, through_unknown_ = false;
+    uint64_t through_at_ = 0;
     Screen screen_ = S_HOME;
     int tab_ = T_AGENT;
     int sel_ = 0, scroll_ = 0;

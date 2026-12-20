@@ -23,6 +23,24 @@ It is a panel on the left of the screen, over the running game:
   `/switch/OpenCodeNX/console/sequences` (the console tool's `record`, or
   "Record a macro" here), played on the game.
 
+The WebUI's address is at the top right (the app's port when OpenCodeNX
+runs on the console, the sysmodule's Web UI port while it's closed, or
+the PC's address for OpenCodeNX on a PC): a tap on it, or ZR on the home
+screen, shows it as a QR code (`ovl_qr.cpp`, a small encoder of its own: the
+app's qrcodegen took 10 KB of the overlay's packed size), and A,
+B, ZR or a tap closes it.
+
+While the agent's input (the console tool, the WebUI's live controller)
+is meant for the game, it goes there with the panel open: every half
+second the overlay tells the sysmodule whether it holds the controller
+(`GET /v1/overlay?state=1`, or 2 once it let go, 0 hidden) and hears
+whether input is coming (`"through"`). Then it lets go of the controller,
+takes no input but its key combo, and says "The agent is playing" at the
+top; the sysmodule waits up to 2 seconds for it to let go before pressing,
+and 2 seconds after the last input the overlay takes the controller back.
+Input sent with `"overlay": true` waits for the overlay to hold the
+controller instead, so it lands on the panel.
+
 L and R change tabs and B closes the overlay. Minus hides the panel and
 keeps the agent's questions coming as a line at the top of the screen; the
 menu's key combo (`L+DDOWN+RS` unless `/config/ultrahand/config.ini` or

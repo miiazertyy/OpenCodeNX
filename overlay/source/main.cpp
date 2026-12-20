@@ -26,6 +26,7 @@ void __appExit(void);
 }
 
 static Result g_sock_rc = 0;   // socketInitialize's, for the log
+static bool g_nifm = false;
 
 void __appInit(void) {
     if (R_FAILED(smInitialize())) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_SM));
@@ -40,6 +41,7 @@ void __appInit(void) {
     hidsysInitialize();
     plInitialize(PlServiceType_User);
     pmdmntInitialize();
+    g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));   // the console's address, for the WebUI's
     // Room for 4 connections' buffers (sb_efficiency): with 1, a socket
     // still closing (the agent, then the sysmodule, polled in turn) left no
     // room for the next one, and requests failed with "no socket".
@@ -59,6 +61,7 @@ void __appInit(void) {
 
 void __appExit(void) {
     socketExit();
+    if (g_nifm) nifmExit();
     pmdmntExit();
     plExit();
     hidsysExit();
@@ -200,6 +203,13 @@ int main(int argc, char** argv) {
     ovl::Env env;
     env.sd = "sdmc:";
     env.combo = read_combo();
+    env.local_ip = [] {
+        u32 ip = 0;
+        if (!g_nifm || R_FAILED(nifmGetCurrentIpAddress(&ip)) || ip == 0) return std::string();
+        char b[16];
+        snprintf(b, sizeof b, "%u.%u.%u.%u", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, ip >> 24);
+        return std::string(b);
+    };
     u64 combo = combo_mask(env.combo);
     ovl::App app(env, font);
     if (R_FAILED(g_sock_rc)) {
@@ -213,7 +223,7 @@ int main(int argc, char** argv) {
     padInitializeAny(&pad);
     hidInitializeTouchScreen();
 
-    bool shown = true, drawn_hidden = false;
+    bool shown = true, drawn_hidden = false, holding = true;
     std::string last_banner;
     take_controller(true);
     u64 dirs = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
@@ -271,13 +281,19 @@ int main(int argc, char** argv) {
             app.show(!app.shown());
             in = ovl::Input();   // the combo's own buttons do nothing else
         }
-        if (!app.shown()) in = ovl::Input();
+        if (!app.shown() || app.through()) in = ovl::Input();
         app.tick(in, now);
 
         if (app.shown() != shown) {
             shown = app.shown();
-            take_controller(shown);
             drawn_hidden = false;
+        }
+        // The panel holds the controller, unless it's hidden or the agent's
+        // input goes to the game behind it (then the panel only shows it).
+        bool hold = app.shown() && !app.through();
+        if (hold != holding) {
+            holding = hold;
+            take_controller(hold);
         }
         if (shown) {
             u32 stride = 0;
@@ -303,6 +319,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    app.goodbye();
     take_controller(false);
     framebufferClose(&fb);
     nwindowClose(&win);

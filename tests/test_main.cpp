@@ -76,6 +76,7 @@
 #endif
 #include "ui/scroll.hpp"
 #include "../sysmodule/source/backend_fake.hpp"
+#include "../src/ui/qrcodegen.hpp"
 #include "../overlay/source/ovl.hpp"
 #include "../overlay/source/ovl_disk.hpp"
 #include "../src/core/hekate.hpp"
@@ -12408,6 +12409,201 @@ TEST(overlay_app) {
     e.shutdown();
     vfs::remove_file("/atmosphere/config/oc_ovl_test.ini");
     vfs::remove_tree("/ovt");
+}
+
+// While the overlay's panel is open it takes the controller from the game;
+// the agent's input still goes to the game: the sysmodule says so, the
+// overlay lets go of the controller (and only shows what happens), and the
+// input waits until it has; input meant for the panel waits for it to take
+// the controller back. As the panel hides, nothing waits for it.
+TEST(overlay_lets_go_for_the_agent) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ovth/sd/switch/OpenCodeNX");
+    FakeBackend be;
+    ocnxd::Server cs(be, vfs::real("/ovth/sd/switch/OpenCodeNX"), vfs::real("/ovth/sd"));
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123456789abcdef";
+    cfg.port = 0;
+    std::string err;
+    CHECK(cs.listen(cfg, err));
+    std::thread cth([&] { cs.serve(); });
+    Json conf = Json::object();
+    conf["token"] = cfg.token;
+    conf["port"] = cs.port();
+    conf["enabled"] = true;
+    vfs::write_file("/ovth/sd/switch/OpenCodeNX/console-control.json", conf.dump());
+    std::string ob = "http://127.0.0.1:" + std::to_string(cs.port());
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = vfs::real("/ovth/sd");
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    auto ticks = [&](int n) {
+        for (int i = 0; i < n; i++) {
+            app.tick(ovl::Input(), now);
+            app.settle();
+            now += 100;
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    };
+    // Input sent on a thread; the overlay ticks meanwhile.
+    auto press = [&](bool to_overlay, bool& through_seen) {
+        std::atomic<bool> done{false};
+        ovl::Reply r;
+        std::string body = std::string("{\"steps\":[{\"press\":\"A\",\"ms\":10}]") + (to_overlay ? ",\"overlay\":true}" : "}");
+        int64_t t0 = now_ms();
+        std::thread th([&] {
+            r = ovl::http("POST", ob + "/v1/input", body, cfg.token, 5000);
+            done = true;
+        });
+        through_seen = false;
+        for (int i = 0; i < 400 && !done; i++) {
+            ticks(1);
+            through_seen = through_seen || app.through();
+        }
+        th.join();
+        CHECK(r.ok());
+        return now_ms() - t0;
+    };
+    ticks(3);
+    CHECK(!app.through());
+    // To the game: the overlay lets go first, and the panel says so.
+    bool seen = false;
+    int64_t took = press(false, seen);
+    CHECK(seen && app.through() && took < 1900);
+    CHECK(contains(app.describe(), "THROUGH"));
+    ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+    app.draw(c);
+    // Pressed again at once: no waiting.
+    took = press(false, seen);
+    CHECK(app.through() && took < 1000);
+    // 2 s after the last input, the overlay takes the controller back.
+    be.sleep_ms(2500);
+    for (int i = 0; i < 100 && app.through(); i++) ticks(1);
+    CHECK(!app.through() && !contains(app.describe(), "THROUGH"));
+    // Meant for the panel: it holds the controller, nothing waits.
+    took = press(true, seen);
+    CHECK(!seen && took < 1000);
+    // For the game, then for the panel: it takes the controller back first.
+    press(false, seen);
+    CHECK(app.through());
+    press(true, seen);
+    CHECK(!app.through());
+    // Hidden: told at once, and input doesn't wait for it.
+    be.sleep_ms(2500);
+    ticks(10);
+    app.show(false);
+    ticks(3);
+    int64_t t0 = now_ms();
+    ovl::Reply r = ovl::http("POST", ob + "/v1/input", "{\"steps\":[{\"press\":\"A\",\"ms\":10}]}", cfg.token, 5000);
+    CHECK(r.ok() && now_ms() - t0 < 1000);
+    app.goodbye();
+    cs.stop();
+    cth.join();
+    vfs::remove_tree("/ovth");
+}
+
+// The overlay's own small QR encoder (byte mode, level M, versions 1-10)
+// makes the same codes as the app's qrcodegen, module for module, with each
+// mask; too long a text makes none.
+TEST(overlay_qr_matches_qrcodegen) {
+    std::vector<std::string> texts = {"a", "http://192.168.1.50:4096", "http://10.0.0.2:4321", "https://opencode.ai/"};
+    for (int len : {17, 30, 45, 63, 85, 107, 123, 153, 181, 200, 213}) texts.push_back(std::string((size_t)len, 'x') + "!");
+    int same_auto = 0;
+    for (const auto& t : texts) {
+        std::vector<uint8_t> bytes(t.begin(), t.end());
+        std::vector<qrcodegen::QrSegment> segs = {qrcodegen::QrSegment::makeBytes(bytes)};
+        for (int m = -1; m < 8; m++) {
+            int n = 0;
+            std::vector<uint8_t> mine = ovl::qr_modules(t, n, m);
+            if (t.size() > 213) { CHECK(n == 0 && mine.empty()); break; }
+            qrcodegen::QrCode q = qrcodegen::QrCode::encodeSegments(segs, qrcodegen::QrCode::Ecc::MEDIUM, 1, 10, m, false);
+            bool same = n == q.getSize() && mine.size() == (size_t)n * n;
+            for (int y = 0; same && y < n; y++)
+                for (int x = 0; same && x < n; x++) same = (mine[(size_t)y * n + x] != 0) == q.getModule(x, y);
+            if (m < 0) { same_auto += same; continue; }
+            if (!same) printf("  QR differs: %zu bytes, mask %d (size %d vs %d)\n", t.size(), m, n, q.getSize());
+            CHECK(same);
+        }
+    }
+    printf("  the same mask picked as qrcodegen for %d of %zu texts\n", same_auto, texts.size());
+    int n = 0;
+    CHECK(ovl::qr_modules(std::string(214, 'x'), n).empty() && n == 0);
+    CHECK(ovl::qr_modules("", n).empty() && n == 0);
+}
+
+// The WebUI's address at the top right of the overlay, as in the app: a
+// tap on it (or ZR on the home screen) shows it as a QR code; B closes it.
+TEST(overlay_webui_address) {
+    vfs::mkdirs("/ovwa/sd/switch/OpenCodeNX");
+    vfs::write_file("/ovwa/sd/switch/OpenCodeNX/console-control.json",
+                    "{\"port\": 1, \"token\": \"t\", \"web\": {\"on\": true, \"port\": 4321}}");
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    std::string ip = "192.168.1.50";
+    ovl::Env env;
+    env.sd = vfs::real("/ovwa/sd");
+    env.sync = true;
+    env.timeout_ms = 300;
+    env.local_ip = [&] { return ip; };
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+    auto tick = [&](ovl::Input in) {
+        app.tick(in, now);
+        app.draw(c);
+        now += 100;
+    };
+    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+    auto shot = [&](const char* name) {
+        if (!png_dir) return;
+        std::string png = c.png();
+        if (FILE* f = fopen((std::string(png_dir) + "/" + name + ".png").c_str(), "wb")) {
+            fwrite(png.data(), 1, png.size(), f);
+            fclose(f);
+        }
+    };
+    tick(ovl::Input());
+    shot("webui-chip");
+    CHECK(contains(app.describe(), "WEBUI http://192.168.1.50:4321\n"));
+    ovl::Input tap;
+    tap.tap = true;
+    tap.tx = ovl::kWidth - 30;
+    tap.ty = 26;
+    tick(tap);
+    CHECK(contains(app.describe(), "WEBUI http://192.168.1.50:4321 (QR)"));
+    shot("webui-qr");
+    // The code, black on white, under the title.
+    int white = 0, black = 0;
+    for (int y = 150; y < 450; y++)
+        for (int x = 40; x < ovl::kWidth - 40; x++) {
+            uint16_t p = c.px[(size_t)y * c.pitch + x];
+            if (p == 0xFFFF) white++;
+            else if ((p & 0x0FFF) == 0 && (p >> 12) == 0xF) black++;
+        }
+    CHECK(white > 10000 && black > 5000);
+    ovl::Input b;
+    b.down = ovl::K_B;
+    tick(b);
+    CHECK(!contains(app.describe(), "(QR)") && app.shown());
+    ovl::Input zr;
+    zr.down = ovl::K_ZR;
+    tick(zr);
+    CHECK(contains(app.describe(), "(QR)"));
+    tick(b);
+    // Offline: no address, and ZR says why.
+    ip = "";
+    now += 6000;
+    tick(ovl::Input());
+    CHECK(!contains(app.describe(), "WEBUI"));
+    tick(zr);
+    CHECK(!contains(app.describe(), "(QR)") && contains(app.describe(), "toast: The console isn't on a network"));
+    vfs::remove_tree("/ovwa");
 }
 
 // An OpenCodeNX that holds its port and answers nothing: the overlay says

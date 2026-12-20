@@ -148,7 +148,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
 | `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
-| `POST /v1/input` `{"steps":[...]}` | runs input steps (below) |
+| `POST /v1/input` `{"steps":[...], "overlay"?: true}` | runs input steps (below); while the overlay's panel is open they go to the game behind it, or to the panel with `"overlay": true` |
 | `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |
 | `GET /v1/live` (WebSocket) | the live controller: buttons, sticks, touch and keys held for as long as the browser holds them (below) |
 | `GET /v1/live/video[?video=h264&fps=N&overlays=1]` (WebSocket) | the live picture: JPEG pictures, or the game's video (below) |
@@ -166,6 +166,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `GET /v1/users` | the console's users, in the user picker's order, and who played last |
 | `POST /v1/apps/pick_user` `{"user"?, "within_ms"?}` or `{"cancel": true}` | for the next `within_ms` (90 s), when the system's user picker opens, picks `user` (a name or its number; whoever played last by default) with the virtual controller: left to the first user, right to this one, A |
 | `GET /v1/agent`; `POST /v1/agent` `{"url", "token", "name"}` or `{"url", "gone": true}` | the OpenCodeNX servers that control this console say where they are (every minute), for the in-game overlay |
+| `GET /v1/overlay?state=N` | the overlay, every half second while its panel is open: `0` hidden, `1` it holds the controller, `2` it let go; `{"through": bool}`: whether the input coming goes to the game. Input waits up to 2 s for the overlay to let go of the controller (or, for `"overlay": true`, to take it back); 2 s after the last input it takes it back |
 
 Types are `u8 s8 u16 s16 u32 s32 u64 s64 f32 f64`. Search comparisons are
 `eq ne gt lt ge le` (with a value), `changed unchanged increased decreased`,

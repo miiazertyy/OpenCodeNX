@@ -269,6 +269,7 @@ void Server::live_input(int fd) {
             return;
         }
         bool ok = true;
+        if (j.has("pad") || j.has("touch") || j.has("keys")) through(false);   // to the game, behind the overlay
         if (j.has("pad")) {
             const Json& a = j["pad"];
             PadState p;

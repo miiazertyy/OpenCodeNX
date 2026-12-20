@@ -78,7 +78,9 @@ public:
                "value. Steps: {\"press\": \"A\", \"ms\": 100}, {\"hold\": [\"ZR\"]}, {\"release\": \"all\"}, {\"stick\": \"left\", "
                "\"x\": 0, \"y\": 1, \"ms\": 500}, {\"wait\": 200}, {\"touch\": [640, 360]}, {\"swipe\": [[100, 360], [900, 360]]}, "
                "{\"type\": \"text\"}, {\"key\": \"Enter\"}, {\"repeat\": 3, \"steps\": [...]}. Buttons: A B X Y L R ZL ZR PLUS "
-               "MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE. Using any of this in online games can get the console banned "
+               "MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAPTURE. While OpenCodeNX's overlay is open on the console (the panel on "
+               "the left in screenshots), presses, sticks, touches and keys go to the game behind it, and the panel shows what you "
+               "do; overlay: true sends them to the panel itself. Using any of this in online games can get the console banned "
                "from Nintendo's online services: keep to offline play.";
     }
     Json schema() const override {
@@ -119,6 +121,7 @@ public:
              {"confirm", schema_string("remove: the same id again")},
              {"user", schema_string("launch: who plays, a name from users or its number (default: whoever played last)")},
              {"enabled", schema_bool("cheat_add: on at once (default true)")},
+             {"overlay", schema_bool("Input for OpenCodeNX's overlay panel itself, while it's open (default: the game behind it)")},
              {"look", schema_bool("Add a screenshot after the action")},
              {"settle", schema_number("look: ms to wait before the screenshot (default 300)")}},
             {"action"});
@@ -194,9 +197,10 @@ private:
         return ToolResult();
     }
 
-    static ToolResult input(const console::Target& t, const Json& steps) {
+    static ToolResult input(const console::Target& t, const Json& steps, bool overlay) {
         Json body = Json::object();
         body["steps"] = steps;
+        if (overlay) body["overlay"] = true;
         console::Reply rep;
         ToolResult r = post(t, "/v1/input", body, rep);
         if (r.error) return r;
@@ -239,7 +243,7 @@ private:
             if (in["ms"].is_number()) s["ms"] = in["ms"];
             Json steps = Json::array();
             steps.push_back(s);
-            return input(t, steps);
+            return input(t, steps, in["overlay"].boolean(false));
         }
         if (a == "stick") {
             Json s = Json::object();
@@ -249,7 +253,7 @@ private:
             s["ms"] = in["ms"].is_number() ? in["ms"] : Json(300);
             Json steps = Json::array();
             steps.push_back(s);
-            return input(t, steps);
+            return input(t, steps, in["overlay"].boolean(false));
         }
         if (a == "touch" || a == "swipe") {
             Json s = Json::object();
@@ -262,7 +266,7 @@ private:
             if (in["ms"].is_number()) s["ms"] = in["ms"];
             Json steps = Json::array();
             steps.push_back(s);
-            return input(t, steps);
+            return input(t, steps, in["overlay"].boolean(false));
         }
         if (a == "type" || a == "key") {
             Json s = Json::object();
@@ -270,9 +274,9 @@ private:
             else s["key"] = in["key"].str();
             Json steps = Json::array();
             steps.push_back(s);
-            return input(t, steps);
+            return input(t, steps, in["overlay"].boolean(false));
         }
-        if (a == "input") return input(t, in["steps"]);
+        if (a == "input") return input(t, in["steps"], in["overlay"].boolean(false));
         if (a == "release") {
             ToolResult r = post(t, "/v1/input/release", body, rep);
             if (!r.error) r.output = "Let go of everything; the virtual controller is unplugged.";
@@ -301,7 +305,7 @@ private:
             Json f;
             if (n.empty() || !vfs::read_file(seq_dir + "/" + n + ".json", text) || !Json::parse(text, f))
                 return ToolResult::fail("no sequence \"" + in["name"].str() + "\" (action sequences lists them)");
-            return input(t, f["steps"]);
+            return input(t, f["steps"], in["overlay"].boolean(false));
         }
         if (a == "sequences") {
             ToolResult r;

@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -289,6 +290,7 @@ void App::load_config() {
     if (Json::parse(read_file(env_.sd + "/switch/OpenCodeNX/console-control.json"), c) && c.is_object()) {
         if (env_.ocnxd_token.empty()) env_.ocnxd_token = c["token"].str();
         if (env_.ocnxd.empty()) env_.ocnxd = "http://127.0.0.1:" + std::to_string(c["port"].integer(4097));
+        if (c["web"]["on"].boolean(false)) web_port_ = (int)c["web"]["port"].integer(0);
     }
     if (env_.ocnxd.empty()) env_.ocnxd = "http://127.0.0.1:4097";
 }
@@ -367,6 +369,45 @@ void App::show(bool s) {
     if (s != shown_) log(s ? "shown" : "hidden");
     shown_ = s;
     if (s) next_poll_ = 0;
+    through_at_ = 0;
+    if (!s) {
+        through_ = false;
+        // Said at once, ahead of a macro played next (requests go in turn),
+        // so its input doesn't wait for a panel that's gone.
+        if (through_said_ && !through_unknown_ && !env_.ocnxd.empty()) {
+            through_said_ = 0;
+            request("GET", env_.ocnxd + "/v1/overlay?state=0", "", env_.ocnxd_token, [](Reply&) {});
+        }
+    }
+}
+
+// Every half second while the panel is open, the sysmodule hears whether
+// the overlay holds the controller and says whether the agent's input goes
+// to the game: then main.cpp lets go, and the next question (at once) is
+// how the sysmodule knows it can press. Once more as the panel hides.
+void App::poll_through(uint64_t now) {
+    if (through_asking_ || through_unknown_ || env_.ocnxd.empty() || now < through_at_) return;
+    int state = !shown_ ? 0 : through_ ? 2 : 1;
+    if (!state && !through_said_) return;
+    through_asking_ = true;
+    request("GET", env_.ocnxd + "/v1/overlay?state=" + std::to_string(state), "", env_.ocnxd_token, [this, state](Reply& r) {
+        through_asking_ = false;
+        through_said_ = state;
+        if (r.status == 404) {   // an older sysmodule
+            through_unknown_ = true;
+            return;
+        }
+        bool t = shown_ && r.ok() && r.json["through"].boolean(false);
+        if (t != through_) log(t ? "the agent's input goes to the game: the panel only shows it" : "the panel takes the controller back");
+        through_at_ = t != through_ ? 0 : now_ + 500;
+        through_ = t;
+    });
+}
+
+void App::goodbye() {
+    if (!through_said_ || through_unknown_ || env_.ocnxd.empty()) return;
+    http("GET", env_.ocnxd + "/v1/overlay?state=0", "", env_.ocnxd_token, 500);
+    through_said_ = 0;
 }
 
 std::string App::banner() const {
@@ -646,7 +687,22 @@ void App::tick(const Input& in, uint64_t now_ms) {
     }
     refresh(now_ms);
     refresh_disk(now_ms);
-    if (!shown_) return;
+    poll_through(now_ms);
+    if (env_.local_ip && (!ip_at_ || now_ms - ip_at_ > 5000)) {
+        ip_ = env_.local_ip();
+        ip_at_ = now_ms ? now_ms : 1;
+    }
+    if (!shown_ || through_) return;
+    // The WebUI's address as a QR code: any tap or A, B or ZR closes it.
+    if (qr_open_) {
+        if (in.tap || (in.down & (K_A | K_B | K_ZR))) qr_open_ = false;
+        return;
+    }
+    if ((in.tap && chip_x_ > 0 && in.ty < kHeader && in.tx >= chip_x_ - 8) || (screen_ == S_HOME && (in.down & K_ZR))) {
+        if (!webui_url().empty()) qr_open_ = true;
+        else toast("The console isn't on a network: no WebUI address yet");
+        return;
+    }
     if (screen_ == S_KEYBOARD) keyboard_input(in);
     else if (screen_ == S_SESSION) session_input(in);
     else if (screen_ == S_MODELS) models_input(in);
@@ -1303,6 +1359,8 @@ std::string App::describe() {
     }
     if (!pending_text_.empty()) out += "KEPT " + pending_text_ + (pending_err_.empty() ? "" : " (" + pending_err_ + ")") + "\n";
     if (!toast_.empty() && now_ < toast_until_) out += "toast: " + toast_ + "\n";
+    if (through_) out += "THROUGH the agent plays the game\n";
+    if (!webui_url().empty()) out += "WEBUI " + webui_url() + (qr_open_ ? " (QR)" : "") + "\n";
     return out;
 }
 
@@ -1326,12 +1384,19 @@ void App::draw(Canvas& c) {
         game = st["app"]["name"].str(st["app"]["program_id"].str()) +
                (st["app"]["version"].str().empty() ? "" : " v" + st["app"]["version"].str());
     else if (!st.is_object()) game = sys_off_.empty() ? "the sysmodule isn't answering" : "the sysmodule ended";
-    font_.draw(c, kPad, 40, font_.fit(game, 14, kWidth - 2 * kPad), 14, C_DIM);
+    if (through_) {
+        // The agent plays: its presses go to the game behind the panel.
+        c.fill(0, 0, kWidth - 1, 3, C_ACCENT);
+        game = "The agent is playing \xC2\xB7 " + game;
+    }
+    font_.draw(c, kPad, 40, font_.fit(game, 14, kWidth - 2 * kPad), 14, through_ ? C_ACCENT : C_DIM);
+    draw_webui_chip(c);
     toast_above_ = kHeight - kFooter;
     if (screen_ == S_HOME) draw_home(c);
     else if (screen_ == S_SESSION) draw_session(c);
     else if (screen_ == S_MODELS) draw_models(c);
     else draw_keyboard(c);
+    if (qr_open_) draw_qr(c);
     if (!toast_.empty() && now_ < toast_until_) {
         auto lines = font_.wrap(toast_, 14, kWidth - 4 * kPad);
         int h = (int)lines.size() * font_.line(14) + 18, y = toast_above_ - h - 10;
@@ -1340,6 +1405,69 @@ void App::draw(Canvas& c) {
         c.fill(kPad, y, 3, h, C_ACCENT);
         for (size_t i = 0; i < lines.size(); i++) font_.draw(c, kPad + 14, y + 9 + (int)i * font_.line(14), lines[i], 14, C_TEXT);
     }
+}
+
+std::string App::webui_url() const {
+    const Agent* a = agent();
+    // OpenCodeNX on a PC: the WebUI is its own.
+    if (a && a->url.compare(0, 17, "http://127.0.0.1:") != 0 && a->url.compare(0, 16, "http://localhost") != 0) {
+        std::string u = a->url;
+        while (!u.empty() && u.back() == '/') u.pop_back();
+        return u;
+    }
+    if (ip_.empty() || ip_ == "127.0.0.1" || ip_ == "0.0.0.0") return "";
+    // On this console: the app's port, else the one the sysmodule keeps
+    // while the app is closed.
+    int port = a ? std::atoi(a->url.c_str() + 17) : 0;
+    if (!port) port = web_port_ ? web_port_ : 4096;
+    return "http://" + ip_ + ":" + std::to_string(port);
+}
+
+void App::draw_webui_chip(Canvas& c) {
+    std::string url = webui_url();
+    chip_x_ = 0;
+    if (url.empty()) return;
+    std::string t = url.substr(url.find("//") + 2);
+    int w = font_.width(t, 13) + 36, h = 26, x = kWidth - kPad - w, y = 14;
+    if (x < kPad + font_.width("OpenCodeNX", 22) + 12) return;   // no room
+    chip_x_ = x;
+    c.frame(x, y, w, h, qr_open_ ? C_ACCENT : 0xFF3A3A3A);
+    font_.draw(c, x + 9, y + 5, t, 13, qr_open_ ? C_ACCENT : C_TEXT);
+    // An arrow out of a box: it opens.
+    int bx = x + w - 21, by = y + 8;
+    c.frame(bx, by, 10, 10, C_DIM);
+    c.fill(bx + 5, by - 2, 8, 6, C_BG);
+    for (int i = 0; i < 6; i++) c.fill(bx + 5 + i, by + 4 - i, 2, 2, C_ACCENT);
+    c.fill(bx + 8, by - 2, 5, 2, C_ACCENT);
+    c.fill(bx + 11, by - 2, 2, 5, C_ACCENT);
+}
+
+void App::draw_qr(Canvas& c) {
+    std::string url = webui_url();
+    if (url.empty()) { qr_open_ = false; return; }
+    if (url != qr_text_) {
+        qr_text_ = url;
+        qr_mods_ = qr_modules(url, qr_n_);
+    }
+    c.fill(0, kHeader, kWidth - 1, kHeight - kHeader, 0xFF0A0A0A);
+    int top = kHeader + 24;
+    font_.draw(c, kPad, top, "Open the WebUI", 20, C_TEXT);
+    font_.draw(c, kPad, top + 30, "On a phone or a PC on the same network", 13, C_DIM);
+    int y = top + 64;
+    if (qr_n_ > 0) {
+        int mp = std::max(2, std::min(8, (kWidth - 2 * kPad - 40) / (qr_n_ + 8)));
+        int side = (qr_n_ + 8) * mp, x = (kWidth - side) / 2;
+        c.fill(x, y, side, side, 0xFFFFFFFF);
+        for (int yy = 0; yy < qr_n_; yy++)
+            for (int xx = 0; xx < qr_n_; xx++)
+                if (qr_mods_[(size_t)yy * qr_n_ + xx]) c.fill(x + (xx + 4) * mp, y + (yy + 4) * mp, mp, mp, 0xFF000000);
+        y += side + 18;
+    }
+    for (const auto& line : font_.wrap(url, 16, kWidth - 2 * kPad)) {
+        font_.draw(c, (kWidth - font_.width(line, 16)) / 2, y, line, 16, C_ACCENT);
+        y += font_.line(16);
+    }
+    draw_footer(c, "B Close");
 }
 
 void App::draw_rows(Canvas& c, int top, int bottom, const std::vector<Row>& rows, int sel, int scroll) {
