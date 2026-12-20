@@ -218,10 +218,14 @@ struct Tracked : Scanner::Sink {
 // A tool's input, output and metadata are never kept.
 struct Msg {
     std::string id, role, text, error;
+    std::string thinking;          // its reasoning parts, the end of them
+    int64_t thought_ms = 0;        // how long they took (the ones that ended)
+    bool thinking_open = false;    // its last part is reasoning that hasn't ended
     bool synthetic = false, done = false;
     std::deque<std::pair<std::string, std::string>> tools;   // title, status
 };
 constexpr size_t kMsgText = 3000;   // the end of a message's text kept
+constexpr size_t kMsgThinking = 1200;   // the end of its thinking kept
 constexpr size_t kMsgTools = 12;    // its last tools kept
 
 // The end of s, at most n bytes, at the start of a character.
@@ -240,6 +244,7 @@ struct MsgReader {
     Msg m;
     bool in_part = false, p_syn = false;
     std::string p_type, p_text, p_tool, p_title, p_status;
+    int64_t p_start = 0, p_end = 0;
     void start(int base) {
         m = Msg();
         b = base;
@@ -250,13 +255,21 @@ struct MsgReader {
             in_part = true;
             p_syn = false;
             p_type.clear(), p_text.clear(), p_tool.clear(), p_title.clear(), p_status.clear();
+            p_start = p_end = 0;
         }
     }
     void close(const Tracked& t) {
         if (t.depth != b + 2 || !in_part) return;
         in_part = false;
         if (p_syn) return;
-        if (p_type == "text" && !p_text.empty()) {
+        m.thinking_open = false;
+        if (p_type == "reasoning" && !p_text.empty()) {
+            if (!m.thinking.empty()) m.thinking += "\n\n";
+            m.thinking += p_text;
+            keep_end(m.thinking, kMsgThinking);
+            if (p_start && p_end > p_start) m.thought_ms += p_end - p_start;
+            m.thinking_open = !p_end;
+        } else if (p_type == "text" && !p_text.empty()) {
             if (!m.text.empty()) m.text += "\n\n";
             m.text += p_text;
             keep_end(m.text, kMsgText);
@@ -288,6 +301,10 @@ struct MsgReader {
         if (d == b && t.at(b) == "synthetic") m.synthetic = v == "true";
         else if (d == b + 1 && t.at(b) == "time" && t.at(d) == "completed") m.done = !v.empty() && v != "null" && v != "0";
         else if (in_part && d == b + 2 && t.at(d) == "synthetic") p_syn = v == "true";
+        else if (in_part && d == b + 3 && t.at(b + 2) == "time") {   // a part's own time (a tool's is in its state)
+            if (t.at(d) == "start") p_start = atoll(v.c_str());
+            else if (t.at(d) == "end") p_end = atoll(v.c_str());
+        }
     }
 };
 
@@ -549,6 +566,11 @@ Json disk_brief(const std::string& dir, const std::string& id, size_t limit, std
         b["role"] = m.role;
         b["text"] = tail(m.text, 1500);
         b["tools"] = tools;
+        if (!m.thinking.empty()) {   // as the agent's brief has it
+            b["thinking"] = m.thinking;
+            if (m.thinking_open && !m.done) b["thinking_live"] = true;
+            if (m.thought_ms > 0) b["thought_ms"] = (double)m.thought_ms;
+        }
         if (!m.error.empty()) b["error"] = m.error;
         b["done"] = m.role == "user" || m.done;
         arr.push_back(b);

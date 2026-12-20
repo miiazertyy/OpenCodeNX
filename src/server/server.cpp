@@ -277,7 +277,8 @@ Json messages_json(Engine& e, const std::string& id) {
 }
 
 // The last `limit` messages in short, for the in-game overlay (a few MB of
-// memory): role, text (its last 1500 bytes), the tools' titles and errors.
+// memory): role, text (its last 1500 bytes), its thinking (the last 1200),
+// the tools' titles and errors.
 Json brief_json(Engine& e, const std::string& id, size_t limit) {
     Json arr = Json::array();
     e.with_session(id, [&](const SessionInfo& s) {
@@ -287,28 +288,46 @@ Json brief_json(Engine& e, const std::string& id, size_t limit) {
         size_t from = shown.size() > limit ? shown.size() - limit : 0;
         for (size_t i = from; i < shown.size(); i++) {
             const MessageInfo& m = *shown[i];
-            std::string text;
+            std::string text, thinking;
             Json tools = Json::array();
+            bool thinking_live = false;
+            int64_t thought_ms = 0;
             for (const auto& p : m.parts) {
                 if (p.synthetic) continue;
+                thinking_live = false;   // only the last part can be thinking now
                 if (p.type == "text" && !p.text.empty()) text += (text.empty() ? "" : "\n\n") + p.text;
-                else if (p.type == "tool") {
+                else if (p.type == "reasoning" && !p.text.empty()) {
+                    thinking += (thinking.empty() ? "" : "\n\n") + p.text;
+                    if (p.time_start && p.time_end > p.time_start) thought_ms += p.time_end - p.time_start;
+                    thinking_live = !p.time_end && !m.completed;
+                    if (thinking_live && p.time_start) thought_ms += std::max<int64_t>(0, now_ms() - p.time_start);
+                } else if (p.type == "tool") {
                     Json t = Json::object();
                     t["title"] = utf8_truncate(p.state.title.empty() ? p.tool : p.state.title, 120);
                     t["status"] = p.state.status;
                     tools.push_back(t);
                 }
             }
-            if (text.size() > 1500) {
-                size_t cut = text.size() - 1500;
-                while (cut < text.size() && ((unsigned char)text[cut] & 0xC0) == 0x80) cut++;
-                text = "…" + text.substr(cut);
-            }
+            auto keep_end = [](std::string& t, size_t n) {
+                if (t.size() <= n) return;
+                size_t cut = t.size() - n;
+                while (cut < t.size() && ((unsigned char)t[cut] & 0xC0) == 0x80) cut++;
+                t = "…" + t.substr(cut);
+            };
+            keep_end(text, 1500);
+            keep_end(thinking, 1200);
             Json j = Json::object();
             j["id"] = m.id;
             j["role"] = m.role;
             j["text"] = text;
             j["tools"] = tools;
+            // Its thinking (the end of it), whether it's thinking now, and
+            // for how long it thought.
+            if (!thinking.empty()) {
+                j["thinking"] = thinking;
+                if (thinking_live) j["thinking_live"] = true;
+                if (thought_ms > 0) j["thought_ms"] = (double)thought_ms;
+            }
             if (!m.error.empty()) j["error"] = utf8_truncate(m.error, 300);
             j["done"] = m.role == "user" || m.completed > 0;
             arr.push_back(j);
@@ -1621,11 +1640,125 @@ void Server::handle(int fd) {
         Engine::VariantState st = e.session_variants(sid);
         Json j = Json::object();
         j["model"] = st.model;
+        {   // its name and provider's, as the overlay shows them
+            const ProviderInfo* p = nullptr;
+            ModelInfo mi;
+            if (!st.model.empty() && e.config().resolve_model(st.model, p, mi)) {
+                j["name"] = mi.name.empty() ? mi.id : mi.name;
+                j["provider"] = p->name;
+            }
+        }
         j["reasoning"] = st.reasoning;
         Json ids = Json::array();
         for (const auto& v : st.ids) ids.push_back(v);
         j["variants"] = ids;
         j["current"] = st.current;
+        json(fd, j);
+        return;
+    }
+    // The in-game overlay's model picker: the models that work now, small
+    // enough for the overlay's memory. Recent ones, the free ones, then each
+    // connected provider's; a provider with many models comes as a row
+    // ({id, title, count}) whose models ?provider=ID gives. Picking one is
+    // PATCH /session/ID {model} (or PATCH /config for new sessions).
+    if (m == "GET" && req.path == "/model/choices") {
+        std::string sid = req.param("session"), only = req.param("provider");
+        if (!sid.empty() && !e.has_session(sid)) { error(fd, 404, "no such session"); return; }
+        const Config& cfg = e.config();
+        constexpr size_t kInline = 12, kMax = 1000;
+        Engine::VariantState st = e.session_variants(sid);
+        Json j = Json::object();
+        j["current"] = st.model;
+        const ProviderInfo* cp = nullptr;
+        ModelInfo cm;
+        if (!st.model.empty() && cfg.resolve_model(st.model, cp, cm)) {
+            j["name"] = cm.name.empty() ? cm.id : cm.name;
+            j["provider"] = cp->name;
+        }
+        auto tokens = [](int64_t n) {
+            if (n <= 0) return std::string();
+            if (n >= 1000000) return std::to_string(n / 1000000) + (n % 1000000 >= 100000 ? "." + std::to_string(n % 1000000 / 100000) : "") + "M";
+            return std::to_string(n / 1000) + "K";
+        };
+        auto entry = [&](const ProviderInfo& p, const ModelInfo& mi, const std::string& detail) {
+            Json x = Json::object();
+            x["ref"] = p.id + "/" + mi.id;
+            x["name"] = mi.name.empty() ? mi.id : mi.name;
+            std::string d = detail;
+            if (d.empty()) {
+                d = tokens(mi.context);
+                if (mi.reasoning) d += std::string(d.empty() ? "" : " \xC2\xB7 ") + "reasoning";
+                if (mi.images) d += std::string(d.empty() ? "" : " \xC2\xB7 ") + "vision";
+            }
+            x["detail"] = d;
+            if (mi.free) x["free"] = true;
+            return x;
+        };
+        auto works = [&](const ProviderInfo& p, const ModelInfo& mi) {
+            return cfg.listed(mi) && mi.api != "none" && p.usable(mi);
+        };
+        // Connected, as the app's picker has it, and providers set up in
+        // opencodenx.json (a local server needs no key).
+        auto connected = [](const ProviderInfo& p) {
+            return p.supported() && p.has_key() && (p.needs_key || !p.builtin || p.id == "ollama" || p.id == "lmstudio");
+        };
+        Json groups = Json::array();
+        if (!only.empty()) {
+            const ProviderInfo* p = nullptr;
+            for (const auto& x : cfg.providers)
+                if (x.id == only) p = &x;
+            if (!p) { error(fd, 404, "unknown provider " + only); return; }
+            Json g = Json::object(), ms = Json::array();
+            g["title"] = p->name;
+            size_t more = 0;
+            for (const auto& mi : p->models) {
+                if (!works(*p, mi)) continue;
+                if (ms.size() < kMax) ms.push_back(entry(*p, mi, ""));
+                else more++;
+            }
+            g["models"] = ms;
+            if (more) g["more"] = (double)more;
+            groups.push_back(g);
+        } else {
+            std::set<std::string> free_shown;
+            Json recent = Json::array();
+            for (size_t i = 0; i < cfg.recent_models.size() && recent.size() < 5; i++) {
+                const ProviderInfo* p = nullptr;
+                ModelInfo mi;
+                if (cfg.resolve_model(cfg.recent_models[i], p, mi) && works(*p, mi)) recent.push_back(entry(*p, mi, p->name));
+            }
+            if (recent.size()) groups.push_back(Json::object().set("title", "Recent").set("models", recent));
+            // Free models first, as OpenCode shows them: they work without a key.
+            for (const auto& p : cfg.providers) {
+                if (!p.keyless || !p.supported()) continue;
+                Json ms = Json::array();
+                for (const auto& mi : p.models)
+                    if (mi.free && works(p, mi) && ms.size() < kMax) ms.push_back(entry(p, mi, ""));
+                if (!ms.size()) continue;
+                free_shown.insert(p.id);
+                groups.push_back(Json::object().set("title", "Free \xC2\xB7 " + p.name).set("models", ms));
+            }
+            for (const auto& p : cfg.providers) {
+                if (!connected(p)) continue;
+                size_t n = 0;
+                for (const auto& mi : p.models)
+                    if (works(p, mi) && !(mi.free && free_shown.count(p.id))) n++;
+                if (!n) continue;
+                Json g = Json::object();
+                g["title"] = p.name;
+                if (n > kInline) {
+                    g["id"] = p.id;
+                    g["count"] = (double)n;
+                } else {
+                    Json ms = Json::array();
+                    for (const auto& mi : p.models)
+                        if (works(p, mi) && !(mi.free && free_shown.count(p.id))) ms.push_back(entry(p, mi, ""));
+                    g["models"] = ms;
+                }
+                groups.push_back(g);
+            }
+        }
+        j["groups"] = groups;
         json(fd, j);
         return;
     }

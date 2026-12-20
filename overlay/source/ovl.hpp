@@ -133,7 +133,7 @@ public:
     void log(const std::string& line, const std::string& extra = "");
 
     enum Tab { T_AGENT, T_TASKS, T_CHEATS, T_VALUES, T_MACROS, T_COUNT };
-    enum Screen { S_HOME, S_SESSION, S_KEYBOARD };
+    enum Screen { S_HOME, S_SESSION, S_KEYBOARD, S_MODELS };
 
 private:
     // kind: "app", "chat" (the sysmodule's chat agent) or "" (an older
@@ -170,7 +170,18 @@ private:
     void draw_session(Canvas& c);
     void draw_keyboard(Canvas& c);
     void draw_footer(Canvas& c, const std::string& hints);
-    void draw_list(Canvas& c, int top, int bottom);
+    void draw_list(Canvas& c, int top, int bottom) { draw_rows(c, top, bottom, rows_, sel_, scroll_); }
+    void draw_rows(Canvas& c, int top, int bottom, const std::vector<Row>& rows, int sel, int scroll);
+    // The model picker (S_MODELS): the agent's GET /model/choices, for the
+    // open session (sid) or for new sessions (""); a provider with many
+    // models opens on its own (provider).
+    void open_models(const std::string& sid, const std::string& provider = "");
+    void models_input(const Input& in);
+    void draw_models(Canvas& c);
+    void pick_model(const Row& r);
+    // The model of the open session (sid) or of new sessions (""), asked of
+    // the agent (GET /variant).
+    void refresh_model(const std::string& sid);
     void play_macro(const std::string& name);
     void record_macro();
     void close_paused();
@@ -257,6 +268,19 @@ private:
     void lay_out_session();
     void scroll_session(const Input& in, bool lists_options);
     void open_session(const std::string& id, const std::string& title);
+
+    // The model picker: its rows (headers, models, providers to open),
+    // which is picked and where the list is, the main list kept while a
+    // provider's is open, and where B goes back to.
+    std::vector<Row> mrows_, mrows_main_;
+    int msel_ = 0, mscroll_ = 0, msel_main_ = 0, mscroll_main_ = 0;
+    std::string msid_, mprovider_, mtitle_, merr_;
+    bool mloading_ = false;
+    Screen mback_ = S_HOME;
+    // The open session's model and new sessions' ("name · provider"), and
+    // when the latter was asked.
+    std::string smodel_, new_model_;
+    uint64_t new_model_at_ = 0;
 
     // The keyboard.
     std::string kb_text_, kb_purpose_;

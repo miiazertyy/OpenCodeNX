@@ -32,9 +32,11 @@ constexpr uint32_t C_BG = 0xEB0A0A0A, C_LINE = 0xFF2A2A2A, C_TEXT = 0xFFEDEDED, 
                    C_CARD = 0xFF161616, C_KEY = 0xFF202020,
                    // The chat: your messages' cards, the tools' rows, code.
                    // The layer keeps 4 bits a channel: these stay 0x11 apart.
-                   C_USER = 0xFF222222, C_TOOL = 0xFF111111, C_CODE = 0xFF111111, C_CODE_TEXT = 0xFFD4D4D4;
+                   C_USER = 0xFF222222, C_TOOL = 0xFF111111, C_CODE = 0xFF111111, C_CODE_TEXT = 0xFFD4D4D4,
+                   C_THINK = 0xFF9C9C9C, C_THINK_BAR = 0xFF3A3A3A;
 
 constexpr int kHeader = 64, kTabs = 40, kFooter = 40, kRow = 52, kPad = 16;
+constexpr int kSessionHead = 50;   // a session's title and model, above its messages
 
 std::string read_file(const std::string& path) {
     std::string out;
@@ -490,6 +492,12 @@ void App::refresh_agent_lists() {
             // every poll: each request left waiting costs the agent a thread.
             list_retry_at_ = r.error == "no answer in time" ? now_ + 15000 : 0;
             if (r.ok()) sessions_ = r.json;
+            // It answers: new sessions' model, every 30 s (asked only of an
+            // agent that answers, as each request left waiting costs it).
+            if (r.ok() && now_ >= new_model_at_) {
+                new_model_at_ = now_ + 30000;
+                refresh_model("");
+            }
             sessions_err_ = r.ok() ? "" : r.error.empty() ? "the agent answered " + std::to_string(r.status) : r.error;
             // OpenCodeNX on this console, paused behind the HOME menu (it
             // runs there only as an application, not from the album): it
@@ -641,6 +649,7 @@ void App::tick(const Input& in, uint64_t now_ms) {
     if (!shown_) return;
     if (screen_ == S_KEYBOARD) keyboard_input(in);
     else if (screen_ == S_SESSION) session_input(in);
+    else if (screen_ == S_MODELS) models_input(in);
     else home_input(in);
     if (screen_ == S_HOME) rows_for_tab();
 }
@@ -678,6 +687,13 @@ void App::rows_for_tab() {
         n.text = "New session";
         n.sub = agent() ? "Ask the agent something" : "Ask something: it goes when an agent answers";
         rows_.push_back(n);
+        if (agent() && !paused_ && !agent_down_) {   // the agent answers: it can change the model
+            Row r;
+            r.kind = 12;
+            r.text = new_model_.empty() ? "Model" : "Model: " + new_model_;
+            r.sub = "For new sessions \xC2\xB7 A to change";
+            rows_.push_back(r);
+        }
         // The agent's list when it answers (it knows which sessions are
         // working); else the SD card's.
         bool live = agent() && sessions_err_.empty() && sessions_.is_array();
@@ -817,6 +833,7 @@ void App::activate(const Row& r) {
         open_session(r.id, r.kind == 4 ? r.text : "");
         break;
     case 3: open_keyboard("new"); break;
+    case 12: open_models(""); break;
     case 11:
         // The sysmodule's chat agent (never unasked: it takes memory games need).
         request("POST", env_.ocnxd + "/v1/agent/start", "{}", env_.ocnxd_token, [this](Reply& r) {
@@ -1080,9 +1097,11 @@ void App::open_session(const std::string& id, const std::string& title) {
     stotal_ = 0;
     starget_ = spos_ = svel_ = 0;
     sdrag_ = snewer_ = false;
+    smodel_.clear();
     screen_ = S_SESSION;
     next_poll_ = 0;
     refresh_session();
+    refresh_model(id);
 }
 
 namespace {
@@ -1217,6 +1236,11 @@ void App::session_input(const Input& in) {
         return;
     }
     if (in.down & K_A) open_keyboard("ask");
+    if (in.down & K_PLUS) {
+        if (agent()) open_models(sid_);
+        else toast("The models come from the agent, and none answers now");
+        return;
+    }
     // A message kept for an OpenCodeNX that doesn't answer (paused behind
     // the HOME menu): closed, the chat agent takes over and sends it.
     if ((in.down & K_Y) && stuck_app()) {
@@ -1253,8 +1277,10 @@ std::string App::describe() {
         for (size_t i = 0; i < rows_.size(); i++)
             out += std::string((int)i == sel_ ? "> " : "  ") + rows_[i].text + " | " + rows_[i].sub + "\n";
     } else if (screen_ == S_SESSION) {
-        out = "session " + stitle_ + (sbusy_ ? " (working)" : "") + "\n";
+        out = "session " + stitle_ + (sbusy_ ? " (working)" : "") + (smodel_.empty() ? "" : " [" + smodel_ + "]") + "\n";
         for (const auto& m : brief_.elements()) {
+            if (m["thinking"].is_string())
+                out += std::string(m["thinking_live"].boolean(false) ? "THINKING: " : "THOUGHT: ") + m["thinking"].str() + "\n";
             out += m["role"].str() + ": " + m["text"].str();
             for (const auto& t : m["tools"].elements()) out += " [" + t["title"].str() + " " + t["status"].str() + "]";
             out += "\n";
@@ -1263,6 +1289,15 @@ std::string App::describe() {
             if (p["sessionID"].str() == sid_) out += "ASK " + p["permission"].str() + ": " + p["title"].str() + "\n";
         if (stuck_app()) out += "STUCK Y closes OpenCodeNX\n";
         else if (waits_for_y()) out += "WAITS Y sends it again\n";
+    } else if (screen_ == S_MODELS) {
+        out = "models " + mtitle_ + (msid_.empty() ? " (new sessions)" : " (" + msid_ + ")") + "\n";
+        if (mloading_) out += "loading\n";
+        if (!merr_.empty()) out += "error: " + merr_ + "\n";
+        for (size_t i = 0; i < mrows_.size(); i++) {
+            const Row& r = mrows_[i];
+            out += std::string((int)i == msel_ ? "> " : "  ") + (r.kind == 20 ? "# " : r.kind == 22 ? "> " : "") + r.text +
+                   (r.sub.empty() ? "" : " | " + r.sub) + (r.on ? " [in use]" : "") + "\n";
+        }
     } else {
         out = "keyboard " + kb_purpose_ + ": " + kb_text_ + "\n";
     }
@@ -1295,6 +1330,7 @@ void App::draw(Canvas& c) {
     toast_above_ = kHeight - kFooter;
     if (screen_ == S_HOME) draw_home(c);
     else if (screen_ == S_SESSION) draw_session(c);
+    else if (screen_ == S_MODELS) draw_models(c);
     else draw_keyboard(c);
     if (!toast_.empty() && now_ < toast_until_) {
         auto lines = font_.wrap(toast_, 14, kWidth - 4 * kPad);
@@ -1306,17 +1342,22 @@ void App::draw(Canvas& c) {
     }
 }
 
-void App::draw_list(Canvas& c, int top, int bottom) {
+void App::draw_rows(Canvas& c, int top, int bottom, const std::vector<Row>& rows, int sel, int scroll) {
     int vis = (bottom - top) / kRow;
-    for (int i = 0; i < vis && scroll_ + i < (int)rows_.size(); i++) {
-        const Row& r = rows_[scroll_ + i];
+    for (int i = 0; i < vis && scroll + i < (int)rows.size(); i++) {
+        const Row& r = rows[scroll + i];
         int y = top + i * kRow;
-        if (scroll_ + i == sel_) {
+        if (r.kind == 20) {   // a header: a group's name, low in its row
+            font_.draw(c, kPad, y + kRow - 24, font_.fit(r.text, 13, kWidth - 2 * kPad), 13, C_ACCENT);
+            c.fill(kPad, y + kRow - 3, kWidth - 2 * kPad, 1, C_LINE);
+            continue;
+        }
+        if (scroll + i == sel) {
             c.fill(0, y, kWidth - 1, kRow, C_SEL);
             c.fill(0, y, 3, kRow, C_ACCENT);
         }
-        uint32_t tc = r.kind == 1 || r.kind == 2 ? C_ACCENT : C_TEXT;
-        int x = kPad;
+        uint32_t tc = r.kind == 1 || r.kind == 2 ? C_ACCENT : r.kind == 23 ? C_DIM : C_TEXT;
+        int x = kPad, right = kWidth - kPad - 14;
         if (r.kind == 6) {   // a switch
             c.frame(x, y + 16, 20, 20, r.on ? C_GOOD : C_DIM, 2);
             if (r.on) c.fill(x + 5, y + 21, 10, 10, C_GOOD);
@@ -1325,15 +1366,223 @@ void App::draw_list(Canvas& c, int top, int bottom) {
         if ((r.kind == 4 || r.kind == 5) && r.on) {   // working
             c.fill(kWidth - kPad - 8, y + 22, 8, 8, C_ACCENT);
         }
-        font_.draw(c, x, y + 7, font_.fit(r.text, 17, kWidth - x - kPad - 14), 17, tc);
-        font_.draw(c, x, y + 30, font_.fit(r.sub, 13, kWidth - x - kPad - 14), 13, C_DIM);
+        if (r.kind == 21 && r.on) {   // the model in use
+            const char* t = "In use";
+            int w = font_.width(t, 12) + 14;
+            c.frame(kWidth - kPad - w, y + 15, w, 22, C_ACCENT);
+            font_.draw(c, kWidth - kPad - w + 7, y + 18, t, 12, C_ACCENT);
+            right = kWidth - kPad - w - 8;
+            tc = C_ACCENT;
+        }
+        if (r.kind == 22) {   // a provider whose models open on their own
+            int ax = kWidth - kPad - 6, ay = y + kRow / 2;
+            for (int k = 0; k < 5; k++) c.fill(ax - 4 + k, ay - 4 + k, 2, 1, C_DIM), c.fill(ax - 4 + k, ay + 4 - k, 2, 1, C_DIM);
+            if (r.on) c.fill(x, y + 24, 6, 6, C_ACCENT), x += 14;
+            right = kWidth - kPad - 18;
+        }
+        font_.draw(c, x, y + 7, font_.fit(r.text, 17, right - x), 17, tc);
+        font_.draw(c, x, y + 30, font_.fit(r.sub, 13, right - x), 13, C_DIM);
         c.fill(kPad, y + kRow - 1, kWidth - 2 * kPad, 1, 0xFF1A1A1A);
     }
-    if ((int)rows_.size() > vis) {   // where the list is
-        int h = bottom - top, bh = std::max(24, h * vis / (int)rows_.size());
-        int by = top + (h - bh) * scroll_ / std::max(1, (int)rows_.size() - vis);
+    if ((int)rows.size() > vis) {   // where the list is
+        int h = bottom - top, bh = std::max(24, h * vis / (int)rows.size());
+        int by = top + (h - bh) * scroll / std::max(1, (int)rows.size() - vis);
         c.fill(kWidth - 4, by, 2, bh, C_LINE);
     }
+}
+
+// ── The model picker ──
+
+void App::refresh_model(const std::string& sid) {
+    const Agent* a = agent();
+    if (!a) return;
+    request("GET", agent_url("/variant" + (sid.empty() ? std::string() : "?session=" + sid)), "", a->token, [this, sid](Reply& r) {
+        if (!r.ok()) return;
+        std::string ref = r.json["model"].str(), name = r.json["name"].str(), prov = r.json["provider"].str();
+        if (name.empty() && !ref.empty()) name = ref.substr(ref.find('/') + 1);   // an older agent says only its id
+        std::string shown = name.empty() ? "" : name + (prov.empty() ? "" : " \xC2\xB7 " + prov);
+        if (sid.empty()) new_model_ = shown;
+        else if (sid == sid_) smodel_ = shown;
+    });
+}
+
+void App::open_models(const std::string& sid, const std::string& provider) {
+    const Agent* a = agent();
+    if (!a) { toast("The models come from the agent, and none answers now"); return; }
+    if (provider.empty()) {
+        if (screen_ != S_MODELS) mback_ = screen_;
+        msid_ = sid;
+        mtitle_ = "Model";
+    } else {   // kept, to go back to without asking again
+        mrows_main_ = mrows_;
+        msel_main_ = msel_;
+        mscroll_main_ = mscroll_;
+    }
+    mprovider_ = provider;
+    mrows_.clear();
+    msel_ = mscroll_ = 0;
+    merr_.clear();
+    mloading_ = true;
+    screen_ = S_MODELS;
+    std::string q = "/model/choices";
+    if (!sid.empty()) q += "?session=" + sid;
+    if (!provider.empty()) q += std::string(sid.empty() ? "?" : "&") + "provider=" + provider;
+    request("GET", agent_url(q), "", a->token, [this, sid, provider](Reply& r) {
+        if (screen_ != S_MODELS || sid != msid_ || provider != mprovider_) return;
+        mloading_ = false;
+        if (!r.ok()) {
+            merr_ = r.status == 404 && r.error.compare(0, 8, "no route") == 0
+                        ? "This agent's OpenCodeNX is older: update it to pick the model here"
+                        : r.error.empty() ? "The agent answered " + std::to_string(r.status) : r.error;
+            log("the models didn't load: " + merr_);
+            return;
+        }
+        std::string cur = r.json["current"].str();
+        int pick = -1;
+        for (const auto& g : r.json["groups"].elements()) {
+            if (!provider.empty()) {
+                mtitle_ = g["title"].str("Models");
+            } else {
+                Row h;
+                h.kind = 20;
+                h.text = g["title"].str();
+                mrows_.push_back(h);
+            }
+            if (g["models"].is_array()) {
+                for (const auto& m : g["models"].elements()) {
+                    Row x;
+                    x.kind = 21;
+                    x.id = m["ref"].str();
+                    x.text = m["name"].str(x.id);
+                    x.sub = m["detail"].str();
+                    if (m["free"].boolean(false)) x.sub += x.sub.empty() ? "Free" : " \xC2\xB7 Free";
+                    x.on = x.id == cur;
+                    if (x.on && pick < 0) pick = (int)mrows_.size();
+                    mrows_.push_back(x);
+                }
+            } else if (g["id"].is_string()) {
+                Row x;
+                x.kind = 22;
+                x.id = g["id"].str();
+                x.text = g["title"].str(x.id);
+                long n = (long)g["count"].integer();
+                x.on = cur.compare(0, x.id.size() + 1, x.id + "/") == 0;
+                x.sub = std::to_string(n) + (n == 1 ? " model" : " models") + (x.on ? " \xC2\xB7 the one in use is here" : "");
+                mrows_.push_back(x);
+            }
+            if (g["more"].integer() > 0) {
+                Row x;
+                x.kind = 23;
+                x.text = std::to_string(g["more"].integer()) + " more";
+                x.sub = "Pick them in OpenCodeNX or the WebUI";
+                mrows_.push_back(x);
+            }
+        }
+        if (mrows_.empty()) merr_ = "No model works now: connect a provider in OpenCodeNX or the WebUI";
+        if (pick < 0)
+            for (int i = 0; i < (int)mrows_.size() && pick < 0; i++)
+                if (mrows_[i].kind == 21 || mrows_[i].kind == 22) pick = i;
+        msel_ = std::max(0, pick);
+        int vis = (kHeight - kFooter - kHeader - kSessionHead) / kRow;
+        mscroll_ = std::max(0, msel_ - vis / 2);
+    });
+}
+
+void App::pick_model(const Row& r) {
+    const Agent* a = agent();
+    if (!a) { toast("The agent doesn't answer now"); return; }
+    std::string sid = msid_, name = r.text;
+    Json b = Json::object();
+    b["model"] = r.id;
+    request("PATCH", agent_url(sid.empty() ? "/config" : "/session/" + sid), b.dump(), a->token, [this, sid, name](Reply& rep) {
+        if (!rep.ok()) { toast("The model didn't change: " + rep.error); return; }
+        toast("Model: " + name + (sid.empty() ? " (for new sessions)" : ""));
+        log("model picked: " + name + (sid.empty() ? " for new sessions" : " for " + sid));
+        // The session's pick is new sessions' too, as in the app.
+        new_model_at_ = 0;
+        refresh_model("");
+        if (!sid.empty()) refresh_model(sid);
+    });
+    if (screen_ == S_MODELS) screen_ = mback_;
+    if (!sid.empty()) smodel_ = name;
+    else new_model_ = name;
+    std::vector<Row>().swap(mrows_);   // a provider's list can be long: its memory goes back
+    std::vector<Row>().swap(mrows_main_);
+}
+
+void App::models_input(const Input& in) {
+    int top = kHeader + kSessionHead, bottom = kHeight - kFooter, vis = (bottom - top) / kRow;
+    if (in.down & K_B) {
+        if (!mprovider_.empty()) {   // back to the whole list
+            mprovider_.clear();
+            mtitle_ = "Model";
+            mrows_.swap(mrows_main_);
+            mrows_main_.clear();
+            msel_ = msel_main_;
+            mscroll_ = mscroll_main_;
+            merr_.clear();
+            mloading_ = false;
+        } else {
+            screen_ = mback_;
+            std::vector<Row>().swap(mrows_);
+            std::vector<Row>().swap(mrows_main_);
+        }
+        return;
+    }
+    int n = (int)mrows_.size();
+    if (n == 0) return;
+    auto pickable = [&](int i) { return mrows_[i].kind == 21 || mrows_[i].kind == 22; };
+    auto step = [&](int d) {
+        for (int k = 0, i = msel_; k < n; k++) {
+            i = (i + d + n) % n;
+            if (pickable(i)) { msel_ = i; return; }
+        }
+    };
+    if (in.down & K_DOWN) step(1);
+    if (in.down & K_UP) step(-1);
+    if (in.down & (K_R | K_L)) {   // a page
+        int d = (in.down & K_R) ? 1 : -1;
+        int to = std::max(0, std::min(n - 1, msel_ + d * std::max(1, vis - 1)));
+        msel_ = to;
+        if (!pickable(msel_)) step(d > 0 ? 1 : -1);
+    }
+    if (in.tap && in.ty >= top && in.ty < bottom) {
+        int i = mscroll_ + (in.ty - top) / kRow;
+        if (i < n && pickable(i)) {
+            msel_ = i;
+            if (mrows_[i].kind == 22) open_models(msid_, mrows_[i].id);
+            else pick_model(mrows_[i]);
+            return;
+        }
+    }
+    if (msel_ < mscroll_) mscroll_ = msel_;
+    if (msel_ >= mscroll_ + vis) mscroll_ = msel_ - vis + 1;
+    // A header right above the first row shown comes into view with it.
+    if (mscroll_ > 0 && msel_ == mscroll_ && mrows_[mscroll_ - 1].kind == 20) mscroll_--;
+    if (in.down & K_A) {
+        if (!pickable(msel_)) return;
+        if (mrows_[msel_].kind == 22) open_models(msid_, mrows_[msel_].id);
+        else pick_model(mrows_[msel_]);
+    }
+}
+
+void App::draw_models(Canvas& c) {
+    int top = kHeader, bottom = kHeight - kFooter;
+    c.fill(0, top, kWidth, 1, C_LINE);
+    font_.draw(c, kPad, top + 6, font_.fit(mtitle_, 17, kWidth - 2 * kPad), 17, C_TEXT);
+    std::string sub = msid_.empty() ? "For new sessions" : "For " + (stitle_.empty() ? std::string("this session") : stitle_);
+    font_.draw(c, kPad, top + 29, font_.fit(sub, 12, kWidth - 2 * kPad), 12, C_DIM);
+    top += kSessionHead;
+    c.fill(0, top - 1, kWidth, 1, C_LINE);
+    auto note = [&](const std::string& t) {
+        auto lines = font_.wrap(t, 15, kWidth - 2 * kPad);
+        for (size_t i = 0; i < lines.size(); i++) font_.draw(c, kPad, top + 16 + (int)i * font_.line(15), lines[i], 15, C_DIM);
+    };
+    if (mloading_) note("Loading the models\xE2\x80\xA6");
+    else if (!merr_.empty()) note(merr_);
+    else draw_rows(c, top, bottom, mrows_, msel_, mscroll_);
+    draw_footer(c, !mprovider_.empty() ? "A Use   L/R Page   B Back to all"
+                   : mrows_.size() > (size_t)msel_ && mrows_[msel_].kind == 22 ? "A Open   L/R Page   B Back" : "A Use   L/R Page   B Back");
 }
 
 void App::draw_home(Canvas& c) {
@@ -1434,6 +1683,9 @@ void App::lay_out_session() {
         mixn(m["text"].string_ref().size());
         mixn(m["done"].boolean(false));
         mixn(m["error"].string_ref().size());
+        mixn(m["thinking"].string_ref().size());
+        mixn(m["thinking_live"].boolean(false));
+        mixn((uint64_t)(m["thought_ms"].number(0) / 1000));
         for (const auto& t : m["tools"].elements()) {
             mix(t["status"].string_ref());
             mixn(t["title"].string_ref().size());
@@ -1557,6 +1809,37 @@ void App::lay_out_session() {
         text(working ? "Agent \xC2\xB7 working\xE2\x80\xA6" : "Agent", 12, working ? C_ACCENT : C_DIM, L, R - L, 0, 0, "\x01mark",
              working ? C_ACCENT : 0xFF5A5A5A, 14);
         gap(4);
+        // Its thinking, behind a bar: all that came (its end) for the newest
+        // answer, the last lines of it for older ones.
+        const std::string& th = m["thinking"].string_ref();
+        if (!th.empty()) {
+            bool live = m["thinking_live"].boolean(false) && last && sbusy_;
+            int secs = (int)(m["thought_ms"].number(0) / 1000);
+            std::string head = live ? "Thinking\xE2\x80\xA6" : "Thought";
+            if (secs > 0) head += (live ? " " : " for ") + (secs >= 60 ? std::to_string(secs / 60) + "m " + std::to_string(secs % 60) + "s" : std::to_string(secs) + "s");
+            text(head, 12, live ? C_ACCENT : C_DIM, L + 12, R - L - 12, 0, live ? C_ACCENT : C_THINK_BAR);
+            std::string flat;   // no empty lines: it reads as one block
+            for (size_t i = 0; i < th.size();) {
+                size_t e = th.find('\n', i);
+                if (e == std::string::npos) e = th.size();
+                std::string ln = md_clean(th.substr(i, e - i));
+                if (ln.find_first_not_of(" \r") != std::string::npos) flat += (flat.empty() ? "" : "\n") + ln;
+                i = e + 1;
+            }
+            auto lines = font_.wrap(flat, 13, R - L - 24);
+            size_t keep = last ? lines.size() : 3, from = lines.size() > keep ? lines.size() - keep : 0;
+            for (size_t i = from; i < lines.size(); i++) {
+                SLine l;
+                l.t = i == from && from ? "\xE2\x80\xA6" + lines[i] : lines[i];
+                l.px = 13;
+                l.col = C_THINK;
+                l.h = font_.line(13);
+                l.x = L + 12;
+                l.bar = live ? C_ACCENT : C_THINK_BAR;
+                slines_.push_back(l);
+            }
+            gap(10);
+        }
         const auto& tools = m["tools"].elements();
         if (!tools.empty()) {
             size_t from = tools.size() > 5 ? tools.size() - 5 : 0;
@@ -1587,7 +1870,7 @@ void App::lay_out_session() {
         }
         const std::string& body = m["text"].string_ref();
         if (!body.empty()) markdown(body, L, R - L, C_TEXT, 0, 0);
-        else if (tools.empty() && !working && !m["error"].is_string()) text("(no text)", 13, C_DIM, L, R - L, 0, 0);
+        else if (tools.empty() && !working && !m["error"].is_string() && th.empty()) text("(no text)", 13, C_DIM, L, R - L, 0, 0);
         if (m["error"].is_string()) {
             gap(4);
             gap(4, 0, C_BAD);
@@ -1630,7 +1913,7 @@ void App::scroll_session(const Input& in, bool lists_options) {
     float dt = stick_at_ && now_ > stick_at_ ? (float)std::min<uint64_t>(now_ - stick_at_, 100) : 16.f;
     stick_at_ = now_;
     float maxs = (float)std::max(0, stotal_ - sroom_);
-    int top = kHeader + 40, bottom = kHeight - kFooter;
+    int top = kHeader + kSessionHead, bottom = kHeight - kFooter;
     bool moved = false;
     if (!lists_options) {
         uint64_t ud = in.held & (K_UP | K_DOWN);
@@ -1704,9 +1987,10 @@ void App::draw_session(Canvas& c) {
     bool sd = !agent() || agent_down_ || paused_;
     std::string tag = sbusy_ ? "Working" : sd ? "SD card" : "";
     int tw = tag.empty() ? 0 : font_.width(tag, 12) + 28;
-    font_.draw(c, kPad, top + 11, font_.fit(title, 17, kWidth - 2 * kPad - tw - 10), 17, C_TEXT);
+    font_.draw(c, kPad, top + 6, font_.fit(title, 17, kWidth - 2 * kPad - tw - 10), 17, C_TEXT);
+    if (!smodel_.empty()) font_.draw(c, kPad, top + 29, font_.fit(smodel_, 12, kWidth - 2 * kPad - tw - 10), 12, C_DIM);
     if (!tag.empty()) {
-        int x = kWidth - kPad - tw, y = top + 9;
+        int x = kWidth - kPad - tw, y = top + 14;
         c.frame(x, y, tw, 22, sbusy_ ? C_ACCENT : C_LINE);
         uint32_t dot = C_DIM;
         if (sbusy_) {
@@ -1716,7 +2000,7 @@ void App::draw_session(Canvas& c) {
         c.fill(x + 9, y + 7, 8, 8, dot);
         font_.draw(c, x + 22, y + 3, tag, 12, sbusy_ ? C_ACCENT : C_DIM);
     }
-    top += 40;
+    top += kSessionHead;
     c.fill(0, top - 1, kWidth, 1, C_LINE);
     if (sbusy_) {   // a light running along the line while it works
         int seg = 96, span = kWidth + seg, x = (int)(now_ / 3 % (uint64_t)span) - seg;
@@ -1818,13 +2102,21 @@ void App::draw_session(Canvas& c) {
                      : question ? "A Answer   Y Dismiss   B Back"
                      : stuck ? "Y Close OpenCodeNX   A Ask   B Back"
                      : waits_for_y() ? "Y Send again   A Ask   B Back"
-                     : sbusy_ ? "A Ask   X Stop   B Back   ZR Newest" : "A Ask   B Back   L/R Page   ZR Newest");
+                     : sbusy_ ? "A Ask   X Stop   + Model   B Back" : "A Ask   + Model   B Back   ZR Newest");
 }
 
 void App::draw_keyboard(Canvas& c) {
     int top = kHeader;
     c.fill(0, top, kWidth, 1, C_LINE);
     font_.draw(c, kPad, top + 10, kb_purpose_ == "new" ? "New session" : "Ask", 17, C_TEXT);
+    {   // the model it goes to
+        const std::string& mdl = kb_purpose_ == "new" ? new_model_ : smodel_;
+        if (!mdl.empty()) {
+            int lw = font_.width(kb_purpose_ == "new" ? "New session" : "Ask", 17) + 24;
+            std::string t = font_.fit(mdl, 12, kWidth - 2 * kPad - lw);
+            font_.draw(c, kWidth - kPad - font_.width(t, 12), top + 15, t, 12, C_DIM);
+        }
+    }
     // The text so far, its last lines.
     int bx = kPad, by = top + 40, bw = kWidth - 2 * kPad, bh = kKbTop - by - 16;
     c.fill(bx, by, bw, bh, C_CARD);

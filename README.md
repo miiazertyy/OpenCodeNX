@@ -882,7 +882,13 @@ working when the app is closed, and updates it with the app.
   once it answers; when that's OpenCodeNX paused behind the HOME menu, Y
   closes it and the chat agent sends it. The chat scrolls with the d-pad
   or left stick (held, it speeds up), the right stick, L and R a page, ZR
-  and ZL the newest and oldest, or a finger that drags and flings it. When its session list doesn't load,
+  and ZL the newest and oldest, or a finger that drags and flings it. The
+  agent's thinking shows above its answer, dimmed behind a bar, with how
+  long it thought ("Thinking…" while it does). The model is picked there
+  too: + in a session, or the Model row for new sessions, lists the recent
+  models, the free ones and each connected provider's (a provider with
+  many opens on its own list); the session's model shows under its title.
+  When its session list doesn't load,
   send the `/switch/OpenCodeNX/logs/` folder with the report: it says which request failed and how, and holds no keys.
   (After sleep or a Wi-Fi reconnect, the console's ports could stop
   answering until it restarted, which the overlay showed as this. The

@@ -12610,6 +12610,8 @@ TEST(overlay_chat) {
     step();
     std::string d = step();
     CHECK(contains(d, "Polish the chat | "));
+    CHECK(contains(d, "  Model | For new sessions"));   // the agent answers: its model can change
+    step(ovl::K_DOWN);
     step(ovl::K_DOWN);
     d = step(ovl::K_A);
     d = step();
@@ -12904,6 +12906,237 @@ TEST(overlay_log) {
     std::string t = logged();
     CHECK(contains(t, "  same\n          (2 more times)\n") && contains(t, "closed\n"));
     vfs::remove_tree("/ovl_log");
+}
+
+// The overlay picks the model (GET /model/choices: recent, free, each
+// connected provider's, a big provider as a row of its own; then PATCH the
+// session, or the config for new sessions) and shows the agent's thinking,
+// from the agent's /brief and from the SD card alike.
+TEST(overlay_models_and_thinking) {
+    using namespace ocnxd;
+    const std::string root = "/ovmt", data = root + "/data";
+    vfs::remove_tree(root);
+    vfs::mkdirs(data + "/sessions");
+    vfs::mkdirs(root + "/sd/switch/OpenCodeNX");
+    vfs::write_file(data + "/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"name\": \"Fake Local\", \"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": "
+                    "\"http://127.0.0.1:9/v1\"}, \"models\": {\"m1\": {\"name\": \"Model One\"}, \"m2\": {\"name\": \"Model Two\", "
+                    "\"reasoning\": true}}}}, \"model\": \"fake/m1\"}");
+    // A session whose answers thought: one done (3 s), one thinking now.
+    SessionStore store;
+    store.set_dir(data + "/sessions");
+    SessionInfo s;
+    s.id = "ses_think";
+    s.title = "Think";
+    s.title_generated = true;
+    s.model = "fake/m1";
+    s.cwd = root;
+    s.log_gen = 3;
+    MessageInfo u;
+    u.id = "msg_1";
+    u.role = "user";
+    Part t;
+    t.id = "prt_u";
+    t.type = "text";
+    t.text = "Why is the sky blue?";
+    u.parts.push_back(t);
+    s.messages.push_back(u);
+    MessageInfo a;
+    a.id = "msg_2";
+    a.role = "assistant";
+    a.model = "fake/m1";
+    a.created = 1000;
+    a.completed = 5000;
+    Part r;
+    r.id = "prt_r";
+    r.type = "reasoning";
+    r.text = "Rayleigh scattering.\n\nShorter wavelengths scatter more.";
+    r.time_start = 1000;
+    r.time_end = 4000;
+    a.parts.push_back(r);
+    Part at;
+    at.id = "prt_t";
+    at.type = "text";
+    at.text = "Because blue light scatters most.";
+    a.parts.push_back(at);
+    s.messages.push_back(a);
+    MessageInfo u2 = u;
+    u2.id = "msg_3";
+    u2.parts[0].text = "And sunsets?";
+    s.messages.push_back(u2);
+    MessageInfo b;
+    b.id = "msg_4";
+    b.role = "assistant";
+    b.model = "fake/m1";
+    b.created = now_ms() - 2000;
+    Part r2;
+    r2.id = "prt_r2";
+    r2.type = "reasoning";
+    r2.text = "The light goes through more air";
+    r2.time_start = now_ms() - 2000;
+    b.parts.push_back(r2);
+    s.messages.push_back(b);
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+
+    // The SD card's reader: the thinking, how long it took, and the one
+    // still thinking.
+    std::string derr;
+    Json db = ovl::disk_brief(vfs::real(data + "/sessions"), "ses_think", 30, nullptr, &derr);
+    CHECK(db.size() == 4);
+    CHECK(contains(db[1]["thinking"].str(), "Rayleigh") && contains(db[1]["thinking"].str(), "scatter more"));
+    CHECK(db[1]["thought_ms"].integer() == 3000 && !db[1].has("thinking_live"));
+    CHECK(db[3]["thinking_live"].boolean(false) && contains(db[3]["thinking"].str(), "more air"));
+    CHECK(!db[0].has("thinking"));
+
+    // ocnxd, and the agent's server.
+    FakeBackend be;
+    ocnxd::Server cs(be, vfs::real(root + "/sd/switch/OpenCodeNX"), vfs::real(root + "/sd"));
+    ocnxd::Config cfg;
+    cfg.token = "0123456789abcdef0123456789abcdef";
+    cfg.port = 0;
+    std::string err;
+    CHECK(cs.listen(cfg, err));
+    std::thread cth([&] { cs.serve(); });
+    Json conf = Json::object();
+    conf["token"] = cfg.token;
+    conf["port"] = cs.port();
+    conf["enabled"] = true;
+    vfs::write_file(data + "/console-control.json", conf.dump());
+    vfs::write_file(root + "/sd/switch/OpenCodeNX/console-control.json", conf.dump());
+    Engine e;
+    e.init(data, root);
+    e.config().auto_compact = false;
+    e.config().server_pairing = true;
+    CHECK(e.config().set_api_key("openrouter", "sk-or-test", &err));
+    oc::Server srv(e);
+    int port = 0;
+    for (int p = 48101; p < 48130 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    std::string base = "http://127.0.0.1:" + std::to_string(port), tok = srv.overlay_token();
+    auto get = [&](const std::string& path) { return ovl::http("GET", base + path, "", tok, 5000); };
+
+    // The brief: the thinking, as the SD card's reader has it.
+    Json br = get("/session/ses_think/brief?limit=30").json;
+    CHECK(br.size() == 4);
+    CHECK(contains(br[1]["thinking"].str(), "Rayleigh") && br[1]["thought_ms"].integer() == 3000 && !br[1].has("thinking_live"));
+    CHECK(contains(br[3]["thinking"].str(), "more air") && !br[0].has("thinking"));
+    // The model's name, for the overlay's header.
+    Json v = get("/variant?session=ses_think").json;
+    CHECK(v["model"].str() == "fake/m1" && v["name"].str() == "Model One" && v["provider"].str() == "Fake Local");
+    // The choices: the free models, the provider set up here (its models
+    // in the list), OpenRouter (connected, with too many: a row).
+    Json mc = get("/model/choices?session=ses_think").json;
+    CHECK(mc["current"].str() == "fake/m1" && mc["name"].str() == "Model One");
+    const Json* fake = nullptr;
+    const Json* orr = nullptr;
+    const Json* freeg = nullptr;
+    for (const auto& g : mc["groups"].elements()) {
+        if (g["title"].str() == "Fake Local") fake = &g;
+        if (g["title"].str() == "OpenRouter") orr = &g;
+        if (starts_with(g["title"].str(), "Free \xC2\xB7 ")) freeg = &g;
+    }
+    CHECK(fake && (*fake)["models"].size() == 2 && (*fake)["models"][0]["ref"].str() == "fake/m1" &&
+          (*fake)["models"][1]["name"].str() == "Model Two" && contains((*fake)["models"][1]["detail"].str(), "reasoning"));
+    CHECK(orr && (*orr)["id"].str() == "openrouter" && (*orr)["count"].integer() > 12 && !(*orr).has("models"));
+    bool all_free = freeg && (*freeg)["models"].size() > 0;
+    if (freeg)
+        for (const auto& m : (*freeg)["models"].elements()) all_free = all_free && m["free"].boolean(false);
+    CHECK(all_free);
+    // A provider's models on their own: all of them.
+    Json one = get("/model/choices?session=ses_think&provider=openrouter").json;
+    bool refs = one["groups"].size() == 1 && orr && (int64_t)one["groups"][0]["models"].size() == (*orr)["count"].integer();
+    for (const auto& m : one["groups"][0]["models"].elements()) refs = refs && starts_with(m["ref"].str(), "openrouter/");
+    CHECK(refs);
+    CHECK(get("/model/choices?session=ses_nope").status == 404);
+    CHECK(get("/model/choices?provider=nope").status == 404);
+
+    // The overlay.
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = vfs::real(root + "/sd");
+    {
+        ovl::App app(env, font);
+        uint64_t now = 1000;
+        const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+        auto step = [&](uint64_t keys = 0, const char* shot = nullptr) {
+            ovl::Input in;
+            in.down = keys;
+            app.tick(in, now);
+            app.settle();
+            app.tick(ovl::Input(), now);
+            app.settle();
+            now += 1600;
+            app.tick(ovl::Input(), now);
+            app.settle();
+            if (png_dir && shot) {
+                ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+                app.draw(c);
+                std::string png = c.png();
+                if (FILE* f = fopen((std::string(png_dir) + "/" + shot + ".png").c_str(), "wb")) {
+                    fwrite(png.data(), 1, png.size(), f);
+                    fclose(f);
+                }
+            }
+            return app.describe();
+        };
+        // Down until the line picked starts with `what`.
+        auto down_to = [&](const std::string& what) {
+            std::string d = app.describe();
+            for (int i = 0; i < 80 && !contains(d, "\n> " + what); i++) d = step(ovl::K_DOWN);
+            return contains(d, "\n> " + what);
+        };
+        step();
+        std::string d = step(0, "models-home");
+        CHECK(contains(d, "  Model: Model One \xC2\xB7 Fake Local | For new sessions"));
+        // New sessions' model: the list, then Model Two.
+        CHECK(down_to("Model: "));
+        d = step(ovl::K_A, "models");
+        CHECK(d.find("models Model (new sessions)\n") == 0);
+        CHECK(contains(d, "# Fake Local\n") && contains(d, "Model One | ") && contains(d, "[in use]"));
+        CHECK(contains(d, "> OpenRouter | ") && contains(d, "# Free \xC2\xB7 "));
+        CHECK(contains(d, "\n> Model One | "));   // the one in use is picked to start with
+        CHECK(down_to("Model Two"));
+        d = step(ovl::K_A);
+        CHECK(d.find("home agent\n") == 0 && contains(d, "toast: Model: Model Two (for new sessions)"));
+        CHECK_EQ(e.config().model, std::string("fake/m2"));
+        d = step();
+        CHECK(contains(d, "  Model: Model Two \xC2\xB7 Fake Local | ") || contains(d, "> Model: Model Two \xC2\xB7 Fake Local | "));
+        // The session: its model in the header, and its thinking.
+        CHECK(down_to("Think | "));
+        d = step(ovl::K_A);
+        d = step(0, "thinking");
+        CHECK(d.find("session Think [Model One \xC2\xB7 Fake Local]\n") == 0);
+        CHECK(contains(d, "THOUGHT: Rayleigh scattering.") && contains(d, "more air"));
+        // + : the session's model, from OpenRouter's own list; B goes back
+        // to the whole list.
+        d = step(ovl::K_PLUS);
+        CHECK(d.find("models Model (ses_think)\n") == 0);
+        CHECK(down_to("> OpenRouter"));
+        d = step(ovl::K_A, "models-provider");
+        CHECK(d.find("models OpenRouter (ses_think)\n") == 0 && !contains(d, "# "));
+        d = step(ovl::K_B);
+        CHECK(d.find("models Model (ses_think)\n") == 0 && contains(d, "\n> > OpenRouter"));
+        d = step(ovl::K_A);
+        CHECK(d.find("models OpenRouter (ses_think)\n") == 0);
+        std::string first = d.substr(d.find("\n> ") + 3);
+        first = first.substr(0, first.find(" | "));
+        d = step(ovl::K_A);
+        CHECK(d.find("session Think") == 0 && contains(d, "toast: Model: " + first));
+        CHECK(starts_with(e.session_variants("ses_think").model, "openrouter/"));
+        d = step();
+        CHECK(contains(d.substr(0, d.find('\n')), first + " \xC2\xB7 OpenRouter]"));
+        // A provider's whole list fits: no "more".
+        CHECK(!contains(d, " more | Pick them"));
+    }
+    srv.stop();
+    cs.stop();
+    cth.join();
+    e.shutdown();
+    vfs::remove_tree(root);
 }
 
 // OpenCodeNX Dev Installer (devinstaller/): finding the newest build of main in
