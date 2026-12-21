@@ -1,5 +1,6 @@
 // ctl_server.cpp: ocnxd's HTTP server and its routes.
 #include "ctl.hpp"
+#include "../../src/core/report.hpp"
 
 #include <arpa/inet.h>
 #include <cerrno>
@@ -1039,26 +1040,30 @@ void Server::connection(int fd, bool web_port) {
         bool live_route = live_path == "/v1/live" || live_path == "/v1/live/video";
         std::string lower_up = upgrade;
         for (auto& c : lower_up) c = (char)tolower((unsigned char)c);
-        if (live_route && method == "GET" && lower_up == "websocket" && !ws_key.empty()) {
-            bool allowed;
-            if (web_port) {
-                bool open;
-                {
-                    std::lock_guard<std::mutex> g(cfg_mu_);
-                    open = cfg_.web_open;
-                }
-                std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
-                allowed = open || device_allowed(token);
-            } else {
-                allowed = authorized(auth, query);
+        auto allowed_here = [&] {
+            if (!web_port) return authorized(auth, query);
+            bool open;
+            {
+                std::lock_guard<std::mutex> g(cfg_mu_);
+                open = cfg_.web_open;
             }
-            if (allowed) {
-                live(fd, ws_key, live_path == "/v1/live/video", query);
-                done_with(fd);
-                conns_--;
-                note_heap(false);
-                return;
-            }
+            std::string token = auth.compare(0, 7, "Bearer ") == 0 ? auth.substr(7) : query_get(query, "password");
+            return open || device_allowed(token);
+        };
+        if (live_route && method == "GET" && lower_up == "websocket" && !ws_key.empty() && allowed_here()) {
+            live(fd, ws_key, live_path == "/v1/live/video", query);
+            done_with(fd);
+            conns_--;
+            note_heap(false);
+            return;
+        }
+        // The report for help goes out from the SD card, a piece at a time.
+        if (live_path == "/v1/report.zip" && method == "GET" && allowed_here()) {
+            send_report(fd);
+            done_with(fd);
+            conns_--;
+            note_heap(false);
+            return;
         }
         size_t hsize = 0, hfree = 0, hpeak = 0;
         bool known = be_.heap(hsize, hfree, hpeak);
@@ -1105,6 +1110,94 @@ void Server::connection(int fd, bool web_port) {
     done_with(fd);
     conns_--;
     note_heap(false);
+}
+
+Json Server::status_json() {
+    Json res = be_.info();
+    res["version"] = kVersion;
+    res["build"] = kBuild;
+    res["uptime_s"] = (double)((be_.now_ms() - started_) / 1000);
+    uint64_t prog = 0, pid = 0;
+    std::string e;
+    if (be_.running(prog, pid, e) && prog) {
+        Json app = Json::object();
+        app["program_id"] = tid(prog);
+        app["pid"] = (double)pid;
+        std::vector<AppInfo> apps;
+        if (be_.apps(apps, e))
+            for (auto& a : apps)
+                if (a.id == prog) { app["name"] = a.name; app["version"] = a.version; }
+        ProcInfo p;
+        if (be_.process(p, e)) app["build_id"] = build_id_hex(p);
+        res["app"] = app;
+    } else res["app"] = nullptr;
+    res["controller"] = be_.pad_attached();
+    res["search"] = search_.state();
+    res["dot"] = dot_name((Dot)dot_.load());
+    std::lock_guard<std::mutex> g(dot_mu_);
+    if (!dot_err_.empty()) res["dot_error"] = dot_err_;
+    return res;
+}
+
+std::string Server::report_info() {
+    std::string t = std::string("Sysmodule: OpenCodeNX's, version ") + kVersion + ", build " + kBuild + ", running for " +
+                    std::to_string((be_.now_ms() - started_) / 1000) + " s\n";
+    t += "The console has been on for " + std::to_string(be_.uptime_ms() / 60000) + " min\n";
+    std::string st = agent_state();
+    t += "Chat agent: " + std::string(be_.program_running(kChatAgent) ? "running" : "not running") + (st.empty() ? "" : " (" + st + ")") + "\n";
+    size_t hsize = 0, hfree = 0, hpeak = 0;
+    if (be_.heap(hsize, hfree, hpeak))
+        t += "Sysmodule heap: " + std::to_string((hsize - hfree) / 1024) + " KB of " + std::to_string(hsize / 1024) + " KB in use, " +
+             std::to_string(hpeak / 1024) + " KB at most\n";
+    uint64_t sys_free = 0;
+    if (be_.system_memory(sys_free)) t += "System pool: " + std::to_string(sys_free / 1024) + " KB free\n";
+    Backend::Limits lim;
+    if (be_.system_limits(lim))
+        t += "Left in the System resource limit: " + std::to_string(lim.threads) + " threads, " + std::to_string(lim.events) +
+             " events, " + std::to_string(lim.sessions) + " sessions\n";
+    t += "\nSysmodule status (GET /v1/status):\n" + status_json().dump(2) + "\n";
+    return t;
+}
+
+void Server::send_report(int fd) {
+    std::lock_guard<std::mutex> g(report_mu_);
+    oc::report::Options o;
+    o.data_dir = data_dir_;
+    o.sd_root = sd_root_;
+    o.out = data_dir_ + "/logs/report.zip";
+    o.made_by = std::string("the sysmodule (the app was closed), OpenCodeNX ") + kBuild;
+    int64_t now = (int64_t)time(nullptr);
+    o.now = now > 946684800 ? now : 0;
+    o.info = report_info();
+    std::vector<AppInfo> apps;
+    bool listed = false;
+    o.name_of = [&](const std::string& id) {
+        std::string e;
+        if (!listed) listed = be_.apps(apps, e) || true;
+        for (const auto& a : apps)
+            if (tid(a.id) == id) return a.name;
+        return std::string();
+    };
+    oc::report::Result r = oc::report::write(o);
+    FILE* f = r.ok ? fopen(o.out.c_str(), "rb") : nullptr;
+    if (!f) {
+        std::string body = "{\"ok\":false,\"error\":\"" + (r.ok ? std::string("the report couldn't be read back") : r.error) + "\"}";
+        std::string head = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
+                           "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        send_all(fd, head.data(), head.size()) && send_all(fd, body.data(), body.size());
+        note("report: " + (r.ok ? std::string("couldn't read it back") : r.error));
+        return;
+    }
+    std::string head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: " + std::to_string(r.size) +
+                       "\r\nContent-Disposition: attachment; filename=\"" + oc::report::download_name(o.now) +
+                       "\"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    bool sent = send_all(fd, head.data(), head.size());
+    char buf[8192];
+    size_t n;
+    while (sent && (n = fread(buf, 1, sizeof buf, f)) > 0) sent = send_all(fd, buf, n);
+    fclose(f);
+    note("report: " + std::to_string(r.files.size()) + " files, " + std::to_string(r.size / 1024) + " KB" +
+         (sent ? "" : ", the browser left before it was all sent"));
 }
 
 void Server::note_heap(bool start) {
@@ -1541,29 +1634,7 @@ void Server::handle(const std::string& method, const std::string& path, const st
     bool ok = true;
 
     if (path == "/v1/status" && get) {
-        res = be_.info();
-        res["version"] = kVersion;
-        res["build"] = kBuild;
-        res["uptime_s"] = (double)((be_.now_ms() - started_) / 1000);
-        uint64_t prog = 0, pid = 0;
-        std::string e;
-        if (be_.running(prog, pid, e) && prog) {
-            Json app = Json::object();
-            app["program_id"] = tid(prog);
-            app["pid"] = (double)pid;
-            std::vector<AppInfo> apps;
-            if (be_.apps(apps, e))
-                for (auto& a : apps)
-                    if (a.id == prog) { app["name"] = a.name; app["version"] = a.version; }
-            ProcInfo p;
-            if (be_.process(p, e)) app["build_id"] = build_id_hex(p);
-            res["app"] = app;
-        } else res["app"] = nullptr;
-        res["controller"] = be_.pad_attached();
-        res["search"] = search_.state();
-        res["dot"] = dot_name((Dot)dot_.load());
-        std::lock_guard<std::mutex> g(dot_mu_);
-        if (!dot_err_.empty()) res["dot_error"] = dot_err_;
+        res = status_json();
     } else if (path == "/v1/screen.jpg" && get) {
         std::string jpg;
         looked();

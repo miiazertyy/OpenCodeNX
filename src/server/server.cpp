@@ -26,6 +26,7 @@
 #include "../core/nxsh_git.hpp"
 #include "../core/permission.hpp"
 #include "../core/pty.hpp"
+#include "../core/report.hpp"
 #include "../core/runner.hpp"
 #include "../core/updater.hpp"
 #include "../core/variant.hpp"
@@ -118,6 +119,21 @@ void respond(int fd, int code, const std::string& body, const std::string& type 
 }
 
 void json(int fd, const Json& j, int code = 200) { respond(fd, code, j.dump()); }
+
+#ifndef OCNX_AGENTD
+// The report for help, made afresh and sent as a download.
+void send_report(int fd, Engine& e, const std::string& by) {
+    report::Result r = report::make(e, by);
+    std::string data;
+    if (!r.ok || !vfs::read_file(e.data_dir() + "/logs/report.zip", data, 64u << 20)) {
+        json(fd, Json::object().set("error", r.ok ? std::string("the report couldn't be read back") : r.error), 500);
+        return;
+    }
+    int64_t now = (int64_t)time(nullptr);
+    respond(fd, 200, data, "application/zip",
+            "Content-Disposition: attachment; filename=\"" + report::download_name(now > 946684800 ? now : 0) + "\"\r\n");
+}
+#endif
 
 // The picture type of a file's bytes, or "" when it isn't one.
 std::string image_type(const std::string& d) {
@@ -509,6 +525,13 @@ std::string Server::pair_url(const std::string& extra) {
     if (auth_required()) frag = "pair=" + clean_code(pairing_code());
     if (!extra.empty()) frag += (frag.empty() ? "" : "&") + extra;
     return url() + (frag.empty() ? "" : "#" + frag);
+}
+
+std::string Server::report_link() {
+    std::lock_guard<std::mutex> g(report_mu_);
+    report_key_ = platform::random_hex(16);
+    report_key_until_ = platform::uptime_ms() + 15 * 60 * 1000;
+    return url() + "report.zip?key=" + report_key_;
 }
 
 void Server::load_devices() {
@@ -1107,6 +1130,19 @@ void Server::handle(int fd) {
         runner::hub().serve(fd, id, runner::session_key(key, pc_nonce, nonce));
         return;
     }
+#ifndef OCNX_AGENTD
+    // The report for help, for the phone that scanned the app's QR code.
+    if (m == "GET" && req.path == "/report.zip" && !req.param("key").empty()) {
+        bool good;
+        {
+            std::lock_guard<std::mutex> g(report_mu_);
+            good = !report_key_.empty() && req.param("key") == report_key_ && platform::uptime_ms() < report_key_until_;
+        }
+        if (!good) { error(fd, 403, "This link is old: open + \u203a Report for help on the console again."); return; }
+        send_report(fd, e, "a phone (the app's QR code)");
+        return;
+    }
+#endif
     if (auth_required()) {
         std::string auth = req.header("Authorization"), secret;
         if (starts_with(auth, "Basic ")) {
@@ -1121,6 +1157,10 @@ void Server::handle(int fd) {
             return;
         }
     }
+
+#ifndef OCNX_AGENTD
+    if (m == "GET" && req.path == "/report.zip") { send_report(fd, e, "the WebUI"); return; }
+#endif
 
     // ── Updates (the console installs them when the app closes) ──
     if (m == "GET" && req.path == "/update") { json(fd, updater::status_json()); return; }

@@ -64,6 +64,8 @@
 #include "core/updater.hpp"
 #include "core/vfs.hpp"
 #include "core/zip.hpp"
+#include "core/report.hpp"
+#include <utime.h>
 #include "core/miniapp.hpp"
 #include "core/mtp.hpp"
 #include "core/image.hpp"
@@ -10325,6 +10327,23 @@ TEST(ocnxd_server) {
     CHECK_EQ(s["app"]["program_id"].str(), "0100000000010000");
     std::string jpg = http_call(port, "GET", "/v1/screen.jpg", "", tok, &st);
     CHECK(st == 200 && jpg.size() > 100 && (unsigned char)jpg[0] == 0xFF && (unsigned char)jpg[1] == 0xD8);
+    // The report for help, sent from the SD card.
+    http_call(port, "GET", "/v1/report.zip", "", "", &st);
+    CHECK_EQ(st, 401);
+    {
+        std::string head;
+        std::string zip = http_call(port, "GET", "/v1/report.zip", "", tok, &st, &head);
+        CHECK(st == 200 && zip.compare(0, 2, "PK") == 0);
+        CHECK(head.find("Content-Type: application/zip") != std::string::npos && head.find("filename=\"opencodenx-report") != std::string::npos);
+        std::string saved;
+        CHECK(vfs::read_file("/ocx/switch/OpenCodeNX/logs/report.zip", saved) && saved == zip);
+        oc::zip::Reader z;
+        CHECK(z.open("/ocx/switch/OpenCodeNX/logs/report.zip"));
+        std::string t;
+        CHECK(!z.entries().empty() && z.entries()[0].name == "report.txt" && z.read(z.entries()[0], t));
+        CHECK(t.find("Made by: the sysmodule") != std::string::npos && t.find("Sysmodule status (GET /v1/status):") != std::string::npos &&
+              t.find("Demo Quest") != std::string::npos);
+    }
 
     // The controller.
     Json r = call("POST", "/v1/input", R"({"steps":[{"press":"A"},{"stick":"left","x":1,"y":-0.5,"ms":200},{"type":"Hi!"},{"touch":[100,200]},{"key":"Enter"},{"repeat":2,"steps":[{"press":["ZL","R"],"ms":50}]}]})");
@@ -10671,6 +10690,9 @@ TEST(ocnxd_web) {
     CHECK(st == 200 && r["app"]["name"].str() == "Demo Quest");
     http_call(webp, "POST", "/console/v1/input", R"({"steps":[{"press":"A"}]})", tok, &st);
     CHECK_EQ(st, 200);
+    http_call(webp, "GET", "/console/v1/report.zip", "", "", &st);
+    CHECK_EQ(st, 401);
+    CHECK(http_call(webp, "GET", "/console/v1/report.zip", "", tok, &st).compare(0, 2, "PK") == 0 && st == 200);
     http_call(webp, "POST", "/console/v1/web/release", "", tok, &st);
     CHECK_EQ(st, 404);
     // The app opens: it asks for the port, and gets it.
@@ -12504,6 +12526,134 @@ TEST(overlay_lets_go_for_the_agent) {
     cs.stop();
     cth.join();
     vfs::remove_tree("/ovth");
+}
+
+// The app's report for help: GET /report.zip with the sign-in, or with the
+// key in the link the app's QR code holds (15 minutes); report.txt has the
+// app's facts and no console control key.
+TEST(server_report) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    Server srv(e);
+    int port = 0;
+    for (int p = 48831; p < 48851 && !port; p++)
+        if (srv.start(p, "pw")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    std::string head;
+    http_call(port, "GET", "/report.zip", "", "", &st);
+    CHECK_EQ(st, 401);
+    std::string zip = http_call(port, "GET", "/report.zip", "", "pw", &st, &head);
+    CHECK(st == 200 && zip.compare(0, 2, "PK") == 0 && head.find("Content-Disposition: attachment; filename=\"opencodenx-report") != std::string::npos);
+    std::string link = srv.report_link();
+    size_t k = link.find("report.zip?key=");
+    CHECK(k != std::string::npos);
+    std::string key = link.substr(k + 15);
+    http_call(port, "GET", "/report.zip?key=" + key + "0", "", "", &st);
+    CHECK_EQ(st, 403);
+    zip = http_call(port, "GET", "/report.zip?key=" + key, "", "", &st);
+    CHECK(st == 200 && zip.compare(0, 2, "PK") == 0);
+    oc::zip::Reader z;
+    std::string t;
+    CHECK(z.open("/switch/OpenCodeNX/logs/report.zip") && !z.entries().empty() && z.read(z.entries()[0], t));
+    CHECK(t.find("Made by: a phone (the app's QR code), OpenCodeNX ") != std::string::npos);
+    CHECK(t.find("Console control (the app's view):") != std::string::npos && t.find("\"token\"") == std::string::npos);
+    srv.stop();
+}
+
+// The report for help: OpenCodeNX's logs, the newest Atmosphère crash and
+// fatal reports, and report.txt (put first) naming the sysmodules, mods and
+// overlays; no config, keys or chats; the last report and half-written
+// files left out; a crash report over 2 MB cut. Pictures are stored, the
+// rest deflated, and every entry reads back with its CRC.
+TEST(report_zip) {
+    vfs::remove_tree("/rpt");
+    std::string root = vfs::real("/rpt"), data = root + "/switch/OpenCodeNX";
+    vfs::mkdirs("/rpt/switch/OpenCodeNX/logs");
+    std::string big;
+    for (int i = 0; i < 2000; i++) big += "   12.3  model call " + std::to_string(i) + ": 913 KB sent after 0.1 s, first word after 4.2 s\n";
+    vfs::write_file("/rpt/switch/OpenCodeNX/logs/agentd.log", big);
+    vfs::write_file("/rpt/switch/OpenCodeNX/logs/sysmodule.log", "    0.2  started, version 1.0.0\n");
+    vfs::write_file("/rpt/switch/OpenCodeNX/logs/sysmodule.log.1", "older\n");
+    vfs::write_file("/rpt/switch/OpenCodeNX/logs/report.zip", "the last report");
+    vfs::write_file("/rpt/switch/OpenCodeNX/logs/report.zip.part", "half");
+    vfs::write_file("/rpt/switch/OpenCodeNX/config.json", "{\"api_key\":\"sk-SECRET\"}");
+    vfs::write_file("/rpt/switch/OpenCodeNX/auth.json", "{\"anthropic\":\"sk-SECRET\"}");
+    vfs::write_file("/rpt/switch/OpenCodeNX/sysmodule/stopped.txt", "System memory ran out\n");
+    vfs::mkdirs("/rpt/atmosphere/fatal_errors");
+    for (int i = 0; i < 7; i++) {
+        std::string p = "/rpt/atmosphere/fatal_errors/report_" + std::to_string(1000 + i) + ".bin";
+        vfs::write_file(p, std::string("AFE2") + std::string(100, (char)i));
+        utimbuf ut{1766000000 + i * 60, 1766000000 + i * 60};
+        utime(vfs::real(p).c_str(), &ut);
+    }
+    std::string jpg = std::string("\xFF\xD8\xFF\xE0", 4) + std::string(3000, '\x55');
+    vfs::write_file("/rpt/atmosphere/crash_reports/01766000000_0100abf008968000.jpg", jpg);
+    vfs::write_file("/rpt/atmosphere/crash_reports/01766000000_0100abf008968000.log", std::string(3u << 20, 'c'));
+    vfs::write_file("/rpt/atmosphere/contents/420000000000C0DE/exefs.nsp", "x");
+    vfs::write_file("/rpt/atmosphere/contents/420000000000C0DE/flags/boot2.flag", "");
+    vfs::write_file("/rpt/atmosphere/contents/00FF0000636C6BFF/exefs.nsp", "x");
+    vfs::write_file("/rpt/atmosphere/contents/00FF0000636C6BFF/toolbox.json", "{\"name\" : \"sys-clk (mine)\", \"tid\": \"00FF0000636C6BFF\"}");
+    vfs::mkdirs("/rpt/atmosphere/contents/0100ABF008968000/romfs");
+    vfs::mkdirs("/rpt/atmosphere/contents/not-a-program");
+    vfs::write_file("/rpt/switch/.overlays/ovlmenu.ovl", "o");
+    vfs::write_file("/rpt/switch/.overlays/opencodenx.ovl", "o");
+
+    oc::report::Options o;
+    o.data_dir = data;
+    o.sd_root = root;
+    o.out = data + "/logs/report.zip";
+    o.made_by = "the tests";
+    o.info = "Memory: plenty";
+    o.now = 1766300000;
+    o.name_of = [](const std::string& id) { return id == "0100ABF008968000" ? std::string("Portal 2") : std::string(); };
+    oc::report::Result r = oc::report::write(o);
+    CHECK(r.ok);
+    CHECK(!vfs::exists("/rpt/switch/OpenCodeNX/logs/report.zip.part"));
+    oc::zip::Reader z;
+    std::string err;
+    CHECK(z.open("/rpt/switch/OpenCodeNX/logs/report.zip", &err));
+    std::map<std::string, const oc::zip::Entry*> by;
+    for (const auto& e : z.entries()) by[e.name] = &e;
+    CHECK(!z.entries().empty() && z.entries()[0].name == "report.txt");
+    CHECK_EQ(z.entries().size(), r.files.size());
+    for (const char* n : {"logs/agentd.log", "logs/sysmodule.log", "logs/sysmodule.log.1", "sysmodule/stopped.txt",
+                          "atmosphere/crash_reports/01766000000_0100abf008968000.jpg", "atmosphere/crash_reports/01766000000_0100abf008968000.log"})
+        CHECK(by.count(n));
+    for (const char* n : {"logs/report.zip", "logs/report.zip.part", "config.json", "auth.json"}) CHECK(!by.count(n));
+    int fatal = 0;
+    for (const auto& kv : by) fatal += kv.first.rfind("atmosphere/fatal_errors/", 0) == 0;
+    CHECK_EQ(fatal, 5);
+    CHECK(by.count("atmosphere/fatal_errors/report_1006.bin") && by.count("atmosphere/fatal_errors/report_1002.bin") &&
+          !by.count("atmosphere/fatal_errors/report_1001.bin"));
+    std::string got;
+    CHECK(z.read(*by["logs/agentd.log"], got, &err) && got == big);
+    CHECK(by["logs/agentd.log"]->method == 8 && by["logs/agentd.log"]->compressed < big.size() / 4);
+    CHECK(z.read(*by["atmosphere/crash_reports/01766000000_0100abf008968000.jpg"], got, &err) && got == jpg);
+    CHECK_EQ(by["atmosphere/crash_reports/01766000000_0100abf008968000.jpg"]->method, 0);
+    CHECK(z.read(*by["atmosphere/crash_reports/01766000000_0100abf008968000.log"], got, &err) && got.size() == (2u << 20));
+    std::string t;
+    CHECK(z.read(*by["report.txt"], t, &err));
+    for (const char* want : {"Made by: the tests", "Memory: plenty", "420000000000C0DE  OpenCodeNX's sysmodule", "sysmodule, starts at boot",
+                             "sys-clk (mine)", "0100ABF008968000  Portal 2", "romfs mod", "opencodenx.ovl, ovlmenu.ovl"} ) {
+        if (t.find(want) == std::string::npos) printf("  report.txt lacks: %s\n", want);
+        CHECK(t.find(want) != std::string::npos);
+    }
+    CHECK(t.find("fatal_errors: 7 files (the newest 5 are in the zip)") != std::string::npos);
+    CHECK(t.find("(its first 2.0 MB)") != std::string::npos);
+    CHECK(t.find("not-a-program") == std::string::npos && t.find("sk-SECRET") == std::string::npos);
+    CHECK_EQ(oc::report::download_name(0), std::string("opencodenx-report.zip"));
+    CHECK(oc::report::download_name(1766300000).rfind("opencodenx-report-2025", 0) == 0);
+    // Made again: the last report isn't inside the new one.
+    r = oc::report::write(o);
+    CHECK(r.ok && std::find(r.files.begin(), r.files.end(), "logs/report.zip") == r.files.end());
+    if (const char* keep = getenv("OCNX_REPORT_OUT")) {   // to look at it with other tools
+        std::string bytes;
+        vfs::read_file("/rpt/switch/OpenCodeNX/logs/report.zip", bytes);
+        if (FILE* f = fopen(keep, "wb")) { fwrite(bytes.data(), 1, bytes.size(), f); fclose(f); }
+    }
+    vfs::remove_tree("/rpt");
 }
 
 // The overlay's own small QR encoder (byte mode, level M, versions 1-10)

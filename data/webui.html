@@ -4339,13 +4339,33 @@ async function settingsPage(page) {
         srow(esc(S.app.name || "OpenCodeNX") + " " + esc(S.app.version || ""), "An OpenCode-style coding agent for the Nintendo Switch, running on " + esc(S.app.platform || "the console") + ".", "") +
         srow("Data folder", esc(S.app.data_dir || ""), "") +
         srow("Updates", `<span id="supd"></span><div id="supdtest" class="muted"></div>`, `<button class="btn" id="supdbtn">Check</button> <button class="btn" id="supdtbtn" title="Downloads the latest release and checks it; installs nothing">Test</button>`) +
+        srow("Report for help", "Every log, the console's newest crash reports and its versions in one zip, to send when something goes wrong. No API keys and no chats.", `<button class="btn" id="srepbtn">${icon("download")}<span class="bl">Download</span></button>`) +
         `<h3>Credits</h3>` +
         srow("OpenCode", "The design of this WebUI follows OpenCode's web app: colours, sizes, wording and icons (MIT).", `<a class="btn ghost" href="/assets/opencode-license.txt" target="_blank">Licence</a>`) +
         srow("Inter", "Interface font, by The Inter Project Authors (SIL OFL 1.1).", `<a class="btn ghost" href="/assets/inter-ofl.txt" target="_blank">Licence</a>`) +
         srow("OpenMono", "Code font, by Anomaly, built on Iosevka (SIL OFL 1.1).", `<a class="btn ghost" href="/assets/openmono-ofl.txt" target="_blank">Licence</a>`);
       showUpdate();
+      $("#srepbtn").onclick = () => downloadReport($("#srepbtn"));
       break;
   }
+}
+// The report for help (a zip): the app's, or the sysmodule's while the app
+// is closed (the chat agent makes none).
+async function downloadReport(btn) {
+  const was = btn.innerHTML;
+  btn.disabled = true; btn.textContent = "Making it\u2026";
+  try {
+    const headers = PW ? { Authorization: "Bearer " + PW } : {};
+    let r = await fetch("/report.zip", { headers });
+    if (r.status === 404 || r.status === 503) r = await fetch("/console/v1/report.zip", { headers });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const m = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob()); a.download = m ? m[1] : "opencodenx-report.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { fail(e); }
+  btn.disabled = false; btn.innerHTML = was;
 }
 // MCP servers (Settings, Extensions). Secrets come back as \u2022\u2022\u2022 and are kept when sent back unchanged.
 const MCP_SECRET = "\u2022".repeat(8);

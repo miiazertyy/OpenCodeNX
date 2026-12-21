@@ -393,6 +393,13 @@ private:
     // /v1/live/video (the screen as it changes). One of each at a time: a
     // new one takes over and the old one is closed.
     void live(int fd, const std::string& ws_key, bool video, const std::string& query);
+    // The report for help (src/core/report.hpp): written to
+    // <data>/logs/report.zip and sent from there a piece at a time, never
+    // whole in memory (GET /v1/report.zip, /console/v1/report.zip on the Web
+    // UI's port).
+    void send_report(int fd);
+    std::string report_info();
+    std::mutex report_mu_;
     void live_input(int fd);
     void live_video(int fd, const std::string& query);
     struct LiveOut;   // what live_video sends (ctl_live.cpp)
@@ -540,6 +547,7 @@ private:
     void wake_agent();
     bool stop_agent();                 // true: it isn't running (any more)
     std::string agent_state();         // "", "starting", or why it didn't start
+    Json status_json();                // GET /v1/status
     std::mutex agent_mu_;
     uint64_t agent_started_ = 0, agent_retry_ = 0;
     uint64_t agent_orphan_since_ = 0;   // the agent alive with the port back here: since when

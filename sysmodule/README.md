@@ -147,6 +147,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | --- | --- |
 | `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
 | `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
+| `GET /v1/report.zip` | the report for help (`src/core/report.hpp`): every log, the newest Atmosphère fatal and crash reports and `report.txt` (versions, memory, this status, the sysmodules, mods and overlays on the SD card), written to `/switch/OpenCodeNX/logs/report.zip` and sent from there (`/console/v1/report.zip` on the Web UI's port) |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
 | `POST /v1/input` `{"steps":[...], "overlay"?: true}` | runs input steps (below); while the overlay's panel is open they go to the game behind it, or to the panel with `"overlay": true` |
 | `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |

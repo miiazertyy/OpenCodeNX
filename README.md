@@ -945,6 +945,17 @@ working when the app is closed, and updates it with the app.
   services.** The API is in [sysmodule/README.md](sysmodule/README.md).
 </details>
 
+### Report for help
+
+When something goes wrong, **+ › Report for help** puts what's needed to
+find out why in one zip, `/switch/OpenCodeNX/logs/report.zip`, and shows
+a QR code that downloads it on a phone. The WebUI has it too (**Settings ›
+About › Report for help**), and so does the console page while the app is
+closed (**Report for help**, made by the sysmodule). In it: every
+OpenCodeNX log, the console's newest Atmosphère fatal and crash reports,
+and `report.txt` with the versions, the memory, and the sysmodules, game
+mods and overlays on the SD card. No API keys and no chats.
+
 ---
 
 ## Install

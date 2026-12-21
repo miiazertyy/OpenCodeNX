@@ -117,7 +117,7 @@ input{background:var(--panel);color:var(--text);border:1px solid var(--bd);paddi
 <div class="grp"><p class="cap">D-pad</p><div class="row"><button data-b="UP">&uarr;</button></div><div class="row"><button data-b="LEFT">&larr;</button><button data-b="DOWN">&darr;</button><button data-b="RIGHT">&rarr;</button></div></div>
 <div class="grp"><p class="cap">Buttons</p><div class="row"><button data-b="X">X</button><button data-b="Y">Y</button></div><div class="row"><button data-b="B">B</button><button data-b="A" class="pri">A</button></div></div>
 <div class="grp"><p class="cap">Shoulders</p><div class="row"><button data-b="ZL">ZL</button><button data-b="L">L</button><button data-b="R">R</button><button data-b="ZR">ZR</button></div><div class="row"><button data-b="MINUS">&minus;</button><button data-b="PLUS">+</button><button data-b="HOME">HOME</button><button data-b="CAPTURE">Capture</button></div></div>
-<div class="grp" style="flex:1;min-width:240px"><p class="cap">Type on the console's keyboard</p><div class="row"><input id="txt" placeholder="Text" autocomplete="off"><button id="send">Type</button></div><div class="row"><button id="close">Close the running app</button></div></div>
+<div class="grp" style="flex:1;min-width:240px"><p class="cap">Type on the console's keyboard</p><div class="row"><input id="txt" placeholder="Text" autocomplete="off"><button id="send">Type</button></div><div class="row"><button id="close">Close the running app</button><button id="report" title="Every log and the console's newest crash reports in one zip, to send when something goes wrong. No API keys and no chats.">Report for help</button></div></div>
 </div>
 </div>
 </main>
@@ -246,6 +246,21 @@ $("#scr").addEventListener("pointerup", e => {
 });
 $("#send").onclick = () => { const t = $("#txt").value; if (t) { $("#txt").value = ""; steps([{ type: t }]); } };
 $("#txt").onkeydown = e => { if (e.key === "Enter") $("#send").onclick(); };
+$("#report").onclick = async () => {
+  const b = $("#report");
+  b.disabled = true; b.textContent = "Making it\u2026";
+  try {
+    const r = await fetch("/console/v1/report.zip", { headers: H });
+    if (r.status === 401) { $("#signin").hidden = false; throw new Error("not allowed"); }
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || r.statusText);
+    const m = /filename="([^"]+)"/.exec(r.headers.get("content-disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(await r.blob()); a.download = m ? m[1] : "opencodenx-report.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { err(e); }
+  b.disabled = false; b.textContent = "Report for help";
+};
 $("#close").onclick = async () => { if (!confirm("Close the running game or app?")) return; try { await api("POST", "apps/close", {}); err(); } catch (e) { err(e); } status(); };
 const KEYS = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", Enter: "A", Backspace: "B", Escape: "B" };
 document.onkeydown = e => {

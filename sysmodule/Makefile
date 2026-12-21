@@ -55,7 +55,7 @@ CFLAGS	:=	-g -Wall -Os -ffunction-sections -fdata-sections \
 # The app's build (dev-<commit> from CI): the app restarts a sysmodule
 # whose build differs from the one it carries.
 APP_VERSION ?= 0.0.0-dev
-CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DOCNX_BUILD=\"$(APP_VERSION)\"
+CFLAGS	+=	$(INCLUDE) -D__SWITCH__ -DOCNX_BUILD=\"$(APP_VERSION)\" -DOC_REPORT_STORED
 
 CXXFLAGS	:= $(CFLAGS) -fno-rtti -fno-exceptions -std=gnu++17
 
@@ -87,7 +87,7 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(CURDIR)/../src/core
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(filter-out backend_fake.cpp,$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))) json.cpp
+CPPFILES	:=	$(filter-out backend_fake.cpp,$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))) json.cpp report.cpp
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
 

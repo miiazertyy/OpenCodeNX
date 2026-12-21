@@ -108,6 +108,12 @@ public:
     Json console_st_;
     bool console_have_ = false;
     std::atomic<bool> console_reading_{false};
+    // The report for help: 0 none yet, 1 being made (a thread), 2 made.
+    std::atomic<int> report_state_{0};
+    std::mutex report_mu_;
+    std::string report_error_, report_link_;
+    uint64_t report_size_ = 0;
+    size_t report_files_ = 0;
     // Opens a palette by name (used by the desktop preview's shortcuts and
     // the screenshot mode): palette, sessions, models, agents, settings, help.
     void open(const std::string& what);
@@ -312,6 +318,7 @@ private:
     void open_mcp();                                    // MCP servers: their state, on and off
     void open_homebrew();                               // every .nro on the SD card: open one
     void open_update();                                 // check, download and install a release
+    void open_report(bool make);                        // the report for help: logs and crash reports in one zip
     void open_phone_connect(const std::string& provider, bool openrouter_signin = false);
     int qr_modules(const std::string& text);            // QR side in modules (0 = too long)
     int draw_qr(int x, int y, int module_px, const std::string& text);   // returns the side in px

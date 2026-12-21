@@ -67,6 +67,11 @@ public:
     // A PC running `opencodenx runner` pairs with the same code (core/runner.hpp).
     Json pair_runner(const Json& body, std::string* err);
 
+    // The report for help (core/report.hpp) for a phone that scans the
+    // app's QR code: url() + "report.zip?key=...", the key good for 15
+    // minutes. GET /report.zip makes the report afresh and sends it.
+    std::string report_link();
+
     // ── Allowing a browser from the console ──
     // A browser that isn't signed in asks (POST /pair/ask) and waits; the
     // console shows each request once (next_ask) and answers it (answer_ask).
@@ -125,6 +130,9 @@ private:
     std::atomic<int> port_{0};
     int wanted_port_ = 0;
     std::string password_;
+    std::mutex report_mu_;
+    std::string report_key_;
+    int64_t report_key_until_ = 0;
     std::atomic<bool> running_{false};
     std::atomic<bool> accepting_{false};   // the accept thread is still running
     bool no_thread_said_ = false;            // the accept thread logged that no thread could be made
