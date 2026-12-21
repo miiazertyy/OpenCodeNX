@@ -1161,6 +1161,21 @@ std::string Server::report_info() {
 
 void Server::send_report(int fd) {
     std::lock_guard<std::mutex> g(report_mu_);
+    auto fail = [&](int code, const std::string& why) {
+        Json j = Json::object();
+        j["ok"] = false;
+        j["error"] = why;
+        std::string body = j.dump();
+        std::string head = "HTTP/1.1 " + std::to_string(code) + " " + status_text(code) + "\r\nContent-Type: application/json\r\nContent-Length: " +
+                           std::to_string(body.size()) + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        send_all(fd, head.data(), head.size()) && send_all(fd, body.data(), body.size());
+        note("report: " + why);
+    };
+    // Making it takes about 64 KB (a 16 KB piece, the file lists and the
+    // files' buffers): kept clear of the margin, like the other requests.
+    size_t hsize = 0, hfree = 0, hpeak = 0;
+    if (be_.heap(hsize, hfree, hpeak) && hfree < kMinFree + 96 * 1024)
+        return fail(503, "the sysmodule is short of memory right now (" + std::to_string(hfree / 1024) + " KB free); try again in a moment");
     oc::report::Options o;
     o.data_dir = data_dir_;
     o.sd_root = sd_root_;
@@ -1180,14 +1195,7 @@ void Server::send_report(int fd) {
     };
     oc::report::Result r = oc::report::write(o);
     FILE* f = r.ok ? fopen(o.out.c_str(), "rb") : nullptr;
-    if (!f) {
-        std::string body = "{\"ok\":false,\"error\":\"" + (r.ok ? std::string("the report couldn't be read back") : r.error) + "\"}";
-        std::string head = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: " + std::to_string(body.size()) +
-                           "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
-        send_all(fd, head.data(), head.size()) && send_all(fd, body.data(), body.size());
-        note("report: " + (r.ok ? std::string("couldn't read it back") : r.error));
-        return;
-    }
+    if (!f) return fail(500, r.ok ? std::string("the report couldn't be read back") : r.error);
     std::string head = "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: " + std::to_string(r.size) +
                        "\r\nContent-Disposition: attachment; filename=\"" + oc::report::download_name(o.now) +
                        "\"\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";

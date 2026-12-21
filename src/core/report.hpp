@@ -50,7 +50,9 @@ const char* known_name(const std::string& id);
 #ifndef OC_REPORT_STORED
 // The app's report (report_app.cpp): its facts, the console's, and the
 // sysmodule's status. by: "the app" or "the WebUI".
-Result make(Engine& e, const std::string& by);
+// One at a time: the app's menu and a phone that scanned its QR code can ask
+// together. `zip` gets the file's bytes, read back before the next one starts.
+Result make(Engine& e, const std::string& by, std::string* zip = nullptr);
 #endif
 
 }  // namespace oc::report

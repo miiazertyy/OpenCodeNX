@@ -3,6 +3,7 @@
 // Nothing secret: the console control key is taken out, providers are named
 // without their keys.
 #include <ctime>
+#include <mutex>
 
 #include "console_ctl.hpp"
 #include "engine.hpp"
@@ -14,7 +15,9 @@
 
 namespace oc::report {
 
-Result make(Engine& e, const std::string& by) {
+Result make(Engine& e, const std::string& by, std::string* zip) {
+    static std::mutex one_at_a_time;
+    std::lock_guard<std::mutex> g(one_at_a_time);
     Options o;
     o.data_dir = vfs::real(e.data_dir());
     o.sd_root = vfs::real("/");
@@ -62,7 +65,12 @@ Result make(Engine& e, const std::string& by) {
         }
         return std::string();
     };
-    return write(o);
+    Result r = write(o);
+    if (r.ok && zip && !vfs::read_file(e.data_dir() + "/logs/report.zip", *zip, 64u << 20)) {
+        r.ok = false;
+        r.error = "the report couldn't be read back";
+    }
+    return r;
 }
 
 }  // namespace oc::report

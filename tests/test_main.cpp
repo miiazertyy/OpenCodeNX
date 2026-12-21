@@ -12559,6 +12559,15 @@ TEST(server_report) {
     CHECK(z.open("/switch/OpenCodeNX/logs/report.zip") && !z.entries().empty() && z.read(z.entries()[0], t));
     CHECK(t.find("Made by: a phone (the app's QR code), OpenCodeNX ") != std::string::npos);
     CHECK(t.find("Console control (the app's view):") != std::string::npos && t.find("\"token\"") == std::string::npos);
+    // The app's menu and a phone at once: one after the other, each whole.
+    std::string a, b;
+    std::thread other([&] { report::make(e, "the app", &a); });
+    report::Result r = report::make(e, "a phone", &b);
+    other.join();
+    auto whole = [](const std::string& z) {
+        return z.size() > 22 && z.compare(0, 4, "PK\x03\x04") == 0 && z.compare(z.size() - 22, 4, "PK\x05\x06") == 0;
+    };
+    CHECK(r.ok && whole(a) && whole(b) && b.size() == r.size);
     srv.stop();
 }
 

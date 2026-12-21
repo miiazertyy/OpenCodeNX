@@ -123,10 +123,10 @@ void json(int fd, const Json& j, int code = 200) { respond(fd, code, j.dump()); 
 #ifndef OCNX_AGENTD
 // The report for help, made afresh and sent as a download.
 void send_report(int fd, Engine& e, const std::string& by) {
-    report::Result r = report::make(e, by);
     std::string data;
-    if (!r.ok || !vfs::read_file(e.data_dir() + "/logs/report.zip", data, 64u << 20)) {
-        json(fd, Json::object().set("error", r.ok ? std::string("the report couldn't be read back") : r.error), 500);
+    report::Result r = report::make(e, by, &data);
+    if (!r.ok) {
+        json(fd, Json::object().set("error", r.error), 500);
         return;
     }
     int64_t now = (int64_t)time(nullptr);
