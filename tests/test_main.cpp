@@ -10842,6 +10842,40 @@ TEST(ocnxd_sysmodules) {
     CHECK(!m["boot"].boolean(true) && !m["running"].boolean(true) && !m["needs_restart"].boolean(true));
     CHECK(by("420000000000C0DE")["ours"].boolean() && by("00FF0000636C6BFF")["needs_restart"].boolean());
     CHECK(r["system_free"].integer() == 12 << 20 && r["pools"].size() == 3 && r["pools"][2]["name"].str() == "system");
+    {
+        // The log says what is left of what they all share, and who takes
+        // the most when it gets low; again only when it halves.
+        auto log = [&] {
+            std::string t;
+            vfs::read_file("/ocsm/switch/OpenCodeNX/logs/sysmodule.log", t);
+            return t;
+        };
+        auto lines = [&](const std::string& what) {
+            int n = 0;
+            std::string t = log();
+            for (size_t i = 0; (i = t.find(what, i)) != std::string::npos; i++) n++;
+            return n;
+        };
+        CHECK(srv.memory_step(true));
+        CHECK(contains(log(), "limits: threads, events and IPC sessions unknown, 12.0 MB of memory free"));
+        CHECK(contains(log(), "sysmodules: 2 running, 5.0 MB in all: MissionControl 3.0 MB, OpenCodeNX 2.0 MB"));
+        be.sys_free = 9 << 20;
+        CHECK(srv.memory_step(true));
+        CHECK_EQ(lines("limits: "), 1);
+        be.threads_left = 100;
+        be.sys_free = 7 << 20;
+        CHECK(srv.memory_step(true));
+        CHECK_EQ(lines("limits: "), 2);
+        CHECK_EQ(lines("sysmodules: "), 2);
+        CHECK(contains(log(), "limits: 100 threads, 500 events and 500 IPC sessions left, 7.0 MB of memory free"));
+        be.sys_free = 12 << 20;
+        CHECK(srv.memory_step(true));
+        be.sys_free = 7 << 20;
+        CHECK(srv.memory_step(true));
+        CHECK_EQ(lines("limits: "), 2);
+        be.sys_free = 12 << 20;
+        be.threads_left = -1;
+    }
     r = call("GET", "/v1/sysmodules", "all=1", "");
     CHECK(r["processes"].size() == 3 && r["processes"][0]["id"].str() == "0100000000001000");
     // On and off again: now and at boot.
@@ -12166,7 +12200,7 @@ TEST(ocnxd_memory_guard) {
     // stopped too, and it isn't started again while that lasts.
     be.sys_free = 64 << 20;
     agent_on = true;
-    be.threads_left = 20;
+    be.threads_left = 12;
     {
         ocnxd::Server sys(be, data, sd);
         CHECK(sys.memory_step(true));
@@ -12178,7 +12212,7 @@ TEST(ocnxd_memory_guard) {
         CHECK(contains(Json::parse_or(out)["chat"].str(), "short of threads"));
         std::string log;
         CHECK(vfs::read_file(root + "/data/logs/sysmodule.log", log));
-        CHECK(contains(log, "limits: 20 threads, 500 events and 500 IPC sessions left"));
+        CHECK(contains(log, "limits: 12 threads, 500 events and 500 IPC sessions left, 64.0 MB of memory free"));
     }
     be.threads_left = -1;
     be.sys_free = 5 << 20;

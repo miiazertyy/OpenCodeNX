@@ -232,6 +232,13 @@ std::string mb1(uint64_t b) {
     snprintf(t, sizeof t, "%.1f MB", (double)b / 1048576.0);
     return t;
 }
+// How low the shared memory is, for the log: 0 with 16 MB free, one more
+// each time that halves, down to 1 MB.
+int memory_low(uint64_t free) {
+    int n = 0;
+    for (uint64_t m = 16ull << 20; m >= 1ull << 20 && free < m; m >>= 1) n++;
+    return n;
+}
 }  // namespace
 
 void Server::reason_file(const std::string& name, const std::string& text) {
@@ -320,19 +327,33 @@ bool Server::memory_step(bool force) {
     if (!be_.system_memory(free)) return true;
     low_memory_ = free < kChatStopBelow;
     // Threads, events and sessions: shared too, and as fatal to run out of.
+    // The log says what is left at the start, every 10 minutes, when one runs
+    // short and when the memory gets low; and a minute after the start, or
+    // when it's low, what each sysmodule takes.
     Backend::Limits lim;
     std::string short_of;
-    if (be_.system_limits(lim)) {
+    bool known = be_.system_limits(lim);
+    if (known) {
         if (lim.threads >= 0 && lim.threads < kStopLeft) short_of = "threads";
         else if (lim.events >= 0 && lim.events < kStopLeft) short_of = "events";
         else if (lim.sessions >= 0 && lim.sessions < kStopLeft) short_of = "IPC sessions";
-        if (!limits_logged_ || t - limits_logged_ >= 600000 || short_of != limits_short_) {
-            limits_logged_ = t;
-            note("limits: " + limits_text(lim) + ", " + mb1(free) + " of memory free" +
-                 (agent ? " (the chat agent is running)" : ""));
-        }
+    }
+    int low = memory_low(free);
+    std::string left = (known ? limits_text(lim) : std::string("threads, events and IPC sessions unknown")) + ", " + mb1(free) + " of memory free";
+    bool due = !limits_logged_ || t - limits_logged_ >= 600000;
+    if (due || short_of != limits_short_ || low > low_logged_) {
+        bool lower = low > low_logged_;
+        if (due || lower) low_logged_ = low;
+        limits_logged_ = t;
+        note("limits: " + left + (agent ? " (the chat agent is running)" : ""));
+        if (lower || !short_of.empty()) mods_logged_ = false;
     }
     limits_short_ = short_of;
+    if (!mods_logged_ && (low || !short_of.empty() || be_.now_ms() - started_ >= 60000)) {
+        mods_logged_ = true;
+        std::string mods = sysmodules_text();
+        if (!mods.empty()) note("sysmodules: " + mods);
+    }
     // The game or app on the screen changed: the virtual controller doesn't
     // stay plugged in from one to the next, unless what uses it pressed
     // something just now (it started that app).
@@ -343,7 +364,7 @@ bool Server::memory_step(bool force) {
             if (app_seen_) {
                 char b[40];
                 snprintf(b, sizeof b, "%016llx", (unsigned long long)prog);
-                note(std::string("app: ") + (prog ? b : "none (the HOME menu)"));
+                note(std::string("app: ") + (prog ? b : "none (the HOME menu)") + "; " + left);
                 input_.app_changed();
                 dot_stale_ = true;
             }
@@ -1325,6 +1346,8 @@ std::string Server::report_info() {
     if (be_.system_limits(lim))
         t += "Left in the System resource limit: " + std::to_string(lim.threads) + " threads, " + std::to_string(lim.events) +
              " events, " + std::to_string(lim.sessions) + " sessions\n";
+    std::string mods = sysmodules_text();
+    if (!mods.empty()) t += "Sysmodules: " + mods + "\n";
     t += "\nSysmodule status (GET /v1/status):\n" + status_json().dump(2) + "\n";
     return t;
 }

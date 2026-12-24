@@ -48,6 +48,14 @@ Result make(Engine& e, const std::string& by, std::string* zip) {
     if (cs["running"].boolean() && console::target(e, tg, err)) {
         console::Reply r = console::call(tg, "GET", "/v1/status", "", 5);
         t += "\nSysmodule status (GET /v1/status):\n" + (r.ok() ? r.json.dump(2) : "it didn't answer: " + r.message()) + "\n";
+        r = console::call(tg, "GET", "/v1/sysmodules", "", 5);
+        if (r.ok()) {
+            t += "\nSysmodules that run, and their RAM:\n";
+            for (const auto& m : r.json["sysmodules"].elements())
+                if (m["running"].boolean())
+                    t += "  " + (m["name"].str().empty() ? m["id"].str() : m["name"].str()) + ": " +
+                         (m.has("memory") ? human_bytes((uint64_t)m["memory"].number()) : std::string("not known")) + "\n";
+        }
     }
     o.info = t;
 

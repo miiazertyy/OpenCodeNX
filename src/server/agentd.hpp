@@ -30,7 +30,7 @@ struct Options {
 };
 constexpr uint64_t kMemoryQuitBelow = 5ull << 20;
 // Under this many of the system's shared threads left, it quits too.
-constexpr int64_t kThreadsQuitBelow = 24;
+constexpr int64_t kThreadsQuitBelow = 12;
 
 // Runs until idle, told to quit, or *stop is set. 0 when it ran.
 int run(const Options& o, const std::atomic<bool>* stop = nullptr);

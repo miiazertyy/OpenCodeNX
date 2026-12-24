@@ -277,7 +277,7 @@ constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20, kEmerge
 constexpr int kEmergencyChecks = 5;
 // The other shared limits: the chat agent starts only with kStartLeft of
 // each left (threads, events, IPC sessions), and is stopped under kStopLeft.
-constexpr int64_t kStartLeft = 64, kStopLeft = 32;
+constexpr int64_t kStartLeft = 40, kStopLeft = 16;
 // Started at boot (the console on for under kBootMs) kBootTries times in a
 // row without then running kHealthyMs: it turns itself off (no boot2.flag),
 // so a console that crashes as it starts doesn't crash at every start.
@@ -564,6 +564,7 @@ private:
     std::mutex close_mu_;
     // The other sysmodules (ctl_sysmods.cpp).
     bool sysmodules(bool all, Json& res, std::string& err);
+    std::string sysmodules_text();   // the ones that run, the most RAM first
     bool sysmodule_set(uint64_t id, bool on, Json& res, std::string& err);
     // The same for an OpenCodeNX that answers nothing, on a thread of its
     // own (the overlay that asked goes on polling); its process is ended if
@@ -686,6 +687,8 @@ private:
     bool guard_armed_ = false, mem_started_ = false;
     int mem_low_checks_ = 0;
     uint64_t limits_logged_ = 0;
+    int low_logged_ = 0;         // how low the free memory was in the log's last line (memory_low)
+    bool mods_logged_ = false;   // the sysmodules' RAM is in the log
     uint64_t app_pid_ = 0;
     bool app_seen_ = false;
     std::string limits_short_;   // which limit is short, or empty

@@ -120,6 +120,30 @@ bool Server::sysmodules(bool all, Json& res, std::string& err) {
     return true;
 }
 
+std::string Server::sysmodules_text() {
+    Json r = Json::object();
+    std::string err;
+    if (!sysmodules(false, r, err)) return "";
+    std::vector<std::pair<uint64_t, std::string>> on;
+    uint64_t sum = 0;
+    for (const auto& m : r["sysmodules"].elements()) {
+        if (!m["running"].boolean()) continue;
+        uint64_t mem = (uint64_t)m["memory"].number();
+        sum += mem;
+        on.push_back({mem, m["name"].str().empty() ? m["id"].str() : m["name"].str()});
+    }
+    if (on.empty()) return "";
+    std::sort(on.begin(), on.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+    auto mb = [](uint64_t b) {
+        char t[32];
+        snprintf(t, sizeof t, "%.1f MB", (double)b / 1048576.0);
+        return std::string(t);
+    };
+    std::string t = std::to_string(on.size()) + " running, " + mb(sum) + " in all: ";
+    for (size_t i = 0; i < on.size(); i++) t += (i ? ", " : "") + on[i].second + " " + (on[i].first ? mb(on[i].first) : std::string("?"));
+    return t;
+}
+
 bool Server::sysmodule_set(uint64_t id, bool on, Json& res, std::string& err) {
     if (id == kSelf || id == kChatAgent) {
         err = "that is OpenCodeNX's own: Settings, Console control in the app switches it";

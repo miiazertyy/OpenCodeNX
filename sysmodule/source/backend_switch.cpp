@@ -173,8 +173,9 @@ public:
     }
 
     bool system_limits(Limits& left) override {
+        // Asked without a process: the kernel refuses this one with a handle.
         u64 h = 0;
-        if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, CUR_PROCESS_HANDLE, 0)) || !h) return false;
+        if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, INVALID_HANDLE, 0)) || !h) return false;
         Handle rl = (Handle)h;
         auto one = [&](LimitableResource r) -> int64_t {
             s64 lim = 0, cur = 0;
