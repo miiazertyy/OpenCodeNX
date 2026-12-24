@@ -1805,6 +1805,51 @@ TEST(vfs_places) {
     ::rmdir(dir.c_str());
 }
 
+// The WebUI follows the menus' language, and can change it for the app too.
+TEST(webui_languages) {
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    e.config().server_pairing = false;
+    e.config().menu_language = "en";
+    Server srv(e);
+    int port = 0;
+    for (int p = 47671; p < 47691 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+    CHECK_EQ(http_call(port, "GET", "/lang.js", "", "", &st), std::string("window.OC_LANG = {\"code\":\"en\",\"texts\":{}};\n"));
+    CHECK_EQ(st, 200);
+    int before = lang::changes;
+    Json r = Json::parse_or(http_call(port, "PATCH", "/config", R"({"menu_language":"fr"})", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK_EQ(r["menu_language"].str(), std::string("fr"));
+    CHECK_EQ(e.config().menu_language, std::string("fr"));
+    CHECK_EQ(lang::changes - before, 1);
+    // The overlay's texts follow.
+    std::string shared;
+    CHECK(vfs::read_file("/switch/OpenCodeNX/console/language.txt", shared));
+    CHECK(starts_with(shared, "fr\n"));
+    std::string js = http_call(port, "GET", "/lang.js", "", "", &st);
+    CHECK(starts_with(js, "window.OC_LANG = {\"code\":\"fr\""));
+    Json t = Json::parse_or(js.substr(17, js.size() - 19));
+    CHECK_EQ(t["texts"]["New session"].str(), std::string("Nouvelle session"));
+    CHECK_EQ(t["texts"]["{0} files changed"].str(), std::string("{0} fichiers modifi\xC3\xA9s"));
+    // The rest of the settings leaves it alone; a language nobody has doesn't pass.
+    http_call(port, "PATCH", "/config", R"({"show_details":true})", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK_EQ(lang::changes - before, 1);
+    http_call(port, "PATCH", "/config", R"({"menu_language":"xx"})", "", &st);
+    CHECK_EQ(st, 400);
+    CHECK_EQ(e.config().menu_language, std::string("fr"));
+    Json c = Json::parse_or(http_call(port, "GET", "/config", "", "", &st));
+    CHECK_EQ(c["menu_languages"].elements().size(), size_t(7));
+    CHECK_EQ(c["menu_languages"][1][1].str(), std::string("Fran\xC3\xA7" "ais"));
+    http_call(port, "PATCH", "/config", R"({"menu_language":""})", "", &st);
+    CHECK_EQ(st, 200);
+    CHECK_EQ(e.config().menu_language, std::string());
+}
+
 // The WebUI's editor and file actions: save, new folder, rename, delete.
 TEST(server_file_routes) {
     Engine e;
@@ -2298,7 +2343,7 @@ TEST(runner_pc) {
 TEST(webui_budget) {
     std::string page((const char*)webui::data(), webui::size());
     CHECK(page.size() > 10000);
-    CHECK(page.size() < 320 * 1024);
+    CHECK(page.size() < 330 * 1024);
     CHECK(page.find("/assets/inter.woff2") != std::string::npos);
     CHECK(page.find("Ask anything") != std::string::npos);
     // The chat's Markdown classes (code blocks .cb/.cbh) are styled only
@@ -6570,9 +6615,10 @@ const once = (srv, fn) => new Promise((done) => srv.listen(0, () => fn(srv.addre
   console.log(out.join(" "));
 })();)~" "'"),
              std::string("a b x p dup zip me zip me true true function undefined undefined\n"));
-    {
-        // The NRO carries Node's library gzipped (the Makefile's romfs rule),
-        // a module inflated when it is required.
+    if (vfs::is_file("romfs:/js/node/bootstrap.js")) {
+        // A build without python3 carries Node's library gzipped (the
+        // Makefile's romfs rule), a module inflated when it is required.
+        // The packs of the others: CI runs these tests on them.
         namespace fs = std::filesystem;
         std::string orig = vfs::romfs();
         fs::path tmp = fs::temp_directory_path() / ("oc-romfs-" + std::to_string(getpid()));

@@ -122,6 +122,12 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 | **B** twice | Stop the agent while it works |
 | Touch | Tap to press, drag to scroll, flick to fling |
 
+The menus speak English, French, Spanish, German, Russian, Chinese
+(simplified) and Japanese: the console's language, or the one picked in
+**+** › Language (Settings › General in the WebUI). The overlay and the WebUI
+follow. The texts are in `romfs/lang.tsv`, a line each: corrections are
+welcome, and `python3 tools/lang.py` checks the file.
+
 The screens follow OpenCode's terminal app, made for touch and the
 controller: the sessions you opened sit as tabs along the top (tap one to
 switch, **×** to close it, **+ New session** for a new one), the home screen

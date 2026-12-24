@@ -301,12 +301,14 @@ private:
     void open_console_control(bool refresh = true);   // ocnxd, the console control sysmodule: on/off, local network, token
     std::atomic<int> mcp_gen_{0};   // an MCP server's state changed
     int mcp_seen_ = 0;
+    int lang_seen_ = 0;            // lang::changes, as last followed
     std::string variants_key_;
     Engine::VariantState variants_;
     void open_settings();
     void open_themes();
     void open_languages();
     void open_menu_languages();
+    void apply_language();
     void open_connect(const std::string& provider = "", const std::string& then_model = "");
     void start_claude_login(const std::string& provider_id);
     void open_commands();

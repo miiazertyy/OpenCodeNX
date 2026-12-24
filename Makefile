@@ -215,13 +215,20 @@ $(DATA)/webui.bin: data/webui.html
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
 # (zip::read_bundled); gzip where there is no brotli tool. Before that,
 # tools/strip_js.py takes the comments and indentation out of the JavaScript
-# (every line stays where it was, so errors name the right lines). The WebUI's code
+# (every line stays where it was, so errors name the right lines), and
+# tools/pack_js.py puts Node's library in a few packs. The WebUI's code
 # (romfs/web/*.js) is gzipped, as browsers take that over plain HTTP.
 BROTLI := $(shell command -v brotli 2>/dev/null)
 PYTHON3 := $(shell command -v python3 2>/dev/null)
+ifneq ($(PYTHON3),)
+NODE_LIB := $(DATA)/romfs/js/node/pack* $(DATA)/romfs/js/node/index
+else
+NODE_LIB := $(DATA)/romfs/js/node/*.js
+endif
 romfs:
 	@mkdir -p $(DATA)/romfs
 	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/js/node/*.js.br \
+	       $(DATA)/romfs/js/node/pack* $(DATA)/romfs/js/node/index* \
 	       $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/browser/*.js.gz $(DATA)/romfs/js/browser/*.js.br \
 	       $(DATA)/romfs/python/*.py $(DATA)/romfs/python/*.py.gz $(DATA)/romfs/python/*.py.br \
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
@@ -246,18 +253,19 @@ else
 endif
 ifneq ($(PYTHON3),)
 	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
+	@$(PYTHON3) tools/pack_js.py $(DATA)/romfs/js/node
 else
 	@echo "python3 not found: the romfs keeps its JavaScript comments (a bigger NRO)"
 endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
-	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
+	@$(BROTLI) -q 11 -w 22 -f --rm $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
 	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
 	                              $(DATA)/romfs/sysmodule/agentd.nsp \
 	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp \
+	@gzip -9 -n -f $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp \
 	              $(DATA)/romfs/sysmodule/agentd.nsp \
 	              $(DATA)/romfs/sysmodule/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif

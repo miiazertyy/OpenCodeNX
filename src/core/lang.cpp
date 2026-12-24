@@ -60,6 +60,8 @@ std::string table(const std::string& code, char part) {
     return out;
 }
 
+std::atomic<int> changes{0};
+
 void apply(const std::string& setting) {
     std::string code = resolve(setting);
     i18n::use(code, table(code, 'a'));

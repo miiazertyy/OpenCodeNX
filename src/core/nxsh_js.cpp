@@ -1253,10 +1253,55 @@ NATIVE(n_set_async_context) {
     return JS_UNDEFINED;
 }
 
-// A file of Node's library: romfs/js/node/<name>.js, or the NRO's packed
-// copy of it (<name>.js.br or .js.gz, see the Makefile).
+// Node's library as the NRO carries it: a few packs of many files each
+// (tools/pack_js.py). A pack is unpacked when one of its files is first asked
+// for, and kept until no node runs any more.
+struct NodePacks {
+    struct At {
+        std::string pack;
+        size_t at = 0, size = 0;
+    };
+    std::mutex mu;
+    int runs = 0;
+    bool indexed = false;
+    std::map<std::string, At> files;
+    std::map<std::string, std::string> packs;
+} g_packs;
+
+struct NodePacksUse {
+    NodePacksUse() {
+        std::lock_guard<std::mutex> lk(g_packs.mu);
+        g_packs.runs++;
+    }
+    ~NodePacksUse() {
+        std::lock_guard<std::mutex> lk(g_packs.mu);
+        if (--g_packs.runs) return;
+        g_packs.indexed = false;
+        g_packs.files.clear();
+        g_packs.packs.clear();
+    }
+};
+
+// A file of Node's library: romfs/js/node/<name>.js, or the NRO's packed copy.
 bool read_node_lib(const std::string& name, std::string& out) {
-    return zip::read_bundled("romfs:/js/node/" + name + ".js", out);
+    const std::string dir = "romfs:/js/node/";
+    std::lock_guard<std::mutex> lk(g_packs.mu);
+    if (!g_packs.indexed) {
+        g_packs.indexed = true;
+        std::string index;
+        if (zip::read_bundled(dir + "index", index))
+            for (const auto& line : split(index, '\n', false)) {
+                auto f = split(line, ' ', false);
+                if (f.size() == 4) g_packs.files[f[0]] = {f[1], (size_t)atol(f[2].c_str()), (size_t)atol(f[3].c_str())};
+            }
+    }
+    auto it = g_packs.files.find(name);
+    if (it == g_packs.files.end()) return zip::read_bundled(dir + name + ".js", out);
+    std::string& pack = g_packs.packs[it->second.pack];
+    if (pack.empty() && !zip::read_bundled(dir + "pack" + it->second.pack, pack)) return false;
+    if (it->second.at + it->second.size > pack.size()) return false;
+    out.assign(pack, it->second.at, it->second.size);
+    return true;
 }
 
 // loadBuiltin(name): the source of romfs/js/node/<name>.js, or undefined.
@@ -2850,6 +2895,7 @@ int c_js(Cmd& c) {
     JsRun* outer = g_run;
     Hooks* outer_hooks = g_hooks;
 
+    NodePacksUse packs;
     JsRun run;
     run.c = &c;
     run.cwd = c.sh->cwd;

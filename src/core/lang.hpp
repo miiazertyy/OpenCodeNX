@@ -1,5 +1,6 @@
 // lang.hpp: the languages of the menus (romfs/lang.tsv), and which is in use.
 #pragma once
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -27,5 +28,8 @@ std::string table(const std::string& code, char part);
 
 // The app's text is in this language from now on.
 void apply(const std::string& setting);
+
+// Goes up when the WebUI changes the setting: the app follows it.
+extern std::atomic<int> changes;
 
 }  // namespace oc::lang

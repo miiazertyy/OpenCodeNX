@@ -5,13 +5,15 @@
   tools/lang.py update    adds the new texts (their translations empty), takes
                           the ones nothing shows any more out, and sorts
 
-Text to translate is T("...") in the app's, the overlay's and the WebUI's
-source (OC_TEXT("...") where T() gets it later). romfs/lang.tsv has a line for
+Text to translate is T("...") in the app's and the overlay's source
+(OC_TEXT("...") where T() gets it later), and tr("...") and the page's own
+text in the WebUI's. romfs/lang.tsv has a line for
 each: the parts that show it (a: the app, o: the overlay, w: the WebUI), the
 English, then each language. {0}, {1} are filled in, \\n is a line break. To
 add a language: a column here, and its name in src/core/lang.cpp.
 """
 import glob
+import html.parser
 import os
 import re
 import sys
@@ -23,9 +25,27 @@ PARTS = {
     "o": ["overlay/source/*.cpp", "overlay/source/*.hpp"],
     "w": ["data/webui.html"],
 }
-CALL = re.compile(r'(?<![A-Za-z0-9_])(?:T|OC_TEXT)\(\s*((?:"(?:[^"\\\n]|\\.)*"\s*)+)')
+STRINGS = r'\(\s*((?:"(?:[^"\\\n]|\\.)*"\s*)+)'
+CALL = re.compile(r'(?<![A-Za-z0-9_])(?:T|OC_TEXT)' + STRINGS)
+WEB_CALL = re.compile(r'(?<![A-Za-z0-9_])tr' + STRINGS)
+CORE_TEXT = re.compile(r'(?<![A-Za-z0-9_])OC_TEXT' + STRINGS)   # the server hands it to the WebUI
 LITERAL = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
-ATTR = re.compile(r'\sdata-t(?:-[a-z]+)?="([^"]*)"')
+
+
+class Page(html.parser.HTMLParser):
+    """The text and the tooltips the WebUI's page has before its script runs."""
+
+    def __init__(self, page):
+        super().__init__()
+        self.texts = []
+        self.feed(page[page.index("<body"):page.index("<script")])
+
+    def handle_starttag(self, tag, attrs):
+        self.texts += [v for k, v in attrs if k in ("title", "placeholder", "aria-label")]
+
+    def handle_data(self, data):
+        if re.search("[A-Za-z]{2}", data):
+            self.texts.append(data.strip())
 
 
 def decode(literal):
@@ -54,14 +74,19 @@ def decode(literal):
 def used():
     """Every text in the source: {English: parts}."""
     texts = {}
+    for path in glob.glob(os.path.join(ROOT, "src/core/*.cpp")):
+        with open(path, encoding="utf-8") as f:
+            for m in CORE_TEXT.findall(f.read()):
+                texts.setdefault("".join(decode(x) for x in LITERAL.findall(m)), set()).add("w")
     for part, globs in PARTS.items():
         for pattern in globs:
             for path in sorted(glob.glob(os.path.join(ROOT, pattern))):
                 with open(path, encoding="utf-8") as f:
                     src = f.read()
-                found = ["".join(decode(x) for x in LITERAL.findall(m)) for m in CALL.findall(src)]
+                call = WEB_CALL if part == "w" else CALL
+                found = ["".join(decode(x) for x in LITERAL.findall(m)) for m in call.findall(src)]
                 if part == "w":
-                    found += [a.replace("&amp;", "&").replace("&quot;", '"') for a in ATTR.findall(src) if a]
+                    found += Page(src).texts
                 for text in found:
                     texts.setdefault(text, set()).add(part)
     return texts
@@ -117,6 +142,8 @@ def main():
                 say(f"not in {language} yet", text)
             elif sorted(set(re.findall(r"\{\d\}", text))) != sorted(set(re.findall(r"\{\d\}", to))):
                 say(f"other blanks in {language}", text)
+            elif "w" in parts and re.search(r'[<>&"\\\n]', re.sub(r"&[a-z]+;", "", to)) and not re.search(r'[<>&"\\]', text):
+                say(f"HTML would break in {language}", text)
             elif (text[:1] == " ") != (to[:1] == " ") or (text[-1:] == " ") != (to[-1:] == " "):
                 say(f"other spaces around it in {language}", text)
     for text in rows:

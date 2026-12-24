@@ -925,14 +925,20 @@ void App::open_menu_languages() {
     l.on_pick = [this](const ListItem& it) {
         eng_.config().menu_language = it.id;
         save_state();
-        lang::apply(it.id);
         console::share_language(eng_);
-        g_.set_chinese(i18n::language() == "zh");
-        apply_font_scale();
+        apply_language();
         // The menu underneath, in the new language.
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "settings") open_settings();
     };
     push_list(std::move(l));
+}
+
+// The app's text and fonts in the language the settings ask for.
+void App::apply_language() {
+    lang_seen_ = lang::changes.load();
+    lang::apply(eng_.config().menu_language);
+    g_.set_chinese(i18n::language() == "zh");
+    apply_font_scale();
 }
 
 // The language the agent answers in (the WebUI's Settings › General too).

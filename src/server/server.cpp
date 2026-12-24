@@ -23,6 +23,7 @@
 #include "../core/console_ctl.hpp"
 #include "../core/engine.hpp"
 #include "../core/http.hpp"
+#include "../core/lang.hpp"
 #include "../core/nxsh_git.hpp"
 #include "../core/permission.hpp"
 #include "../core/pty.hpp"
@@ -1051,6 +1052,20 @@ void Server::handle(int fd) {
         respond(fd, 200, data, "text/html; charset=utf-8", webui::gzipped() ? "Content-Encoding: gzip\r\n" : "");
         return;
     }
+    // The page's texts in the menus' language (Settings › Language).
+    if (m == "GET" && req.path == "/lang.js") {
+        std::string code = lang::resolve(e.config().menu_language);
+        Json texts = Json::object();
+        for (const auto& line : split(lang::table(code, 'w'), '\n', false)) {
+            size_t tab = line.find('\t');
+            if (tab != std::string::npos) texts[line.substr(0, tab)] = line.substr(tab + 1);
+        }
+        Json j = Json::object();
+        j["code"] = code;
+        j["texts"] = texts;
+        respond(fd, 200, "window.OC_LANG = " + j.dump() + ";\n", "text/javascript; charset=utf-8");
+        return;
+    }
     // The page's fonts and their licences, and the code it loads when it
     // needs it (the terminal), from the app's bundle (romfs:/web). The NRO
     // carries that code gzipped (name.gz), and it goes out as it is.
@@ -1638,6 +1653,15 @@ void Server::handle(int fd) {
         j["show_details"] = e.config().show_details;
         j["followup"] = e.config().followup;
         j["language"] = e.config().language;
+        j["menu_language"] = e.config().menu_language;
+        Json langs = Json::array();
+        for (const auto& l : lang::choices()) {
+            Json one = Json::array();
+            one.push_back(l.code);
+            one.push_back(l.name);
+            langs.push_back(one);
+        }
+        j["menu_languages"] = langs;
         Json rm = Json::array();
         for (const auto& r : e.config().recent_models) rm.push_back(r);
         j["recent_models"] = rm;
@@ -1664,8 +1688,23 @@ void Server::handle(int fd) {
         if (body["show_details"].is_bool()) c.show_details = body["show_details"].boolean();
         if (body["followup"].is_string()) c.followup = body["followup"].str() == "steer" ? "steer" : "queue";
         if (body["language"].is_string()) c.language = utf8_truncate(trim(body["language"].str()), 40);
+        bool menus = false;
+        if (body["menu_language"].is_string()) {
+            std::string code = body["menu_language"].str();
+            const auto& known = lang::choices();
+            if (!code.empty() && std::none_of(known.begin(), known.end(), [&](const lang::Choice& l) { return code == l.code; })) {
+                error(fd, 400, "unknown menu language " + utf8_truncate(code, 20));
+                return;
+            }
+            menus = code != c.menu_language;
+            c.menu_language = code;
+        }
         std::string err;
         if (!c.save_state(&err)) { error(fd, 500, err); return; }
+        if (menus) {
+            console::share_language(e);
+            lang::changes++;
+        }
         Json j = Json::object();
         j["model"] = c.effective_model();
         j["theme"] = c.theme;
@@ -1675,6 +1714,7 @@ void Server::handle(int fd) {
         j["show_details"] = c.show_details;
         j["followup"] = c.followup;
         j["language"] = c.language;
+        j["menu_language"] = c.menu_language;
         json(fd, j);
         return;
     }

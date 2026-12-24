@@ -130,6 +130,12 @@ void App::update() {
             toast(T("Port {0} was taken: the Web UI is on port {1}", {std::to_string(server_->wanted_port()), std::to_string(moved)}), th_->warning);
         port_told_ = moved;
     }
+    // The WebUI changed the menus' language.
+    if (lang::changes.load() != lang_seen_) {
+        apply_language();
+        layout_gen_++;
+        dirty_ = true;
+    }
     if (int g = runners_gen_.load(); g != runners_seen_) {
         runners_seen_ = g;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "phone") open_phone();

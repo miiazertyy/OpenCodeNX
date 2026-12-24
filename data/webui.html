@@ -161,8 +161,8 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 #autos { flex: 1; min-height: 0; display: flex; container: autos / inline-size; }
 .alay { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
 .acol { display: flex; flex-direction: column; min-height: 0; max-height: 42%; flex: none; padding: 12px 16px; border-bottom: 1px solid var(--bm); }
-.atop { display: flex; align-items: center; gap: 8px; height: 32px; margin-bottom: 8px; }
-.atop h1 { flex: 1; margin: 0; font-size: 15px; font-weight: 560; letter-spacing: -0.01em; }
+.atop { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; margin-bottom: 8px; }
+.atop h1 { flex: 1; margin: 0; white-space: nowrap; font-size: 15px; font-weight: 560; letter-spacing: -0.01em; }
 #alist { overflow-y: auto; min-height: 0; margin: 0 -4px; padding: 0 4px; }
 .agh { display: flex; align-items: center; justify-content: space-between; height: 28px; padding: 0 6px; margin-top: 8px; font-size: 12px; color: var(--faint); font-weight: var(--w-medium); }
 .agh .alink { width: auto; padding: 0 6px; font-size: 12px; color: var(--faint); }
@@ -862,8 +862,28 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
 <div id="modal"></div>
 <div id="menu" role="menu"></div>
 <div id="toasts"></div>
+<script src="/lang.js"></script>
 <script>
 "use strict";
+// ─── Languages ──────────────────────────────────────────────────────────────
+// The menus' language is the app's (Settings › Language): /lang.js, loaded
+// above, has its texts from romfs/lang.tsv. The text to translate is
+// what tr() is given, and the page above: tools/lang.py finds both.
+const LANG = window.OC_LANG || { code: "en", texts: {} };
+const tr = (text, ...args) => {
+  const t = LANG.texts[text] || text;
+  return args.length ? t.replace(/\{(\d)\}/g, (m, i) => i < args.length ? args[i] : m) : t;
+};
+const trn = (n, one, many) => (n === 1 ? one : many).replace("{0}", n);
+const trServer = text => tr(String(text ?? ""));  // what the server says in English
+if (LANG.code !== "en") {
+  document.documentElement.lang = LANG.code;
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (n.nodeType === 3) { const t = n.nodeValue.trim(); if (t && LANG.texts[t]) n.nodeValue = n.nodeValue.replace(t, () => LANG.texts[t]); }
+    else for (const a of ["title", "placeholder", "aria-label"]) if (n.hasAttribute(a)) n.setAttribute(a, tr(n.getAttribute(a)));
+  }
+}
 // ─── Icons (OpenCode's icon set) ────────────────────────────────────────────
 const ICONS = {
   "gamepad": ["0 0 16 16", "<path d=\"M1.5 4.5H14.5V11.5H1.5V4.5Z\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M4.5 6.5V9.5M3 8H6\" stroke-linecap=\"round\" stroke=\"currentColor\"/><path d=\"M10.5 7H10.51M12 9H12.01\" stroke-linecap=\"round\" stroke-width=\"1.6\" stroke=\"currentColor\"/>"],
@@ -947,7 +967,7 @@ const S = {
   view: localStorage.getItem("oc.view") || "session", tabs: JSON.parse(localStorage.getItem("oc.tabs") || "[]"),
   project: "", loaded: false, open: {}, setPage: "general", activity: {}, queue: {},
 };
-const TASK_LABEL = { running: "Running", completed: "Done", failed: "Failed", cancelled: "Stopped" };
+const TASK_LABEL = { running: tr("Running"), completed: tr("Done"), failed: tr("Failed"), cancelled: tr("Stopped") };
 let PW = localStorage.getItem("oc.pw") || "";
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const cap = s => (s || "").charAt(0).toUpperCase() + (s || "").slice(1);
@@ -972,8 +992,8 @@ const mix = (a, b, p) => `color-mix(in srgb, ${a} ${p}%, ${b})`;
 const schemeMq = window.matchMedia("(prefers-color-scheme: light)");
 function schemePref() { return localStorage.getItem("oc.scheme") || "system"; }
 // Fonts, in this browser: the bundled ones, the system's, or one installed on this device.
-const UI_FONTS = [["Inter", "Inter"], ["system", "System"]];
-const CODE_FONTS = [["OpenMono", "OpenMono"], ["system", "System"], ["JetBrains Mono", "JetBrains Mono"], ["Fira Code", "Fira Code"], ["Cascadia Code", "Cascadia Code"],
+const UI_FONTS = [["Inter", "Inter"], ["system", tr("System")]];
+const CODE_FONTS = [["OpenMono", "OpenMono"], ["system", tr("System")], ["JetBrains Mono", "JetBrains Mono"], ["Fira Code", "Fira Code"], ["Cascadia Code", "Cascadia Code"],
   ["IBM Plex Mono", "IBM Plex Mono"], ["Source Code Pro", "Source Code Pro"], ["Menlo", "Menlo"], ["Consolas", "Consolas"]];
 function applyFonts() {
   const root = document.documentElement, ui = localStorage.getItem("oc.font.ui") || "Inter", code = localStorage.getItem("oc.font.code") || "OpenMono";
@@ -1063,7 +1083,7 @@ function deviceName() {
 async function pair(code) {
   const r = await fetch("/pair", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code, name: deviceName() }) });
   const d = await r.json().catch(() => ({}));
-  if (!r.ok || !d.token) throw new Error(d.error || "pairing failed");
+  if (!r.ok || !d.token) throw new Error(d.error || tr("pairing failed"));
   PW = d.token; localStorage.setItem("oc.pw", PW);
 }
 // Asks the console to let this browser in: someone there presses Allow.
@@ -1074,12 +1094,12 @@ function askConsole() {
     try {
       const r = await fetch("/pair/ask", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name: deviceName() }) });
       const d = await r.json().catch(() => ({}));
-      if (!r.ok || !d.id) throw new Error(d.error || "the console didn't answer");
+      if (!r.ok || !d.id) throw new Error(d.error || tr("the console didn't answer"));
       id = d.id;
     } catch (e) { reject(e); return; }
-    openModal("Sign in", `<div class="form"><p>On the console, choose <b>Allow</b> for “${esc(deviceName())}”.</p>` +
-      `<p style="color:var(--muted)">Waiting for the console…</p>` +
-      `<div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="acode">Type a code instead</button></div></div>`,
+    openModal(tr("Sign in"), `<div class="form"><p>${tr("On the console, choose {0} for “{1}”.", "<b>" + tr("Allow") + "</b>", esc(deviceName()))}</p>` +
+      `<p style="color:var(--muted)">${tr("Waiting for the console…")}</p>` +
+      `<div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="acode">${tr("Type a code instead")}</button></div></div>`,
       () => { if (!over) { over = true; reject(new Error("code")); } });
     $("#acode").onclick = closeModal;
     const end = () => { over = true; modalResolve = null; closeModal(); };
@@ -1088,7 +1108,7 @@ function askConsole() {
       if (over) return;
       const st = await fetch("/pair/ask?id=" + encodeURIComponent(id)).then(r => r.json()).catch(() => ({ state: "waiting" }));
       if (st.state === "allowed" && st.token) { end(); PW = st.token; localStorage.setItem("oc.pw", PW); resolve(); return; }
-      if (st.state === "denied" || st.state === "expired") { end(); reject(new Error(st.state === "denied" ? "The console said no" : "Nobody answered on the console")); return; }
+      if (st.state === "denied" || st.state === "expired") { end(); reject(new Error(st.state === "denied" ? tr("The console said no") : tr("Nobody answered on the console"))); return; }
     }
   });
 }
@@ -1098,21 +1118,21 @@ function signIn() {
   signingIn = (async () => {
     const st = await fetch("/pair").then(r => r.json()).catch(() => ({}));
     if (st.ask) {
-      try { await askConsole(); toast("This browser is signed in", "success"); return; }
+      try { await askConsole(); toast(tr("This browser is signed in"), "success"); return; }
       catch (e) { if (e.message !== "code") toast(e.message, "error"); }
     }
     for (;;) {
-      const v = await promptText("Sign in", st.password
-        ? "Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC). The password works too."
-        : "Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC).", "", false);
-      if (v == null) throw new Error("not signed in");
+      const v = await promptText(tr("Sign in"), st.password
+        ? tr("Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC). The password works too.")
+        : tr("Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC)."), "", false);
+      if (v == null) throw new Error(tr("not signed in"));
       const code = v.replace(/[^a-z0-9]/gi, "");
       if (code.length === 8) {
-        try { await pair(code); toast("This browser is signed in", "success"); return; }
+        try { await pair(code); toast(tr("This browser is signed in"), "success"); return; }
         catch (e) { if (!st.password) { toast(e.message, "error"); continue; } }
       }
       if (st.password) { PW = v; localStorage.setItem("oc.pw", v); return; }
-      toast("That is not a code from the console", "error");
+      toast(tr("That is not a code from the console"), "error");
     }
   })().finally(() => { signingIn = null; });
   return signingIn;
@@ -1128,16 +1148,16 @@ async function refreshProviders() {
 async function openRouterSignIn() {
   let st;
   try { st = await api("POST", "/oauth/openrouter/start", {}); } catch (e) { return fail(e); }
-  openModal("Sign in with OpenRouter", `<div class="form"><p>Sign in to OpenRouter and approve OpenCodeNX: it creates a key for the console, so there is nothing to copy. Usage is paid with your OpenRouter credits.</p>` +
-    `<div class="btns"><a class="btn pri" href="${esc(st.url)}">Continue to OpenRouter</a></div>` +
-    `<p style="margin-top:16px">If OpenRouter does not come back to this page, open <a href="${esc(st.headless_url)}" target="_blank" rel="noopener">this link</a> instead. It shows a code: paste it here.</p>` +
-    `<input type="text" id="orcode" placeholder="Code from OpenRouter" autocomplete="off"><div class="btns" style="margin-top:10px"><button class="btn" id="orok">Finish</button></div></div>`);
+  openModal(tr("Sign in with OpenRouter"), `<div class="form"><p>${tr("Sign in to OpenRouter and approve OpenCodeNX: it creates a key for the console, so there is nothing to copy. Usage is paid with your OpenRouter credits.")}</p>` +
+    `<div class="btns"><a class="btn pri" href="${esc(st.url)}">${tr("Continue to OpenRouter")}</a></div>` +
+    `<p style="margin-top:16px">${tr("If OpenRouter does not come back to this page, open {0} instead. It shows a code: paste it here.", `<a href="${esc(st.headless_url)}" target="_blank" rel="noopener">${tr("this link")}</a>`)}</p>` +
+    `<input type="text" id="orcode" placeholder="${tr("Code from OpenRouter")}" autocomplete="off"><div class="btns" style="margin-top:10px"><button class="btn" id="orok">${tr("Finish")}</button></div></div>`);
   $("#orok").onclick = () => { const c = $("#orcode").value.trim(); if (c) { closeModal(); finishOpenRouter(c, st.state); } };
 }
 async function finishOpenRouter(code, state) {
   try {
     await api("POST", "/oauth/openrouter/finish", { code, state });
-    toast("OpenRouter is connected on the console", "success");
+    toast(tr("OpenRouter is connected on the console"), "success");
     await refreshProviders();
   } catch (e) { fail(e); }
 }
@@ -1156,7 +1176,7 @@ const fail = e => toast(e.message || String(e), "error");
 const disp = p => p && p.startsWith("/@") ? p : "sdmc:" + p;
 const placeName = p => ((S.places || []).find(x => x.path === p) || {}).name;
 function copyText(text) {
-  const done = () => toast("Copied", "success");
+  const done = () => toast(tr("Copied"), "success");
   if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text).then(done, fail);
   const ta = document.createElement("textarea");
   ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
@@ -1208,13 +1228,13 @@ async function setVariant(v) {
   S.config.model_variants = S.config.model_variants || {};
   if (r.current) S.config.model_variants[r.model] = r.current; else delete S.config.model_variants[r.model];
   renderStatus();
-  toast("Variant: " + (r.current || "default"));
+  toast(tr("Variant: {0}", r.current || tr("default")));
 }
 function openVariants() {
   const ref = currentModel(), list = modelVariants(ref);
-  if (!list.length) return toast("No variants available: the current model does not support any variants.");
+  if (!list.length) return toast(tr("No variants available: the current model does not support any variants."));
   const curV = currentVariant(ref);
-  openMenu($("#variant").hidden ? $("#model") : $("#variant"), [{ label: "Default", d: "what the model does on its own", on: !curV, act: () => setVariant("").catch(fail) }]
+  openMenu($("#variant").hidden ? $("#model") : $("#variant"), [{ label: tr("Default"), d: tr("what the model does on its own"), on: !curV, act: () => setVariant("").catch(fail) }]
     .concat(list.map(v => ({ label: v, on: v === curV, act: () => setVariant(v).catch(fail) }))), true);
 }
 function cycleVariant() {
@@ -1259,7 +1279,7 @@ function md(src) {
       i++;
       while (i < L.length && !L[i].trim().startsWith(fence)) buf.push(L[i++]);
       i++;
-      out += `<div class="cb"><div class="cbh"><span>${esc(lang || "text")}</span><button class="ib sm" data-cpcode title="Copy">${icon("copy")}</button></div><pre><code>${esc(buf.join("\n"))}</code></pre></div>`;
+      out += `<div class="cb"><div class="cbh"><span>${esc(lang || "text")}</span><button class="ib sm" data-cpcode title="${tr("Copy")}">${icon("copy")}</button></div><pre><code>${esc(buf.join("\n"))}</code></pre></div>`;
       continue;
     }
     if (!t) { flush(); i++; continue; }
@@ -1314,7 +1334,7 @@ function diffHTML(text, max) {
     const c = l.startsWith("@@") ? "h" : l[0] === "+" ? "a" : l[0] === "-" ? "d" : "c";
     return `<span class="${c}">${esc(l) || " "}</span>`;
   }).join("");
-  if (max && lines.length > max) h += `<span class="c">… ${lines.length - max} more lines</span>`;
+  if (max && lines.length > max) h += `<span class="c">${tr("… {0} more lines", lines.length - max)}</span>`;
   return `<pre class="diff">${h}</pre>`;
 }
 
@@ -1327,68 +1347,68 @@ function toolHTML(p) {
   const q = s => `"${s}"`;
   switch (tool) {
     case "read":
-      ic = "file-document"; label = "Read"; arg = inp.filePath || arg; path = "file";
-      if (inp.offset || inp.limit) extra = `${inp.offset ? "from line " + inp.offset : ""}${inp.offset && inp.limit ? ", " : ""}${inp.limit ? inp.limit + " lines" : ""}`;
+      ic = "file-document"; label = tr("Read"); arg = inp.filePath || arg; path = "file";
+      if (inp.offset || inp.limit) extra = `${inp.offset ? tr("from line {0}", inp.offset) : ""}${inp.offset && inp.limit ? ", " : ""}${inp.limit ? trn(inp.limit, tr("{0} line"), tr("{0} lines")) : ""}`;
       break;
     case "write": case "edit": case "patch":
-      ic = "edit"; label = { write: "Write", edit: "Edit", patch: "Patch" }[tool];
+      ic = "edit"; label = { write: tr("Write"), edit: tr("Edit"), patch: tr("Patch") }[tool];
       if (tool !== "patch") { arg = inp.filePath || arg; path = "file"; }
       if (md_.added !== undefined) extra = `<span class="a">+${md_.added}</span> <span class="d">-${md_.removed}</span>`;
       if (md_.diff) body = diffHTML(md_.diff, 80);
       break;
-    case "list": ic = "folder"; label = "List"; arg = inp.path || arg || "."; path = true; if (md_.entries !== undefined) extra = md_.entries + " entries"; break;
+    case "list": ic = "folder"; label = tr("List"); arg = inp.path || arg || "."; path = true; if (md_.entries !== undefined) extra = trn(md_.entries, tr("{0} entry"), tr("{0} entries")); break;
     case "glob": case "grep":
-      ic = "magnifying-glass"; label = tool === "glob" ? "Glob" : "Grep"; arg = q(inp.pattern || arg) + (inp.path ? " in " + inp.path : "");
-      if (md_.count !== undefined) extra = md_.count + " files";
-      if (md_.matches !== undefined) extra = md_.matches + " matches";
+      ic = "magnifying-glass"; label = tool === "glob" ? tr("Glob") : tr("Grep"); arg = q(inp.pattern || arg) + (inp.path ? tr(" in {0}", inp.path) : "");
+      if (md_.count !== undefined) extra = trn(md_.count, tr("{0} file"), tr("{0} files"));
+      if (md_.matches !== undefined) extra = trn(md_.matches, tr("{0} match"), tr("{0} matches"));
       break;
     case "shell": case "runner": {
-      ic = "terminal"; label = tool === "runner" ? "PC" : "Shell"; arg = inp.description || inp.command || st.title || "";
+      ic = "terminal"; label = tool === "runner" ? "PC" : tr("Shell"); arg = inp.description || inp.command || st.title || "";
       const out = md_.output || (!running ? st.output || "" : "");
       const lines = out.replace(/\s+$/, "").split("\n");
       const tail = lines.slice(-60);
-      const more = lines.length > tail.length ? `… ${lines.length - tail.length} earlier lines\n` : "";
-      if (md_.exit !== undefined && md_.exit !== 0) extra = `exit ${md_.exit}`;
-      if (md_.background) { extra = "in the background"; body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}</div></div>`; break; }
+      const more = lines.length > tail.length ? tr("… {0} earlier lines", lines.length - tail.length) + "\n" : "";
+      if (md_.exit !== undefined && md_.exit !== 0) extra = tr("exit {0}", md_.exit);
+      if (md_.background) { extra = tr("in the background"); body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}</div></div>`; break; }
       body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(inp.command || st.title)}</div>` + (out ? `<pre>${esc(more + tail.join("\n"))}</pre>` : "") + "</div>";
       break;
     }
-    case "webfetch": ic = "globe"; label = "Web Fetch"; arg = inp.url || arg; break;
-    case "websearch": ic = "globe"; label = "Web Search"; arg = q(inp.query || arg); break;
+    case "webfetch": ic = "globe"; label = tr("Web Fetch"); arg = inp.url || arg; break;
+    case "websearch": ic = "globe"; label = tr("Web Search"); arg = q(inp.query || arg); break;
     case "http":
       ic = "globe"; label = "HTTP"; arg = inp.url ? (inp.method ? String(inp.method).toUpperCase() + " " : "") + inp.url : arg;
       if (md_.status !== undefined) extra = String(md_.status) + (inp.session ? " · " + inp.session : "");
       else if (md_.progress) {
         const p = md_.progress, mb = n => n >= 1048576 ? (n / 1048576).toFixed(1) + " MB" : n >= 1024 ? Math.round(n / 1024) + " KB" : n + " B";
-        extra = p.total ? Math.floor(p.done * 100 / p.total) + "% · " + mb(p.done) + " of " + mb(p.total) : mb(p.done);
+        extra = p.total ? Math.floor(p.done * 100 / p.total) + "% · " + tr("{0} of {1}", mb(p.done), mb(p.total)) : mb(p.done);
       }
       break;
     case "console":
-      ic = "gamepad"; label = "Console"; arg = String(st.title || inp.action || "").replace(/^console: /, "");
+      ic = "gamepad"; label = tr("Console"); arg = String(st.title || inp.action || "").replace(/^console: /, "");
       break;
     case "homebrew":
-      ic = "gamepad"; label = "Homebrew"; arg = String(st.title || inp.action || "list");
+      ic = "gamepad"; label = tr("Homebrew"); arg = String(st.title || inp.action || "list");
       break;
     case "browser":
-      ic = "globe"; label = "Browser";
+      ic = "globe"; label = tr("Browser");
       arg = (inp.action || "snapshot") + ((inp.url || inp.target || inp.key) ? " " + (inp.url || inp.target || inp.key) : "");
       if (md_.url && md_.url !== inp.url) extra = md_.url;
       break;
     case "todowrite": case "todoread": {
-      ic = "checklist"; label = "To-dos";
+      ic = "checklist"; label = tr("To-dos");
       const todos = md_.todos || inp.todos || [];
       if (todos.length) {
         const done = todos.filter(t => t.status === "completed").length;
         extra = `${done}/${todos.length}`;
-        arg = done === todos.length ? "All done" : `${todos.length - done} to go`;
+        arg = done === todos.length ? tr("All done") : tr("{0} to go", todos.length - done);
         const mark = { completed: "☑", in_progress: "■", cancelled: "☒" };
         body = `<div class="todos">` + todos.map(t => `<div class="${esc(t.status)}"><span>${mark[t.status] || "☐"}</span><span>${esc(t.content)}</span></div>`).join("") + "</div>";
       }
       break;
     }
     case "task": {
-      ic = "task"; label = cap(md_.agent || inp.subagent_type || "general") + " Task"; arg = inp.description || arg;
-      if (md_.background) { extra = "in the background"; break; }
+      ic = "task"; label = cap(md_.agent || inp.subagent_type || "general") + " " + tr("Task"); arg = inp.description || arg;
+      if (md_.background) { extra = tr("in the background"); break; }
       if (!running && st.output) {
         const m = st.output.match(/<task_result>([\s\S]*?)<\/task_result>/);
         body = `<div class="md" style="color:var(--muted)">${md((m ? m[1] : st.output).trim().slice(0, 4000))}</div>`;
@@ -1396,27 +1416,27 @@ function toolHTML(p) {
       break;
     }
     case "task_status": case "task_wait": case "task_cancel": {
-      ic = "task"; label = { task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" }[tool];
+      ic = "task"; label = { task_status: tr("Task Status"), task_wait: tr("Waiting"), task_cancel: tr("Stop Task") }[tool];
       const t = md_.task;
       arg = t ? t.description : inp.id || (st.title || "");
-      if (t) extra = (TASK_LABEL[t.status] || t.status) + (t.kind === "shell" && t.status !== "running" ? " · exit " + t.exit : "");
+      if (t) extra = (TASK_LABEL[t.status] || t.status) + (t.kind === "shell" && t.status !== "running" ? " · " + tr("exit {0}", t.exit) : "");
       if (!running && st.output && details) body = `<pre class="tkout">${esc(st.output.slice(0, 4000))}</pre>`;
       break;
     }
     case "question": {
-      ic = "help"; label = "Asked"; const n = (inp.questions || []).length; arg = n + (n === 1 ? " question" : " questions");
+      ic = "help"; label = tr("Asked"); const n = (inp.questions || []).length; arg = trn(n, tr("{0} question"), tr("{0} questions"));
       if (md_.answers) extra = "→ " + esc(md_.answers.map(a => (a || []).join(", ")).join(" | "));
       break;
     }
-    case "skill": ic = "code"; label = "Skill"; arg = inp.name || arg; break;
-    case "sysinfo": ic = "monitor"; label = "System info"; arg = ""; break;
-    case "titles": ic = "bullet-list"; label = "Installed games"; arg = inp.search || ""; break;
-    case "appstore": ic = "download"; label = "App Store"; arg = (inp.action || "") + " " + (inp.package || inp.query || ""); if (running && st.title) extra = esc(st.title); break;
+    case "skill": ic = "code"; label = tr("Skill"); arg = inp.name || arg; break;
+    case "sysinfo": ic = "monitor"; label = tr("System info"); arg = ""; break;
+    case "titles": ic = "bullet-list"; label = tr("Installed games"); arg = inp.search || ""; break;
+    case "appstore": ic = "download"; label = tr("App Store"); arg = (inp.action || "") + " " + (inp.package || inp.query || ""); if (running && st.title) extra = esc(st.title); break;
     case "github_install": ic = "download"; label = "GitHub"; arg = inp.repo || arg; if (running && st.title) extra = esc(st.title); break;
-    case "power": ic = "monitor"; label = "Power"; arg = inp.action || ""; break;
+    case "power": ic = "monitor"; label = tr("Power"); arg = inp.action || ""; break;
   }
   const head = (running ? spin() : icon(failed ? "warning" : ic, "ti")) +
-    `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}"${path === "file" ? ` data-file="${esc(arg)}" title="Open"` : ""}>${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
+    `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}"${path === "file" ? ` data-file="${esc(arg)}" title="${tr("Open")}"` : ""}>${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
   const err = failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "";
   const cls = `part tool${running ? " run" : ""}${failed ? " err" : ""}`;
   const pics = picsHTML(md_.attachments);
@@ -1430,13 +1450,13 @@ const PIC = new Map();
 function picsHTML(list) {
   const imgs = (Array.isArray(list) ? list : []).filter(a => a && (a.blob || a.data) && /^image\//.test(a.mime || "image/"));
   if (!imgs.length) return "";
-  return `<div class="tpics">` + imgs.map(a => a.data ? `<img src="data:${esc(a.mime || "image/png")};base64,${esc(a.data)}" alt="Picture">`
-    : `<img data-blob="${esc(a.blob)}" alt="Picture"${typeof PIC.get(a.blob) === "string" ? ` src="${PIC.get(a.blob)}"` : ""}>`).join("") + "</div>";
+  return `<div class="tpics">` + imgs.map(a => a.data ? `<img src="data:${esc(a.mime || "image/png")};base64,${esc(a.data)}" alt="${tr("Picture")}">`
+    : `<img data-blob="${esc(a.blob)}" alt="${tr("Picture")}"${typeof PIC.get(a.blob) === "string" ? ` src="${PIC.get(a.blob)}"` : ""}>`).join("") + "</div>";
 }
 function loadPics(root) {
   for (const im of root.querySelectorAll("img[data-blob]:not([src])")) {
     const k = im.dataset.blob, have = PIC.get(k);
-    if (have === false) { im.alt = "The picture didn't load"; continue; }
+    if (have === false) { im.alt = tr("The picture didn't load"); continue; }
     const p = typeof have === "string" ? Promise.resolve(have) : have || (async () => {
       const r = await fetch("/blob/" + k.split("/").map(encodeURIComponent).join("/"), { headers: PW ? { Authorization: "Bearer " + PW } : {} });
       if (!r.ok) { PIC.set(k, false); throw new Error(r.statusText); }
@@ -1445,11 +1465,11 @@ function loadPics(root) {
       return u;
     })();
     if (!have) PIC.set(k, p);
-    p.then(u => { document.querySelectorAll(`img[data-blob="${CSS.escape(k)}"]:not([src])`).forEach(i => { i.src = u; }); }, () => { im.alt = "The picture didn't load"; });
+    p.then(u => { document.querySelectorAll(`img[data-blob="${CSS.escape(k)}"]:not([src])`).forEach(i => { i.src = u; }); }, () => { im.alt = tr("The picture didn't load"); });
   }
 }
 function showPic(src, alt) {
-  openModal(alt && alt !== "Picture" ? alt : "Picture", `<div class="fview"><img class="fpic" src="${esc(src)}" alt=""></div>`, null, "viewer");
+  openModal(alt && alt !== tr("Picture") ? alt : tr("Picture"), `<div class="fview"><img class="fpic" src="${esc(src)}" alt=""></div>`, null, "viewer");
 }
 
 // ─── Messages ───────────────────────────────────────────────────────────────
@@ -1460,10 +1480,10 @@ function fmtDur(ms) { ms = Math.max(0, ms); return ms < 60000 ? (ms / 1000).toFi
 function fmtTok(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(1) + "K" : String(n); }
 function relTime(ms) {
   const d = (now() - ms) / 1000;
-  if (d < 60) return "now";
-  if (d < 3600) return Math.floor(d / 60) + "m ago";
-  if (d < 86400) return Math.floor(d / 3600) + "h ago";
-  return Math.floor(d / 86400) + "d ago";
+  if (d < 60) return tr("now");
+  if (d < 3600) return tr("{0}m ago", Math.floor(d / 60));
+  if (d < 86400) return tr("{0}h ago", Math.floor(d / 3600));
+  return tr("{0}d ago", Math.floor(d / 86400));
 }
 function msgHTML(m, idx) {
   const info = m.info, parts = m.parts || [];
@@ -1471,7 +1491,7 @@ function msgHTML(m, idx) {
     if (info.synthetic) {
       // A background task reported back: a line in the chat, the agent's answer follows.
       const note = parts.map(p => p.text || "").join("").match(/<task-notification>\nTask (\S+) \((.*?)\) (\w+) after/);
-      return note ? `<div class="divider" title="${esc(note[1])}">Background task ${esc(note[3])}: ${esc(note[2].replace(/^[^:]*: /, ""))}</div>` : "";
+      return note ? `<div class="divider" title="${esc(note[1])}">${tr("Background task {0}: {1}", esc(note[3]), esc(note[2].replace(/^[^:]*: /, "")))}</div>` : "";
     }
     const vis = parts.filter(p => !p.synthetic);
     if (!vis.length) return "";
@@ -1481,7 +1501,7 @@ function msgHTML(m, idx) {
     return `<div class="umsg"><div class="ubody">${files ? `<div class="uatts">${files}</div>` : ""}${text.trim() ? `<div class="utext">${esc(text)}</div>` : ""}</div></div>`;
   }
   if (info.summary) {
-    return `<div class="divider">Session compacted</div>` + (S.config.show_details !== false ? `<div class="asst md" style="color:var(--muted)">${md(parts.map(p => p.text || "").join("\n"))}</div>` : "");
+    return `<div class="divider">${tr("Session compacted")}</div>` + (S.config.show_details !== false ? `<div class="asst md" style="color:var(--muted)">${md(parts.map(p => p.text || "").join("\n"))}</div>` : "");
   }
   let h = "";
   parts.forEach((p, pi) => {
@@ -1489,9 +1509,9 @@ function msgHTML(m, idx) {
     if (p.type === "text" && (p.text || "").trim()) h += `<div class="part md">${md(p.text)}</div>`;
     else if (p.type === "reasoning" && (p.text || "").trim()) {
       const streaming = !info.time.completed && pi === parts.length - 1;
-      if (S.config.show_thinking === false) { if (streaming) h += `<div class="part reason"><summary>${icon("brain")}<span class="shim">Thinking</span></summary></div>`; return; }
+      if (S.config.show_thinking === false) { if (streaming) h += `<div class="part reason"><summary>${icon("brain")}<span class="shim">${tr("Thinking")}</span></summary></div>`; return; }
       const open = p.id in S.open ? S.open[p.id] : streaming;
-      h += `<details class="part reason" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${icon("brain")}<span${streaming ? ' class="shim"' : ""}>Thinking</span>${icon("chevron-right", "chev")}</summary><div class="md">${md(p.text)}</div></details>`;
+      h += `<details class="part reason" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${icon("brain")}<span${streaming ? ' class="shim"' : ""}>${tr("Thinking")}</span>${icon("chevron-right", "chev")}</summary><div class="md">${md(p.text)}</div></details>`;
     } else if (p.type === "tool") h += toolHTML(p);
     else if (p.type === "file") h += `<div class="part tool"><div class="th">${icon("file-document", "ti")}<span class="ta path"${p.path && p.path[0] === "/" ? ` data-file="${esc(p.path)}"` : ""}>${esc(p.path)}</span><span class="tx">${esc(p.mime)}</span></div>${p.data ? picsHTML([p]) : ""}</div>`;
   });
@@ -1504,8 +1524,8 @@ function msgHTML(m, idx) {
     const mi = modelInfo(info.model);
     h += `<div class="mfoot"><span style="color:${agentColor(info.agent)}">${esc(cap(info.agent))}</span>` +
       (mi ? `<span>·</span><span>${esc(mi.name)}</span>` : "") + (info.variant ? `<span>·</span><span>${esc(info.variant)}</span>` : "") + (info.time.completed > start ? `<span>·</span><span>${fmtDur(info.time.completed - start)}</span>` : "") +
-      (info.finish === "aborted" || info.error === "Aborted" ? '<span>·</span><span style="color:var(--warn)">interrupted</span>' : "") +
-      `<button class="ib sm" data-cpmsg="${esc(info.id)}" title="Copy the answer">${icon("copy")}</button></div>`;
+      (info.finish === "aborted" || info.error === "Aborted" ? `<span>·</span><span style="color:var(--warn)">${tr("interrupted")}</span>` : "") +
+      `<button class="ib sm" data-cpmsg="${esc(info.id)}" title="${tr("Copy the answer")}">${icon("copy")}</button></div>`;
   }
   return h ? `<div class="asst">${h}</div>` : "";
 }
@@ -1549,7 +1569,7 @@ function render() {
     dirtyMsgs.clear();
   }
   $("#older").hidden = winStart === 0;
-  $("#olderbtn").textContent = `Show ${Math.min(STEP, winStart)} earlier messages`;
+  $("#olderbtn").textContent = tr("Show {0} earlier messages", Math.min(STEP, winStart));
   const any = S.msgs.some(m => !m.info.synthetic);
   $("#sess").classList.toggle("draft", !any && !S.sid);
   $("#empty").hidden = any;
@@ -1567,18 +1587,18 @@ function showOlder() {
   loadPics(box);
   winStart = from;
   $("#older").hidden = winStart === 0;
-  $("#olderbtn").textContent = `Show ${Math.min(STEP, winStart)} earlier messages`;
+  $("#olderbtn").textContent = tr("Show {0} earlier messages", Math.min(STEP, winStart));
   // Messages drawn as they come into view change size: keep the anchor where it was for a few frames.
   const fix = n => { if (!anchor) return; const d = anchor.getBoundingClientRect().top - before; if (Math.abs(d) > 1) c.scrollTop += d; if (n) requestAnimationFrame(() => fix(n - 1)); };
   fix(4);
 }
 const TIPS = [
-  "Type <b>@</b> to attach a file from the SD card",
-  "Type <b>/</b> for commands: /new, /undo, /models, /compact, /init…",
-  "Start with <b>!</b> to run a shell command on the console",
-  "Press <b>Tab</b> to switch agent (Build ⇄ Plan)",
-  "Press <b>Ctrl K</b> to search sessions, commands and settings",
-  "Use <b>+</b> to attach an image or upload a file to the SD card",
+  tr("Type {0} to attach a file from the SD card", "<b>@</b>"),
+  tr("Type {0} for commands: /new, /undo, /models, /compact, /init…", "<b>/</b>"),
+  tr("Start with {0} to run a shell command on the console", "<b>!</b>"),
+  tr("Press {0} to switch agent (Build ⇄ Plan)", "<b>Tab</b>"),
+  tr("Press {0} to search sessions, commands and settings", "<b>Ctrl K</b>"),
+  tr("Use {0} to attach an image or upload a file to the SD card", "<b>+</b>"),
 ];
 let tipIdx = Math.floor(Math.random() * TIPS.length);
 function renderEmpty() {
@@ -1586,10 +1606,10 @@ function renderEmpty() {
   const usable = !!(mi && mi.connected) || S.providers.some(p => p.connected && p.needs_key);
   const folder = (cur() && cur().cwd) || S.workspace || "/";
   $("#empty").innerHTML = wordmarkSVG("wm") +
-    `<div class="sub">An AI coding agent running on your Nintendo Switch${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
-    `<button class="projbtn" data-act="folder" title="Open another folder">${icon("folder")}<span class="n">${esc(folder === "/" ? "SD card" : placeName(folder) || projectName(folder))}</span>` +
+    `<div class="sub">${tr("An AI coding agent running on your Nintendo Switch")}${S.app.version ? " · " + esc(S.app.version) : ""}</div>` +
+    `<button class="projbtn" data-act="folder" title="${tr("Open another folder")}">${icon("folder")}<span class="n">${esc(folder === "/" ? tr("SD card") : placeName(folder) || projectName(folder))}</span>` +
     `<span class="d">${esc(disp(folder))}</span>${icon("chevron-down")}</button>` +
-    (S.loaded && !usable ? `<div class="warn">This model needs a key. <a href="#" data-act="connect">Connect a provider</a> or pick a free model.</div>` : "");
+    (S.loaded && !usable ? `<div class="warn">${tr("This model needs a key. {0} or pick a free model.", `<a href="#" data-act="connect">${tr("Connect a provider")}</a>`)}</div>` : "");
   const a = $("#empty").querySelector("[data-act=connect]");
   if (a) a.onclick = e => { e.preventDefault(); openConnect(); };
   $("#empty").querySelector("[data-act=folder]").onclick = openFolders;
@@ -1610,17 +1630,17 @@ function rootOf(id) {
 const reqSession = r => r.sessionID || (r.request && r.request.sessionID) || "";
 function attention(id) { return S.perms.some(p => rootOf(reqSession(p)) === id) || S.questions.some(q => rootOf(reqSession(q)) === id); }
 function markHTML(id) {
-  if (attention(id)) return '<span class="mark attention" title="Needs you"></span>';
-  if (S.busy[id]) return `<span class="mark busy" title="${esc(S.activity[id] ? "Working: " + S.activity[id] : "Working")}"></span>`;
+  if (attention(id)) return `<span class="mark attention" title="${tr("Needs you")}"></span>`;
+  if (S.busy[id]) return `<span class="mark busy" title="${esc(S.activity[id] ? tr("Working: {0}", trServer(S.activity[id])) : tr("Working"))}"></span>`;
   return "";
 }
 function dayGroup(ms) {
   const d = new Date(ms), now = new Date();
   const start = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  if (ms >= start) return "Today";
-  if (ms >= start - 86400000) return "Yesterday";
-  if (ms >= start - 6 * 86400000) return "Previous 7 days";
-  return d.getFullYear() === now.getFullYear() ? "Older" : String(d.getFullYear());
+  if (ms >= start) return tr("Today");
+  if (ms >= start - 86400000) return tr("Yesterday");
+  if (ms >= start - 6 * 86400000) return tr("Previous 7 days");
+  return d.getFullYear() === now.getFullYear() ? tr("Older") : String(d.getFullYear());
 }
 function topSessions() { return S.sessions.filter(s => !s.parentID).sort((a, b) => b.time.updated - a.time.updated); }
 function grouped(list, row) {
@@ -1632,14 +1652,14 @@ function grouped(list, row) {
   }
   return h;
 }
-const rowActs = id => `<span class="acts"><button class="ib sm" data-act="rename" data-id="${esc(id)}" title="Rename">${icon("edit")}</button>` +
-  `<button class="ib sm" data-act="delete" data-id="${esc(id)}" title="Delete">${icon("trash")}</button></span>`;
+const rowActs = id => `<span class="acts"><button class="ib sm" data-act="rename" data-id="${esc(id)}" title="${tr("Rename")}">${icon("edit")}</button>` +
+  `<button class="ib sm" data-act="delete" data-id="${esc(id)}" title="${tr("Delete")}">${icon("trash")}</button></span>`;
 function renderSessions() {
   const list = topSessions();
   $("#sessions").innerHTML = list.length ? grouped(list, s =>
     `<div class="sr${s.id === S.sid && S.view === "session" ? " on" : ""}" data-id="${esc(s.id)}" title="${esc(projectName(s.cwd))} · ${relTime(s.time.updated)}">` +
-    `<span class="t">${esc(s.title || "Untitled")}</span>${S.busy[s.id] && S.activity[s.id] ? `<span class="sa">${esc(S.activity[s.id])}</span>` : ""}${markHTML(s.id)}${rowActs(s.id)}</div>`) :
-    `<div class="hempty">No sessions yet.</div>`;
+    `<span class="t">${esc(s.title || tr("Untitled"))}</span>${S.busy[s.id] && S.activity[s.id] ? `<span class="sa">${esc(trServer(S.activity[s.id]))}</span>` : ""}${markHTML(s.id)}${rowActs(s.id)}</div>`) :
+    `<div class="hempty">${tr("No sessions yet.")}</div>`;
   renderTabs();
   if (S.view === "home") renderHome();
   $("#autobtn").classList.toggle("on", S.view === "automations");
@@ -1652,12 +1672,12 @@ function renderTabs() {
   let h = tabs.map(id => {
     const s = S.sessions.find(s => s.id === id) || { title: "…" };
     const on = S.view === "session" && id === S.sid;
-    return `<div class="tab${on ? " on" : ""}" data-id="${esc(id)}"><button class="tl" title="${esc(s.title)}"><span class="tt">${esc(s.title || "Untitled")}</span></button>` +
-      `<span class="st">${markHTML(id)}</span><button class="ib x" data-close="${esc(id)}" title="Close tab" aria-label="Close tab">${icon("close")}</button></div>`;
+    return `<div class="tab${on ? " on" : ""}" data-id="${esc(id)}"><button class="tl" title="${esc(s.title)}"><span class="tt">${esc(s.title || tr("Untitled"))}</span></button>` +
+      `<span class="st">${markHTML(id)}</span><button class="ib x" data-close="${esc(id)}" title="${tr("Close tab")}" aria-label="${tr("Close tab")}">${icon("close")}</button></div>`;
   }).join("");
-  if (S.view === "session" && !S.sid) h += `<div class="tab on" data-id=""><button class="tl"><span class="tt">New session</span></button><button class="ib x" data-close="" title="Close tab">${icon("close")}</button></div>`;
-  if (S.view === "home") h = `<div class="tab on hometab"><button class="tl"><span class="tt">Home</span></button></div>` + h;
-  if (S.view === "automations") h = `<div class="tab on hometab"><button class="tl"><span class="tt">Automations</span></button></div>` + h;
+  if (S.view === "session" && !S.sid) h += `<div class="tab on" data-id=""><button class="tl"><span class="tt">${tr("New session")}</span></button><button class="ib x" data-close="" title="${tr("Close tab")}">${icon("close")}</button></div>`;
+  if (S.view === "home") h = `<div class="tab on hometab"><button class="tl"><span class="tt">${tr("Home")}</span></button></div>` + h;
+  if (S.view === "automations") h = `<div class="tab on hometab"><button class="tl"><span class="tt">${tr("Automations")}</span></button></div>` + h;
   $("#tabs").innerHTML = h;
   const tb = $("#tabs"), on = tb.querySelector(".tab.on");
   if (on) {
@@ -1692,13 +1712,13 @@ function renderHome() {
   const projects = new Map();
   for (const s of all) { const c = s.cwd || "/"; projects.set(c, (projects.get(c) || 0) + 1); }
   if (S.project && !projects.has(S.project)) S.project = "";
-  $("#projects").innerHTML = `<button class="pr${!S.project ? " on" : ""}" data-p="">${icon("sessions-stack")}<span class="n">All sessions</span><span class="c">${all.length}</span></button>` +
+  $("#projects").innerHTML = `<button class="pr${!S.project ? " on" : ""}" data-p="">${icon("sessions-stack")}<span class="n">${tr("All sessions")}</span><span class="c">${all.length}</span></button>` +
     [...projects].sort((a, b) => b[1] - a[1]).map(([c, n]) => `<button class="pr${S.project === c ? " on" : ""}" data-p="${esc(c)}" title="${esc(disp(c))}">${icon("folder")}<span class="n">${esc(placeName(c) || projectName(c))}</span><span class="c">${n}</span></button>`).join("");
   const q = $("#hsearch").value.toLowerCase();
   const list = all.filter(s => (!S.project || (s.cwd || "/") === S.project) && (!q || (s.title || "").toLowerCase().includes(q)));
-  $("#hlist").innerHTML = list.length ? grouped(list, s => `<div class="hr" data-id="${esc(s.id)}"><span class="t">${esc(s.title || "Untitled")}</span>${markHTML(s.id)}` +
+  $("#hlist").innerHTML = list.length ? grouped(list, s => `<div class="hr" data-id="${esc(s.id)}"><span class="t">${esc(s.title || tr("Untitled"))}</span>${markHTML(s.id)}` +
     `<span class="m">${esc(projectName(s.cwd))} · ${relTime(s.time.updated)}</span>${rowActs(s.id)}</div>`) :
-    `<div class="hempty">${q ? "No sessions match." : "No sessions yet. Start one with “New session”."}</div>`;
+    `<div class="hempty">${q ? tr("No sessions match.") : tr("No sessions yet. Start one with “New session”.")}</div>`;
 }
 function renderStatus() {
   const s = cur();
@@ -1706,15 +1726,15 @@ function renderStatus() {
   $("#agent .nm").textContent = cap(agent);
   $("#agent .sq").style.background = agentColor(agent);
   const ref = currentModel(), mi = modelInfo(ref);
-  $("#model .nm").textContent = mi ? mi.name : "Pick a model";
-  $("#model").title = mi ? `${mi.name} · ${mi.provider}` : "Model";
+  $("#model .nm").textContent = mi ? mi.name : tr("Pick a model");
+  $("#model").title = mi ? `${mi.name} · ${mi.provider}` : tr("Model");
   $("#model .fr").hidden = !(mi && mi.free);
   const vl = modelVariants(ref), vc = currentVariant(ref);
   $("#variant").hidden = !vl.length;
-  $("#variant .nm").textContent = vc ? cap(vc) : "Default";
+  $("#variant .nm").textContent = vc ? cap(vc) : tr("Default");
   $("#crumb").textContent = placeName(s && s.cwd) || projectName(s && s.cwd);
   $("#crumb").title = disp((s && s.cwd) || "/");
-  $("#title").textContent = s ? (s.title || "Untitled") : "New session";
+  $("#title").textContent = s ? (s.title || tr("Untitled")) : tr("New session");
   let tokens = 0;
   for (let i = S.msgs.length - 1; i >= 0; i--) {
     const t = S.msgs[i].info.tokens;
@@ -1730,7 +1750,7 @@ function renderStatus() {
   if (send.dataset.mode !== (stop ? "stop" : "send")) {
     send.dataset.mode = stop ? "stop" : "send";
     send.innerHTML = icon(stop ? "stop" : "arrow-up");
-    send.title = stop ? "Stop (Esc)" : "Send (Enter)";
+    send.title = stop ? tr("Stop (Esc)") : tr("Send (Enter)");
   }
   send.disabled = !stop && !input.value.trim() && !S.atts.length;
   const timer = S.retry[S.sid] || (S.turnStart ? fmtDur(now() - S.turnStart) : "");
@@ -1739,7 +1759,7 @@ function renderStatus() {
   wk.hidden = !wkOn;
   $("#wkt").textContent = timer;
   $("#busytext").textContent = busy && S.retry[S.sid] ? S.retry[S.sid] : "";
-  document.title = (unseen ? `(${unseen}) ` : "") + (s ? (s.title || "Untitled") + " · OpenCodeNX" : "OpenCodeNX");
+  document.title = (unseen ? `(${unseen}) ` : "") + (s ? (s.title || tr("Untitled")) + " · OpenCodeNX" : "OpenCodeNX");
 }
 setInterval(() => { if (S.busy[S.sid]) renderStatus(); }, 500);
 
@@ -1756,16 +1776,16 @@ function renderDock() {
     else if (md_.command) body = `<div class="shell"><div class="cmd"><b>$ </b>${esc(md_.command)}</div></div>${md_.description ? `<div class="cmdd" style="margin-top:6px">${esc(md_.description)}</div>` : ""}`;
     const pats = (p.patterns || []).filter(x => x !== "*" && x !== md_.command && x !== p.title && !(md_.diff && p.patterns.length === 1));
     const always = (p.always || []).filter(x => x !== "*");
-    dock.innerHTML = `<div class="req${md_.system ? " sys" : ""}"><div class="rh">${icon("warning")}<span>${md_.system ? "System data · backed up first" : "Permission required"}</span>` +
-      `${p.sessionID !== S.sid ? '<span class="o">another session or a subagent</span>' : ""}</div>` +
+    dock.innerHTML = `<div class="req${md_.system ? " sys" : ""}"><div class="rh">${icon("warning")}<span>${md_.system ? tr("System data · backed up first") : tr("Permission required")}</span>` +
+      `${p.sessionID !== S.sid ? `<span class="o">${tr("another session or a subagent")}</span>` : ""}</div>` +
       `${md_.command && p.title === md_.command ? "" : `<div class="rt">${esc(p.title || p.tool + " " + p.permission)}</div>`}${body ? `<div class="rb">${body}</div>` : ""}` +
       (pats.length ? `<div class="pat">${pats.map(esc).join("<br>")}</div>` : "") +
-      (always.length ? `<div class="pat">“Allow always” allows: ${always.map(esc).join(", ")}</div>` : "") +
-      `<div class="ra"><button class="btn ghost" data-r="msg">Reject with a message…</button><span class="sp"></span><button class="btn warn" data-r="reject">Deny</button>` +
-      `<button class="btn" data-r="always">Allow always</button><button class="btn pri" data-r="once">Allow once</button></div></div>`;
+      (always.length ? `<div class="pat">${tr("“Allow always” allows: {0}", always.map(esc).join(", "))}</div>` : "") +
+      `<div class="ra"><button class="btn ghost" data-r="msg">${tr("Reject with a message…")}</button><span class="sp"></span><button class="btn warn" data-r="reject">${tr("Deny")}</button>` +
+      `<button class="btn" data-r="always">${tr("Allow always")}</button><button class="btn pri" data-r="once">${tr("Allow once")}</button></div></div>`;
     dock.querySelectorAll("[data-r]").forEach(b => b.onclick = async () => {
       let r = b.dataset.r, message = "";
-      if (r === "msg") { message = await promptText("Tell the agent what to do instead", "", "", false, true); if (message == null) return; r = "reject"; }
+      if (r === "msg") { message = await promptText(tr("Tell the agent what to do instead"), "", "", false, true); if (message == null) return; r = "reject"; }
       api("POST", `/permission/${p.id}/reply`, { reply: r, message }).catch(fail).finally(loadRequests);
     });
     return;
@@ -1774,12 +1794,12 @@ function renderDock() {
     if (qState.id !== q.id) qState = { id: q.id, idx: 0, answers: [], sel: [] };
     const qq = q.questions[qState.idx] || {};
     const multi = !!qq.multiple;
-    dock.innerHTML = `<div class="req q"><div class="rh">${icon("help")}<span>${esc(qq.header || "Question")}</span>${q.questions.length > 1 ? `<span class="o">${qState.idx + 1} of ${q.questions.length}</span>` : ""}</div>` +
+    dock.innerHTML = `<div class="req q"><div class="rh">${icon("help")}<span>${esc(qq.header || tr("Question"))}</span>${q.questions.length > 1 ? `<span class="o">${tr("{0} of {1}", qState.idx + 1, q.questions.length)}</span>` : ""}</div>` +
       `<div class="rt md" style="font-weight:var(--w-regular)">${md(qq.question || "")}</div>` +
       (qq.options || []).map((o, i) => `<button class="opt${qState.sel.includes(o.label) ? " on" : ""}" data-i="${i}"><span class="ob">${qState.sel.includes(o.label) ? icon("check") : ""}</span>` +
         `<span><span>${esc(o.label)}</span>${o.description ? `<br><span class="od">${esc(o.description)}</span>` : ""}</span></button>`).join("") +
-      `<div class="qin"><input type="text" id="qcustom" placeholder="Or type your own answer"><button class="btn pri" id="qsend">${multi ? "Submit" : "Send"}</button>` +
-      `<button class="btn ghost" id="qdismiss">Dismiss</button></div></div>`;
+      `<div class="qin"><input type="text" id="qcustom" placeholder="${tr("Or type your own answer")}"><button class="btn pri" id="qsend">${multi ? tr("Submit") : tr("Send")}</button>` +
+      `<button class="btn ghost" id="qdismiss">${tr("Dismiss")}</button></div></div>`;
     const answer = sel => {
       qState.answers.push(sel); qState.idx++; qState.sel = [];
       if (qState.idx >= q.questions.length) api("POST", `/question/${q.id}/reply`, { answers: qState.answers }).catch(fail).finally(loadRequests);
@@ -1875,7 +1895,7 @@ function connect() {
   es = new EventSource("/event" + (PW ? "?password=" + encodeURIComponent(PW) : ""));
   es.onmessage = ev => { try { onEvent(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
   es.onerror = () => {
-    $("#conn").classList.remove("ok"); $("#conntext").textContent = "Reconnecting…";
+    $("#conn").classList.remove("ok"); $("#conntext").textContent = tr("Reconnecting…");
     // A refused stream (not signed in) looks like an error: check and sign in.
     // The app closed on the console: its sysmodule answers here now, with a
     // page of its own to drive the console until the app is back.
@@ -1892,7 +1912,7 @@ function onEvent(e) {
     case "server.connected":
       if (p.time) S.skew = p.time - Date.now();
       $("#conn").classList.add("ok");
-      $("#conntext").textContent = "Connected to the console";
+      $("#conntext").textContent = tr("Connected to the console");
       loadAll().catch(fail);
       break;
     case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
@@ -1927,11 +1947,11 @@ function onEvent(e) {
       const was = !!S.busy[p.sessionID];
       const idle = e.type === "session.idle" || p.status === "idle";
       S.busy[p.sessionID] = !idle;
-      S.retry[p.sessionID] = p.status === "retry" ? `retry ${p.attempt}: ${(p.message || "").slice(0, 80)}` : "";
+      S.retry[p.sessionID] = p.status === "retry" ? tr("retry {0}: {1}", p.attempt, (p.message || "").slice(0, 80)) : "";
       // The last message's footer depends on whether the turn is over.
       if (p.sessionID === S.sid && was !== !idle && S.msgs.length) queueRender(S.msgs[S.msgs.length - 1].info.id);
       if (p.sessionID === S.sid && idle && was) panelSoon();
-      if (idle && was) notify("done", "The agent finished", sessionTitle(p.sessionID));
+      if (idle && was) notify("done", tr("The agent finished"), sessionTitle(p.sessionID));
       if (p.sessionID === S.sid && was !== !idle) renderQueue();
       renderSessions(); renderStatus();
       break;
@@ -1985,9 +2005,9 @@ function onEvent(e) {
       loadRequests();
       if (e.type === "permission.asked" || e.type === "question.asked") {
         const root = rootOf(reqSession(p));
-        notify("ask", e.type === "question.asked" ? "The agent has a question" : "The agent asks for permission", sessionTitle(root));
+        notify("ask", e.type === "question.asked" ? tr("The agent has a question") : tr("The agent asks for permission"), sessionTitle(root));
         // Asked in another session: it waits there, marked in the sidebar.
-        if (root && root !== rootOf(S.sid) && !document.hidden) toast(`"${sessionTitle(root)}" is waiting for you`, "warning");
+        if (root && root !== rootOf(S.sid) && !document.hidden) toast(tr("“{0}” is waiting for you", sessionTitle(root)), "warning");
       }
       break;
     case "automation.updated": {
@@ -2019,11 +2039,11 @@ function onEvent(e) {
 // ─── Composer ───────────────────────────────────────────────────────────────
 const input = $("#input");
 const CLIENT_CMDS = [
-  ["new", "Start a new session"], ["home", "Go home"], ["sessions", "Show sessions"], ["search", "Search sessions, commands and settings"],
-  ["models", "Switch model"], ["agents", "Switch agent"], ["variants", "Switch model variant"], ["effort", "How much the model reasons"],
-  ["undo", "Undo the last message and its file changes"], ["redo", "Redo"], ["compact", "Summarize to free context"], ["fork", "Fork the session"],
-  ["export", "Download as Markdown"], ["rename", "Rename the session"], ["connect", "Providers & API keys"], ["open", "Open a folder"],
-  ["theme", "Change the theme"], ["settings", "Settings"], ["thinking", "Switch model variant (show/hide: thinking text)"], ["details", "Toggle tool details"],
+  ["new", tr("Start a new session")], ["home", tr("Go home")], ["sessions", tr("Show sessions")], ["search", tr("Search sessions, commands and settings")],
+  ["models", tr("Switch model")], ["agents", tr("Switch agent")], ["variants", tr("Switch model variant")], ["effort", tr("How much the model reasons")],
+  ["undo", tr("Undo the last message and its file changes")], ["redo", tr("Redo")], ["compact", tr("Summarize to free context")], ["fork", tr("Fork the session")],
+  ["export", tr("Download as Markdown")], ["rename", tr("Rename the session")], ["connect", tr("Providers & API keys")], ["open", tr("Open a folder")],
+  ["theme", tr("Change the theme")], ["settings", tr("Settings")], ["thinking", tr("Switch model variant (show/hide: thinking text)")], ["details", tr("Toggle tool details")],
 ];
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; }
 input.addEventListener("input", () => { autosize(); updateAC(); renderStatus(); });
@@ -2034,7 +2054,7 @@ function updateAC() {
   const before = v.slice(0, pos);
   if (/^\/[\w-]*$/.test(before)) {
     const q = before.slice(1).toLowerCase();
-    const all = CLIENT_CMDS.concat(S.commands.filter(c => !CLIENT_CMDS.find(x => x[0] === c.name)).map(c => [c.name, c.description || ""]));
+    const all = CLIENT_CMDS.concat(S.commands.filter(c => !CLIENT_CMDS.find(x => x[0] === c.name)).map(c => [c.name, trServer(c.description)]));
     showAC(all.filter(c => c[0].startsWith(q)).map(c => ({ label: "/" + c[0], detail: c[1], insert: "/" + c[0] + " " })), "cmd");
     return;
   }
@@ -2113,7 +2133,7 @@ async function submit() {
     }
     const parts = [{ type: "text", text }].concat(S.atts.map(a => ({ type: "file", mime: a.mime, filename: a.name, url: a.url })));
     const mi = modelInfo(currentModel());
-    if (mi && mi.connected === false) { toast("Add an API key for " + mi.provider + " first", "warning"); return openConnect(); }
+    if (mi && mi.connected === false) { toast(tr("Add an API key for {0} first", mi.provider), "warning"); return openConnect(); }
     input.value = ""; autosize();
     S.atts = []; renderAtts();
     // While the agent works the prompt is queued (or steers the turn): the
@@ -2168,17 +2188,17 @@ function renderQueue() {
   if (!items.length) { el.innerHTML = ""; return; }
   const working = !!S.busy[S.sid];
   const dots = "<i></i>".repeat(6);
-  el.innerHTML = (items.length > 3 ? `<div class="qn">${items.length} queued</div>` : "") + `<div class="ql">` + items.map((q, i) => {
-    const more = q.files ? `${q.files} attachment${q.files > 1 ? "s" : ""}` : "";
+  el.innerHTML = (items.length > 3 ? `<div class="qn">${tr("{0} queued", items.length)}</div>` : "") + `<div class="ql">` + items.map((q, i) => {
+    const more = q.files ? trn(q.files, tr("{0} attachment"), tr("{0} attachments")) : "";
     const text = (q.text || "").replace(/\s+/g, " ").trim();
     const pend = q.steer && working;
     const acts = pend ? spin() :
-      `<button class="btn ghost sm" data-qa="steer" title="${working ? "Send without interrupting" : "Send"}">${icon("arrow-up")}${working ? "Steer" : "Send"}</button>` +
-      `<button class="ib sm" data-qa="undo" title="Undo" aria-label="Undo">${icon("reset")}</button>` +
-      `<button class="ib sm" data-qa="remove" title="Remove" aria-label="Remove">${icon("close")}</button>`;
+      `<button class="btn ghost sm" data-qa="steer" title="${working ? tr("Send without interrupting") : tr("Send")}">${icon("arrow-up")}${working ? tr("Steer") : tr("Send")}</button>` +
+      `<button class="ib sm" data-qa="undo" title="${tr("Undo")}" aria-label="${tr("Undo")}">${icon("reset")}</button>` +
+      `<button class="ib sm" data-qa="remove" title="${tr("Remove")}" aria-label="${tr("Remove")}">${icon("close")}</button>`;
     return `<div class="qr${!working && i === 0 ? " act" : ""}${pend ? " pend" : ""}" data-q="${esc(q.id)}">` +
-      `<button class="qh" title="Reorder queued prompt" aria-label="Reorder queued prompt">${dots}</button>` +
-      `<button class="qt" data-qa="undo" dir="auto" title="Edit">${esc(text || more)}</button>` +
+      `<button class="qh" title="${tr("Reorder queued prompt")}" aria-label="${tr("Reorder queued prompt")}">${dots}</button>` +
+      `<button class="qt" data-qa="undo" dir="auto" title="${tr("Edit")}">${esc(text || more)}</button>` +
       (text && more ? `<span class="qm">${esc(more)}</span>` : "") + `<span class="sp"></span><span class="qa">${acts}</span></div>`;
   }).join("") + `</div>`;
 }
@@ -2249,7 +2269,7 @@ $("#file").onchange = async e => {
         await api("PUT", "/file?path=" + encodeURIComponent(path), f);
         input.value += (input.value && !input.value.endsWith(" ") ? " " : "") + "@" + path + " ";
         autosize();
-        toast("Uploaded to " + path, "success");
+        toast(tr("Uploaded to {0}", path), "success");
       }
     } catch (err) { fail(err); }
   }
@@ -2257,7 +2277,7 @@ $("#file").onchange = async e => {
   renderAtts();
 };
 function renderAtts() {
-  $("#atts").innerHTML = S.atts.map((a, i) => `<span class="att">${esc(a.name)}<button class="ib sm" data-i="${i}" title="Remove">${icon("close")}</button></span>`).join("");
+  $("#atts").innerHTML = S.atts.map((a, i) => `<span class="att">${esc(a.name)}<button class="ib sm" data-i="${i}" title="${tr("Remove")}">${icon("close")}</button></span>`).join("");
   $("#atts").querySelectorAll("button").forEach(b => b.onclick = () => { S.atts.splice(+b.dataset.i, 1); renderAtts(); });
   renderStatus();
 }
@@ -2279,22 +2299,22 @@ async function undo() {
   try {
     const r = await api("POST", `/session/${S.sid}/revert`);
     if (r && r.prompt) { input.value = r.prompt; autosize(); }
-    toast("Undid the last message and its file changes", "success");
+    toast(tr("Undid the last message and its file changes"), "success");
     openSession(S.sid);
   } catch (e) { fail(e); }
 }
 async function redo() { if (!S.sid) return; try { await api("POST", `/session/${S.sid}/unrevert`); input.value = ""; openSession(S.sid); } catch (e) { fail(e); } }
 async function compact() {
   if (!S.sid) return;
-  toast("Compacting…", "info");
-  try { await api("POST", `/session/${S.sid}/summarize`); toast("Session compacted", "success"); openSession(S.sid); } catch (e) { fail(e); }
+  toast(tr("Compacting…"), "info");
+  try { await api("POST", `/session/${S.sid}/summarize`); toast(tr("Session compacted"), "success"); openSession(S.sid); } catch (e) { fail(e); }
 }
 async function fork() {
   if (!S.sid) return;
   try {
     const s = await api("POST", `/session/${S.sid}/fork`, {});
     if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: now(), updated: now() } }, s));
-    toast("Forked into a new session", "success");
+    toast(tr("Forked into a new session"), "success");
     openSession(s.id);
   } catch (e) { fail(e); }
 }
@@ -2312,11 +2332,11 @@ async function exportMd() {
 async function rename(id, title) {
   if (!id) return;
   const s = S.sessions.find(s => s.id === id);
-  if (!title) title = await promptText("Rename session", "", s ? s.title : "");
+  if (!title) title = await promptText(tr("Rename session"), "", s ? s.title : "");
   if (title) api("PATCH", `/session/${id}`, { title }).catch(fail);
 }
 function removeSession(id) {
-  return confirmBox("Delete session?", "It will be removed from the SD card with its history.").then(ok => ok && api("DELETE", `/session/${id}`).catch(fail));
+  return confirmBox(tr("Delete session?"), tr("It will be removed from the SD card with its history.")).then(ok => ok && api("DELETE", `/session/${id}`).catch(fail));
 }
 async function setAgent(name) {
   S.agent = name;
@@ -2331,7 +2351,7 @@ function cycleAgent(dir) {
   const i = prim.findIndex(a => a.name === curName);
   const next = prim[((i + dir) % prim.length + prim.length) % prim.length];
   setAgent(next.name);
-  toast(cap(next.name) + (next.description ? ": " + next.description.slice(0, 90) : ""), "info");
+  toast(cap(next.name) + (next.description ? ": " + trServer(next.description).slice(0, 90) : ""), "info");
 }
 async function setConfig(patch) {
   try {
@@ -2351,7 +2371,7 @@ async function pickModel(ref) {
     if (S.sid) await api("PATCH", `/session/${S.sid}`, { model: ref });
     await setConfig({ model: ref });
     const s = cur(); if (s) s.model = ref;
-    toast("Model: " + (modelInfo(ref) || {}).name, "success");
+    toast(tr("Model: {0}", (modelInfo(ref) || {}).name), "success");
     renderStatus(); renderEmpty();
   } catch (e) { fail(e); }
 }
@@ -2448,23 +2468,23 @@ function panelSoon() {
 }
 function changesHTML() {
   if (!S.sid || (R.diffFor === S.sid && R.diff && !R.diff.length))
-    return pempty("review", "No changes yet", "Files this session creates, edits or deletes show up here, with what changed.");
-  if (R.diffFor !== S.sid || !R.diff) return `<div class="pnote">Loading…</div>`;
+    return pempty("review", tr("No changes yet"), tr("Files this session creates, edits or deletes show up here, with what changed."));
+  if (R.diffFor !== S.sid || !R.diff) return `<div class="pnote">${tr("Loading…")}</div>`;
   const list = R.diff;
   let add = 0, del = 0;
   for (const f of list) { add += f.additions; del += f.deletions; }
   const allOpen = list.every(f => R.openFiles.has(f.file));
-  return `<div class="rsum"><span>${list.length} file${list.length > 1 ? "s" : ""} changed</span>${add ? `<span class="add">+${add}</span>` : ""}${del ? `<span class="del">−${del}</span>` : ""}` +
-    `<span class="sp"></span><button class="btn ghost sm" data-ract="expand">${allOpen ? "Collapse all" : "Expand all"}</button></div>` +
+  return `<div class="rsum"><span>${trn(list.length, tr("{0} file changed"), tr("{0} files changed"))}</span>${add ? `<span class="add">+${add}</span>` : ""}${del ? `<span class="del">−${del}</span>` : ""}` +
+    `<span class="sp"></span><button class="btn ghost sm" data-ract="expand">${allOpen ? tr("Collapse all") : tr("Expand all")}</button></div>` +
     list.map(f => {
       const i = f.file.lastIndexOf("/"), dir = f.file.slice(0, i + 1), name = f.file.slice(i + 1);
-      const body = f.patch ? diffHTML(f.patch) : `<div class="pnote">${f.binary ? "A binary file or a folder: no diff to show." : f.truncated ? "Too big to show here." : "No diff to show."}</div>`;
+      const body = f.patch ? diffHTML(f.patch) : `<div class="pnote">${f.binary ? tr("A binary file or a folder: no diff to show.") : f.truncated ? tr("Too big to show here.") : tr("No diff to show.")}</div>`;
       return `<details class="cf" data-file="${esc(f.file)}"${R.openFiles.has(f.file) ? " open" : ""}><summary>${icon("chevron-right", "chev")}` +
-        `<span class="fs ${esc(f.status)}" title="${esc(cap(f.status))}">${({ added: "A", deleted: "D" })[f.status] || "M"}</span>` +
+        `<span class="fs ${esc(f.status)}" title="${esc(trServer(cap(f.status)))}">${({ added: "A", deleted: "D" })[f.status] || "M"}</span>` +
         `<span class="fp" title="${esc(disp(f.file))}">${esc(name)}<span class="fd">${esc(dir)}</span></span>` +
         `<span class="add">${f.additions ? "+" + f.additions : ""}</span><span class="del">${f.deletions ? "−" + f.deletions : ""}</span>` +
-        (f.status !== "deleted" ? `<button class="ib sm" data-view="${esc(f.file)}" title="Open the file" aria-label="Open the file">${icon("open-file")}</button>` : "") +
-        `<button class="ib sm" data-undo="${esc(f.file)}" title="Undo this file's changes" aria-label="Undo this file's changes">${icon("reset")}</button>` +
+        (f.status !== "deleted" ? `<button class="ib sm" data-view="${esc(f.file)}" title="${tr("Open the file")}" aria-label="${tr("Open the file")}">${icon("open-file")}</button>` : "") +
+        `<button class="ib sm" data-undo="${esc(f.file)}" title="${tr("Undo this file's changes")}" aria-label="${tr("Undo this file's changes")}">${icon("reset")}</button>` +
         `</summary>${body}</details>`;
     }).join("");
 }
@@ -2497,25 +2517,25 @@ async function syncGit() {
 function treeHTML(path, depth) {
   const list = R.dirs[path];
   const note = t => `<div class="frow note" style="--d:${depth}">${esc(t)}</div>`;
-  if (!list) return note("Loading…");
+  if (!list) return note(tr("Loading…"));
   if (list.error) return note(list.error);
-  if (!list.length) return note("Empty folder");
+  if (!list.length) return note(tr("Empty folder"));
   const MAX = 400;
   return list.slice(0, MAX).map(en => {
     const dir = en.type === "directory", open = dir && R.openDirs.has(en.path);
     const g = R.git && R.git.map.has(en.path) ? R.git.map.get(en.path).s : "";
-    return `<div class="frow${dir ? " dir" : ""}${g ? " g-" + g : ""}${en.ignored ? " ign" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="${esc(disp(en.path) + (g ? " · " + cap(g) : "") + (en.ignored ? " · Ignored by git" : ""))}">` +
+    return `<div class="frow${dir ? " dir" : ""}${g ? " g-" + g : ""}${en.ignored ? " ign" : ""}" style="--d:${depth}" data-path="${esc(en.path)}"${dir ? " data-dir" : ""} title="${esc(disp(en.path) + (g ? " · " + trServer(cap(g)) : "") + (en.ignored ? " · " + tr("Ignored by git") : ""))}">` +
       `<span class="chev">${dir ? icon(open ? "chevron-down" : "chevron-right") : ""}</span>${icon(dir ? "folder" : "file-document")}` +
       `<span class="fnm">${esc(en.name)}</span>${dir ? "" : `<span class="fsz">${fmtSize(en.size)}</span>`}` +
-      `<button class="ib sm fmenu" data-fmenu="${esc(en.path)}" title="More" aria-label="More">${icon("outline-dots")}</button></div>` + (open ? treeHTML(en.path, depth + 1) : "");
-  }).join("") + (list.length > MAX ? note(`… ${list.length - MAX} more`) : "");
+      `<button class="ib sm fmenu" data-fmenu="${esc(en.path)}" title="${tr("More")}" aria-label="${tr("More")}">${icon("outline-dots")}</button></div>` + (open ? treeHTML(en.path, depth + 1) : "");
+  }).join("") + (list.length > MAX ? note(tr("… {0} more", list.length - MAX)) : "");
 }
 function filesHTML() {
   const root = R.root || "/";
-  return `<div class="rsum"><button class="fproot" data-ract="folder" title="The session's folder: open another">${esc(disp(root))}</button><span class="sp"></span>` +
-    `<button class="ib sm" data-ract="newfile" title="New file" aria-label="New file">${icon("plus")}</button>` +
-    `<button class="ib sm" data-ract="newdir" title="New folder" aria-label="New folder">${icon("folder")}</button>` +
-    `<button class="ib sm" data-ract="reload" title="Reload" aria-label="Reload">${icon("outline-rotate-clockwise")}</button></div>` +
+  return `<div class="rsum"><button class="fproot" data-ract="folder" title="${tr("The session's folder: open another")}">${esc(disp(root))}</button><span class="sp"></span>` +
+    `<button class="ib sm" data-ract="newfile" title="${tr("New file")}" aria-label="${tr("New file")}">${icon("plus")}</button>` +
+    `<button class="ib sm" data-ract="newdir" title="${tr("New folder")}" aria-label="${tr("New folder")}">${icon("folder")}</button>` +
+    `<button class="ib sm" data-ract="reload" title="${tr("Reload")}" aria-label="${tr("Reload")}">${icon("outline-rotate-clockwise")}</button></div>` +
     (root.startsWith("/@") && S.placesWarning ? `<div class="pwarn">${icon("warning")}<span>${esc(S.placesWarning)}</span></div>` : "") +
     `<div class="ftree">${treeHTML(root, 0)}</div>`;
 }
@@ -2528,28 +2548,28 @@ function fmtTaskDur(ms) {
 function taskRow(t, others) {
   const end = t.time.ended || now();
   const meta = [t.kind === "agent" ? "@" + t.agent : "shell", TASK_LABEL[t.status] || t.status, fmtTaskDur(end - t.time.started)];
-  if (t.kind === "shell" && t.status !== "running") meta.push("exit " + t.exit);
+  if (t.kind === "shell" && t.status !== "running") meta.push(tr("exit {0}", t.exit));
   if (t.kind === "shell" && t.outputBytes) meta.push(fmtSize(t.outputBytes));
   if (others) meta.push(sessionTitle(t.sessionID));
   const detail = t.kind === "shell" ? `<div class="tkcmd">$ ${esc(t.command)}</div>` : "";
-  const out = t.result || t.error ? `<pre class="tkout">${esc(t.error ? t.error + (t.result ? "\n\n" + t.result : "") : t.result)}</pre>` : t.status === "running" ? `<div class="pnote">Working…</div>` : "";
+  const out = t.result || t.error ? `<pre class="tkout">${esc(t.error ? t.error + (t.result ? "\n\n" + t.result : "") : t.result)}</pre>` : t.status === "running" ? `<div class="pnote">${tr("Working…")}</div>` : "";
   return `<details class="tk ${esc(t.status)}" data-task="${esc(t.id)}"${R.openTasks.has(t.id) ? " open" : ""}><summary>${icon("chevron-right", "chev")}` +
     `<span class="mark${t.status === "running" ? " busy" : ""}"></span><span class="tkd"><span class="tkt">${esc(t.description)}</span><span class="tkm">${esc(meta.join(" · "))}</span></span>` +
-    (t.kind === "agent" ? `<button class="ib sm" data-tsess="${esc(t.childSessionID)}" title="Open its session" aria-label="Open its session">${icon("open-file")}</button>` : "") +
-    (t.kind === "shell" ? `<button class="ib sm" data-view="${esc(t.log)}" title="Open the whole output" aria-label="Open the whole output">${icon("file-document")}</button>` : "") +
-    (t.status === "running" ? `<button class="ib sm" data-tstop="${esc(t.id)}" title="Stop it" aria-label="Stop it">${icon("stop")}</button>` : "") +
+    (t.kind === "agent" ? `<button class="ib sm" data-tsess="${esc(t.childSessionID)}" title="${tr("Open its session")}" aria-label="${tr("Open its session")}">${icon("open-file")}</button>` : "") +
+    (t.kind === "shell" ? `<button class="ib sm" data-view="${esc(t.log)}" title="${tr("Open the whole output")}" aria-label="${tr("Open the whole output")}">${icon("file-document")}</button>` : "") +
+    (t.status === "running" ? `<button class="ib sm" data-tstop="${esc(t.id)}" title="${tr("Stop it")}" aria-label="${tr("Stop it")}">${icon("stop")}</button>` : "") +
     `</summary>${detail}${out}</details>`;
 }
 function tasksHTML() {
-  if (!R.tasks) return `<div class="pnote">Loading…</div>`;
+  if (!R.tasks) return `<div class="pnote">${tr("Loading…")}</div>`;
   const root = rootOf(S.sid);
   const mine = R.tasks.filter(t => S.sid && rootOf(t.sessionID) === root), rest = R.tasks.filter(t => !mine.includes(t));
-  if (!R.tasks.length) return pempty("checklist", "No background tasks", "When the agent starts a subagent or a long command in the background, it shows up here while it runs, with its result when it ends.");
+  if (!R.tasks.length) return pempty("checklist", tr("No background tasks"), tr("When the agent starts a subagent or a long command in the background, it shows up here while it runs, with its result when it ends."));
   const run = R.tasks.filter(t => t.status === "running").length;
-  let h = `<div class="rsum"><span>${run ? run + " running" : "None running"}</span></div>`;
+  let h = `<div class="rsum"><span>${run ? tr("{0} running", run) : tr("None running")}</span></div>`;
   if (mine.length) h += mine.map(t => taskRow(t, false)).join("");
-  else h += `<div class="pnote">None in this session.</div>`;
-  if (rest.length) h += `<div class="gh">Other sessions</div>` + rest.map(t => taskRow(t, true)).join("");
+  else h += `<div class="pnote">${tr("None in this session.")}</div>`;
+  if (rest.length) h += `<div class="gh">${tr("Other sessions")}</div>` + rest.map(t => taskRow(t, true)).join("");
   return h;
 }
 function taskEvent(t) {
@@ -2557,9 +2577,9 @@ function taskEvent(t) {
   const i = R.tasks.findIndex(x => x.id === t.id), was = i >= 0 ? R.tasks[i].status : "";
   if (i >= 0) R.tasks[i] = t; else R.tasks.unshift(t);
   if (was === "running" && t.status !== "running") {
-    const msg = `${t.status === "completed" ? "Finished" : TASK_LABEL[t.status] || t.status}: ${t.description}`;
+    const msg = `${t.status === "completed" ? tr("Finished") : TASK_LABEL[t.status] || t.status}: ${t.description}`;
     toast(msg, t.status === "completed" ? "success" : t.status === "failed" ? "error" : "");
-    notify("done", "A background task ended", msg);
+    notify("done", tr("A background task ended"), msg);
   }
   panelCounts();
   if (panelShown() && R.tab === "tasks") renderPanel();
@@ -2574,33 +2594,33 @@ async function conRefresh() {
   }
 }
 function conPad() {
-  const b = (n, l) => `<button class="cpb" data-cpress="${n}" title="${n}" aria-label="Press ${n}">${l || n}</button>`;
+  const b = (n, l) => `<button class="cpb" data-cpress="${n}" title="${n}" aria-label="${tr("Press {0}", n)}">${l || n}</button>`;
   const grid = cells => `<div class="grp">${cells.map(c => c ? b(c[0], c[1]) : "<span></span>").join("")}</div>`;
-  const stick = k => `<div class="cstk" data-stick="${k}" title="The ${k === "l" ? "left" : "right"} stick: drag it"><span></span></div>`;
+  const stick = k => `<div class="cstk" data-stick="${k}" title="${k === "l" ? tr("The left stick: drag it") : tr("The right stick: drag it")}"><span></span></div>`;
   return `<div class="conpad"><div class="row">${b("ZL")}${b("L")}${b("MINUS", "−")}${b("CAPTURE", "◉")}${b("HOME", "⌂")}${b("PLUS", "+")}${b("R")}${b("ZR")}</div>` +
     `<div class="mid">${stick("l")}` + grid([null, ["UP", "▲"], null, ["LEFT", "◀"], null, ["RIGHT", "▶"], null, ["DOWN", "▼"], null]) +
     grid([null, ["X"], null, ["Y"], null, ["A"], null, ["B"], null]) + `${stick("r")}</div><div class="row">${b("LSTICK", "LS")}${b("RSTICK", "RS")}</div></div>`;
 }
 function consoleHTML() {
   const c = R.con;
-  if (!c) return `<div class="pnote">Loading…</div>`;
-  if (!c.here && !c.remote && !c.running) return pempty("gamepad", "No console here", 'Add the console\'s address and token to opencodenx.json as "console": {"url", "token"}.');
-  if (!c.enabled && !c.remote) return pempty("gamepad", "Console control is off", "The agent sees the screen, presses buttons and reads game memory. Needs Atmosphère.") +
-    `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> Also from the local network</label><button class="btn pri" data-con="enable">Turn on</button>` +
-    `<span class="cwarn">Online games can get the console banned</span></div>`;
-  if (!c.running) return pempty("gamepad", "The sysmodule isn't answering", c.url ? esc(c.url) : "It starts with the console once it's on.") +
-    (c.remote ? "" : `<div class="conon"><div class="cbtns"><button class="btn pri" data-con="enable">Start it</button><button class="btn" data-con="disable">Turn off</button></div></div>`);
+  if (!c) return `<div class="pnote">${tr("Loading…")}</div>`;
+  if (!c.here && !c.remote && !c.running) return pempty("gamepad", tr("No console here"), tr("Add the console's address and token to opencodenx.json as {0}.", '"console": {"url", "token"}'));
+  if (!c.enabled && !c.remote) return pempty("gamepad", tr("Console control is off"), tr("The agent sees the screen, presses buttons and reads game memory. Needs Atmosphère.")) +
+    `<div class="conon"><label><input type="checkbox" id="conlan"${c.lan ? " checked" : ""}> ${tr("Also from the local network")}</label><button class="btn pri" data-con="enable">${tr("Turn on")}</button>` +
+    `<span class="cwarn">${tr("Online games can get the console banned")}</span></div>`;
+  if (!c.running) return pempty("gamepad", tr("The sysmodule isn't answering"), c.url ? esc(c.url) : tr("It starts with the console once it's on.")) +
+    (c.remote ? "" : `<div class="conon"><div class="cbtns"><button class="btn pri" data-con="enable">${tr("Start it")}</button><button class="btn" data-con="disable">${tr("Turn off")}</button></div></div>`);
   const st = R.conStatus || {};
-  const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : "HOME menu";
-  let h = `<div class="rsum"><span class="capp">${app}</span><span class="sp"></span><span>${st.firmware ? esc(st.firmware) + (st.simulated ? " · simulated" : "") : ""}</span></div>`;
-  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
+  const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : tr("HOME menu");
+  let h = `<div class="rsum"><span class="capp">${app}</span><span class="sp"></span><span>${st.firmware ? esc(st.firmware) + (st.simulated ? " · " + tr("simulated") : "") : ""}</span></div>`;
+  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="${tr("The console's screen")}" title="${tr("Tap, hold or drag to touch the screen")}" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
   h += conPad() + `<div class="conmeta conlive" id="conlive">${liveHTML()}</div>`;
-  if (c.here) h += `<div class="conmeta cfoot"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> Local network${c.lan && c.address ? " · " + esc(c.address) + ":" + c.port : ""}</label><span class="sp"></span>` +
-    `<button class="btn" data-con="token" title="Copy the token a PC needs">Copy token</button><button class="btn" data-con="disable">Turn off</button></div>`;
+  if (c.here) h += `<div class="conmeta cfoot"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> ${tr("Local network")}${c.lan && c.address ? " · " + esc(c.address) + ":" + c.port : ""}</label><span class="sp"></span>` +
+    `<button class="btn" data-con="token" title="${tr("Copy the token a PC needs")}">${tr("Copy token")}</button><button class="btn" data-con="disable">${tr("Turn off")}</button></div>`;
   return h;
 }
 // The keyboard's keys, by where they are on a US keyboard (a tooltip).
-const CON_KEYS = "WASD left stick · TFGH right stick · arrows D-pad · L A · K B · I X · J Y · Q L · E R · U ZL · O ZR · Enter + · Backspace − · Home HOME · C LS · N RS. A controller plugged in works too.";
+const CON_KEYS = tr("WASD left stick · TFGH right stick · arrows D-pad · L A · K B · I X · J Y · Q L · E R · U ZL · O ZR · Enter + · Backspace − · Home HOME · C LS · N RS. A controller plugged in works too.");
 let conBusy = false, conTick = 0;
 async function conFrame() {
   if (conBusy || !conOpen() || document.hidden) return;
@@ -2635,7 +2655,7 @@ async function conAction(what) {
     const lan = what === "lan" ? !R.con.lan : !!($("#conlan") && $("#conlan").checked) || R.con.lan;
     const st = await api("POST", what === "disable" ? "/console/disable" : "/console/enable", { lan });
     if (st.error) toast(st.error, "error");
-    else if (what === "enable") toast(st.running ? "Console control is on" : "The OpenCodeNX sysmodule is installed and starts with the console", "success");
+    else if (what === "enable") toast(st.running ? tr("Console control is on") : tr("The OpenCodeNX sysmodule is installed and starts with the console"), "success");
     await conRefresh();
   } catch (e) { fail(e); }
   renderPanel();
@@ -2654,16 +2674,16 @@ const LV = { pad: "", h264: localStorage.getItem("oc.h264") === "1", ws: null, o
 const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
 const lvSend = o => { if (LV.ok) LV.ws.send(JSON.stringify(o)); };
 function liveHTML() {
-  const st = LV.ok ? `<span class="dot on"></span>Live` : LV.ws ? `<span class="dot"></span>Connecting…` :
-    `<span class="dot" title="The live controller didn't connect: restart the sysmodule in Settings › Console control"></span>Taps only`;
-  const pic = LV.video === "h264" ? "Game video" + (LV.vsrc ? " · " + esc(LV.vsrc) : "") : "Picture";
+  const st = LV.ok ? `<span class="dot on"></span>${tr("Live")}` : LV.ws ? `<span class="dot"></span>${tr("Connecting…")}` :
+    `<span class="dot" title="${tr("The live controller didn't connect: restart the sysmodule in Settings › Console control")}"></span>${tr("Taps only")}`;
+  const pic = LV.video === "h264" ? tr("Game video") + (LV.vsrc ? " · " + esc(LV.vsrc) : "") : tr("Picture");
   const why = LV.video !== "h264" && LV.h264 && LV.vwhy ? ` title="${esc(LV.vwhy)}"` : "";
   return `<div class="crow"><span class="cstat">${st}${LV.vok ? `<span class="csep"${why}>${pic}</span>` : ""}${LV.gp ? `<span class="csep">${esc(LV.gp.slice(0, 40))}</span>` : ""}</span>` +
-    (LV.pad ? `<button class="btn cunplug" data-lvunplug title="The virtual controller is plugged in for ${esc(LV.pad)}. It unplugs itself when nobody uses it">${icon("gamepad")} Unplug</button>` : "") +
-    `<span class="sp"></span><span class="ckeys" title="${CON_KEYS}">${icon("help")} Keys</span></div><div class="crow copts">` +
-    `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Type on the console</label>` +
-    (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "") +
-    (LV.canSound && LV.h264 ? `<label title="The game's sound, from Switch Frame Tap (with its Game audio on)"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> Game sound</label>` : "") + `</div>`;
+    (LV.pad ? `<button class="btn cunplug" data-lvunplug title="${tr("The virtual controller is plugged in for {0}. It unplugs itself when nobody uses it", esc(LV.pad))}">${icon("gamepad")} ${tr("Unplug")}</button>` : "") +
+    `<span class="sp"></span><span class="ckeys" title="${CON_KEYS}">${icon("help")} ${tr("Keys")}</span></div><div class="crow copts">` +
+    `<label title="${tr("Keys go to the console as a USB keyboard, for text fields")}"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> ${tr("Type on the console")}</label>` +
+    (MSE ? `<label title="${tr("A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures")}"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> ${tr("Game video (beta)")}</label>` : "") +
+    (LV.canSound && LV.h264 ? `<label title="${tr("The game's sound, from Switch Frame Tap (with its Game audio on)")}"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> ${tr("Game sound")}</label>` : "") + `</div>`;
 }
 function renderLive() { const el = $("#conlive"); if (el) el.innerHTML = liveHTML(); }
 function lvConnect() {
@@ -2672,7 +2692,7 @@ function lvConnect() {
     const ws = LV.ws = new WebSocket(lvUrl("live"));
     ws.onopen = () => { LV.ok = true; LV.sent = ""; renderLive(); };
     ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.error) toast(d.error, "error"); if (d.controller !== undefined) { LV.pad = d.controller ? d.by || "" : ""; renderLive(); } } catch (_) {} };
-    ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; LV.pad = ""; } if (e.code === 4000) toast(e.reason || "Another browser took the controller"); renderLive(); };
+    ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; LV.pad = ""; } if (e.code === 4000) toast(e.reason || tr("Another browser took the controller")); renderLive(); };
   }
   if (!LV.vws && Date.now() - LV.vtried > 5000) {
     LV.vtried = Date.now();
@@ -2920,7 +2940,7 @@ function lvH264(data, ts) {
       if (!a.key || !MV.sps || !MV.pps) continue;
       MV.init = MV.sps;
       const codec = "avc1." + [...MV.sps.subarray(1, 4)].map(x => x.toString(16).padStart(2, "0")).join("");
-      if (!MSE.isTypeSupported(`video/mp4; codecs="${codec}"`)) { conShowErr("This browser can't play the game's video (" + codec + ")"); return; }
+      if (!MSE.isTypeSupported(`video/mp4; codecs="${codec}"`)) { conShowErr(tr("This browser can't play the game's video ({0})", codec)); return; }
       const ms = MV.ms = new MSE();
       MV.el.src = URL.createObjectURL(ms);
       MV.q = mp4Init(MV.sps, MV.pps);
@@ -3036,12 +3056,12 @@ $("#rbody").addEventListener("change", e => {
 });
 function todosHTML() {
   const list = R.todosFor === S.sid && R.todos ? R.todos : null;
-  if (!S.sid || (list && !list.length)) return pempty("checklist", "No to-dos", "When the agent plans a longer job, its to-do list shows up here and updates as it works.");
-  if (!list) return `<div class="pnote">Loading…</div>`;
+  if (!S.sid || (list && !list.length)) return pempty("checklist", tr("No to-dos"), tr("When the agent plans a longer job, its to-do list shows up here and updates as it works."));
+  if (!list) return `<div class="pnote">${tr("Loading…")}</div>`;
   const done = list.filter(t => t.status === "completed").length;
-  return `<div class="rsum"><span>${done} of ${list.length} done</span></div><div class="tdl">` + list.map(t =>
+  return `<div class="rsum"><span>${tr("{0} of {1} done", done, list.length)}</span></div><div class="tdl">` + list.map(t =>
     `<div class="td ${esc(t.status)}"><span class="tbox">${t.status === "completed" ? icon("check") : ""}</span><span class="tc">${esc(t.content)}</span>` +
-    (t.status === "in_progress" ? `<span class="tag">Now</span>` : t.priority === "high" && t.status === "pending" ? `<span class="tag hi">High</span>` : "") + `</div>`).join("") + `</div>`;
+    (t.status === "in_progress" ? `<span class="tag">${tr("Now")}</span>` : t.priority === "high" && t.status === "pending" ? `<span class="tag hi">${tr("High")}</span>` : "") + `</div>`).join("") + `</div>`;
 }
 // ─── Code: colours, and the editor for SD card files ─────────────────────────
 function langFor(path, first) {
@@ -3169,7 +3189,7 @@ async function viewFile(path) {
   if (edDirty() && ED.path !== path && !edGuard()) return;
   const name = path.slice(path.lastIndexOf("/") + 1) || path;
   ED.open = false;
-  openModal(name, `<div class="fview"><div class="pnote">Loading…</div></div>`, () => { ED.open = false; }, "viewer");
+  openModal(name, `<div class="fview"><div class="pnote">${tr("Loading…")}</div></div>`, () => { ED.open = false; }, "viewer");
   let r;
   try { r = await fetchFile(path); } catch (e) { const box = $("#modal .fview"); if (box) box.innerHTML = `<div class="pnote">${esc(e.message)}</div>`; return; }
   const box = $("#modal .fview");
@@ -3177,10 +3197,10 @@ async function viewFile(path) {
   const blob = await r.blob(), isText = (r.headers.get("content-type") || "").startsWith("text/");
   const ro = r.headers.get("x-read-only");
   const head = (extra) => `<div class="fvh"><span class="fvp">${esc(disp(path))}</span><span>${fmtSize(blob.size)}</span>${extra}<span class="sp"></span>` +
-    `<button class="btn ghost sm" id="fvat">${icon("prompt")}<span class="bl">Attach</span></button><button class="btn ghost sm" id="fvcopy">${icon("copy")}<span class="bl">Copy path</span></button>` +
-    `<button class="btn ghost sm" id="fvdl">${icon("download")}<span class="bl">Download</span></button>${isText && blob.size <= 2e6 && !ro ? `<button class="btn pri sm" id="fvsave" disabled>Save</button>` : ""}</div>` +
-    (ro ? `<div class="fbar">${icon("info")}<span>Read-only: ${esc(ro.replace(/^read-only: /, ""))}</span></div>` :
-      path.startsWith("/@") && S.placesWarning ? `<div class="fbar warn">${icon("warning")}<span>${esc(S.placesWarning)} Saving keeps a copy of the old file in backups/.</span></div>` : "");
+    `<button class="btn ghost sm" id="fvat">${icon("prompt")}<span class="bl">${tr("Attach")}</span></button><button class="btn ghost sm" id="fvcopy">${icon("copy")}<span class="bl">${tr("Copy path")}</span></button>` +
+    `<button class="btn ghost sm" id="fvdl">${icon("download")}<span class="bl">${tr("Download")}</span></button>${isText && blob.size <= 2e6 && !ro ? `<button class="btn pri sm" id="fvsave" disabled>${tr("Save")}</button>` : ""}</div>` +
+    (ro ? `<div class="fbar">${icon("info")}<span>${tr("Read-only: {0}", esc(ro.replace(/^read-only: /, "")))}</span></div>` :
+      path.startsWith("/@") && S.placesWarning ? `<div class="fbar warn">${icon("warning")}<span>${esc(S.placesWarning)} ${tr("Saving keeps a copy of the old file in backups/.")}</span></div>` : "");
   const wire = () => {
     $("#fvcopy").onclick = () => copyText(disp(path));
     $("#fvat").onclick = () => { if (!edDirty() || edGuard(() => attachPath(path))) attachPath(path); };
@@ -3198,8 +3218,8 @@ async function viewFile(path) {
   }
   if (!isText || blob.size > 2e6) {
     const text = isText ? (await blob.text()).slice(0, 300000) : null;
-    box.innerHTML = head("") + (text == null ? `<div class="pnote">A binary file: download it to open it.</div>` :
-      `<pre class="fcode">${text.replace(/\n$/, "").split("\n").map(l => `<span>${esc(l) || " "}</span>`).join("")}</pre><div class="pnote">Too big to edit here: showing the first ${fmtSize(300000)}.</div>`);
+    box.innerHTML = head("") + (text == null ? `<div class="pnote">${tr("A binary file: download it to open it.")}</div>` :
+      `<pre class="fcode">${text.replace(/\n$/, "").split("\n").map(l => `<span>${esc(l) || " "}</span>`).join("")}</pre><div class="pnote">${tr("Too big to edit here: showing the first {0}.", fmtSize(300000))}</div>`);
     return wire();
   }
   const text = await blob.text();
@@ -3226,7 +3246,7 @@ async function viewFile(path) {
 }
 function edState() {
   const d = edDirty(), st = $("#fvstate"), sv = $("#fvsave");
-  if (st) { st.textContent = d ? "Unsaved" : ""; st.className = d ? "warnt" : ""; }
+  if (st) { st.textContent = d ? tr("Unsaved") : ""; st.className = d ? "warnt" : ""; }
   if (sv) sv.disabled = !d;
 }
 function edPaint() {
@@ -3278,8 +3298,8 @@ function edGuard(then) {
   const bar = $("#fvbar");
   bar.hidden = false;
   bar.className = "fbar warn";
-  bar.innerHTML = `<span>${esc(ED.path.slice(ED.path.lastIndexOf("/") + 1))} has unsaved changes.</span><span class="sp"></span>` +
-    `<button class="btn ghost sm" id="fbkeep">Keep editing</button><button class="btn ghost sm" id="fbdrop">Don't save</button><button class="btn pri sm" id="fbsave">Save</button>`;
+  bar.innerHTML = `<span>${tr("{0} has unsaved changes.", esc(ED.path.slice(ED.path.lastIndexOf("/") + 1)))}</span><span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fbkeep">${tr("Keep editing")}</button><button class="btn ghost sm" id="fbdrop">${tr("Don't save")}</button><button class="btn pri sm" id="fbsave">${tr("Save")}</button>`;
   const done = () => { ED.open = false; closeModal(); if (then) then(); };
   $("#fbkeep").onclick = () => { bar.hidden = true; edArea().focus(); };
   $("#fbdrop").onclick = done;
@@ -3296,7 +3316,7 @@ async function edSave() {
     edState();
     const bar = $("#fvbar");
     if (bar && bar.classList.contains("disk")) bar.hidden = true;
-    toast("Saved " + relPath(ED.path) + (r && r.backup ? " (the old file is in backups/)" : ""), "ok");
+    toast(r && r.backup ? tr("Saved {0} (the old file is in backups/)", relPath(ED.path)) : tr("Saved {0}", relPath(ED.path)), "ok");
     panelSoon();
     return true;
   } catch (e) { fail(e); return false; }
@@ -3314,14 +3334,14 @@ async function edDiskChanged(path) {
     ta.setSelectionRange(Math.min(s, text.length), Math.min(s, text.length));
     ta.scrollTop = top;
     edPaint();
-    toast("The file changed on the console: reloaded", "info");
+    toast(tr("The file changed on the console: reloaded"), "info");
     return;
   }
   const bar = $("#fvbar");
   bar.hidden = false;
   bar.className = "fbar warn disk";
-  bar.innerHTML = `<span>Changed on the console while you were editing.</span><span class="sp"></span>` +
-    `<button class="btn ghost sm" id="fbreload">Reload</button><button class="btn pri sm" id="fbmine">Keep mine</button>`;
+  bar.innerHTML = `<span>${tr("Changed on the console while you were editing.")}</span><span class="sp"></span>` +
+    `<button class="btn ghost sm" id="fbreload">${tr("Reload")}</button><button class="btn pri sm" id="fbmine">${tr("Keep mine")}</button>`;
   $("#fbreload").onclick = () => { ta.value = ED.saved = text; edPaint(); bar.hidden = true; };
   $("#fbmine").onclick = () => { bar.hidden = true; ta.focus(); };
 }
@@ -3335,7 +3355,7 @@ async function filesChanged(dir) {
   await refreshPanel();
 }
 async function newFile(dir, folder) {
-  const name = await promptText(folder ? "New folder" : "New file", "In " + disp(dir), "");
+  const name = await promptText(folder ? tr("New folder") : tr("New file"), tr("In {0}", disp(dir)), "");
   if (!name || !name.trim()) return;
   const p = joinPath(dir, name.trim());
   try {
@@ -3347,38 +3367,38 @@ async function newFile(dir, folder) {
 }
 async function renamePath(path) {
   const old = path.slice(path.lastIndexOf("/") + 1);
-  const name = await promptText("Rename", disp(path), old);
+  const name = await promptText(tr("Rename"), disp(path), old);
   if (!name || !name.trim() || name.trim() === old) return;
   try { await api("POST", "/file/move", { from: path, to: joinPath(parentDir(path), name.trim()) }); } catch (e) { return fail(e); }
   filesChanged(parentDir(path));
 }
 async function deletePath(path, dir) {
-  if (!await confirmBox(dir ? "Delete folder?" : "Delete file?", `${disp(path)}${dir ? " and everything in it" : ""} will be deleted.${path.startsWith("/@") && S.placesWarning ? " " + S.placesWarning : " This can't be undone."}`)) return;
+  if (!await confirmBox(dir ? tr("Delete folder?") : tr("Delete file?"), `${dir ? tr("{0} and everything in it will be deleted.", disp(path)) : tr("{0} will be deleted.", disp(path))} ${path.startsWith("/@") && S.placesWarning ? S.placesWarning : tr("This can't be undone.")}`)) return;
   try { await api("DELETE", "/file?path=" + encodeURIComponent(path)); } catch (e) { return fail(e); }
   R.openDirs.delete(path);
   filesChanged(parentDir(path));
-  toast("Deleted " + relPath(path), "ok");
+  toast(tr("Deleted {0}", relPath(path)), "ok");
 }
 async function undoFile(file) {
   const name = file.slice(file.lastIndexOf("/") + 1);
-  if (!await confirmBox("Undo the changes to this file?", `${relPath(file)} goes back to how it was before this session changed it. The other files stay as they are.`)) return;
+  if (!await confirmBox(tr("Undo the changes to this file?"), tr("{0} goes back to how it was before this session changed it. The other files stay as they are.", relPath(file)))) return;
   try { await api("POST", `/session/${S.sid}/restore`, { file }); } catch (e) { return fail(e); }
-  toast("Put back " + name, "ok");
+  toast(tr("Put back {0}", name), "ok");
   R.stale = true;
   refreshPanel();
 }
 function fileMenu(anchor, path, dir) {
   const items = dir ? [
-    { icon: "plus", label: "New file…", act: () => newFile(path) },
-    { icon: "folder", label: "New folder…", act: () => newFile(path, true) },
-    { icon: "folder", label: "Work in this folder", act: () => setFolder(path) },
+    { icon: "plus", label: tr("New file…"), act: () => newFile(path) },
+    { icon: "folder", label: tr("New folder…"), act: () => newFile(path, true) },
+    { icon: "folder", label: tr("Work in this folder"), act: () => setFolder(path) },
   ] : [
-    { icon: "open-file", label: "Open", act: () => viewFile(path) },
+    { icon: "open-file", label: tr("Open"), act: () => viewFile(path) },
   ];
-  items.push({ icon: "prompt", label: "Attach to the prompt", act: () => attachPath(path) },
-    { icon: "copy", label: "Copy path", act: () => copyText(disp(path)) }, "-",
-    { icon: "edit", label: "Rename…", act: () => renamePath(path) },
-    { icon: "trash", label: "Delete", danger: true, act: () => deletePath(path, dir) });
+  items.push({ icon: "prompt", label: tr("Attach to the prompt"), act: () => attachPath(path) },
+    { icon: "copy", label: tr("Copy path"), act: () => copyText(disp(path)) }, "-",
+    { icon: "edit", label: tr("Rename…"), act: () => renamePath(path) },
+    { icon: "trash", label: tr("Delete"), danger: true, act: () => deletePath(path, dir) });
   openMenu(anchor, items);
 }
 function folderInfo(f) {
@@ -3391,7 +3411,7 @@ async function setFolder(path) {
   S.workspace = path;
   const s = cur();
   if (s) s.cwd = path;
-  toast("Working in " + disp(path), "ok");
+  toast(tr("Working in {0}", disp(path)), "ok");
   renderStatus(); renderEmpty(); refreshPanel();
 }
 // Open folder: recent ones, places to start from, and a browser.
@@ -3400,16 +3420,16 @@ async function openFolders() {
   try { info = folderInfo(await api("GET", "/folder")); } catch (e) { return fail(e); }
   const s = cur();
   let at = (s && s.cwd) || info.workspace || "/";
-  openModal("Open folder", `<div class="fpick"><input class="fppath" id="fppath" autocomplete="off" spellcheck="false" aria-label="Path">` +
+  openModal(tr("Open folder"), `<div class="fpick"><input class="fppath" id="fppath" autocomplete="off" spellcheck="false" aria-label="${tr("Path")}">` +
     `<div class="fpcols"><div class="fpside" id="fpside"></div><div class="fplist" id="fplist"></div></div>` +
-    `<div class="fpfoot"><span class="fpnote">${S.sid ? "This session works there from now on, and new sessions start there." : "New sessions start there."}</span>` +
-    `<button class="btn ghost" id="fpcancel">Cancel</button><button class="btn pri" id="fpopen">Open</button></div></div>`, null, "fpdlg");
-  const label = p => p === "/" ? "SD card" : placeName(p) || projectName(p);
+    `<div class="fpfoot"><span class="fpnote">${S.sid ? tr("This session works there from now on, and new sessions start there.") : tr("New sessions start there.")}</span>` +
+    `<button class="btn ghost" id="fpcancel">${tr("Cancel")}</button><button class="btn pri" id="fpopen">${tr("Open")}</button></div></div>`, null, "fpdlg");
+  const label = p => p === "/" ? tr("SD card") : placeName(p) || projectName(p);
   const side = (title, list, what) => list.length ? `<div class="fph">${esc(title)}</div>` + list.map(p =>
     `<button class="fpi" data-go="${esc(p)}" title="${esc(disp(p))}">${icon("folder")}<span class="n">${esc(label(p))}</span><span class="d">${esc(what ? what(p) : p)}</span></button>`).join("") : "";
   const places = info.places || [];
-  $("#fpside").innerHTML = side("Recent", info.recent || []) + side("Places", info.pinned || []) +
-    side("Console" + (info.storage ? " · " + info.storage : ""), places.map(x => x.path), p => places.find(x => x.path === p).what);
+  $("#fpside").innerHTML = side(tr("Recent"), info.recent || []) + side(tr("Places"), info.pinned || []) +
+    side(tr("Console") + (info.storage ? " · " + info.storage : ""), places.map(x => x.path), p => places.find(x => x.path === p).what);
   const note = $("#modal .fpnote"), noteText = note.textContent;
   let seq = 0;
   const go = async p => {
@@ -3419,10 +3439,10 @@ async function openFolders() {
     const beyond = p.startsWith("/@") && info.warning;
     note.textContent = beyond ? info.warning : noteText;
     note.classList.toggle("warnt", !!beyond);
-    $("#fpopen").textContent = "Open " + label(p);
+    $("#fpopen").textContent = tr("Open {0}", label(p));
     $("#fpside").querySelectorAll(".fpi").forEach(b => b.classList.toggle("on", b.dataset.go === p));
     const box = $("#fplist");
-    box.innerHTML = `<div class="frow note">Loading…</div>`;
+    box.innerHTML = `<div class="frow note">${tr("Loading…")}</div>`;
     let list;
     try { list = await api("GET", "/file/list?path=" + encodeURIComponent(p)); } catch (e) { if (my === seq) box.innerHTML = `<div class="frow note">${esc(e.message)}</div>`; return; }
     if (my !== seq) return;
@@ -3430,7 +3450,7 @@ async function openFolders() {
     const files = list.length - dirs.length;
     const row = (path, name) => `<button class="frow dir" data-go="${esc(path)}" title="${esc(disp(path))}"><span class="chev"></span>${icon("folder")}<span class="fnm">${esc(name)}</span></button>`;
     box.innerHTML = (p !== "/" ? row(parentDir(p), "..") : "") + dirs.map(d => row(d.path, d.name)).join("") +
-      (files ? `<div class="frow note">${files} file${files > 1 ? "s" : ""}</div>` : !dirs.length ? `<div class="frow note">No folders here</div>` : "");
+      (files ? `<div class="frow note">${trn(files, tr("{0} file"), tr("{0} files"))}</div>` : !dirs.length ? `<div class="frow note">${tr("No folders here")}</div>` : "");
   };
   $("#modal .fpick").onclick = e => { const b = e.target.closest("[data-go]"); if (b) go(b.dataset.go); };
   $("#fppath").onkeydown = e => {
@@ -3446,27 +3466,42 @@ async function openFolders() {
 
 // ─── Automations: prompts on a schedule (OpenCode's Automations page) ───────
 S.autos = []; S.autoSel = ""; S.autoQ = ""; S.autoDone = false;
-const AUTO_STATUS = { active: "Active", paused: "Paused", completed: "Completed" };
+const AUTO_STATUS = { active: tr("Active"), paused: tr("Paused"), completed: tr("Completed") };
 function inTime(ms) {
   const d = (ms - now()) / 1000;
-  if (d <= 60) return "in a minute";
-  if (d < 3600) return `in ${Math.round(d / 60)} min`;
-  if (d < 86400) return `in ${Math.round(d / 3600)} h`;
-  return `in ${Math.round(d / 86400)} days`;
+  if (d <= 60) return tr("in a minute");
+  if (d < 3600) return tr("in {0} min", Math.round(d / 60));
+  if (d < 86400) return tr("in {0} h", Math.round(d / 3600));
+  return tr("in {0} days", Math.round(d / 86400));
 }
-const clock = ms => new Date(ms).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+// When an automation runs: the server says it in English.
+const DAYS = [tr("Sun"), tr("Mon"), tr("Tue"), tr("Wed"), tr("Thu"), tr("Fri"), tr("Sat")];
+const describe = a => {
+  const s = a.schedule, n = s ? s.every : 0, two = x => String(x || 0).padStart(2, "0");
+  if (!s || LANG.code === "en") return a.describe;
+  const at = two(s.hour) + ":" + two(s.minute), days = (s.days || []).join();
+  if (s.kind === "interval" && n % 1440 === 0) return n === 1440 ? tr("Every day") : tr("Every {0} days", n / 1440);
+  if (s.kind === "interval" && n % 60 === 0) return n === 60 ? tr("Every hour") : tr("Every {0} hours", n / 60);
+  if (s.kind === "interval") return tr("Every {0} minutes", n);
+  if (s.kind === "hourly") return s.minute ? tr("Every hour at :{0}", two(s.minute)) : tr("Every hour");
+  if (s.kind === "weekdays" || days === "1,2,3,4,5" && s.kind === "weekly") return tr("Weekdays at {0}", at);
+  if (s.kind === "daily" || days === "0,1,2,3,4,5,6" && s.kind === "weekly") return tr("Every day at {0}", at);
+  if (s.kind === "weekly") return tr("{0} at {1}", s.days.map(d => DAYS[d % 7]).join(", "), at);
+  return s.kind === "once" ? tr("Once") : a.describe;
+};
+const clock = ms => new Date(ms).toLocaleString(LANG.code === "en" ? [] : LANG.code, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 let autosLoading = null;
 function loadAutos() {
   if (autosLoading) return autosLoading;
   autosLoading = api("GET", "/automation").then(list => { S.autos = list; renderAutos(); })
-    .catch(e => { $("#adetail").innerHTML = pempty("warning", "Couldn’t load automations.", e.message); })
+    .catch(e => { $("#adetail").innerHTML = pempty("warning", tr("Couldn’t load automations."), e.message); })
     .finally(() => { autosLoading = null; });
   return autosLoading;
 }
 function autoMeta(a) {
-  if (S.busy[a.sessionID] && a.time.last_run > now() - 6 * 3600e3) return "Running";
-  if (a.status === "active" && a.time.next_run) return `${a.describe} · next run ${inTime(a.time.next_run)}`;
-  return a.status === "active" ? a.describe : AUTO_STATUS[a.status] + " · " + a.describe;
+  if (S.busy[a.sessionID] && a.time.last_run > now() - 6 * 3600e3) return tr("Running");
+  if (a.status === "active" && a.time.next_run) return `${describe(a)} · ${tr("next run {0}", inTime(a.time.next_run))}`;
+  return a.status === "active" ? describe(a) : AUTO_STATUS[a.status] + " · " + describe(a);
 }
 function renderAutos() {
   const q = S.autoQ.toLowerCase();
@@ -3481,14 +3516,14 @@ function renderAutos() {
     const g = list.filter(a => a.status === st);
     if (!g.length) continue;
     const fold = st === "completed";
-    h += `<div class="agh"><span>${AUTO_STATUS[st]}</span>${fold ? `<button class="ib sm alink" data-afold>${S.autoDone ? "Hide" : "Show"}</button>` : ""}</div>`;
+    h += `<div class="agh"><span>${AUTO_STATUS[st]}</span>${fold ? `<button class="ib sm alink" data-afold>${S.autoDone ? tr("Hide") : tr("Show")}</button>` : ""}</div>`;
     if (!fold || S.autoDone || g.some(a => a.id === S.autoSel)) h += g.map(row).join("");
   }
-  $("#alist").innerHTML = h || (q ? `<div class="hempty">No automations match your search.</div>` : "");
+  $("#alist").innerHTML = h || (q ? `<div class="hempty">${tr("No automations match your search.")}</div>` : "");
   const a = S.autos.find(x => x.id === S.autoSel);
   $("#adetail").innerHTML = a ? autoDetail(a) :
-    `<div class="pempty aempty">${icon("clock")}<div class="pt">No automations yet</div><div class="pd">Describe a trigger and what should happen in a new session. ${S.app && S.app.platform === "Nintendo Switch" ? "They run on the console while OpenCodeNX is open." : "They run on this PC while opencodenx serve runs, and can control the console while the app is closed."}</div>` +
-    `<button class="btn pri" data-anew>Create an automation</button></div>`;
+    `<div class="pempty aempty">${icon("clock")}<div class="pt">${tr("No automations yet")}</div><div class="pd">${tr("Describe a trigger and what should happen in a new session.")} ${S.app && S.app.platform === "Nintendo Switch" ? tr("They run on the console while OpenCodeNX is open.") : tr("They run on this PC while opencodenx serve runs, and can control the console while the app is closed.")}</div>` +
+    `<button class="btn pri" data-anew>${tr("Create an automation")}</button></div>`;
 }
 function autoDetail(a) {
   const running = S.busy[a.sessionID] && a.time.last_run > now() - 6 * 3600e3;
@@ -3498,47 +3533,47 @@ function autoDetail(a) {
   const mi = modelInfo(a.model);
   const link = (id, t) => `<button class="alink2" data-asess="${esc(id)}">${esc(t)}</button>`;
   return `<article class="adet"><header class="ahd"><div class="ahl"><h2>${esc(a.name)}</h2><p>` +
-    `<span class="ast ${tone}">${tone && tone !== "run" ? `<i class="adot ${tone}"></i>` : ""}${running ? spin() + 'Running' : esc(AUTO_STATUS[a.status] || a.status)}</span>` +
-    `<span class="dim">·</span><bdi>${esc(a.describe)}</bdi>` + (a.runs ? `<span class="dim">·</span><span>${a.runs} run${a.runs === 1 ? "" : "s"}</span>` : "") + `</p></div>` +
-    `<div class="aact">` + (a.status === "completed" ? "" : `<button class="btn" data-atoggle>${a.status === "active" ? "Pause" : "Resume"}</button>`) +
-    `<button class="btn" data-arun${running ? " disabled" : ""}>${running ? "Running…" : "Run now"}</button>` +
-    `<button class="ib" data-amore title="More" aria-label="More">${icon("outline-dots")}</button></div></header>` +
-    (a.last_error ? `<div class="aerr"><div><div class="aet">Last run failed${a.time.last_run ? `<span> · ${esc(relTime(a.time.last_run))}</span>` : ""}</div><pre>${esc(a.last_error)}</pre></div></div>` : "") +
-    `<section class="asec"><h3>When</h3><div class="asd">${esc(a.describe)}${a.status === "active" && a.time.next_run ? `<span class="dim"> · next run ${esc(clock(a.time.next_run))}</span>` : ""}</div></section>` +
-    `<section class="asec"><h3>Do</h3><div class="asd">Sends a prompt to ${a.same_session && sess ? link(sess.id, sess.title || "the same session") : a.same_session ? "the same session each run" : "a new session each run"}, with the ${esc(cap(ag))} agent</div>` +
-    `<div class="apr"><pre>${esc(a.prompt)}</pre><button class="ib sm acp" data-acopy title="Copy" aria-label="Copy">${icon("copy")}</button></div></section>` +
+    `<span class="ast ${tone}">${tone && tone !== "run" ? `<i class="adot ${tone}"></i>` : ""}${running ? spin() + tr("Running") : esc(AUTO_STATUS[a.status] || a.status)}</span>` +
+    `<span class="dim">·</span><bdi>${esc(describe(a))}</bdi>` + (a.runs ? `<span class="dim">·</span><span>${trn(a.runs, tr("{0} run"), tr("{0} runs"))}</span>` : "") + `</p></div>` +
+    `<div class="aact">` + (a.status === "completed" ? "" : `<button class="btn" data-atoggle>${a.status === "active" ? tr("Pause") : tr("Resume")}</button>`) +
+    `<button class="btn" data-arun${running ? " disabled" : ""}>${running ? tr("Running…") : tr("Run now")}</button>` +
+    `<button class="ib" data-amore title="${tr("More")}" aria-label="${tr("More")}">${icon("outline-dots")}</button></div></header>` +
+    (a.last_error ? `<div class="aerr"><div><div class="aet">${tr("Last run failed")}${a.time.last_run ? `<span> · ${esc(relTime(a.time.last_run))}</span>` : ""}</div><pre>${esc(a.last_error)}</pre></div></div>` : "") +
+    `<section class="asec"><h3>${tr("When")}</h3><div class="asd">${esc(describe(a))}${a.status === "active" && a.time.next_run ? `<span class="dim"> · ${tr("next run {0}", esc(clock(a.time.next_run)))}</span>` : ""}</div></section>` +
+    `<section class="asec"><h3>${tr("Do")}</h3><div class="asd">${tr("Sends a prompt to {0}, with the {1} agent", a.same_session && sess ? link(sess.id, sess.title || tr("the same session")) : a.same_session ? tr("the same session each run") : tr("a new session each run"), esc(cap(ag)))}</div>` +
+    `<div class="apr"><pre>${esc(a.prompt)}</pre><button class="ib sm acp" data-acopy title="${tr("Copy")}" aria-label="${tr("Copy")}">${icon("copy")}</button></div></section>` +
     `<dl class="adl">` +
-    (a.status === "active" && a.time.next_run ? `<dt>Next run</dt><dd>${esc(clock(a.time.next_run))}<span class="dim"> · ${esc(inTime(a.time.next_run))}</span></dd>` : "") +
-    `<dt>Last run</dt><dd>${a.time.last_run ? esc(clock(a.time.last_run)) + (sess ? `<span class="dim"> · </span>${link(sess.id, sess.title || "Open the session")}` : "") : "Not yet"}</dd>` +
-    `<dt>Runs in</dt><dd class="mono">${esc(disp(a.cwd || "/"))}</dd>` +
-    `<dt>Model</dt><dd>${mi ? esc(mi.name) : "The agent’s model"}</dd>` +
-    `</dl><p class="anote">Runs on the console while OpenCodeNX is open; a run missed while it was closed is skipped. Tools still ask for permission unless auto-approve is on.</p></article>`;
+    (a.status === "active" && a.time.next_run ? `<dt>${tr("Next run")}</dt><dd>${esc(clock(a.time.next_run))}<span class="dim"> · ${esc(inTime(a.time.next_run))}</span></dd>` : "") +
+    `<dt>${tr("Last run")}</dt><dd>${a.time.last_run ? esc(clock(a.time.last_run)) + (sess ? `<span class="dim"> · </span>${link(sess.id, sess.title || tr("Open the session"))}` : "") : tr("Not yet")}</dd>` +
+    `<dt>${tr("Runs in")}</dt><dd class="mono">${esc(disp(a.cwd || "/"))}</dd>` +
+    `<dt>${tr("Model")}</dt><dd>${mi ? esc(mi.name) : tr("The agent’s model")}</dd>` +
+    `</dl><p class="anote">${tr("Runs on the console while OpenCodeNX is open; a run missed while it was closed is skipped. Tools still ask for permission unless auto-approve is on.")}</p></article>`;
 }
 function autoForm(a) {
   a = a || { name: "", prompt: "", agent: "", model: "", cwd: (cur() && cur().cwd) || "/", same_session: false, schedule: { kind: "daily", hour: 9, minute: 0, days: [1], every: 60 } };
   const sc = Object.assign({ hour: 9, minute: 0, days: [1], every: 60 }, a.schedule);
   const pad = n => String(n).padStart(2, "0");
-  const kinds = [["daily", "Every day"], ["weekdays", "Weekdays"], ["weekly", "On some days"], ["hourly", "Every hour"], ["interval", "Every few minutes or hours"], ["once", "Once"]];
+  const kinds = [["daily", tr("Every day")], ["weekdays", tr("Weekdays")], ["weekly", tr("On some days")], ["hourly", tr("Every hour")], ["interval", tr("Every few minutes or hours")], ["once", tr("Once")]];
   const once = sc.at ? new Date(sc.at) : new Date(Date.now() + 3600e3);
   const local = new Date(once.getTime() - once.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   const models = [...new Set([a.model, currentModel(), ...(S.config.recent_models || [])].filter(r => r && modelInfo(r) && modelInfo(r).connected))];
   const agents = S.agents.filter(x => x.mode !== "subagent");
   const unitH = sc.every % 60 === 0;
-  openModal(a.id ? "Edit automation" : "New automation", `<div class="form aform">` +
-    `<label>Name<input type="text" id="afname" value="${esc(a.name)}" placeholder="Morning check" maxlength="80"></label>` +
-    `<label>Do<textarea id="afprompt" rows="4" placeholder="Check how much space is left on the SD card and tell me if it’s under 2 GB">${esc(a.prompt)}</textarea></label>` +
-    `<label>When<select class="sel" id="afkind">${kinds.map(([v, l]) => `<option value="${v}"${v === sc.kind ? " selected" : ""}>${l}</option>`).join("")}</select></label>` +
-    `<div class="arowf" data-for="daily weekdays weekly"><label>At<input type="time" id="aftime" value="${pad(sc.hour)}:${pad(sc.minute)}"></label></div>` +
-    `<div class="adays" data-for="weekly">${["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((d, i) => `<button type="button" class="aday${(sc.days || []).includes(i) ? " on" : ""}" data-day="${i}">${d}</button>`).join("")}</div>` +
-    `<div class="arowf" data-for="hourly"><label>At minute<input type="number" id="afmin" min="0" max="59" value="${sc.minute}"></label></div>` +
-    `<div class="arowf" data-for="interval"><label>Every<input type="number" id="afevery" min="1" value="${unitH ? sc.every / 60 : sc.every}"></label>` +
-    `<label>&nbsp;<select class="sel" id="afunit"><option value="1"${unitH ? "" : " selected"}>minutes</option><option value="60"${unitH ? " selected" : ""}>hours</option></select></label></div>` +
-    `<div class="arowf" data-for="once"><label>On<input type="datetime-local" id="afat" value="${local}"></label></div>` +
-    `<div class="arowf"><label>Agent<select class="sel" id="afagent"><option value="">Default</option>${agents.map(x => `<option value="${esc(x.name)}"${x.name === a.agent ? " selected" : ""}>${esc(cap(x.name))}</option>`).join("")}</select></label>` +
-    `<label>Model<select class="sel" id="afmodel"><option value="">The agent’s model</option>${models.map(r => `<option value="${esc(r)}"${r === a.model ? " selected" : ""}>${esc(modelInfo(r).name)}</option>`).join("")}</select></label></div>` +
-    `<label>Runs in<input type="text" id="afcwd" value="${esc(a.cwd || "/")}" placeholder="/"></label>` +
-    `<label class="acheck"><input type="checkbox" id="afsame"${a.same_session ? " checked" : ""}> Use one session for every run</label>` +
-    `<div class="btns" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" id="afcancel">Cancel</button><button class="btn pri" id="afsave">${a.id ? "Save" : "Create"}</button></div></div>`, null, "aformdlg");
+  openModal(a.id ? tr("Edit automation") : tr("New automation"), `<div class="form aform">` +
+    `<label>${tr("Name")}<input type="text" id="afname" value="${esc(a.name)}" placeholder="${tr("Morning check")}" maxlength="80"></label>` +
+    `<label>${tr("Do")}<textarea id="afprompt" rows="4" placeholder="${tr("Check how much space is left on the SD card and tell me if it’s under 2 GB")}">${esc(a.prompt)}</textarea></label>` +
+    `<label>${tr("When")}<select class="sel" id="afkind">${kinds.map(([v, l]) => `<option value="${v}"${v === sc.kind ? " selected" : ""}>${l}</option>`).join("")}</select></label>` +
+    `<div class="arowf" data-for="daily weekdays weekly"><label>${tr("Time")}<input type="time" id="aftime" value="${pad(sc.hour)}:${pad(sc.minute)}"></label></div>` +
+    `<div class="adays" data-for="weekly">${DAYS.map((d, i) => `<button type="button" class="aday${(sc.days || []).includes(i) ? " on" : ""}" data-day="${i}">${d}</button>`).join("")}</div>` +
+    `<div class="arowf" data-for="hourly"><label>${tr("At minute")}<input type="number" id="afmin" min="0" max="59" value="${sc.minute}"></label></div>` +
+    `<div class="arowf" data-for="interval"><label>${tr("Every")}<input type="number" id="afevery" min="1" value="${unitH ? sc.every / 60 : sc.every}"></label>` +
+    `<label>&nbsp;<select class="sel" id="afunit"><option value="1"${unitH ? "" : " selected"}>${tr("minutes")}</option><option value="60"${unitH ? " selected" : ""}>${tr("hours")}</option></select></label></div>` +
+    `<div class="arowf" data-for="once"><label>${tr("Date")}<input type="datetime-local" id="afat" value="${local}"></label></div>` +
+    `<div class="arowf"><label>${tr("Agent")}<select class="sel" id="afagent"><option value="">${tr("Default")}</option>${agents.map(x => `<option value="${esc(x.name)}"${x.name === a.agent ? " selected" : ""}>${esc(cap(x.name))}</option>`).join("")}</select></label>` +
+    `<label>${tr("Model")}<select class="sel" id="afmodel"><option value="">${tr("The agent’s model")}</option>${models.map(r => `<option value="${esc(r)}"${r === a.model ? " selected" : ""}>${esc(modelInfo(r).name)}</option>`).join("")}</select></label></div>` +
+    `<label>${tr("Runs in")}<input type="text" id="afcwd" value="${esc(a.cwd || "/")}" placeholder="/"></label>` +
+    `<label class="acheck"><input type="checkbox" id="afsame"${a.same_session ? " checked" : ""}> ${tr("Use one session for every run")}</label>` +
+    `<div class="btns" style="margin-top:16px;justify-content:flex-end"><button class="btn ghost" id="afcancel">${tr("Cancel")}</button><button class="btn pri" id="afsave">${a.id ? tr("Save") : tr("Create")}</button></div></div>`, null, "aformdlg");
   const sync = () => {
     const k = $("#afkind").value;
     document.querySelectorAll("#modal [data-for]").forEach(el => { el.hidden = !el.dataset.for.split(" ").includes(k); });
@@ -3562,7 +3597,7 @@ function autoForm(a) {
       if (i >= 0) S.autos[i] = r; else S.autos.push(r);
       S.autoSel = r.id;
       if (S.view !== "automations") setView("automations"); else renderAutos();
-      toast(a.id ? "Automation saved" : "Automation created", "success");
+      toast(a.id ? tr("Automation saved") : tr("Automation created"), "success");
     } catch (e) { toast(e.message, "error"); }
   };
 }
@@ -3579,17 +3614,17 @@ async function autoAction(e) {
       const r = await api("POST", `/automation/${a.id}/run`);
       a.sessionID = r.sessionID; S.busy[r.sessionID] = true; a.time.last_run = now();
       renderAutos();
-      toast("Started", "success");
+      toast(tr("Started"), "success");
       return;
     }
     if (t.closest("[data-acopy]")) return copyText(a.prompt);
     const more = t.closest("[data-amore]");
     if (more) openMenu(more, [
-      { label: "Edit", icon: "edit", act: () => autoForm(a) },
-      { label: "Duplicate", icon: "copy", act: () => autoForm(Object.assign({}, a, { id: "", name: a.name + " (copy)" })) },
+      { label: tr("Edit"), icon: "edit", act: () => autoForm(a) },
+      { label: tr("Duplicate"), icon: "copy", act: () => autoForm(Object.assign({}, a, { id: "", name: a.name + " (copy)" })) },
       "-",
-      { label: "Delete", icon: "trash", danger: true, act: async () => {
-        if (await confirmBox("Delete automation", `Delete “${a.name}”? It will not run again.`)) await api("DELETE", "/automation/" + a.id).catch(fail);
+      { label: tr("Delete"), icon: "trash", danger: true, act: async () => {
+        if (await confirmBox(tr("Delete automation"), tr("Delete “{0}”? It will not run again.", a.name))) await api("DELETE", "/automation/" + a.id).catch(fail);
       } },
     ]);
   } catch (err) { toast(err.message, "error"); }
@@ -3621,7 +3656,7 @@ function notify(kind, title, body) {
   }
 }
 document.addEventListener("visibilitychange", () => { if (!document.hidden && unseen) { unseen = 0; renderStatus(); } });
-const sessionTitle = id => { const s = S.sessions.find(x => x.id === id); return (s && s.title) || "Untitled"; };
+const sessionTitle = id => { const s = S.sessions.find(x => x.id === id); return (s && s.title) || tr("Untitled"); };
 
 // ─── Wiring ─────────────────────────────────────────────────────────────────
 function openSide() { $("#side").classList.add("open"); $("#scrim").classList.add("on"); }
@@ -3637,27 +3672,27 @@ function sessionMenu(anchor) {
   const s = cur();
   if (!s) return;
   openMenu(anchor, [
-    { label: "Rename", icon: "edit", act: () => rename(s.id) },
-    { label: "Fork", icon: "fork", act: fork },
-    { label: "Compact", icon: "collapse", act: compact, d: "Summarize to free context" },
-    { label: "Undo last message", icon: "reset", act: undo },
-    { label: "Redo", icon: "enter", act: redo },
-    { label: "Export as Markdown", icon: "download", act: exportMd },
+    { label: tr("Rename"), icon: "edit", act: () => rename(s.id) },
+    { label: tr("Fork"), icon: "fork", act: fork },
+    { label: tr("Compact"), icon: "collapse", act: compact, d: tr("Summarize to free context") },
+    { label: tr("Undo last message"), icon: "reset", act: undo },
+    { label: tr("Redo"), icon: "enter", act: redo },
+    { label: tr("Export as Markdown"), icon: "download", act: exportMd },
     "-",
-    { label: "Delete", icon: "trash", act: () => removeSession(s.id), danger: true },
+    { label: tr("Delete"), icon: "trash", act: () => removeSession(s.id), danger: true },
   ]);
 }
 function agentMenu(anchor) {
   const prim = S.agents.filter(a => a.mode !== "subagent");
   const curName = ((cur() || {}).agent) || S.agent;
-  openMenu(anchor, prim.map(a => ({ label: cap(a.name), sq: agentColor(a.name), d: (a.description || "").slice(0, 60), on: a.name === curName, act: () => setAgent(a.name) })), true);
+  openMenu(anchor, prim.map(a => ({ label: cap(a.name), sq: agentColor(a.name), d: trServer(a.description).slice(0, 60), on: a.name === curName, act: () => setAgent(a.name) })), true);
 }
 function openAgents() { agentMenu($("#agent")); }
 $("#sidetoggle").innerHTML = icon("sidebar", "only-d") + icon("menu", "only-m");
 $("#homebtn").innerHTML = icon("sessions-stack");
 $("#searchbtn").innerHTML = icon("magnifying-glass");
 $("#autobtn").innerHTML = icon("clock");
-$("#anew").innerHTML = icon("plus") + "New automation";
+$("#anew").innerHTML = icon("plus") + tr("New automation");
 $("#asicon").outerHTML = icon("magnifying-glass");
 $("#newtab").innerHTML = icon("plus");
 $("#rclose").innerHTML = icon("close");
@@ -3665,14 +3700,14 @@ $("#morebtn").innerHTML = icon("outline-dots");
 $("#attach").innerHTML = icon("plus");
 $("#agent").insertAdjacentHTML("beforeend", icon("chevron-down"));
 $("#model").insertAdjacentHTML("beforeend", icon("chevron-down"));
-$("#hnew").innerHTML = icon("plus") + "New session";
+$("#hnew").innerHTML = icon("plus") + tr("New session");
 $("#hsicon").outerHTML = icon("magnifying-glass");
-$("#nnew").innerHTML = icon("new-session") + "New session";
-$("#nhome").innerHTML = icon("sessions-stack") + "Home";
-$("#nsearch").innerHTML = icon("magnifying-glass") + 'Search<span class="kb">Ctrl K</span>';
-$("#nauto").innerHTML = icon("clock") + "Automations";
-$("#nsettings").innerHTML = icon("settings-gear") + "Settings";
-$("#nhelp").innerHTML = icon("help") + "Help";
+$("#nnew").innerHTML = icon("new-session") + tr("New session");
+$("#nhome").innerHTML = icon("sessions-stack") + tr("Home");
+$("#nsearch").innerHTML = icon("magnifying-glass") + tr("Search") + '<span class="kb">Ctrl K</span>';
+$("#nauto").innerHTML = icon("clock") + tr("Automations");
+$("#nsettings").innerHTML = icon("settings-gear") + tr("Settings");
+$("#nhelp").innerHTML = icon("help") + tr("Help");
 $("#sidetoggle").onclick = toggleSide;
 $("#scrim").onclick = closeSide;
 $("#homebtn").onclick = $("#nhome").onclick = showHome;
@@ -3861,7 +3896,7 @@ function loadTerm() {
     const s = document.createElement("script");
     s.src = "/assets/term.js";
     s.onload = () => { initTerm(); ok(); };
-    s.onerror = () => { loadTerm.p = null; s.remove(); no(new Error("The terminal didn't load. Check the connection to the console.")); };
+    s.onerror = () => { loadTerm.p = null; s.remove(); no(new Error(tr("The terminal didn't load. Check the connection to the console."))); };
     document.head.appendChild(s);
   }));
 }
@@ -3891,7 +3926,7 @@ function openModal(title, html, onClose, cls) {
   closeMenu();
   const m = $("#modal");
   m.innerHTML = `<div class="dlg${cls ? " " + cls : ""}" role="dialog" aria-modal="true">` +
-    (title != null ? `<div class="dh"><span>${esc(title)}</span><button class="ib" id="mclose" aria-label="Close">${icon("close")}</button></div>` : "") +
+    (title != null ? `<div class="dh"><span>${esc(title)}</span><button class="ib" id="mclose" aria-label="${tr("Close")}">${icon("close")}</button></div>` : "") +
     `<div class="db">${html}</div></div>`;
   m.classList.add("on");
   if ($("#mclose")) $("#mclose").onclick = closeModal;
@@ -3902,7 +3937,7 @@ function closeModal() { $("#modal").classList.remove("on"); $("#modal").innerHTM
 function promptText(title, hint, value, secret, multiline) {
   return new Promise(resolve => {
     openModal(title, `<div class="form">${hint ? `<p>${esc(hint)}</p>` : ""}<input type="${secret ? "password" : "text"}" id="ptext" value="${esc(value || "")}" autocomplete="off">` +
-      `<div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="pcancel">Cancel</button><button class="btn pri" id="pok">OK</button></div></div>`, resolve);
+      `<div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="pcancel">${tr("Cancel")}</button><button class="btn pri" id="pok">${tr("OK")}</button></div></div>`, resolve);
     const f = $("#ptext");
     f.focus(); f.select();
     const ok = () => { modalResolve = null; const v = f.value; closeModal(); resolve(v); };
@@ -3914,7 +3949,7 @@ function promptText(title, hint, value, secret, multiline) {
 }
 function confirmBox(title, body) {
   return new Promise(resolve => {
-    openModal(title, `<div class="form"><p>${esc(body)}</p><div class="btns" style="justify-content:flex-end"><button class="btn ghost" id="cno">Cancel</button><button class="btn pri" id="cyes">Yes</button></div></div>`, () => resolve(false));
+    openModal(title, `<div class="form"><p>${esc(body)}</p><div class="btns" style="justify-content:flex-end"><button class="btn ghost" id="cno">${tr("Cancel")}</button><button class="btn pri" id="cyes">${tr("Yes")}</button></div></div>`, () => resolve(false));
     $("#cyes").onclick = () => { modalResolve = null; closeModal(); resolve(true); };
     $("#cno").onclick = closeModal;
   });
@@ -3922,7 +3957,7 @@ function confirmBox(title, body) {
 
 // ─── Search palette ─────────────────────────────────────────────────────────
 function openSearch() {
-  openModal(null, `<div class="pin">${icon("magnifying-glass")}<input id="pq" placeholder="Search sessions, commands and settings" autocomplete="off"></div><div id="pres"></div>`, null, "palette");
+  openModal(null, `<div class="pin">${icon("magnifying-glass")}<input id="pq" placeholder="${tr("Search sessions, commands and settings")}" autocomplete="off"></div><div id="pres"></div>`, null, "palette");
   const q = $("#pq"), res = $("#pres");
   let items = [], sel = 0;
   const draw = () => {
@@ -3930,32 +3965,32 @@ function openSearch() {
     const match = s => !t || s.toLowerCase().includes(t);
     items = [];
     const ss = topSessions().filter(s => match(s.title || "")).slice(0, t ? 20 : 6);
-    if (ss.length) items.push({ head: "Sessions" }, ...ss.map(s => ({ icon: "prompt", label: s.title || "Untitled", d: projectName(s.cwd) + " · " + relTime(s.time.updated), act: () => openSession(s.id) })));
+    if (ss.length) items.push({ head: tr("Sessions") }, ...ss.map(s => ({ icon: "prompt", label: s.title || tr("Untitled"), d: projectName(s.cwd) + " · " + relTime(s.time.updated), act: () => openSession(s.id) })));
     const cmds = [
-      { icon: "new-session", label: "New session", act: newSession },
-      { icon: "sessions-stack", label: "Home", act: showHome },
-      { icon: "models", label: "Switch model", d: (modelInfo(currentModel()) || {}).name || "", act: openModels },
-      { icon: "task", label: "Switch agent", d: cap(((cur() || {}).agent) || S.agent), act: () => cycleAgent(1) },
-      ...(modelVariants(currentModel()).length ? [{ icon: "models", label: "Switch model variant", d: currentVariant(currentModel()) || "default", act: openVariants }] : []),
-      { icon: "providers", label: "Connect a provider", act: () => openConnect() },
-      { icon: "clock", label: "Automations", act: () => setView("automations") },
-      { icon: "plus", label: "New automation", act: () => autoForm() },
-      { icon: "layout-right", label: "Changes, files and to-dos", act: () => { if (S.view !== "session") setView("session"); setPanel(true); } },
-      { icon: "folder", label: "Open folder…", d: disp(((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
+      { icon: "new-session", label: tr("New session"), act: newSession },
+      { icon: "sessions-stack", label: tr("Home"), act: showHome },
+      { icon: "models", label: tr("Switch model"), d: (modelInfo(currentModel()) || {}).name || "", act: openModels },
+      { icon: "task", label: tr("Switch agent"), d: cap(((cur() || {}).agent) || S.agent), act: () => cycleAgent(1) },
+      ...(modelVariants(currentModel()).length ? [{ icon: "models", label: tr("Switch model variant"), d: currentVariant(currentModel()) || "default", act: openVariants }] : []),
+      { icon: "providers", label: tr("Connect a provider"), act: () => openConnect() },
+      { icon: "clock", label: tr("Automations"), act: () => setView("automations") },
+      { icon: "plus", label: tr("New automation"), act: () => autoForm() },
+      { icon: "layout-right", label: tr("Changes, files and to-dos"), act: () => { if (S.view !== "session") setView("session"); setPanel(true); } },
+      { icon: "folder", label: tr("Open folder…"), d: disp(((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
       ...(S.sid ? [
-        { icon: "edit", label: "Rename session", act: () => rename(S.sid) },
-        { icon: "fork", label: "Fork session", act: fork },
-        { icon: "collapse", label: "Compact session", act: compact },
-        { icon: "reset", label: "Undo last message", act: undo },
-        { icon: "download", label: "Export as Markdown", act: exportMd },
+        { icon: "edit", label: tr("Rename session"), act: () => rename(S.sid) },
+        { icon: "fork", label: tr("Fork session"), act: fork },
+        { icon: "collapse", label: tr("Compact session"), act: compact },
+        { icon: "reset", label: tr("Undo last message"), act: undo },
+        { icon: "download", label: tr("Export as Markdown"), act: exportMd },
       ] : []),
-      { icon: "brain", label: S.config.show_thinking === false ? "Show thinking" : "Hide thinking", act: () => setConfig({ show_thinking: S.config.show_thinking === false }) },
-      { icon: "code", label: S.config.show_details === false ? "Show tool details" : "Hide tool details", act: () => setConfig({ show_details: S.config.show_details === false }) },
-      ...S.commands.map(c => ({ icon: "terminal", label: "/" + c.name, d: (c.description || "").slice(0, 50), act: () => runCommand(c.name, "") })),
+      { icon: "brain", label: S.config.show_thinking === false ? tr("Show thinking") : tr("Hide thinking"), act: () => setConfig({ show_thinking: S.config.show_thinking === false }) },
+      { icon: "code", label: S.config.show_details === false ? tr("Show tool details") : tr("Hide tool details"), act: () => setConfig({ show_details: S.config.show_details === false }) },
+      ...S.commands.map(c => ({ icon: "terminal", label: "/" + c.name, d: trServer(c.description).slice(0, 50), act: () => runCommand(c.name, "") })),
     ].filter(c => match(c.label));
-    if (cmds.length) items.push({ head: "Commands" }, ...cmds);
-    const pages = PAGES.filter(p => match("Settings " + p[1])).map(p => ({ icon: p[2], label: "Settings: " + p[1], act: () => openSettings(p[0]) }));
-    if (pages.length) items.push({ head: "Settings" }, ...pages);
+    if (cmds.length) items.push({ head: tr("Commands") }, ...cmds);
+    const pages = PAGES.filter(p => match("Settings " + tr("Settings") + " " + p[1])).map(p => ({ icon: p[2], label: tr("Settings: {0}", p[1]), act: () => openSettings(p[0]) }));
+    if (pages.length) items.push({ head: tr("Settings") }, ...pages);
     const acts = items.filter(i => !i.head);
     sel = Math.min(sel, Math.max(0, acts.length - 1));
     let k = -1;
@@ -3963,7 +3998,7 @@ function openSearch() {
       if (it.head) return `<div class="lh">${it.head}</div>`;
       k++;
       return `<div class="li${k === sel ? " on" : ""}" data-k="${k}">${icon(it.icon)}<span class="t">${esc(it.label)}</span>${it.d ? `<span class="ld">${esc(it.d)}</span>` : ""}</div>`;
-    }).join("") || `<div class="hempty">Nothing found.</div>`;
+    }).join("") || `<div class="hempty">${tr("Nothing found.")}</div>`;
     const on = res.querySelector(".li.on");
     if (on) on.scrollIntoView({ block: "nearest" });
     res.onclick = e => { const li = e.target.closest("[data-k]"); if (li) { closeModal(); acts[+li.dataset.k].act(); } };
@@ -3979,15 +4014,15 @@ function openSearch() {
 
 // ─── Models and providers ───────────────────────────────────────────────────
 function modelDetail(m) {
-  let d = fmtTok(m.context) + (m.reasoning ? " · reasoning" : "") + (m.images ? " · vision" : "");
+  let d = fmtTok(m.context) + (m.reasoning ? " · " + tr("reasoning") : "") + (m.images ? " · " + tr("vision") : "");
   if (!m.free && m.cost) d += ` · $${m.cost.input.toFixed(2)}/$${m.cost.output.toFixed(2)}`;
-  if (m.supported === false) d += " · not on the console yet";
+  if (m.supported === false) d += " · " + tr("not on the console yet");
   else if (m.status === "beta" || m.status === "alpha") d += " · " + m.status;
   return d;
 }
 function modelRow(ref, m, detail, dim, current) {
   return `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="sw" style="${ref === current ? "background:var(--accent-bg)" : ""}"></span>` +
-    `<span style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">Free</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
+    `<span style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">${tr("Free")}</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
 }
 function bindModelList(list, search) {
   list.onclick = async e => {
@@ -4000,7 +4035,7 @@ function bindModelList(list, search) {
     if (!li) return;
     if (li.dataset.custom) {
       closeModal();
-      const id = await promptText("Model id", "As the provider's API names it.", "");
+      const id = await promptText(tr("Model id"), tr("As the provider's API names it."), "");
       if (id) pickModel(li.dataset.custom + "/" + id.trim());
       return;
     }
@@ -4019,13 +4054,13 @@ function modelListHTML() {
   const current = currentModel();
   const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
   let h = "";
-  if (recent.length) h += `<div class="lh">Recent</div>` + recent.map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
+  if (recent.length) h += `<div class="lh">${tr("Recent")}</div>` + recent.map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
   // Free models first, as OpenCode shows them: no key needed.
   for (const p of S.providers) {
     if (!p.keyless || !p.models) continue;
     const free = Object.values(p.models).filter(m => m.free && m.supported !== false);
     if (!free.length) continue;
-    h += `<div class="lh">Free · ${esc(p.name)}${p.connected ? "" : " · no account needed"}</div>`;
+    h += `<div class="lh">${tr("Free")} · ${esc(p.name)}${p.connected ? "" : " · " + tr("no account needed")}</div>`;
     h += free.map(m => modelRow(p.id + "/" + m.id, m, modelDetail(m), false, current)).join("");
   }
   for (const p of S.providers) {
@@ -4035,36 +4070,36 @@ function modelListHTML() {
       if (p.keyless && m.free) continue;
       h += modelRow(p.id + "/" + m.id, m, modelDetail(m), m.supported === false, current);
     }
-    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">Other ${esc(p.name)} model…</span></div>`;
+    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
   }
   const total = S.providers.reduce((n, p) => n + (p.model_count || 0), 0);
-  h += `<div class="lh">More</div><div class="li" data-allprov="1"><span class="sw"></span><span>All providers…</span><span class="ld">${S.providers.length} providers · ${total} models</span></div>`;
+  h += `<div class="lh">${tr("More")}</div><div class="li" data-allprov="1"><span class="sw"></span><span>${tr("All providers…")}</span><span class="ld">${tr("{0} providers", S.providers.length)} · ${tr("{0} models", total)}</span></div>`;
   return h;
 }
 function openModels() {
-  openModal("Select model", `<div class="search"><input type="text" id="msearch" placeholder="Search models"></div><div id="mlist">${modelListHTML()}</div>`);
+  openModal(tr("Select model"), `<div class="search"><input type="text" id="msearch" placeholder="${tr("Search models")}"></div><div id="mlist">${modelListHTML()}</div>`);
   bindModelList($("#mlist"), $("#msearch"));
 }
 function providerRow(p) {
-  let d = `${p.model_count || 0} models` + (p.free_count ? ` · ${p.free_count} free` : "");
-  if (p.supported === false) d += " · not on the console yet";
-  else if (p.connected && p.needs_key) d += " · connected";
+  let d = tr("{0} models", p.model_count || 0) + (p.free_count ? " · " + tr("{0} free of charge", p.free_count) : "");
+  if (p.supported === false) d += " · " + tr("not on the console yet");
+  else if (p.connected && p.needs_key) d += " · " + tr("connected");
   const color = p.supported === false ? "" : p.connected && p.needs_key ? "background:var(--ok)" : "";
   return `<div class="li" data-prov="${esc(p.id)}"><span class="sw" style="${color}"></span><span style="${p.supported === false ? "color:var(--faint)" : ""}">${esc(p.name)}</span><span class="ld">${esc(d)}</span></div>`;
 }
 function openProviderBrowser() {
   const conn = S.providers.filter(p => p.supported !== false && p.connected && p.needs_key);
   const rest = S.providers.filter(p => !conn.includes(p)).sort((a, b) => (a.supported === false) - (b.supported === false) || a.name.localeCompare(b.name));
-  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search providers"></div><div id="mlist">`;
-  if (conn.length) h += `<div class="lh">Connected</div>` + conn.map(providerRow).join("");
-  h += `<div class="lh">All</div>` + rest.map(providerRow).join("");
-  openModal("All providers", h + "</div>");
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="${tr("Search providers")}"></div><div id="mlist">`;
+  if (conn.length) h += `<div class="lh">${tr("Connected")}</div>` + conn.map(providerRow).join("");
+  h += `<div class="lh">${tr("All")}</div>` + rest.map(providerRow).join("");
+  openModal(tr("All providers"), h + "</div>");
   bindModelList($("#mlist"), $("#msearch"));
 }
 async function openProviderModels(pid) {
   let p = S.providers.find(p => p.id === pid);
   if (!p) return;
-  if (p.supported === false) return toast(p.name + " uses its own API, which OpenCodeNX can't speak on the console yet", "warning");
+  if (p.supported === false) return toast(tr("{0} uses its own API, which OpenCodeNX can't speak on the console yet", p.name), "warning");
   if (!p.models) {
     try {
       const full = await api("GET", "/provider/" + encodeURIComponent(pid));
@@ -4072,25 +4107,25 @@ async function openProviderModels(pid) {
     } catch (e) { return fail(e); }
   }
   const current = currentModel();
-  let h = `<div class="search"><input type="text" id="msearch" placeholder="Search ${esc(p.name)} models"></div><div id="mlist">`;
-  if (!p.connected && p.needs_key) h += `<div class="li" data-connect="${esc(p.id)}"><span class="sw"></span><span>${p.keyless ? "Free models work now; connect a key for the rest" : "Connect " + esc(p.name)}</span><span class="ld">${esc(p.env || "")}</span></div>`;
+  let h = `<div class="search"><input type="text" id="msearch" placeholder="${tr("Search {0} models", esc(p.name))}"></div><div id="mlist">`;
+  if (!p.connected && p.needs_key) h += `<div class="li" data-connect="${esc(p.id)}"><span class="sw"></span><span>${p.keyless ? tr("Free models work now; connect a key for the rest") : tr("Connect {0}", esc(p.name))}</span><span class="ld">${esc(p.env || "")}</span></div>`;
   for (const m of Object.values(p.models)) {
     const usable = m.supported !== false && (p.connected || (p.keyless && m.free));
     h += modelRow(p.id + "/" + m.id, m, modelDetail(m), !usable, current);
   }
-  h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">Other ${esc(p.name)} model…</span></div>`;
+  h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
   openModal(p.name, h + "</div>");
   bindModelList($("#mlist"), $("#msearch"));
 }
 async function enterApiKey(pid) {
   const p = S.providers.find(p => p.id === pid);
-  if (!p) { toast("Unknown provider " + pid, "error"); return false; }
+  if (!p) { toast(tr("Unknown provider {0}", pid), "error"); return false; }
   const key = await new Promise(resolve => {
-    openModal("Connect " + p.name, `<div class="form">` +
-      (p.key_url ? `<p>1. <a href="${esc(keyLink(p.key_url))}" target="_blank" rel="noopener">Open ${esc(p.name)}'s key page</a> and create a key.</p><p>2. Paste it here and press Save. It goes straight to the console (auth.json on the SD card).</p>` : `<p>Paste the API key. It is saved in auth.json on the SD card.</p>`) +
-      `<input type="password" id="ckey" placeholder="API key" autocomplete="off">` +
-      `<div class="btns" style="margin-top:12px">` + (pid === "openrouter" ? `<button class="btn ghost" id="csignin">Sign in with OpenRouter instead</button>` : "") +
-      `<span style="flex:1"></span><button class="btn ghost" id="ccancel">Cancel</button><button class="btn pri" id="cok">Save</button></div></div>`, resolve);
+    openModal(tr("Connect {0}", p.name), `<div class="form">` +
+      (p.key_url ? `<p>1. ${tr("{0} and create a key.", `<a href="${esc(keyLink(p.key_url))}" target="_blank" rel="noopener">${tr("Open {0}'s key page", esc(p.name))}</a>`)}</p><p>2. ${tr("Paste it here and press Save. It goes straight to the console (auth.json on the SD card).")}</p>` : `<p>${tr("Paste the API key. It is saved in auth.json on the SD card.")}</p>`) +
+      `<input type="password" id="ckey" placeholder="${tr("API key")}" autocomplete="off">` +
+      `<div class="btns" style="margin-top:12px">` + (pid === "openrouter" ? `<button class="btn ghost" id="csignin">${tr("Sign in with OpenRouter instead")}</button>` : "") +
+      `<span style="flex:1"></span><button class="btn ghost" id="ccancel">${tr("Cancel")}</button><button class="btn pri" id="cok">${tr("Save")}</button></div></div>`, resolve);
     const f = $("#ckey");
     f.focus();
     const ok = () => { modalResolve = null; const v = f.value; closeModal(); resolve(v); };
@@ -4103,7 +4138,7 @@ async function enterApiKey(pid) {
   try {
     await api("PUT", "/auth/" + pid, { key: key.trim() });
     p.connected = true;
-    toast("Connected " + p.name, "success");
+    toast(tr("Connected {0}", p.name), "success");
     await refreshProviders();
     return true;
   } catch (e) { fail(e); return false; }
@@ -4114,13 +4149,13 @@ async function claudeLogin(pid) {
   try { r = await api("POST", "/auth/" + pid + "/claude", {}); }
   catch (e) { fail(e); return false; }
   const code = await new Promise(resolve => {
-    openModal("Log in with claude.ai", `<div class="form">
-      <p>1. Open this link (here or on any device) and sign in with your Claude account:</p>
+    openModal(tr("Log in with claude.ai"), `<div class="form">
+      <p>${tr("1. Open this link (here or on any device) and sign in with your Claude account:")}</p>
       <p style="word-break:break-all"><a href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.url)}</a></p>
-      <p>2. After you authorize, the browser shows a page with an authentication code. Copy it and paste it here — codes expire within about a minute:</p>
-      <input type="text" id="ccode" placeholder="code or address" autocomplete="off">
-      <div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="ccancel">Cancel</button><button class="btn pri" id="cok">Log in</button></div>
-      <p class="note" style="margin-top:12px">Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.</p></div>`, () => resolve(null));
+      <p>${tr("2. After you authorize, the browser shows a page with an authentication code. Copy it and paste it here — codes expire within about a minute:")}</p>
+      <input type="text" id="ccode" placeholder="${tr("code or address")}" autocomplete="off">
+      <div class="btns" style="margin-top:12px;justify-content:flex-end"><button class="btn ghost" id="ccancel">${tr("Cancel")}</button><button class="btn pri" id="cok">${tr("Log in")}</button></div>
+      <p class="note" style="margin-top:12px">${tr("Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.")}</p></div>`, () => resolve(null));
     const f = $("#ccode");
     f.focus();
     const ok = () => { modalResolve = null; const v = f.value; closeModal(); resolve(v); };
@@ -4132,12 +4167,12 @@ async function claudeLogin(pid) {
   try {
     await api("POST", "/auth/" + pid + "/claude/complete", { code: code.trim() });
     p.connected = true;
-    toast("Connected " + p.name + " with your claude.ai account", "success");
+    toast(tr("Connected {0} with your claude.ai account", p.name), "success");
     await refreshProviders();
     return true;
   } catch (e) {
     toast(e.message || String(e), "error");
-    if (await confirmBox("claude.ai login failed", "The code was rejected (wrong, used, or expired). Codes expire within about a minute. Start over?")) {
+    if (await confirmBox(tr("claude.ai login failed"), tr("The code was rejected (wrong, used, or expired). Codes expire within about a minute. Start over?"))) {
       return claudeLogin(pid);
     }
     return false;
@@ -4145,14 +4180,14 @@ async function claudeLogin(pid) {
 }
 async function connectProvider(pid) {
   const p = S.providers.find(p => p.id === pid);
-  if (!p) { toast("Unknown provider " + pid, "error"); return false; }
-  if (p.supported === false) { toast(p.name + " uses its own API, which OpenCodeNX can't speak on the console yet", "warning"); return false; }
+  if (!p) { toast(tr("Unknown provider {0}", pid), "error"); return false; }
+  if (p.supported === false) { toast(tr("{0} uses its own API, which OpenCodeNX can't speak on the console yet", p.name), "warning"); return false; }
   if (p.claude_login) {
     const choice = await new Promise(resolve => {
-      openModal(p.name, `<div class="form"><p>How do you want to connect ${esc(p.name)}?</p>` +
-        `<div class="btns"><button class="btn pri" id="cclaude">Log in with claude.ai</button>` +
-        `<button class="btn" id="ckey">Enter an API key</button></div>` +
-        `<p class="note" style="margin-top:12px">“Log in with claude.ai” uses your Claude Pro/Max subscription — no API key needed.</p></div>`, () => resolve(null));
+      openModal(p.name, `<div class="form"><p>${tr("How do you want to connect {0}?", esc(p.name))}</p>` +
+        `<div class="btns"><button class="btn pri" id="cclaude">${tr("Log in with claude.ai")}</button>` +
+        `<button class="btn" id="ckey">${tr("Enter an API key")}</button></div>` +
+        `<p class="note" style="margin-top:12px">${tr("“Log in with claude.ai” uses your Claude Pro/Max subscription — no API key needed.")}</p></div>`, () => resolve(null));
       $("#cclaude").onclick = () => { modalResolve = null; closeModal(); resolve("claude"); };
       $("#ckey").onclick = () => { modalResolve = null; closeModal(); resolve("key"); };
     });
@@ -4164,10 +4199,10 @@ async function connectProvider(pid) {
 }
 function connectListHTML() {
   const prow = p => `<div class="li" data-p="${esc(p.id)}"><span class="sw" style="${p.supported !== false && (p.connected || !p.needs_key) ? "background:var(--ok)" : ""}"></span>` +
-    `<span style="${p.supported === false ? "color:var(--faint)" : ""}">${esc(p.name)}</span><span class="ld">${p.supported === false ? "not on the console yet" : !p.needs_key ? "no key needed" : p.connected ? `connected · <a href="#" data-rm="${esc(p.id)}">remove</a>` : p.keyless ? "free models work now; add a key for the rest" : (p.claude_login ? "log in with claude.ai or add a key" : "add a key")}</span></div>`;
+    `<span style="${p.supported === false ? "color:var(--faint)" : ""}">${esc(p.name)}</span><span class="ld">${p.supported === false ? tr("not on the console yet") : !p.needs_key ? tr("no key needed") : p.connected ? `${tr("connected")} · <a href="#" data-rm="${esc(p.id)}">${tr("remove")}</a>` : p.keyless ? tr("free models work now; add a key for the rest") : (p.claude_login ? tr("log in with claude.ai or add a key") : tr("add a key"))}</span></div>`;
   const rest = S.providers.filter(p => !p.preset).sort((a, b) => (a.supported === false) - (b.supported === false) || a.name.localeCompare(b.name));
-  return `<div class="lh">Popular</div>` + S.providers.filter(p => p.preset).map(prow).join("") +
-    (rest.length ? `<div class="lh">All providers (models.dev)</div>` + rest.map(prow).join("") : "");
+  return `<div class="lh">${tr("Popular")}</div>` + S.providers.filter(p => p.preset).map(prow).join("") +
+    (rest.length ? `<div class="lh">${tr("All providers (models.dev)")}</div>` + rest.map(prow).join("") : "");
 }
 function bindConnectList(list, search) {
   search.oninput = e => {
@@ -4180,7 +4215,7 @@ function bindConnectList(list, search) {
     if (rm) {
       e.preventDefault(); e.stopPropagation();
       closeModal();
-      if (await confirmBox("Remove the credential?", "The saved credential (API key or claude.ai login) will be deleted from auth.json.")) {
+      if (await confirmBox(tr("Remove the credential?"), tr("The saved credential (API key or claude.ai login) will be deleted from auth.json."))) {
         await api("DELETE", "/auth/" + rm.dataset.rm).catch(fail);
         await refreshProviders().catch(fail);
       }
@@ -4196,19 +4231,19 @@ function openConnect(pid) {
 }
 
 // ─── Settings window (OpenCode's pages, kept to what means something on the console) ─
-const PAGES = [["general", "General", "settings-gear"], ["folders", "Folders", "folder"], ["appearance", "Appearance", "appearance"], ["notifications", "Notifications", "notifications"], ["models", "Models", "models"], ["providers", "Providers", "providers"],
-  ["extensions", "Extensions", "server"], ["devices", "Phone & PC", "monitor"], ["shortcuts", "Shortcuts", "keyboard"], ["about", "About", "info"]];
+const PAGES = [["general", tr("General"), "settings-gear"], ["folders", tr("Folders"), "folder"], ["appearance", tr("Appearance"), "appearance"], ["notifications", tr("Notifications"), "notifications"], ["models", tr("Models"), "models"], ["providers", tr("Providers"), "providers"],
+  ["extensions", tr("Extensions"), "server"], ["devices", tr("Phone & PC"), "monitor"], ["shortcuts", tr("Shortcuts"), "keyboard"], ["about", tr("About"), "info"]];
 function openSettings(page) {
   page = page || S.setPage || "general";
-  openModal(null, `<div class="set"><nav class="snav"><div class="snh">Settings</div>` +
+  openModal(null, `<div class="set"><nav class="snav"><div class="snh">${tr("Settings")}</div>` +
     PAGES.map(p => `<button class="nav" data-page="${p[0]}">${icon(p[2])}${p[1]}</button>`).join("") +
-    `</nav><div class="spage" id="spage"></div><button class="ib sclose" id="sclose" aria-label="Close">${icon("close")}</button></div>`, null, "settings");
+    `</nav><div class="spage" id="spage"></div><button class="ib sclose" id="sclose" aria-label="${tr("Close")}">${icon("close")}</button></div>`, null, "settings");
   $("#sclose").onclick = closeModal;
   $("#modal").querySelector(".snav").onclick = e => { const b = e.target.closest("[data-page]"); if (b) settingsPage(b.dataset.page); };
   settingsPage(page);
 }
 // The languages the agent can be asked to answer in: the English name goes in its instructions.
-const LANGS = [["", "Auto"], ["English", "English"], ["French", "Français"], ["German", "Deutsch"], ["Spanish", "Español"], ["Italian", "Italiano"],
+const LANGS = [["", tr("Auto")], ["English", "English"], ["French", "Français"], ["German", "Deutsch"], ["Spanish", "Español"], ["Italian", "Italiano"],
   ["Portuguese", "Português"], ["Brazilian Portuguese", "Português (Brasil)"], ["Dutch", "Nederlands"], ["Polish", "Polski"], ["Czech", "Čeština"],
   ["Swedish", "Svenska"], ["Danish", "Dansk"], ["Norwegian", "Norsk"], ["Finnish", "Suomi"], ["Greek", "Ελληνικά"], ["Turkish", "Türkçe"],
   ["Russian", "Русский"], ["Ukrainian", "Українська"], ["Arabic", "العربية"], ["Hebrew", "עברית"], ["Hindi", "हिन्दी"], ["Indonesian", "Bahasa Indonesia"],
@@ -4224,16 +4259,19 @@ async function settingsPage(page) {
   switch (page) {
     case "general":
       el.innerHTML = `<h2>${title}</h2>` +
-        srow("Auto-approve permissions", "The agent doesn't ask before running tools. Power and loops still ask.", tog("sauto", c.auto_approve)) +
-        srow("Expert mode", "Auto-approve also covers system data (backed up first).", tog("sexpert", c.expert_mode)) +
-        srow("Show thinking", "Show the model's reasoning, folded, above its answer.", tog("sthink", c.show_thinking !== false)) +
-        srow("Show tool details", "Open diffs and command output in the timeline.", tog("sdetail", c.show_details !== false)) +
-        srow("Agent", "For this session and new ones. Tab switches it.", `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`) +
-        srow("Follow-up messages", "What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course.",
-          `<select class="sel" id="sfollow">${[["queue", "Queue"], ["steer", "Steer"]].map(([v, l]) => `<option value="${v}"${v === (c.followup || "queue") ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
-        srow("Language", "The language the agent answers in, on the console too. Auto: the one you write in. The interface itself is in English.",
+        srow(tr("Auto-approve permissions"), tr("The agent doesn't ask before running tools. Power and loops still ask."), tog("sauto", c.auto_approve)) +
+        srow(tr("Expert mode"), tr("Auto-approve also covers system data (backed up first)."), tog("sexpert", c.expert_mode)) +
+        srow(tr("Show thinking"), tr("Show the model's reasoning, folded, above its answer."), tog("sthink", c.show_thinking !== false)) +
+        srow(tr("Show tool details"), tr("Open diffs and command output in the timeline."), tog("sdetail", c.show_details !== false)) +
+        srow(tr("Agent"), tr("For this session and new ones. Tab switches it."), `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`) +
+        srow(tr("Follow-up messages"), tr("What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course."),
+          `<select class="sel" id="sfollow">${[["queue", tr("Queue")], ["steer", tr("Steer")]].map(([v, l]) => `<option value="${v}"${v === (c.followup || "queue") ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Language"), tr("The menus' language, here, in the app and in the overlay."),
+          `<select class="sel" id="smenus"><option value="">${tr("The console's language")}</option>${(c.menu_languages || []).map(([v, l]) => `<option value="${v}"${v === c.menu_language ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Language the agent answers in"), tr("On the console too. Auto: the one you write in."),
           `<select class="sel" id="slang">${LANGS.map(([v, l]) => `<option value="${esc(v)}"${v === (c.language || "") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`);
       $("#sfollow").onchange = e => setConfig({ followup: e.target.value });
+      $("#smenus").onchange = async e => { await setConfig({ menu_language: e.target.value }); location.reload(); };
       $("#slang").onchange = e => setConfig({ language: e.target.value });
       $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked });
       $("#sexpert").onchange = e => setConfig({ expert_mode: e.target.checked });
@@ -4246,16 +4284,16 @@ async function settingsPage(page) {
       let info = { recent: [], pinned: [] };
       try { info = folderInfo(await api("GET", "/folder")); } catch (e) { /* shown as empty */ }
       const ws = info.workspace || "/";
-      const frow = p => srow(esc(p === "/" ? "SD card" : placeName(p) || projectName(p)), esc(disp(p)), `<button class="btn ghost sm" data-open="${esc(p)}">Open</button>`);
+      const frow = p => srow(esc(p === "/" ? tr("SD card") : placeName(p) || projectName(p)), esc(disp(p)), `<button class="btn ghost sm" data-open="${esc(p)}">${tr("Open")}</button>`);
       const places = info.places || [];
       el.innerHTML = `<h2>${title}</h2>` +
-        srow("Default folder", "Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it.",
-          `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? "SD card" : placeName(ws) || projectName(ws))}</button>`) +
-        (info.recent && info.recent.length ? `<div class="sgh">Recent</div>` + info.recent.map(frow).join("") : "") +
-        `<div class="sgh">Places</div>` + (info.pinned || []).map(frow).join("") +
-        (places.length ? `<div class="sgh">Console${info.storage ? " · " + esc(info.storage) : ""}</div>` +
+        srow(tr("Default folder"), tr("Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it."),
+          `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? tr("SD card") : placeName(ws) || projectName(ws))}</button>`) +
+        (info.recent && info.recent.length ? `<div class="sgh">${tr("Recent")}</div>` + info.recent.map(frow).join("") : "") +
+        `<div class="sgh">${tr("Places")}</div>` + (info.pinned || []).map(frow).join("") +
+        (places.length ? `<div class="sgh">${tr("Console")}${info.storage ? " · " + esc(info.storage) : ""}</div>` +
           `<div class="pwarn">${icon("warning")}<span>${esc(info.warning || "")}</span></div>` +
-          places.map(x => srow(esc(x.name), esc(x.path) + " · " + esc(x.what), `<button class="btn ghost sm" data-open="${esc(x.path)}">Open</button>`)).join("") : "");
+          places.map(x => srow(esc(x.name), esc(x.path) + " · " + esc(x.what), `<button class="btn ghost sm" data-open="${esc(x.path)}">${tr("Open")}</button>`)).join("") : "");
       $("#sfolder").onclick = () => openFolders();
       el.querySelectorAll("[data-open]").forEach(b2 => b2.onclick = async () => {
         await setFolder(b2.dataset.open);
@@ -4266,14 +4304,14 @@ async function settingsPage(page) {
     case "appearance": {
       const sch = schemePref();
       el.innerHTML = `<h2>${title}</h2>` +
-        srow("Colour scheme", "For the OpenCode theme, in this browser.", `<select class="sel" id="sscheme">${[["system", "System"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => `<option value="${v}"${v === sch ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
-        srow("Theme", "Shared with the console.", `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`);
+        srow(tr("Colour scheme"), tr("For the OpenCode theme, in this browser."), `<select class="sel" id="sscheme">${[["system", tr("System")], ["light", tr("Light")], ["dark", tr("Dark")]].map(([v, l]) => `<option value="${v}"${v === sch ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Theme"), tr("Shared with the console."), `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`);
       $("#sscheme").onchange = e => { localStorage.setItem("oc.scheme", e.target.value); applyTheme(S.theme); };
       $("#stheme").onchange = e => setConfig({ theme: e.target.value });
-      el.insertAdjacentHTML("beforeend", srow("Side panel", "Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).", tog("spanel", R.open)) +
-        srow("Session tabs", "Keep the sessions you open as tabs at the top. Off: switch from the sidebar's list, and only the open session shows there.", tog("snav", localStorage.getItem("oc.nav") !== "list")) +
-        srow("Interface font", "In this browser.", `<select class="sel" id="sfui">${UI_FONTS.map(([v, l]) => `<option value="${esc(v)}"${v === (localStorage.getItem("oc.font.ui") || "Inter") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`) +
-        srow("Code font", "For code, diffs and the terminal, in this browser. A font other than OpenMono and System has to be installed on this device.",
+      el.insertAdjacentHTML("beforeend", srow(tr("Side panel"), tr("Show the session's changes, files and to-dos next to the chat (Ctrl Shift R)."), tog("spanel", R.open)) +
+        srow(tr("Session tabs"), tr("Keep the sessions you open as tabs at the top. Off: switch from the sidebar's list, and only the open session shows there."), tog("snav", localStorage.getItem("oc.nav") !== "list")) +
+        srow(tr("Interface font"), tr("In this browser."), `<select class="sel" id="sfui">${UI_FONTS.map(([v, l]) => `<option value="${esc(v)}"${v === (localStorage.getItem("oc.font.ui") || "Inter") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`) +
+        srow(tr("Code font"), tr("For code, diffs and the terminal, in this browser. A font other than OpenMono and System has to be installed on this device."),
           `<select class="sel" id="sfcode">${CODE_FONTS.map(([v, l]) => `<option value="${esc(v)}"${v === (localStorage.getItem("oc.font.code") || "OpenMono") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`));
       $("#spanel").onchange = e => setPanel(e.target.checked);
       $("#snav").onchange = e => { localStorage.setItem("oc.nav", e.target.checked ? "tabs" : "list"); renderTabs(); };
@@ -4283,12 +4321,12 @@ async function settingsPage(page) {
     }
     case "notifications": {
       const sys = canSystem();
-      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">While this tab is in the background, the tab's title counts what happened.</p>` +
-        srow("When the agent finishes", "A turn ends, in any session.", tog("nfdone", NOTE.done)) +
-        srow("When the agent needs you", "It asks for permission or asks a question.", tog("nfask", NOTE.ask)) +
-        srow("Sound", "A short chime.", `<button class="btn ghost" id="nftest">Play</button>` + tog("nfsound", NOTE.sound)) +
-        srow("System notifications", sys ? "Also show a notification from your browser." :
-          "Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work.",
+      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">${tr("While this tab is in the background, the tab's title counts what happened.")}</p>` +
+        srow(tr("When the agent finishes"), tr("A turn ends, in any session."), tog("nfdone", NOTE.done)) +
+        srow(tr("When the agent needs you"), tr("It asks for permission or asks a question."), tog("nfask", NOTE.ask)) +
+        srow(tr("Sound"), tr("A short chime."), `<button class="btn ghost" id="nftest">${tr("Play")}</button>` + tog("nfsound", NOTE.sound)) +
+        srow(tr("System notifications"), sys ? tr("Also show a notification from your browser.") :
+          tr("Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work."),
           sys ? tog("nfsys", NOTE.system && Notification.permission === "granted") : "");
       $("#nfdone").onchange = e => { NOTE.done = e.target.checked; saveNote(); };
       $("#nfask").onchange = e => { NOTE.ask = e.target.checked; saveNote(); };
@@ -4297,62 +4335,62 @@ async function settingsPage(page) {
       if (sys) $("#nfsys").onchange = async e => {
         if (e.target.checked && Notification.permission !== "granted") e.target.checked = (await Notification.requestPermission()) === "granted";
         NOTE.system = e.target.checked; saveNote();
-        if (!e.target.checked && Notification.permission === "denied") toast("Notifications are blocked for this page in the browser's settings", "error");
+        if (!e.target.checked && Notification.permission === "denied") toast(tr("Notifications are blocked for this page in the browser's settings"), "error");
       };
       break;
     }
     case "models":
-      el.innerHTML = `<h2>${title}</h2><div class="search" style="padding:0 0 8px"><input type="text" id="msearch" placeholder="Search models"></div><div id="mlist">${modelListHTML()}</div>`;
+      el.innerHTML = `<h2>${title}</h2><div class="search" style="padding:0 0 8px"><input type="text" id="msearch" placeholder="${tr("Search models")}"></div><div id="mlist">${modelListHTML()}</div>`;
       bindModelList($("#mlist"), $("#msearch"));
       break;
     case "providers":
-      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">Keys are saved on the console, in auth.json on the SD card. Free OpenCode models work without one.</p>` +
-        `<div class="search" style="padding:0 0 8px"><input type="text" id="psearch" placeholder="Search providers"></div><div id="plist">${connectListHTML()}</div>`;
+      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">${tr("Keys are saved on the console, in auth.json on the SD card. Free OpenCode models work without one.")}</p>` +
+        `<div class="search" style="padding:0 0 8px"><input type="text" id="psearch" placeholder="${tr("Search providers")}"></div><div id="plist">${connectListHTML()}</div>`;
       bindConnectList($("#plist"), $("#psearch"));
       $("#psearch").focus();
       break;
     case "extensions": {
-      el.innerHTML = `<h2>${title}</h2><h3>MCP servers</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">Their tools join the agent's, named <code style="font-family:var(--mono)">server_tool</code>. They are saved in opencodenx.json, in the \u201cmcp\u201d section as in OpenCode.</p>` +
-        `<div class="devs" id="mcpl"><p style="color:var(--faint);font-size:13px">Loading\u2026</p></div><div id="mcpf"></div>` +
-        `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">Add a server</button></div>`;
+      el.innerHTML = `<h2>${title}</h2><h3>${tr("MCP servers")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("Their tools join the agent's, named {0}. They are saved in opencodenx.json, in the “mcp” section as in OpenCode.", `<code style="font-family:var(--mono)">server_tool</code>`)}</p>` +
+        `<div class="devs" id="mcpl"><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p></div><div id="mcpf"></div>` +
+        `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">${tr("Add a server")}</button></div>`;
       $("#mcpadd").onclick = () => mcpForm();
       await mcpLoad();
       break;
     }
     case "devices": {
-      el.innerHTML = `<h2>${title}</h2><p style="color:var(--faint);font-size:13px">Loading…</p>`;
+      el.innerHTML = `<h2>${title}</h2><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p>`;
       let devs = [], pcs = [];
       try { [devs, pcs] = await Promise.all([api("GET", "/pair/devices"), api("GET", "/runner")]); } catch (e) { el.innerHTML = `<h2>${title}</h2>`; return fail(e); }
       if (S.setPage !== "devices") return;
-      const ago = t => { const s = Math.max(0, (now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago"; };
+      const ago = t => { const s = Math.max(0, (now() - t) / 1000); return s < 60 ? tr("just now") : s < 3600 ? tr("{0} min ago", Math.floor(s / 60)) : s < 86400 ? tr("{0} h ago", Math.floor(s / 3600)) : tr("{0} days ago", Math.floor(s / 86400)); };
       el.innerHTML = `<h2>${title}</h2>` +
-        srow("The console's address", "Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console.", `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
-        `<h3>Signed-in browsers</h3><div class="devs">` +
-        (devs.length ? devs.map(d => srow(esc(d.name), "Seen " + ago(d.last_seen), `<button class="btn ghost warn" data-rm="${esc(d.id)}">Remove</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">None.</p>`) +
-        `</div><h3>Paired PCs</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">On a PC, Mac or Linux box with OpenCodeNX, run <code style="font-family:var(--mono)">opencodenx runner CODE</code> with the code shown on the console. The agent then runs commands there in its own shell, and the session's folder goes over and comes back.</p><div class="devs" id="pcs">` +
-        (pcs.length ? pcs.map(p => srow(esc(p.name), p.connected ? "Connected · " + esc(p.os) + " · " + esc(p.workspace) : "Not connected · seen " + ago(p.last_seen), `<button class="btn ghost warn" data-rmpc="${esc(p.id)}">Remove</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">None.</p>`) +
-        `</div><div class="btns" style="margin-top:16px"><button class="btn" id="signout">Sign out this browser</button></div>`;
+        srow(tr("The console's address"), tr("Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console."), `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
+        `<h3>${tr("Signed-in browsers")}</h3><div class="devs">` +
+        (devs.length ? devs.map(d => srow(esc(d.name), tr("Seen {0}", ago(d.last_seen)), `<button class="btn ghost warn" data-rm="${esc(d.id)}">${tr("Remove")}</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">${tr("None.")}</p>`) +
+        `</div><h3>${tr("Paired PCs")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("On a PC, Mac or Linux box with OpenCodeNX, run {0} with the code shown on the console. The agent then runs commands there in its own shell, and the session's folder goes over and comes back.", `<code style="font-family:var(--mono)">opencodenx runner CODE</code>`)}</p><div class="devs" id="pcs">` +
+        (pcs.length ? pcs.map(p => srow(esc(p.name), p.connected ? tr("Connected") + " · " + esc(p.os) + " · " + esc(p.workspace) : tr("Not connected · seen {0}", ago(p.last_seen)), `<button class="btn ghost warn" data-rmpc="${esc(p.id)}">${tr("Remove")}</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">${tr("None.")}</p>`) +
+        `</div><div class="btns" style="margin-top:16px"><button class="btn" id="signout">${tr("Sign out this browser")}</button></div>`;
       el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await api("DELETE", "/pair/devices/" + b.dataset.rm).catch(fail); settingsPage("devices"); });
       el.querySelectorAll("[data-rmpc]").forEach(b => b.onclick = async () => { await api("DELETE", "/runner/" + b.dataset.rmpc).catch(fail); settingsPage("devices"); });
       $("#signout").onclick = () => { PW = ""; localStorage.removeItem("oc.pw"); closeModal(); location.reload(); };
       break;
     }
     case "shortcuts": {
-      const keys = [["Send", "Enter"], ["New line", "Shift Enter"], ["Switch agent", "Tab"], ["Stop the agent", "Esc"], ["Search sessions, commands and settings", "Ctrl K"], ["Changes, files and to-dos", "Ctrl Shift R"], ["Sidebar", "Ctrl Shift B"],
-        ["Last message again", "↑"], ["Attach a file from the SD card", "@"], ["Commands", "/"], ["Run a shell command on the console", "!"], ["Close a tab", "Middle click"]];
+      const keys = [[tr("Send"), "Enter"], [tr("New line"), "Shift Enter"], [tr("Switch agent"), "Tab"], [tr("Stop the agent"), "Esc"], [tr("Search sessions, commands and settings"), "Ctrl K"], [tr("Changes, files and to-dos"), "Ctrl Shift R"], [tr("Sidebar"), "Ctrl Shift B"],
+        [tr("Last message again"), "↑"], [tr("Attach a file from the SD card"), "@"], [tr("Commands"), "/"], [tr("Run a shell command on the console"), "!"], [tr("Close a tab"), tr("Middle click")]];
       el.innerHTML = `<h2>${title}</h2><div class="keys">` + keys.map(([l, k]) => srow(l, "", k.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join(" "))).join("") + `</div>`;
       break;
     }
     case "about":
       el.innerHTML = `<h2>${title}</h2>` +
-        srow(esc(S.app.name || "OpenCodeNX") + " " + esc(S.app.version || ""), "An OpenCode-style coding agent for the Nintendo Switch, running on " + esc(S.app.platform || "the console") + ".", "") +
-        srow("Data folder", esc(S.app.data_dir || ""), "") +
-        srow("Updates", `<span id="supd"></span><div id="supdtest" class="muted"></div>`, `<button class="btn" id="supdbtn">Check</button> <button class="btn" id="supdtbtn" title="Downloads the latest release and checks it; installs nothing">Test</button>`) +
-        srow("Report for help", "Every log, the console's newest crash reports and its versions in one zip, to send when something goes wrong. No API keys and no chats.", `<button class="btn" id="srepbtn">${icon("download")}<span class="bl">Download</span></button>`) +
-        `<h3>Credits</h3>` +
-        srow("OpenCode", "The design of this WebUI follows OpenCode's web app: colours, sizes, wording and icons (MIT).", `<a class="btn ghost" href="/assets/opencode-license.txt" target="_blank">Licence</a>`) +
-        srow("Inter", "Interface font, by The Inter Project Authors (SIL OFL 1.1).", `<a class="btn ghost" href="/assets/inter-ofl.txt" target="_blank">Licence</a>`) +
-        srow("OpenMono", "Code font, by Anomaly, built on Iosevka (SIL OFL 1.1).", `<a class="btn ghost" href="/assets/openmono-ofl.txt" target="_blank">Licence</a>`);
+        srow(esc(S.app.name || "OpenCodeNX") + " " + esc(S.app.version || ""), tr("An OpenCode-style coding agent for the Nintendo Switch, running on {0}.", esc(S.app.platform || tr("the console"))), "") +
+        srow(tr("Data folder"), esc(S.app.data_dir || ""), "") +
+        srow(tr("Updates"), `<span id="supd"></span><div id="supdtest" class="muted"></div>`, `<button class="btn" id="supdbtn">${tr("Check")}</button> <button class="btn" id="supdtbtn" title="${tr("Downloads the latest release and checks it; installs nothing")}">${tr("Test")}</button>`) +
+        srow(tr("Report for help"), tr("Every log, the console's newest crash reports and its versions in one zip, to send when something goes wrong. No API keys and no chats."), `<button class="btn" id="srepbtn">${icon("download")}<span class="bl">${tr("Download")}</span></button>`) +
+        `<h3>${tr("Credits")}</h3>` +
+        srow("OpenCode", tr("The design of this WebUI follows OpenCode's web app: colours, sizes, wording and icons (MIT)."), `<a class="btn ghost" href="/assets/opencode-license.txt" target="_blank">${tr("Licence")}</a>`) +
+        srow("Inter", tr("Interface font, by The Inter Project Authors (SIL OFL 1.1)."), `<a class="btn ghost" href="/assets/inter-ofl.txt" target="_blank">${tr("Licence")}</a>`) +
+        srow("OpenMono", tr("Code font, by Anomaly, built on Iosevka (SIL OFL 1.1)."), `<a class="btn ghost" href="/assets/openmono-ofl.txt" target="_blank">${tr("Licence")}</a>`);
       showUpdate();
       $("#srepbtn").onclick = () => downloadReport($("#srepbtn"));
       break;
@@ -4362,7 +4400,7 @@ async function settingsPage(page) {
 // is closed (the chat agent makes none).
 async function downloadReport(btn) {
   const was = btn.innerHTML;
-  btn.disabled = true; btn.textContent = "Making it\u2026";
+  btn.disabled = true; btn.textContent = tr("Making it\u2026");
   try {
     const headers = PW ? { Authorization: "Bearer " + PW } : {};
     let r = await fetch("/report.zip", { headers });
@@ -4378,7 +4416,7 @@ async function downloadReport(btn) {
 }
 // MCP servers (Settings, Extensions). Secrets come back as \u2022\u2022\u2022 and are kept when sent back unchanged.
 const MCP_SECRET = "\u2022".repeat(8);
-const MCP_STATUS = { connected: ["Connected", "ok"], connecting: ["Connecting", "warn"], failed: ["Failed", "bad"], disabled: ["Off", ""], disconnected: ["Disconnected", ""] };
+const MCP_STATUS = { connected: [tr("Connected"), "ok"], connecting: [tr("Connecting"), "warn"], failed: [tr("Failed"), "bad"], disabled: [tr("Off"), ""], disconnected: [tr("Disconnected"), ""] };
 async function mcpLoad() {
   let list;
   try { list = await api("GET", "/mcp"); } catch (e) { return fail(e); }
@@ -4389,18 +4427,18 @@ function mcpRender() {
   const el = $("#mcpl");
   if (!el || S.setPage !== "extensions") return;
   const names = Object.keys(S.mcp || {}).sort();
-  if (!names.length) { el.innerHTML = `<p style="color:var(--faint);font-size:13px">None yet.</p>`; return; }
+  if (!names.length) { el.innerHTML = `<p style="color:var(--faint);font-size:13px">${tr("None yet.")}</p>`; return; }
   el.innerHTML = names.map(n => {
     const m = S.mcp[n], [label, cls] = MCP_STATUS[m.status] || [m.status, ""];
     const tools = (m.toolList || []).map(t => t.name);
     const desc = `<code style="font-family:var(--mono);font-size:12px">${esc(m.target || "")}</code>` +
       (m.error ? `<div style="color:var(--bad)">${esc(m.error)}</div>` : "") +
-      (tools.length ? `<div>${tools.length === 1 ? "1 tool" : tools.length + " tools"}: ${esc(tools.join(", "))}</div>` : "") +
-      (!m.editable && m.source ? `<div>Set in ${esc(m.source)}</div>` : "");
+      (tools.length ? `<div>${trn(tools.length, tr("{0} tool"), tr("{0} tools"))}: ${esc(tools.join(", "))}</div>` : "") +
+      (!m.editable && m.source ? `<div>${tr("Set in {0}", esc(m.source))}</div>` : "");
     const ctl = (m.editable ? tog("mcpon-" + n, m.status !== "disabled") : "") +
-      (m.status === "failed" || m.status === "disconnected" ? `<button class="btn ghost" data-mcon="${esc(n)}">Connect</button>` : "") +
-      (!m.editable && m.status === "connected" ? `<button class="btn ghost" data-mcoff="${esc(n)}">Disconnect</button>` : "") +
-      (m.editable ? `<button class="btn ghost" data-medit="${esc(n)}">Edit</button><button class="btn ghost warn" data-mrm="${esc(n)}">Remove</button>` : "");
+      (m.status === "failed" || m.status === "disconnected" ? `<button class="btn ghost" data-mcon="${esc(n)}">${tr("Connect")}</button>` : "") +
+      (!m.editable && m.status === "connected" ? `<button class="btn ghost" data-mcoff="${esc(n)}">${tr("Disconnect")}</button>` : "") +
+      (m.editable ? `<button class="btn ghost" data-medit="${esc(n)}">${tr("Edit")}</button><button class="btn ghost warn" data-mrm="${esc(n)}">${tr("Remove")}</button>` : "");
     return srow(`${esc(n)} <span class="mst ${cls}">${esc(label)}</span>`, desc, ctl);
   }).join("");
   names.forEach(n => {
@@ -4412,7 +4450,7 @@ function mcpRender() {
   el.querySelectorAll("[data-medit]").forEach(b => b.onclick = () => mcpForm(b.dataset.medit));
   el.querySelectorAll("[data-mrm]").forEach(b => b.onclick = async () => {
     // The settings are already a dialog: the button asks once more itself.
-    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = "Remove it?"; setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = "Remove"; } }, 4000); return; }
+    if (!b.dataset.armed) { b.dataset.armed = 1; b.textContent = tr("Remove it?"); setTimeout(() => { if (b.isConnected) { delete b.dataset.armed; b.textContent = tr("Remove"); } }, 4000); return; }
     await api("DELETE", "/mcp/" + b.dataset.mrm).catch(fail);
     mcpLoad();
   });
@@ -4439,16 +4477,16 @@ function mcpForm(name) {
   const remote = (c.type || (c.url ? "remote" : "local")) === "remote";
   const cmd = Array.isArray(c.command) ? c.command.concat(c.args || []) : c.command ? [c.command].concat(c.args || []) : [];
   const pairs = (o, sep) => Object.entries(o || {}).map(([k, v]) => k + sep + v).join("\n");
-  f.innerHTML = `<div class="form aform mcpform"><h3>${name ? "Edit " + esc(name) : "New MCP server"}</h3>` +
-    `<label>Name<input type="text" id="mfname" value="${esc(name || "")}" placeholder="github" maxlength="64"${name ? " disabled" : ""}></label>` +
-    `<label>Kind<select class="sel" id="mfkind"><option value="local"${remote ? "" : " selected"}>Local: a command the console runs</option><option value="remote"${remote ? " selected" : ""}>Remote: a URL</option></select></label>` +
-    `<div data-mk="local"><label>Command<input type="text" id="mfcmd" value="${esc(cmd.map(shellQuote).join(" "))}" placeholder="node /switch/mcp/server.js"></label>` +
-    `<label>Environment<textarea id="mfenv" rows="3" placeholder="API_KEY=\u2026">${esc(pairs(c.environment || c.env, "="))}</textarea></label>` +
-    `<label class="acheck"><input type="checkbox" id="mfnxsh"${c.nxsh ? " checked" : ""}> Run it in nxsh, the console's shell (on the console it always is)</label></div>` +
+  f.innerHTML = `<div class="form aform mcpform"><h3>${name ? tr("Edit {0}", esc(name)) : tr("New MCP server")}</h3>` +
+    `<label>${tr("Name")}<input type="text" id="mfname" value="${esc(name || "")}" placeholder="github" maxlength="64"${name ? " disabled" : ""}></label>` +
+    `<label>${tr("Kind")}<select class="sel" id="mfkind"><option value="local"${remote ? "" : " selected"}>${tr("Local: a command the console runs")}</option><option value="remote"${remote ? " selected" : ""}>${tr("Remote: a URL")}</option></select></label>` +
+    `<div data-mk="local"><label>${tr("Command")}<input type="text" id="mfcmd" value="${esc(cmd.map(shellQuote).join(" "))}" placeholder="node /switch/mcp/server.js"></label>` +
+    `<label>${tr("Environment")}<textarea id="mfenv" rows="3" placeholder="API_KEY=\u2026">${esc(pairs(c.environment || c.env, "="))}</textarea></label>` +
+    `<label class="acheck"><input type="checkbox" id="mfnxsh"${c.nxsh ? " checked" : ""}> ${tr("Run it in nxsh, the console's shell (on the console it always is)")}</label></div>` +
     `<div data-mk="remote"><label>URL<input type="text" id="mfurl" value="${esc(c.url || "")}" placeholder="https://example.com/mcp"></label>` +
-    `<label>Headers<textarea id="mfhead" rows="3" placeholder="Authorization: Bearer \u2026">${esc(pairs(c.headers, ": "))}</textarea></label></div>` +
-    `<label class="acheck"><input type="checkbox" id="mfon"${c.enabled === false ? "" : " checked"}> On</label>` +
-    `<div class="btns" style="justify-content:flex-end"><button class="btn ghost" id="mfcancel">Cancel</button><button class="btn pri" id="mfsave">${name ? "Save" : "Add"}</button></div></div>`;
+    `<label>${tr("Headers")}<textarea id="mfhead" rows="3" placeholder="Authorization: Bearer \u2026">${esc(pairs(c.headers, ": "))}</textarea></label></div>` +
+    `<label class="acheck"><input type="checkbox" id="mfon"${c.enabled === false ? "" : " checked"}> ${tr("On")}</label>` +
+    `<div class="btns" style="justify-content:flex-end"><button class="btn ghost" id="mfcancel">${tr("Cancel")}</button><button class="btn pri" id="mfsave">${name ? tr("Save") : tr("Add")}</button></div></div>`;
   const sync = () => f.querySelectorAll("[data-mk]").forEach(d => { d.hidden = d.dataset.mk !== $("#mfkind").value; });
   $("#mfkind").onchange = sync; sync();
   $("#mfcancel").onclick = () => { f.innerHTML = ""; };
@@ -4478,7 +4516,7 @@ function mcpForm(name) {
     try {
       await api("POST", "/mcp", { name: name || $("#mfname").value.trim(), config: cfg });
       f.innerHTML = "";
-      toast(name ? "Server saved" : "Server added", "success");
+      toast(name ? tr("Server saved") : tr("Server added"), "success");
       mcpLoad();
     } catch (e) { toast(e.message, "error"); }
   };
@@ -4490,24 +4528,24 @@ async function showUpdate(action) {
   const el = $("#supd"), btn = $("#supdbtn");
   if (!el || !btn) return;
   const txt = {
-    idle: "", checking: "Checking…", none: u.current + " is the latest", error: u.error,
-    available: u.latest + " is out", downloading: "Downloading " + u.latest + " · " + Math.round(u.progress * 100) + "%",
-    ready: u.latest + " installs when OpenCodeNX closes on the console",
+    idle: "", checking: tr("Checking…"), none: tr("{0} is the latest", u.current), error: u.error,
+    available: tr("{0} is out", u.latest), downloading: tr("Downloading {0}", u.latest) + " · " + Math.round(u.progress * 100) + "%",
+    ready: tr("{0} installs when OpenCodeNX closes on the console", u.latest),
   }[u.state] || "";
-  el.textContent = "This is " + u.current + (txt ? ". " + txt : "");
-  btn.textContent = u.state === "available" ? "Download" : "Check";
+  el.textContent = tr("This is {0}", u.current) + (txt ? ". " + txt : "");
+  btn.textContent = u.state === "available" ? tr("Download") : tr("Check");
   btn.style.display = u.state === "checking" || u.state === "downloading" || u.state === "ready" ? "none" : "";
   btn.onclick = () => showUpdate(u.state === "available" ? "download" : "check");
   const t = u.test || {}, tb = $("#supdtbtn"), tl = $("#supdtest");
   if (tb) {
     tb.style.display = t.running || u.state === "checking" || u.state === "downloading" ? "none" : "";
-    tb.textContent = t.done ? "Test again" : "Test";
+    tb.textContent = t.done ? tr("Test again") : tr("Test");
     tb.onclick = () => showUpdate("test");
   }
   if (tl) {
     const lines = (t.steps || []).map(x => (x.ok ? "✓ " : "✗ ") + x.text);
-    if (t.running) lines.push(t.progress > 0 ? "Downloading the test copy · " + Math.round(t.progress * 100) + "%" : "Testing…");
-    else if (t.done) lines.push(t.ok ? "All good: an update would download and install." : "An update would not go through: see the ✗ above.");
+    if (t.running) lines.push(t.progress > 0 ? tr("Downloading the test copy") + " · " + Math.round(t.progress * 100) + "%" : tr("Testing…"));
+    else if (t.done) lines.push(t.ok ? tr("All good: an update would download and install.") : tr("An update would not go through: see the ✗ above."));
     tl.innerHTML = lines.map(x => "<div>" + esc(x) + "</div>").join("");
   }
   if (u.state === "checking" || u.state === "downloading" || t.running) setTimeout(() => showUpdate(), 1000);
@@ -4532,7 +4570,7 @@ async function handleLinks(first) {
   const h = new URLSearchParams(location.hash.slice(1)), q = new URLSearchParams(location.search);
   if (location.hash || q.get("code")) window.history.replaceState(null, "", location.pathname);
   if (h.get("pair")) {
-    try { await pair(h.get("pair")); toast("This browser is signed in", "success"); if (!first) connect(); }
+    try { await pair(h.get("pair")); toast(tr("This browser is signed in"), "success"); if (!first) connect(); }
     catch (e) { if (!PW) toast(e.message, "error"); }
   }
   if (first) { connect(); input.focus(); }

@@ -185,12 +185,14 @@ jobs:
       - name: Every text has its translations
         run: python3 tools/lang.py
       # The NRO carries node's library and the browser engine without their
-      # comments (tools/strip_js.py); the tests run again on that romfs.
+      # comments (tools/strip_js.py), and the library in packs
+      # (tools/pack_js.py); the tests run again on that romfs.
       - name: Unit tests on the romfs the NRO packs
         run: |
           mkdir -p "$RUNNER_TEMP/romfs"
           cp -r romfs/. "$RUNNER_TEMP/romfs/"
           python3 tools/strip_js.py "$RUNNER_TEMP"/romfs/js/node/*.js "$RUNNER_TEMP"/romfs/js/browser/*.js
+          python3 tools/pack_js.py "$RUNNER_TEMP"/romfs/js/node
           OC_ROMFS="$RUNNER_TEMP/romfs" ./build/oc_tests
       - name: UI preview renders
         env:
