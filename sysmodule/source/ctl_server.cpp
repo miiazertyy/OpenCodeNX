@@ -1316,7 +1316,11 @@ bool take_picture(Backend& be, char* buf, size_t cap, size_t& n, bool overlays, 
         return true;
     }
     // The screen is that colour: its picture was written over.
-    return ok && be.screen_jpeg(buf, cap, n, overlays, err);
+    if (ok) return be.screen_jpeg(buf, cap, n, overlays, err);
+    if (err.find("2206-0112") != std::string::npos)
+        err += ": the console gives no picture of this screen. Its own error messages do that, and a screen that is just changing: "
+               "try again in a moment, then press A or HOME to get past a message";
+    return false;
 }
 
 void Server::send_screen(int fd, const std::string& query) {

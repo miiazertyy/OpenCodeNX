@@ -736,9 +736,11 @@ class PowerTool : public Tool {
 public:
     std::string name() const override { return "power"; }
     std::string description() const override {
-        return "Reboots or shuts down the console (always asks the user). Use when the user asks, or after installing something "
-               "that needs a reboot (Atmosphère, sysmodules) and the user agrees. A reboot goes through hekate straight back into "
-               "Atmosphère by itself (into: cfw, hekate's menu skipped this once), and this session carries on once the console "
+        return "Reboots or shuts down the console (always asks the user). Use when the user asks, or after something "
+               "that needs a reboot, once the user agrees: Atmosphère, sysmodules, or homebrew that changed the console's users, linked "
+               "accounts, saves or settings (Linkalho and the like). After those, reboot straight from the homebrew's own screen: the HOME "
+               "menu still holds the old data and crashes when it comes back to it. A reboot goes through hekate straight back into "
+               "Atmosphère by itself (into: cfw, hekate's menu skipped this once, where a homebrew's own Reboot button can stop at it), and this session carries on once the console "
                "is up again (carry_on), in OpenCodeNX or in the chat with the app closed: say what you'll do after it.";
     }
     Json schema() const override {

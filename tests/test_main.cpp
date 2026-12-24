@@ -403,6 +403,9 @@ TEST(prompts_are_capability_first) {
         {"explore prompt", explore_system_prompt()}, {"compaction prompt", compaction_system_prompt()}};
     for (const auto& t : e.tools().all()) texts.push_back({"tool " + t->name(), t->describe(e)});
     for (const AgentInfo* a : e.agents().subagents()) texts.push_back({"agent " + a->name, a->description});
+    // Homebrew that changes accounts under the HOME menu: a restart, not HOME.
+    CHECK(e.tools().get("power")->describe(e).find("Linkalho") != std::string::npos);
+    CHECK(e.tools().get("console")->describe(e).find("reboot with the power tool") != std::string::npos);
     static const char* kBanned[] = {"can't", "cannot", "never ", "never;", "there is no", "not allowed", "refus", "forbidden",
                                     "must not", "do not modify", "is not possible"};
     for (const auto& t : texts) {
@@ -10661,7 +10664,7 @@ TEST(ocnxd_tries_again) {
     be.set_screen("");
     CHECK(look(true) == flat + "x");
     be.set_plain_screen("");
-    CHECK_EQ(look(false), std::string("no: the screenshot failed (2206-0112, 0xe0ce)"));
+    CHECK(starts_with(look(false), "no: the screenshot failed (2206-0112, 0xe0ce): the console gives no picture of this screen."));
     vfs::remove_tree("/octa");
 }
 

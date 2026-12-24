@@ -864,8 +864,9 @@ working when the app is closed, and updates it with the app.
   the top right of the console's screen says it's being used from
   elsewhere: orange while it's controlled (the virtual controller is
   plugged in, or something touches the screen or types), green while it's
-  only watched (the live picture, or the agent's screenshots). It goes 3
-  seconds after, and isn't in screenshots or the game video.
+  only watched (the live picture, or the agent's screenshots). It goes 10
+  seconds after the last press and 3 after the last look, and isn't in
+  screenshots or the game video.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
   real controller and the touch screen can be recorded and played back
