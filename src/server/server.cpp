@@ -1457,7 +1457,7 @@ void Server::handle(int fd) {
         });
         std::string h = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n"
                         "Access-Control-Allow-Origin: *\r\nX-Accel-Buffering: no\r\n\r\n";
-        bool ok = send_str(fd, h) && send_str(fd, "data: {\"type\":\"server.connected\",\"properties\":{}}\n\n");
+        bool ok = send_str(fd, h) && send_str(fd, "data: {\"type\":\"server.connected\",\"properties\":{\"time\":" + std::to_string(now_ms()) + "}}\n\n");
         auto last_beat = std::chrono::steady_clock::now();
         while (ok && running_) {
             std::deque<Event> batch;

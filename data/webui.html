@@ -35,7 +35,7 @@
   --warn: #f2cf76; --warn-bg: #4b4025; --warn-bd: #ac8833;
   --bad: #f17471; --bad-bg: #461516; --bad-bd: #97252b;
   --info: #7698fd; --info-bg: #021945;
-  --agent-build: #a2bcff; --agent-plan: #f799c6; --agent-explore: #f3da9b; --agent-general: #6bd586; --agent-other: #9e99f7;
+  --agent-build: #5c9cf5; --agent-plan: #f5a742; --agent-other: #9d7cd8;
   --e-raised: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 1px 2px 0 #0000004d, 0 2px 4px 0 #0000004d;
   --e-float: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 4px 8px 0 #0000004d, 0 8px 16px 0 #0000004d;
   --e-overlay: 0 -0.5px 0 0 #ffffff0f, 0 0 0 0.5px #ffffff29, 0 8px 16px 0 #0000004d, 0 16px 32px 0 #0000004d;
@@ -56,7 +56,7 @@
   --warn: #cb9f34; --warn-bg: #fefaec; --warn-bd: #f7e5b5;
   --bad: #b82d35; --bad-bg: #fcebeb; --bad-bd: #f2bbb7;
   --info: #3250df; --info-bg: #ecf1fe;
-  --agent-build: #3250df; --agent-plan: #c83d8b; --agent-explore: #ac8833; --agent-general: #198b43; --agent-other: #5230c2;
+  --agent-build: #3b7dd8; --agent-plan: #f5a742; --agent-other: #8a5cd1;
   --e-raised: 0 0 0 0.5px #0000001f, 0 1px 2px -1px #00000014, 0 2px 4px 0 #0000000a;
   --e-float: 0 0 0 0.5px #0000001f, 0 4px 8px 0 #00000014, 0 8px 16px 0 #0000000a;
   --e-overlay: 0 0 0 0.5px #0000001f, 0 8px 16px 0 #00000014, 0 16px 32px 0 #0000000a;
@@ -967,7 +967,7 @@ const THEME_LABELS = { opencode: "OpenCode", light: "OpenCode Light", tokyonight
 const PAL = ["bg","panel","element","border","text","muted","primary","secondary","accent","error","warning","success","info","add","add-bg","del","del-bg","heading","code","link","quote"];
 const TOKENS = ["--deep","--base","--l1","--l2","--l3","--contrast","--contrast-text","--btn","--text","--muted","--faint","--icon","--icon-muted","--icon-faint","--accent","--accent-bg",
   "--code-accent","--code-path","--bm","--bd","--bs","--focus","--ok","--ok-bg","--ok-bd","--warn","--warn-bg","--warn-bd","--bad","--bad-bg","--bad-bd","--info","--info-bg",
-  "--agent-build","--agent-plan","--agent-explore","--agent-general","--agent-other","--brand"];
+  "--agent-build","--agent-plan","--agent-other","--brand"];
 const mix = (a, b, p) => `color-mix(in srgb, ${a} ${p}%, ${b})`;
 const schemeMq = window.matchMedia("(prefers-color-scheme: light)");
 function schemePref() { return localStorage.getItem("oc.scheme") || "system"; }
@@ -1006,7 +1006,7 @@ function applyTheme(name) {
     set("--warn", P.warning); set("--warn-bg", mix(P.warning, P.panel, 14)); set("--warn-bd", mix(P.warning, "transparent", 40));
     set("--bad", P.error); set("--bad-bg", P["del-bg"]); set("--bad-bd", mix(P.error, "transparent", 40));
     set("--info", P.info); set("--info-bg", mix(P.info, P.panel, 14));
-    set("--agent-build", P.secondary); set("--agent-plan", P.accent); set("--agent-explore", P.warning); set("--agent-general", P.success); set("--agent-other", P.info);
+    set("--agent-build", P.secondary); set("--agent-other", P.accent);
     set("--brand", P.primary);
   }
   document.querySelector('meta[name="theme-color"]').content = getComputedStyle(root).getPropertyValue("--deep").trim() || "#080808";
@@ -1176,16 +1176,17 @@ function modelInfo(ref) {
   const usable = p.supported !== false && m.supported !== false && (p.connected || (p.keyless && m.free));
   return { name: m.name || mid, provider: p.name, context: m.context || 0, connected: usable, free: !!m.free };
 }
+// The app's colours (App::agent_color): the agent's own, else Build blue,
+// Plan orange and so on down the list; subagents purple.
 function agentColor(name) {
-  const known = { build: "agent-build", plan: "agent-plan", explore: "agent-explore", general: "agent-general" };
-  if (known[name]) return `var(--${known[name]})`;
   const a = S.agents.find(a => a.name === name);
   if (a && a.color) {
     if (a.color[0] === "#") return a.color;
-    const named = { primary: "brand", secondary: "accent", accent: "agent-plan", success: "ok", warning: "warn", error: "bad", info: "info" };
+    const named = { primary: "brand", secondary: "agent-build", accent: "agent-other", success: "ok", warning: "warn", error: "bad", info: "info" };
     if (named[a.color]) return `var(--${named[a.color]})`;
   }
-  return "var(--agent-other)";
+  const at = S.agents.length ? S.agents.filter(a => a.mode !== "subagent").findIndex(a => a.name === name) : ["build", "plan"].indexOf(name);
+  return `var(--${at < 0 ? "agent-other" : ["agent-build", "agent-plan", "agent-other", "ok", "warn", "bad"][at % 6]})`;
 }
 const cur = () => S.sessions.find(s => s.id === S.sid);
 function currentModel() { const s = cur(); return (s && s.model) || S.config.model || ""; }
@@ -1452,10 +1453,13 @@ function showPic(src, alt) {
 }
 
 // ─── Messages ───────────────────────────────────────────────────────────────
-function fmtDur(ms) { return ms < 60000 ? (ms / 1000).toFixed(1) + "s" : Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s"; }
+// The console's clock, which its times are in: this device's may be ahead of
+// it or behind (server.connected says the time there).
+const now = () => Date.now() + (S.skew || 0);
+function fmtDur(ms) { ms = Math.max(0, ms); return ms < 60000 ? (ms / 1000).toFixed(1) + "s" : Math.floor(ms / 60000) + "m " + Math.floor(ms / 1000 % 60) + "s"; }
 function fmtTok(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1000 ? (n / 1000).toFixed(1) + "K" : String(n); }
 function relTime(ms) {
-  const d = (Date.now() - ms) / 1000;
+  const d = (now() - ms) / 1000;
   if (d < 60) return "now";
   if (d < 3600) return Math.floor(d / 60) + "m ago";
   if (d < 86400) return Math.floor(d / 3600) + "h ago";
@@ -1729,7 +1733,7 @@ function renderStatus() {
     send.title = stop ? "Stop (Esc)" : "Send (Enter)";
   }
   send.disabled = !stop && !input.value.trim() && !S.atts.length;
-  const timer = S.retry[S.sid] || (S.turnStart ? fmtDur(Date.now() - S.turnStart) : "");
+  const timer = S.retry[S.sid] || (S.turnStart ? fmtDur(now() - S.turnStart) : "");
   const wk = $("#wk"), wkOn = busy && !!S.sid;
   if (wkOn && wk.hidden) $("#wks").innerHTML = spin();   // in phase with the others
   wk.hidden = !wkOn;
@@ -1855,7 +1859,7 @@ async function ensureSession() {
   if (S.sid && cur()) return S.sid;
   const s = await api("POST", "/session", { agent: S.agent });
   // The session.created event can arrive before this response.
-  if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: Date.now(), updated: Date.now() } }, s));
+  if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: now(), updated: now() } }, s));
   S.sid = s.id;
   localStorage.setItem("oc.sid", s.id);
   if (!S.tabs.includes(s.id)) { S.tabs.push(s.id); saveTabs(); }
@@ -1886,6 +1890,7 @@ function onEvent(e) {
   const p = e.properties || {};
   switch (e.type) {
     case "server.connected":
+      if (p.time) S.skew = p.time - Date.now();
       $("#conn").classList.add("ok");
       $("#conntext").textContent = "Connected to the console";
       loadAll().catch(fail);
@@ -1962,7 +1967,7 @@ function onEvent(e) {
       const part = p.part;
       if (part.sessionID !== S.sid) break;
       let m = findMsg(part.messageID);
-      if (!m) { m = { info: { id: part.messageID, role: "assistant", time: { created: Date.now() } }, parts: [] }; S.msgs.push(m); }
+      if (!m) { m = { info: { id: part.messageID, role: "assistant", time: { created: now() } }, parts: [] }; S.msgs.push(m); }
       const i = m.parts.findIndex(x => x.id === part.id);
       if (i >= 0) m.parts[i] = part; else m.parts.push(part);
       queueRender(m.info.id);
@@ -2113,7 +2118,7 @@ async function submit() {
     S.atts = []; renderAtts();
     // While the agent works the prompt is queued (or steers the turn): the
     // turn's timer keeps running.
-    if (!S.busy[sid]) { S.busy[sid] = true; S.turnStart = Date.now(); stickBottom = true; }
+    if (!S.busy[sid]) { S.busy[sid] = true; S.turnStart = now(); stickBottom = true; }
     renderStatus();
     await api("POST", `/session/${sid}/prompt_async`, { parts, agent: S.agent });
     $("#chat").scrollTop = 1e9;
@@ -2288,7 +2293,7 @@ async function fork() {
   if (!S.sid) return;
   try {
     const s = await api("POST", `/session/${S.sid}/fork`, {});
-    if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: Date.now(), updated: Date.now() } }, s));
+    if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: now(), updated: now() } }, s));
     toast("Forked into a new session", "success");
     openSession(s.id);
   } catch (e) { fail(e); }
@@ -2521,7 +2526,7 @@ function fmtTaskDur(ms) {
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor(s / 60 % 60) + "m";
 }
 function taskRow(t, others) {
-  const end = t.time.ended || Date.now();
+  const end = t.time.ended || now();
   const meta = [t.kind === "agent" ? "@" + t.agent : "shell", TASK_LABEL[t.status] || t.status, fmtTaskDur(end - t.time.started)];
   if (t.kind === "shell" && t.status !== "running") meta.push("exit " + t.exit);
   if (t.kind === "shell" && t.outputBytes) meta.push(fmtSize(t.outputBytes));
@@ -3443,7 +3448,7 @@ async function openFolders() {
 S.autos = []; S.autoSel = ""; S.autoQ = ""; S.autoDone = false;
 const AUTO_STATUS = { active: "Active", paused: "Paused", completed: "Completed" };
 function inTime(ms) {
-  const d = (ms - Date.now()) / 1000;
+  const d = (ms - now()) / 1000;
   if (d <= 60) return "in a minute";
   if (d < 3600) return `in ${Math.round(d / 60)} min`;
   if (d < 86400) return `in ${Math.round(d / 3600)} h`;
@@ -3459,7 +3464,7 @@ function loadAutos() {
   return autosLoading;
 }
 function autoMeta(a) {
-  if (S.busy[a.sessionID] && a.time.last_run > Date.now() - 6 * 3600e3) return "Running";
+  if (S.busy[a.sessionID] && a.time.last_run > now() - 6 * 3600e3) return "Running";
   if (a.status === "active" && a.time.next_run) return `${a.describe} · next run ${inTime(a.time.next_run)}`;
   return a.status === "active" ? a.describe : AUTO_STATUS[a.status] + " · " + a.describe;
 }
@@ -3486,7 +3491,7 @@ function renderAutos() {
     `<button class="btn pri" data-anew>Create an automation</button></div>`;
 }
 function autoDetail(a) {
-  const running = S.busy[a.sessionID] && a.time.last_run > Date.now() - 6 * 3600e3;
+  const running = S.busy[a.sessionID] && a.time.last_run > now() - 6 * 3600e3;
   const tone = running ? "run" : a.last_error ? "bad" : a.status === "active" ? "ok" : "";
   const sess = S.sessions.find(s => s.id === a.sessionID);
   const ag = a.agent || S.config.default_agent || "build";
@@ -3572,7 +3577,7 @@ async function autoAction(e) {
     if (t.closest("[data-atoggle]")) { await api("PATCH", "/automation/" + a.id, { status: a.status === "active" ? "paused" : "active" }); return; }
     if (t.closest("[data-arun]")) {
       const r = await api("POST", `/automation/${a.id}/run`);
-      a.sessionID = r.sessionID; S.busy[r.sessionID] = true; a.time.last_run = Date.now();
+      a.sessionID = r.sessionID; S.busy[r.sessionID] = true; a.time.last_run = now();
       renderAutos();
       toast("Started", "success");
       return;
@@ -4319,7 +4324,7 @@ async function settingsPage(page) {
       let devs = [], pcs = [];
       try { [devs, pcs] = await Promise.all([api("GET", "/pair/devices"), api("GET", "/runner")]); } catch (e) { el.innerHTML = `<h2>${title}</h2>`; return fail(e); }
       if (S.setPage !== "devices") return;
-      const ago = t => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago"; };
+      const ago = t => { const s = Math.max(0, (now() - t) / 1000); return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " days ago"; };
       el.innerHTML = `<h2>${title}</h2>` +
         srow("The console's address", "Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console.", `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
         `<h3>Signed-in browsers</h3><div class="devs">` +
