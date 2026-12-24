@@ -49,7 +49,7 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     keep_usable_models(o.data_dir);
     Engine eng;
     std::string err;
-    eng.set_history_images(2);   // a screenshot is a few hundred KB, and 6 to 12 MB must do
+    eng.set_history_images(2);   // a screenshot is a few hundred KB, and 6 to 16 MB must do
     // A chat read whole takes about its file's size in memory: a big one
     // is read lean, and the files are only added to.
     eng.set_lean_loading(4096, o.chat_budget);

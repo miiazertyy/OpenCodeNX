@@ -178,7 +178,9 @@ public:
         if (a == "launch") {
             bool ok = in["args"].str().empty() ? miniapp::launch(path, &err) : platform::launch_nro(path, in["args"].str(), &err);
             if (!ok) return ToolResult::fail("Cannot launch: " + err);
-            r.output = platform::is_switch() ? "Launching " + path + ". OpenCodeNX will close now." : "Launch simulated (host build): " + path;
+            if (ctx.engine) ctx.engine->closing_for("to open " + path + ", as you asked with the homebrew tool");
+            r.output = platform::is_switch() ? "Launching " + path + ". OpenCodeNX closes now, and you carry on in the background in a moment: "
+                                               "look at the screen to see the app, which waits for its own buttons." : "Launch simulated (host build): " + path;
             return r;
         }
         if (a == "delete") {

@@ -4428,9 +4428,12 @@ TEST(engine_resume_cut_off_turns) {
     CHECK(srv.start());
     vfs::remove_tree("/rsm");
     vfs::mkdirs("/rsm/data");
-    vfs::write_file("/rsm/data/opencodenx.json",
-                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
-                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    auto use = [](const ScriptedLlm& s) {
+        vfs::write_file("/rsm/data/opencodenx.json",
+                        "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                            std::to_string(s.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    };
+    use(srv);
     std::string sid;
     bool saved = false;
     {
@@ -4474,6 +4477,55 @@ TEST(engine_resume_cut_off_turns) {
         vfs::write_file("/rsm/data/resume.json", "{\"time\": 1000, \"sessions\": [\"" + sid + "\"]}");
         CHECK_EQ(e.resume_saved(), 0);
         CHECK(!vfs::exists("/rsm/data/resume.json"));
+        e.shutdown();
+    }
+    // The chat agent, out of memory whatever it lets go of: it says so in the
+    // chat, and OpenCodeNX (not the agent started again) carries it on.
+    ScriptedLlm cut;
+    cut.replies.assign(40, text_reply("cut"));
+    CHECK(cut.start());
+    use(cut);
+    {
+        Engine e;
+        e.set_lean_loading(4096, 64 * 1024);
+        e.init("/rsm/data", "/rsm");
+        e.config().auto_compact = false;
+        e.subscribe([&](const Event& ev) {
+            if (ev.type == "message.part.delta") throw std::bad_alloc();
+        });
+        PromptInput p;
+        p.session_id = sid;
+        p.text = "one more thing";
+        std::string err;
+        CHECK(e.prompt(p, &err));
+        e.wait_idle(sid);
+        SessionInfo si;
+        CHECK(e.session_copy(sid, si));
+        CHECK(!si.messages.empty() && contains(si.messages.back().error, "OpenCodeNX carries it on when it opens"));
+        CHECK(vfs::exists("/rsm/data/resume-app.json") && !vfs::exists("/rsm/data/resume.json"));
+        CHECK_EQ(e.resume_saved(), 0);
+        e.shutdown();
+        CHECK(vfs::exists("/rsm/data/resume-app.json"));
+    }
+    ScriptedLlm app;
+    app.replies = {text_reply("finished")};
+    CHECK(app.start());
+    use(app);
+    {
+        Engine e;
+        e.init("/rsm/data", "/rsm");
+        e.config().auto_compact = false;
+        CHECK_EQ(e.resume_saved(), 1);
+        e.wait_idle(sid);
+        CHECK(!vfs::exists("/rsm/data/resume-app.json"));
+        CHECK(app.bodies.size() == 1 && contains(app.bodies[0], "background chat agent"));
+        SessionInfo si;
+        CHECK(e.session_copy(sid, si));
+        CHECK(!si.messages.empty() && si.messages.back().plain_text() == "finished");
+        // Gone on since: nothing to carry on.
+        vfs::write_file("/rsm/data/resume-app.json",
+                        "{\"time\": " + std::to_string(time(nullptr)) + ", \"sessions\": [\"" + sid + "\"]}");
+        CHECK_EQ(e.resume_saved(), 0);
         e.shutdown();
     }
     vfs::remove_tree("/rsm");

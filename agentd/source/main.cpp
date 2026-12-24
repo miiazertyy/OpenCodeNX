@@ -21,8 +21,9 @@ constexpr const char* kData = "/switch/OpenCodeNX";
 // system's modules to grow (in 2 MB steps), one failed, and Atmosphere's
 // fatal error screen couldn't start either. While it runs, it quits under
 // 5 MB free (agentd.cpp), and the sysmodule stops it under 6 MB. 8 MB was
-// too little for a long chat and a turn: it takes 12 when 22 are free.
-constexpr u64 kHeapMax = 12ull << 20, kHeapMin = 6ull << 20, kLeave = 10ull << 20;
+// too little for a long chat and a turn, and 12 for one with pictures: it
+// takes 16 when 26 are free.
+constexpr u64 kHeapMax = 16ull << 20, kHeapMin = 6ull << 20, kLeave = 10ull << 20;
 u64 g_heap = 0, g_free = 0;
 
 // The way out, whatever holds it up. A thread still waiting in a socket call
@@ -149,7 +150,7 @@ int main(int, char**) {
     o.data_dir = kData;
     o.root = "/";
     o.log_path = log;
-    o.chat_budget = g_heap / 5;   // a turn takes about three times the chat
+    o.chat_budget = g_heap / 6;   // a turn takes about three times the chat, and its pictures
     // Above the agent's own threads (59) and its main thread (44).
     bool guarded = R_SUCCEEDED(threadCreate(&g_watchdog, watchdog, nullptr, nullptr, 0x4000, 0x2A, -2)) &&
                    R_SUCCEEDED(threadStart(&g_watchdog));

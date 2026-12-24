@@ -209,7 +209,16 @@ public:
     // on (a hidden prompt). Older than max_age_s: dropped. Returns how many.
     // why: "reboot" when the agent restarted the console; session: one to
     // carry on even when its turn has ended.
+    // A turn the chat agent had no memory left for is noted apart
+    // (resume-app.json): OpenCodeNX, with far more, carries it on when it
+    // opens, up to a day later, if the session hasn't moved on.
     bool save_resume(const std::string& why = "", const std::string& session = "");
+    // What closes OpenCodeNX now, told to the sessions carried on ("to open
+    // /switch/x.nro, as you asked").
+    void closing_for(const std::string& what) {
+        std::lock_guard<std::recursive_mutex> lk(mu_);
+        closing_for_ = what;
+    }
     int resume_saved(int64_t max_age_s = 30 * 60);
     // Stops the turn. Prompts queued behind it stay, parked, until the user
     // sends them again (queue_send) or removes them.
@@ -396,6 +405,8 @@ private:
     // whose files have all of them leave it, and are read again when
     // they're next needed. How many went.
     size_t let_go_idle(const std::string& keep);
+    std::string closing_for_;
+    void leave_to_app(const std::string& id);
     std::string fork_files(const std::string& id, const std::string& up_to);
     std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);
     void maybe_title(const std::string& session_id);

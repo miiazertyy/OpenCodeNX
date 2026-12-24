@@ -547,7 +547,7 @@ int main(int argc, char** argv) {
     // A downloaded update replaces this copy now that nothing holds it open;
     // "Restart now" starts it straight away.
     if (updater::finish_install() && updater::restart_requested()) platform::launch_nro(updater::self_path(), "", nullptr);
-    exit_log("back to the homebrew menu");
+    exit_log(platform::next_nro().empty() ? "back to the homebrew menu" : "opening " + platform::next_nro());
     return 0;
 }
 

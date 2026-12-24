@@ -235,12 +235,16 @@ bool list_titles(std::vector<Title>& out, std::string* err) {
     return true;
 }
 
+static std::string g_next_nro;
+std::string next_nro() { return g_next_nro; }
+
 bool launch_nro(const std::string& vpath, const std::string& args, std::string* err) {
     if (!envHasNextLoad()) { if (err) *err = "this loader cannot chainload (start OpenCodeNX from the Homebrew Menu)"; return false; }
     if (!vfs::is_file(vpath)) { if (err) *err = "no such file: " + vpath; return false; }
     std::string real = vfs::real(vpath);
     std::string argv = real + (args.empty() ? "" : " " + args);
     if (R_FAILED(envSetNextLoad(real.c_str(), argv.c_str()))) { if (err) *err = "envSetNextLoad failed"; return false; }
+    g_next_nro = vpath;
     request_exit();
     return true;
 }

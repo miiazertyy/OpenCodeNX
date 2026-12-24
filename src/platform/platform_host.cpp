@@ -84,6 +84,8 @@ bool list_titles(std::vector<Title>& out, std::string*) {
     return true;
 }
 
+std::string next_nro() { return ""; }
+
 bool launch_nro(const std::string& vpath, const std::string&, std::string* err) {
     if (!vfs::is_file(vpath)) { if (err) *err = "no such NRO: " + vpath; return false; }
     // Nothing to chainload on a PC; report success so flows can be tested.

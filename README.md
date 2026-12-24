@@ -808,7 +808,7 @@ working when the app is closed, and updates it with the app.
   settings and sign-ins from the SD card, and offers only the models of
   the providers you've connected. Its tools are the files, the web,
   `bash` with nxsh's own commands, and the console; `git`, `node`,
-  `python3`, `lua`, `tcc` and `ssh` run in the app. It takes 6 to 12 MB
+  `python3`, `lua`, `tcc` and `ssh` run in the app. It takes 6 to 16 MB
   of the console's system memory, which other sysmodules share, and
   starts only when 10 MB more stay free for games: when there isn't
   enough, the page says so (the reason is in

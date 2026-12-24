@@ -1186,7 +1186,8 @@ void Engine::turn_failed(const std::string& id, const std::string& what, bool ou
             Lock lk(mu_);
             SessionRt* r = rt(id);
             if (!r) return;
-            why = out_of_memory ? (lean_.cut ? "The chat agent ran out of memory and stopped here. Nothing is lost: send a message and it goes on."
+            why = out_of_memory ? (lean_.cut ? "The chat agent ran out of memory and stopped here. Nothing is lost: OpenCodeNX carries it on when it "
+                                               "opens, or send a message and it goes on here."
                                              : "Not enough memory for this turn: send a message to go on.")
                                 : "The turn stopped on an error" + (what.empty() ? std::string(".") : ": " + what);
             MessageInfo* m = nullptr;
@@ -1219,6 +1220,7 @@ void Engine::turn_failed(const std::string& id, const std::string& what, bool ou
                  (t_where[0] ? " (" + std::string(t_where) + ")" : std::string()) + "; " + heap_text());
 #endif
         end_turn(id);
+        if (out_of_memory && lean_.cut) leave_to_app(id);
         Json e = Json::object();
         e["sessionID"] = id;
         e["error"] = why;
@@ -1379,17 +1381,60 @@ bool Engine::save_resume(const std::string& why, const std::string& session) {
     if (ids.empty()) return false;
     Json j = Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids);
     if (!why.empty()) j["why"] = why;
+    {
+        Lock lk(mu_);
+        if (!closing_for_.empty()) j["for"] = closing_for_;
+    }
     return vfs::write_file(path, j.dump());
+}
+
+void Engine::leave_to_app(const std::string& id) {
+    std::string path = data_dir_ + "/resume-app.json", text, top = id;
+    {
+        Lock lk(mu_);
+        for (int depth = 0; depth < 32; depth++) {   // a subagent's: its parent carries on
+            SessionRt* r = rt(top);
+            if (!r || r->info.parent_id.empty()) break;
+            top = r->info.parent_id;
+        }
+    }
+    Json ids = Json::array();
+    if (vfs::read_file(path, text))
+        for (const auto& s : Json::parse_or(text)["sessions"].elements())
+            if (s.str() != top && ids.size() < 8) ids.push_back(s);
+    ids.push_back(top);
+    vfs::write_file(path, Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids).dump());
 }
 
 int Engine::resume_saved(int64_t max_age_s) {
     std::string path = data_dir_ + "/resume.json", text;
-    if (!vfs::read_file(path, text)) return 0;
+    int n = 0;
+    if (!lean_.cut && vfs::read_file(data_dir_ + "/resume-app.json", text)) {
+        vfs::remove_file(data_dir_ + "/resume-app.json");
+        Json j = Json::parse_or(text);
+        int64_t age = (int64_t)time(nullptr) - j["time"].integer(0);
+        for (const auto& id : j["sessions"].elements()) {
+            if (age < 0 || age > 86400) break;
+            bool as_left = false;   // still at the turn that stopped
+            with_session(id.str(), [&](const SessionInfo& s) {
+                as_left = !s.messages.empty() && s.messages.back().finish == "error";
+            });
+            PromptInput in;
+            in.session_id = id.str();
+            in.synthetic = true;
+            in.text = "Your last turn ran in the background chat agent while OpenCodeNX was closed, and stopped when it had no memory left. "
+                      "OpenCodeNX is open again, with room for it: carry on with the task from where you stopped. If you were driving "
+                      "the console, look at its screen first, since it may have moved on.";
+            if (as_left && !busy(in.session_id) && prompt(in)) n++;
+        }
+        text.clear();
+    }
+    if (!vfs::read_file(path, text)) return n;
     vfs::remove_file(path);
     Json j = Json::parse_or(text);
     int64_t age = (int64_t)time(nullptr) - j["time"].integer(0);
-    if (age < 0 || age > max_age_s) return 0;
-    int n = 0;
+    if (age < 0 || age > max_age_s) return n;
+    std::string closed_for = j["for"].str();
     for (const auto& id : j["sessions"].elements()) {
         PromptInput in;
         in.session_id = id.str();
@@ -1397,6 +1442,9 @@ int Engine::resume_saved(int64_t max_age_s) {
         in.text = j["why"].str() == "reboot"
                       ? "The console has restarted, as you asked with the power tool, and is up again. Carry on with the task "
                         "from where you stopped; look at the console's screen or state first, since it has just started."
+                  : !closed_for.empty()
+                      ? "OpenCodeNX closed " + closed_for + ", and you carry on in the background without it. Look at the console's screen to "
+                        "see what is open now, and go on with the task from there."
                       : "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
                         "from where you stopped; if you were driving the console, look at its screen first, since it may have "
                         "moved on.";

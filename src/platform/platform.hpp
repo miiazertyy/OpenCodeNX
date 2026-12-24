@@ -35,6 +35,7 @@ bool list_titles(std::vector<Title>& out, std::string* err);
 
 // Homebrew: chainload an NRO when the app exits (envSetNextLoad).
 bool launch_nro(const std::string& vpath, const std::string& args, std::string* err);
+std::string next_nro();   // what launch_nro opens once this one has closed ("": nothing)
 // Starts an installed game or app (appletRequestLaunchApplication). The
 // running one, OpenCodeNX included when it runs as an app, closes first.
 bool launch_application(uint64_t app_id, std::string* err);
