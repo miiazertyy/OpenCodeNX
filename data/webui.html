@@ -627,7 +627,7 @@ svg.i.only-m { display: none; }
 /* Settings window */
 .dlg.settings { width: min(900px, 100%); height: min(640px, 84vh); max-height: none; }
 .dlg.settings .db { padding: 0; flex: 1; display: flex; }
-.set { flex: 1; display: flex; min-height: 0; position: relative; }
+.set { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; }
 .snav { width: 200px; flex: none; background: var(--deep); padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--bm); }
 .snh { padding: 4px 8px 10px; font-weight: var(--w-medium); }
 .snav .nav.on { background: var(--pressed); color: var(--text); }
@@ -679,7 +679,7 @@ svg.i.only-m { display: none; }
   .snav .nav { width: auto; flex: none; }
   .snh { display: none; }
   .spage { padding: 16px; }
-  .sclose { top: 8px; right: 8px; }
+  .sclose { top: 1px; right: 0; width: 44px; height: 42px; border-radius: 0; background: var(--deep); }
   #toasts { bottom: 90px; }
   #review { inset: 0; width: auto; border-radius: 0; }
   .dlg.viewer { height: 100%; }
@@ -4252,7 +4252,7 @@ const srow = (label, desc, control) => `<div class="srow"><div class="sl"><div>$
 const tog = (id, on) => `<label class="tog"><input type="checkbox" id="${id}"${on ? " checked" : ""}><span></span></label>`;
 async function settingsPage(page) {
   S.setPage = page;
-  $("#modal").querySelectorAll(".snav .nav").forEach(b => b.classList.toggle("on", b.dataset.page === page));
+  $("#modal").querySelectorAll(".snav .nav").forEach(b => { if (b.classList.toggle("on", b.dataset.page === page)) b.scrollIntoView({ block: "nearest", inline: "center" }); });
   const el = $("#spage"), c = S.config;
   const title = (PAGES.find(p => p[0] === page) || [])[1] || "";
   el.scrollTop = 0;
