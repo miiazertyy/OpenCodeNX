@@ -381,11 +381,22 @@ private:
                       const AgentInfo& agent, bool& halt);
     std::vector<llm::Message> build_history(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
     struct HistoryPlan;
-    std::shared_ptr<HistoryPlan> history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m);
+    std::shared_ptr<HistoryPlan> history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m, int trim = 0);
     void history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, std::vector<llm::Message>& out);
-    // Short of memory in a chat read lean: its oldest messages squeezed in
-    // memory; the bytes that went (0: nothing to squeeze, or not lean).
-    size_t squeeze_for_memory(const std::string& id, size_t* n);
+    std::function<void(size_t i, std::vector<llm::Message>& out)> history_fn(const std::string& id, std::shared_ptr<HistoryPlan> plan);
+    // The chat agent: keeps a chat within its budget in memory
+    // (SessionStore::make_room), whatever it grew to; the files have it
+    // whole. `less`: it ran short of memory, so the budget is halved first.
+    // Says what went, for the log; false when nothing did.
+    bool fit_chat(const std::string& id, bool less, std::string* what = nullptr);
+    // Ends what a turn that ran out of memory left unfinished, so its loop
+    // can go on from there.
+    void close_unfinished(const std::string& id);
+    // The chat agent's memory is for the chat it works in: the idle ones
+    // whose files have all of them leave it, and are read again when
+    // they're next needed. How many went.
+    size_t let_go_idle(const std::string& keep);
+    std::string fork_files(const std::string& id, const std::string& up_to);
     std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);
     void maybe_title(const std::string& session_id);
     bool summarize(const std::string& session_id, bool automatic, std::string* err);
@@ -423,7 +434,9 @@ private:
     // ones under mu_ and writes them after releasing it (at most twice a
     // second), so the UI never waits for the SD card.
     void saver_loop();
-    void write_pending(bool all = false);   // all: lean chats' too, however soon (stopping)
+    // all: lean chats' too, however soon (stopping). False: short of memory
+    // for some, which stay pending.
+    bool write_pending(bool all = false);
     std::condition_variable_any save_cv_;
     std::mutex io_mu_;   // held while writing or removing session files
     bool saver_started_ = false, saver_stop_ = false;

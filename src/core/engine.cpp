@@ -222,7 +222,10 @@ void Engine::saver_loop() {
             });
             stop = saver_stop_;
         }
-        write_pending(stop);
+        if (!write_pending(stop) && !stop) {   // short of memory: again in a moment
+            Lock lk(mu_);
+            save_cv_.wait_for(lk, std::chrono::seconds(2), [this] { return saver_stop_; });
+        }
         if (stop) break;
         // Automations that are due start from here, every 10 s.
         int64_t now = now_ms();
@@ -254,8 +257,9 @@ static uint64_t fnv1a(const std::string& s) {
 // KB on a long chat. A full write happens when the turn ends, when messages
 // were removed or reordered, and when the log outgrows the file. A chat
 // read lean (the chat agent's) is only ever added to: see below.
-void Engine::write_pending(bool all) {
+bool Engine::write_pending(bool all) {
     std::lock_guard<std::mutex> io(io_mu_);
+    bool enough = true;
     struct Job {
         std::string id, data;
         bool full = true;
@@ -273,6 +277,7 @@ void Engine::write_pending(bool all) {
             if (s.lean && !all && r.busy && r.log_bytes > (2u << 20) && now_ms() - r.last_save < 5000) continue;
             r.save_pending = false;
             r.last_save = now_ms();
+            try {
             Job job;
             job.id = kv.first;
             job.sum = SessionStore::summary(s);
@@ -286,31 +291,37 @@ void Engine::write_pending(bool all) {
                 job.data = g + ",\"s\":" + s.to_json(false, true).dump() + "}\n";
                 bool same = r.saved.size() <= s.messages.size();
                 for (size_t i = 0; same && i < r.saved.size(); i++) same = r.saved[i].first == s.messages[i].id;
+                std::vector<std::pair<std::string, uint64_t>> next;
+                auto& saved = same ? r.saved : next;
                 if (!same) {
                     std::set<std::string> here;
                     for (const auto& m : s.messages) here.insert(m.id);
                     for (const auto& sv : r.saved)
                         if (!here.count(sv.first)) job.data += g + ",\"d\":" + Json(sv.first).dump() + "}\n";
                     std::map<std::string, uint64_t> known(r.saved.begin(), r.saved.end());
-                    r.saved.clear();
-                    for (const auto& m : s.messages) r.saved.emplace_back(m.id, known.count(m.id) ? known[m.id] : 0);
+                    for (const auto& m : s.messages) next.emplace_back(m.id, known.count(m.id) ? known[m.id] : 0);
                 }
-                size_t from = r.saved.size() > 4 ? r.saved.size() - 4 : 0;
+                size_t from = saved.size() > 4 ? saved.size() - 4 : 0;
                 for (size_t i = from; i < s.messages.size(); i++) {
-                    if (i >= r.saved.size()) r.saved.emplace_back(s.messages[i].id, 0);
+                    if (i >= saved.size()) saved.emplace_back(s.messages[i].id, 0);
                     if (s.messages[i].cut) continue;
                     std::string mj = s.messages[i].to_json().dump();
                     uint64_t h = fnv1a(mj);
-                    if (r.saved[i].second == h) continue;
-                    r.saved[i].second = h;
+                    if (saved[i].second == h) continue;
+                    saved[i].second = h;
                     job.data += g + ",\"m\":" + mj + "}\n";
                 }
+                if (!same) r.saved.swap(next);
                 r.log_bytes += job.data.size();
                 jobs.push_back(std::move(job));
                 continue;
             }
-            bool full = !r.busy || !r.saved_full || r.saved.size() > s.messages.size() ||
-                        r.log_bytes > std::max<size_t>(256 * 1024, r.full_bytes);
+            bool full = !r.saved_full || r.saved.size() > s.messages.size();
+            bool long_log = r.log_bytes > std::max<size_t>(256 * 1024, r.full_bytes);
+            // The chat agent adds to the log after a turn too: a full write
+            // takes several times the chat in memory.
+            if (lean_.cut) full = full || (long_log && !r.busy && r.full_bytes + r.log_bytes < lean_.budget / 2);
+            else full = full || !r.busy || long_log;
             for (size_t i = 0; !full && i < r.saved.size(); i++)
                 if (r.saved[i].first != s.messages[i].id) full = true;
             if (full) {
@@ -341,6 +352,13 @@ void Engine::write_pending(bool all) {
                 r.log_bytes += job.data.size();
             }
             jobs.push_back(std::move(job));
+            } catch (const std::bad_alloc&) {
+                // Nothing of it was written: all of what changed next time.
+                enough = false;
+                if (!s.lean && r.log_bytes == 0) r.saved_full = false;   // it may have been a full write
+                r.save_pending = true;
+                for (auto& sv : r.saved) sv.second = 0;
+            }
         }
     }
     bool any_full = false;
@@ -362,6 +380,7 @@ void Engine::write_pending(bool all) {
         store_.flush_index();
         index_flushed_ = now_ms();
     }
+    return enough;
 }
 
 void Engine::flush_saves() {
@@ -566,19 +585,36 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
     bool lean = lean_.cut && fst.size + lst.size > lean_.budget;
     std::string err;
     int64_t t0 = now_ms();
-    bool loaded = false;
-    try {
-        loaded = store_.load(id, r->info, &err, lean ? &lean_ : nullptr);
-    } catch (const std::bad_alloc&) {
-        r->info = SessionInfo();
-        err = "out of memory";
+    bool loaded = false, memory = false;
+    SessionStore::Lean how = lean_;
+    // Looked at while the agent works in another chat: half of the room.
+    if (lean_.cut)
+        for (const auto& kv : sessions_)
+            if (kv.second->busy) how.budget = lean_.budget / 2;
+    if (lean && how.budget != lean_.budget) r->budget = how.budget;
+    for (int tries = 0; tries < 5; tries++) {
+        memory = false;
+        try {
+            loaded = store_.load(id, r->info, &err, lean ? &how : nullptr);
+        } catch (const std::bad_alloc&) {
+            r->info = SessionInfo();
+            memory = true;
+        }
+        if (!memory || !lean_.cut) break;
+        // Less of it then: the files keep the rest.
+        if (lean) {
+            how.cut = std::max<size_t>(256, how.cut / 2);
+            how.budget = std::max<size_t>(32 * 1024, how.budget / 2);
+            r->budget = how.budget;
+        }
+        lean = true;
     }
+    if (memory) err = "out of memory";
     auto kb = [](uint64_t n) { return std::to_string((n + 1023) / 1024) + " KB"; };
     if (!loaded) {
         if (!fst.exists) return nullptr;
-        load_errors_[id] = err == "out of memory"
-                               ? "This chat is too big for the chat agent's memory: open OpenCodeNX to carry on with it"
-                               : "This chat didn't open (" + err + "): open OpenCodeNX to carry on with it";
+        load_errors_[id] = memory ? "The chat agent has no memory free to open this chat: it opens as soon as there is some again"
+                                  : "This chat didn't open (" + err + "): open OpenCodeNX to carry on with it";
         if (note) note("chat " + id + " didn't open (" + kb(fst.size) + " + " + kb(lst.size) + " of log): " + err);
         return nullptr;
     }
@@ -594,6 +630,17 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
              + "; " + heap_text()
 #endif
         );
+    }
+    // A file from before the log can't be added to: it gets its number.
+    if (r->info.lean && !r->info.log_gen) {
+        uint64_t gen = (uint64_t)now_ms();
+        if (store_.start_log(id, gen, &err)) {
+            r->info.log_gen = gen;
+            fst = vfs::stat(file);
+            lst.size = 0;
+        } else if (note) {
+            note("chat " + id + ": " + err);
+        }
     }
     // A crash or power loss mid-run leaves tools "running": close them.
     for (auto& m : r->info.messages)
@@ -899,10 +946,54 @@ std::string Engine::workspace() const {
     return !config_.workspace.empty() ? config_.workspace : project_dir_;
 }
 
+// The chat agent's fork of a chat it holds cut short: its files are copied
+// whole, and the messages after `up_to` taken out of the copy.
+std::string Engine::fork_files(const std::string& id, const std::string& up_to) {
+    write_pending(true);
+    Lock lk(mu_);
+    SessionRt* src = rt(id);
+    if (!src || src->busy) return "";
+    std::string nid = new_id("ses"), title = src->info.title + " (fork)";
+    uint64_t gen = src->info.log_gen;
+    SessionSummary sum = SessionStore::summary(src->info);
+    sum.id = nid;
+    if (!gen || !store_.copy_files(id, nid)) return "";
+    if (!up_to.empty()) {
+        // The messages after it: some may be in the files alone.
+        std::vector<std::string> ids;
+        bool ok = store_.message_ids(nid, ids);
+        size_t n = 0;
+        while (n < ids.size() && ids[n] != up_to) n++;
+        std::string lines;
+        for (size_t i = n + 1; i < ids.size(); i++) lines += "{\"g\":" + std::to_string(gen) + ",\"d\":" + Json(ids[i]).dump() + "}\n";
+        if (!ok || (!lines.empty() && !store_.append(nid, lines, sum))) {
+            store_.remove(nid);
+            return "";
+        }
+    }
+    SessionRt* r = rt(nid);
+    if (!r) return "";
+    SessionInfo& s = r->info;
+    s.parent_id.clear();
+    s.title = title;
+    s.created = now_ms();
+    s.changes.clear();
+    s.redo.clear();
+    s.redo_left_out = false;
+    s.approvals.clear();
+    touch(*r);
+    emit_session(s, "session.created");
+    return nid;
+}
+
 std::string Engine::fork_session(const std::string& id, const std::string& up_to) {
     Lock lk(mu_);
     SessionRt* src = rt(id);
-    if (!src || src->info.lean) return "";   // lean: its copy would hold the texts cut short
+    if (!src) return "";
+    if (src->info.lean) {
+        lk.unlock();
+        return fork_files(id, up_to);
+    }
     auto r = std::make_unique<SessionRt>();
     SessionInfo& s = r->info;
     s = src->info;
@@ -995,17 +1086,12 @@ static Json queue_json(const std::string& id, const std::deque<PromptInput>& q) 
     return Json::object().set("sessionID", id).set("items", items);
 }
 
-// Read lean (the chat agent with a big chat), a session's history can only
-// grow: what would rewrite it waits for OpenCodeNX.
-static const char* kLeanHistory = "This chat is too big for the chat agent to change what it already holds: open OpenCodeNX for that";
-
 bool Engine::prompt(const PromptInput& in, std::string* err) {
     Lock lk(mu_);
     SessionRt* r = rt(in.session_id);
     if (!r) { if (err) *err = load_errors_.count(in.session_id) ? load_errors_[in.session_id] : "unknown session"; return false; }
-    // A file from before the log can't be added to: OpenCodeNX writes it anew once.
-    if (r->info.lean && !r->info.log_gen) {
-        if (err) *err = "This chat is too big for the chat agent until OpenCodeNX has opened it once";
+    if (r->info.lean && !r->info.log_gen) {   // start_log failed as it opened
+        if (err) *err = "The SD card didn't take a change to this chat's file: is it full?";
         return false;
     }
     PromptInput q = in;
@@ -1100,10 +1186,8 @@ void Engine::turn_failed(const std::string& id, const std::string& what, bool ou
             Lock lk(mu_);
             SessionRt* r = rt(id);
             if (!r) return;
-            bool lean = r->info.lean;
-            why = out_of_memory ? (lean ? "Not enough memory for this turn in the chat agent: this chat is too big for it. Open OpenCodeNX "
-                                          "to carry on in it, or start a new session."
-                                        : "Not enough memory for this turn: try again, or start a new session.")
+            why = out_of_memory ? (lean_.cut ? "The chat agent ran out of memory and stopped here. Nothing is lost: send a message and it goes on."
+                                             : "Not enough memory for this turn: send a message to go on.")
                                 : "The turn stopped on an error" + (what.empty() ? std::string(".") : ": " + what);
             MessageInfo* m = nullptr;
             if (!r->info.messages.empty() && r->info.messages.back().role == "assistant" && !r->info.messages.back().completed)
@@ -1357,6 +1441,12 @@ void Engine::wait_idle(const std::string& id) {
 // starts, which old tool outputs are left out, which pictures go.
 struct Engine::HistoryPlan {
     size_t start = 0, last_user = 0, skip_images = 0;
+    // What the model is sent was cut down (SessionRt::trim): the message
+    // put before `start` (the user's own, when what's sent starts inside
+    // their turn), and how long a text may be.
+    size_t lead = (size_t)-1, cap = 0;
+    size_t units(size_t messages) const { return messages - start + (lead != (size_t)-1); }
+    size_t at(size_t unit) const { return lead == (size_t)-1 ? start + unit : unit ? start + unit - 1 : lead; }
     std::vector<uint32_t> images_before;   // the tools' pictures before each message (from start), with a cap
     std::set<std::string> pruned;
     std::string provider;
@@ -1364,6 +1454,7 @@ struct Engine::HistoryPlan {
 };
 
 bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string* out_text, std::string* err) {
+    let_go_idle(id);
     if (!push_user_message(id, in, false, err)) return false;
 
     // Title in the background (first prompt only).
@@ -1388,7 +1479,26 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
     if (note) note("turn in " + id + " started");
     t_where[0] = 0;
 #endif
-    bool ok = run_loop(id, err);
+    bool ok = false;
+    for (int tries = 0;; tries++) {
+        try {
+            ok = run_loop(id, err);
+            break;
+        } catch (const std::bad_alloc&) {
+            // The chat agent, short of memory: less of the chat stays in it,
+            // and the turn goes on from where it was.
+            if (!lean_.cut || tries >= 4) throw;
+            std::this_thread::sleep_for(std::chrono::milliseconds(200 * tries));
+            close_unfinished(id);
+            size_t others = let_go_idle(id);
+            std::string what;
+            fit_chat(id, true, &what);
+            if (others) what += ", " + std::to_string(others) + (others == 1 ? " other chat let go" : " other chats let go");
+#if OC_TURN_NOTES
+            if (note) note("short of memory in " + id + " (" + std::string(t_where) + "): " + what + ", going on; " + heap_text());
+#endif
+        }
+    }
 #if OC_TURN_NOTES
     if (note) {
         char took[32];
@@ -1605,11 +1715,23 @@ bool Engine::run_loop(const std::string& id, std::string* err) {
         std::string serr;
         bool ok = step(id, agent, *provider, model, step_no, step_no >= max_steps, keep_going, &serr);
         if (!ok) {
-            if (serr == "context_overflow" && !compacted_for_overflow) {
-                compacted_for_overflow = true;
+            if (serr == "context_overflow") {
                 std::string cerr;
-                if (summarize(id, true, &cerr)) continue;
-                serr = "The conversation is too long for the model and compaction failed: " + cerr;
+                if (!compacted_for_overflow) {
+                    compacted_for_overflow = true;
+                    if (summarize(id, true, &cerr)) continue;
+                }
+                // No summary: the newest half of what was sent goes, then
+                // half of that, until the model takes it.
+                {
+                    Lock lk(mu_);
+                    SessionRt* r = rt(id);
+                    if (r && !r->abort && r->trim < 8) {
+                        r->trim++;
+                        continue;
+                    }
+                }
+                serr = "This model takes less than your last message on its own: pick one with a larger context";
             }
             if (err) *err = serr;
             return false;
@@ -1680,6 +1802,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
                   bool last_step, bool& keep_going, std::string* err) {
     keep_going = false;
     OC_WHERE("making model call %d", step_no);
+    if (lean_.cut) fit_chat(id, false);
     llm::Request req;
     std::string msg_id;
     // Where a model call's time goes (the chat agent's notes): waiting for
@@ -1690,6 +1813,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     };
     auto writing = std::make_shared<Writing>();
     writing->step = step_no;
+    std::shared_ptr<HistoryPlan> plan;
     std::atomic<bool>* abort_flag = nullptr;
     {
         Lock lk(mu_);
@@ -1707,11 +1831,10 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         // chat agent has a few). Nothing before this turn's new message
         // changes meanwhile: what would change it waits while it's busy.
         {
-            auto plan = history_plan(s, provider, model);
-            size_t from = plan->start;
-            req.history_units = s.messages.size() - from;
+            plan = history_plan(s, provider, model, r->trim);
+            req.history_units = plan->units(s.messages.size());
             size_t units = req.history_units;
-            req.history = [this, id, plan, from, units, writing](size_t i, std::vector<llm::Message>& out) {
+            req.history = [this, id, plan, units, writing](size_t i, std::vector<llm::Message>& out) {
                 if (i == 0) {
                     writing->pass++;
                     OC_WHERE("model call %d: %s its request", writing->step, writing->pass == 1 ? "sizing" : "writing");
@@ -1720,8 +1843,8 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
                 Lock hl(mu_);
                 int64_t t1 = now_us();
                 auto it = sessions_.find(id);
-                if (it != sessions_.end() && from + i < it->second->info.messages.size())
-                    history_unit(it->second->info, *plan, from + i, out);
+                if (it != sessions_.end() && plan->at(i) < it->second->info.messages.size())
+                    history_unit(it->second->info, *plan, plan->at(i), out);
                 writing->wait_us += t1 - t0;
                 writing->make_us += now_us() - t1;
                 if (i + 1 == units && writing->pass >= 2) OC_WHERE("model call %d: waiting for its answer", writing->step);
@@ -1868,17 +1991,25 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         try {
             res = llm_provider->chat(req, cb, abort_flag);
         } catch (const std::bad_alloc&) {
-            // Short of memory (the chat agent, in a long chat read lean):
-            // the oldest messages are squeezed to their gist in memory (the
-            // files keep them whole), and the call is made again.
-            size_t n = 0, went = squeezes < 2 ? squeeze_for_memory(id, &n) : 0;
-            if (!went) throw;
+            // Short of memory (the chat agent): less of the chat stays in it
+            // (the files keep it whole), and the call is made again. Its
+            // messages change places, so the request is planned again.
+            std::string what;
+            if (!lean_.cut || squeezes >= 4) throw;
             squeezes++;
             restart();
+            bool went = fit_chat(id, true, &what);
+            if (!went && squeezes > 2) throw;
+            {
+                Lock lk(mu_);
+                SessionRt* r = rt(id);
+                if (!r || r->info.messages.empty() || r->info.messages.back().id != msg_id) throw;
+                // Without the answer being written, which is the last.
+                *plan = *history_plan(r->info, provider, model, r->trim);
+                req.history_units = plan->units(r->info.messages.size()) - 1;
+            }
 #if OC_TURN_NOTES
-            if (note)
-                note("short of memory at model call " + std::to_string(step_no) + ": " + std::to_string(n) + " old messages squeezed (" +
-                     std::to_string(went / 1024) + " KB), trying again; " + heap_text());
+            if (note) note("short of memory at model call " + std::to_string(step_no) + ": " + what + ", trying again; " + heap_text());
 #endif
             attempt--;
             continue;
@@ -2039,7 +2170,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
             }
         }
         if (!res.ok() && !aborted) {
-            m->error = res.context_overflow ? "The conversation is too long for this model" : res.error;
+            m->error = res.error;
             if (res.context_overflow) {
                 // Drop the failed message; the caller compacts and retries.
                 s.messages.erase(std::remove_if(s.messages.begin(), s.messages.end(), [&](const MessageInfo& x) { return x.id == msg_id; }),
@@ -2555,16 +2686,97 @@ bool Engine::run_subagent(ToolContext& ctx, const std::string& agent, const std:
 
 // ─────────────────────────────── history → request ───────────────────────────────
 
-size_t Engine::squeeze_for_memory(const std::string& id, size_t* n) {
+size_t Engine::let_go_idle(const std::string& keep) {
+    if (!lean_.cut) return 0;
     Lock lk(mu_);
-    SessionRt* r = rt(id);
-    if (!r || !r->info.lean) return 0;
-    size_t went = SessionStore::squeeze_oldest(r->info.messages, 1u << 20, n);
-    if (went) r->version++;
-    return went;
+    size_t n = 0;
+    for (auto it = sessions_.begin(); it != sessions_.end();) {
+        const SessionRt& r = *it->second;
+        bool in_files = !r.save_pending && r.saved_full && r.info.log_gen;
+        if (it->first == keep || r.busy || r.worker_running || !r.queue.empty() || !in_files) {
+            ++it;
+        } else {
+            it = sessions_.erase(it);
+            n++;
+        }
+    }
+    return n;
 }
 
-std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m) {
+bool Engine::fit_chat(const std::string& id, bool less, std::string* what) {
+    if (!lean_.cut) return false;   // OpenCodeNX itself has GBs
+    size_t used, budget;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) return false;
+        if (!r->budget) r->budget = lean_.budget;
+        used = SessionStore::memory(r->info.messages);
+        // Halved from what the chat takes: a budget it was well within
+        // wouldn't free anything.
+        if (less) r->budget = std::max<size_t>(32 * 1024, std::min(r->budget, used) / 2);
+        budget = r->budget;
+        if (what) *what = "the chat takes " + std::to_string(used / 1024) + " KB";
+        if (used <= budget) return false;
+        r->save_pending = true;
+    }
+    // What was said since the last save goes to the files first: only what
+    // is there is cut short here.
+    bool wrote = write_pending(true);
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    bool saved = wrote && r->info.log_gen && !r->saved.empty();
+    if (!r->info.lean) {
+        // From now on its files are only added to.
+        if (!saved || !r->saved_full) return false;
+        r->info.lean = true;
+    }
+    size_t n = 0;
+    std::vector<std::string> gone;
+    size_t went = SessionStore::make_room(r->info.messages, used - budget / 4 * 3, saved, &n, &gone);
+    if (!gone.empty()) {
+        // Left out of memory, not removed: the files keep them.
+        std::set<std::string> ids(gone.begin(), gone.end());
+        r->saved.erase(std::remove_if(r->saved.begin(), r->saved.end(), [&](const auto& sv) { return ids.count(sv.first) > 0; }), r->saved.end());
+        r->info.dropped += gone.size();
+    }
+    if (what)
+        *what += ", " + std::to_string(n) + " old messages squeezed" + (gone.empty() ? "" : " and " + std::to_string(gone.size()) + " left out") + " (" +
+                 std::to_string(went / 1024) + " KB)";
+    if (went) r->version++;
+    return went > 0;
+}
+
+void Engine::close_unfinished(const std::string& id) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r || r->info.messages.empty()) return;
+    MessageInfo& m = r->info.messages.back();
+    if (m.role != "assistant") return;
+    bool tools = false;
+    for (const auto& p : m.parts) tools = tools || p.type == "tool";
+    if (!m.completed && (!tools || m.finish.empty())) {
+        // An answer cut off as it came: the call is made again.
+        std::string mid = m.id;
+        r->info.messages.pop_back();
+        touch(*r);
+        emit("message.removed", Json::object().set("sessionID", id).set("messageID", mid));
+        return;
+    }
+    if (!m.completed) m.completed = now_ms();
+    for (auto& p : m.parts) {
+        if (p.type != "tool" || (p.state.status != "pending" && p.state.status != "running")) continue;
+        p.state.status = "error";
+        p.state.error = "The chat agent ran short of memory here. Try it again, on less at a time (a part of a file, a filtered output).";
+        p.time_end = now_ms();
+        emit_part(r->info, m, p);
+    }
+    touch(*r);
+    emit_message(r->info, m);
+}
+
+std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, const ProviderInfo& p, const ModelInfo& m, int trim) {
     auto h = std::make_shared<HistoryPlan>();
     h->provider = p.id;
     h->send_reasoning = p.send_reasoning;
@@ -2575,9 +2787,24 @@ std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, 
         const MessageInfo& mi = s.messages[i - 1];
         if (mi.summary && mi.error.empty() && !mi.plain_text().empty()) { start = i - 1; break; }
     }
-    h->start = start;
     for (size_t i = start; i < s.messages.size(); i++)
         if (s.messages[i].role == "user") h->last_user = i;
+    // More than the model reads: the newest half, a quarter... of it, from
+    // a message of the user's, or from inside their last turn with what
+    // they sent put first; and long texts cut shorter each time.
+    if (trim > 0) {
+        size_t all = s.messages.size() - start, keep = std::max<size_t>(1, all >> trim);
+        size_t from = s.messages.size() - std::min(keep, all), first = from;
+        while (first < s.messages.size() && s.messages[first].role != "user") first++;
+        if (first < s.messages.size()) {
+            start = first;
+        } else {
+            start = std::max(from, h->last_user + 1);
+            h->lead = h->last_user;
+        }
+        h->cap = std::max<size_t>(2000, (size_t)200000 >> trim);
+    }
+    h->start = start;
 
     // Images the tools returned: with a cap (the chat agent's few MB),
     // only the newest go to the model.
@@ -2611,6 +2838,13 @@ std::shared_ptr<Engine::HistoryPlan> Engine::history_plan(const SessionInfo& s, 
 // The model's messages for the chat's i-th message (i >= h.start).
 void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, std::vector<llm::Message>& out) {
     const MessageInfo& mi = s.messages[i];
+    // Its start and its end, when what is sent was cut down.
+    auto capped = [&](std::string& t) {
+        if (!h.cap || t.size() <= h.cap) return;
+        std::string end = t.substr(t.size() - h.cap / 4);
+        while (!end.empty() && ((unsigned char)end[0] & 0xC0) == 0x80) end.erase(0, 1);
+        t = utf8_truncate(t, h.cap / 4 * 3) + "\n\n[... the middle is left out to fit the model ...]\n\n" + end;
+    };
     if (mi.summary) {
         llm::Message q;
         q.role = llm::Role::User;
@@ -2634,6 +2868,7 @@ void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, 
                 else u.text += "\n\n[Image " + part.path + " attached, but the current model cannot see images]";
             }
         }
+        capped(u.text);
         if (!u.text.empty() || !u.images.empty()) out.push_back(std::move(u));
         return;
     }
@@ -2663,7 +2898,7 @@ void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, 
     }
     if (a.text.empty() && a.tool_calls.empty()) return;
     out.push_back(std::move(a));
-    size_t images_seen = h.images_before.empty() ? 0 : h.images_before[i - h.start];
+    size_t images_seen = h.images_before.empty() || i < h.start ? 0 : h.images_before[i - h.start];
     std::vector<llm::Image> images;
     for (const Part* tp : tools) {
         llm::Message t;
@@ -2674,6 +2909,7 @@ void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, 
         if (st.status == "completed") t.text = h.pruned.count(tp->id) ? "[Old tool output cleared to save context. Run the tool again if needed.]" : st.output;
         else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
         else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
+        capped(t.text);
         for (const auto& att : st.metadata["attachments"].elements()) {
             if (!h.images) continue;
             if (images_seen++ < h.skip_images) {
@@ -2706,6 +2942,14 @@ std::vector<llm::Message> Engine::build_history(const SessionInfo& s, const Prov
     std::vector<llm::Message> out;
     for (size_t i = h->start; i < s.messages.size(); i++) history_unit(s, *h, i, out);
     return out;
+}
+
+std::function<void(size_t, std::vector<llm::Message>&)> Engine::history_fn(const std::string& id, std::shared_ptr<HistoryPlan> plan) {
+    return [this, id, plan](size_t i, std::vector<llm::Message>& out) {
+        Lock lk(mu_);
+        auto it = sessions_.find(id);
+        if (it != sessions_.end() && plan->at(i) < it->second->info.messages.size()) history_unit(it->second->info, *plan, plan->at(i), out);
+    };
 }
 
 std::string Engine::instructions_text(const SessionInfo& s) {
@@ -2834,23 +3078,44 @@ bool Engine::summarize(const std::string& id, bool automatic, std::string* err) 
     req.model = m.id;
     req.system = ca ? ca->prompt : compaction_system_prompt();
     std::atomic<bool>* abort_flag = nullptr;
+    std::shared_ptr<HistoryPlan> plan;
+    std::vector<int64_t> sizes;   // of each of the chat's messages, in characters
+    int64_t total = 0;
+    size_t count = 0;
     {
         Lock lk(mu_);
         SessionRt* r = rt(id);
         if (!r) return false;
         abort_flag = &r->abort;
-        req.messages = build_history(r->info, *p, m);
+        plan = history_plan(r->info, *p, m);
+        count = r->info.messages.size();
+        for (size_t i = plan->start; i < count; i++) {
+            std::vector<llm::Message> made;
+            history_unit(r->info, *plan, i, made);
+            int64_t n = 0;
+            for (const auto& msg : made) {
+                n += (int64_t)(msg.text.size() + msg.reasoning.size());
+                for (const auto& tc : msg.tool_calls) n += (int64_t)tc.arguments.size();
+            }
+            sizes.push_back(n);
+            total += n;
+        }
     }
-    if (req.messages.empty()) { if (err) *err = "nothing to compact"; return false; }
+    if (total == 0) { if (err) *err = "nothing to compact"; return false; }
     // Keep the request inside the context: drop the oldest messages if needed.
-    int64_t budget = (m.context - 16000) * 3;   // ~chars
-    int64_t total = 0;
-    for (const auto& msg : req.messages) total += (int64_t)(msg.text.size() + msg.reasoning.size());
-    while (total > budget && req.messages.size() > 2) {
-        total -= (int64_t)(req.messages.front().text.size() + req.messages.front().reasoning.size());
-        req.messages.erase(req.messages.begin());
-        while (!req.messages.empty() && req.messages.front().role == llm::Role::Tool) req.messages.erase(req.messages.begin());
-    }
+    size_t at = 0;
+    auto keep_within = [&](int64_t budget) {   // ~chars
+        while (total > budget && at + 1 < sizes.size()) {
+            total -= sizes[at++];
+            plan->start++;
+            if (!plan->images_before.empty()) plan->images_before.erase(plan->images_before.begin());
+        }
+        // One message longer than all of that: its texts are cut.
+        if (total > budget) plan->cap = (size_t)std::max<int64_t>(2000, budget / 4);
+        req.history_units = count - plan->start;
+    };
+    keep_within((m.context - 16000) * 3);
+    req.history = history_fn(id, plan);
     llm::Message u;
     u.role = llm::Role::User;
     u.text = "Summarize the conversation above following your instructions, so the work can continue in a new context.";
@@ -2896,7 +3161,12 @@ bool Engine::summarize(const std::string& id, bool automatic, std::string* err) 
         ev["delta"] = d;
         emit("message.part.delta", ev);
     };
-    llm::Result res = prov->chat(req, cb, abort_flag);
+    llm::Result res;
+    for (int tries = 0; tries < 5; tries++) {
+        res = prov->chat(req, cb, abort_flag);
+        if (!res.context_overflow || abort_flag->load()) break;
+        keep_within(total / 2);   // more than the model reads after all
+    }
     Lock lk(mu_);
     SessionRt* r = rt(id);
     if (!r) return false;
@@ -2912,6 +3182,7 @@ bool Engine::summarize(const std::string& id, bool automatic, std::string* err) 
         return false;
     }
     mm->parts[0].text = res.text;
+    r->trim = 0;   // what follows starts from the summary
     if (automatic) {
         MessageInfo c;
         c.id = new_id("msg");
@@ -3094,11 +3365,28 @@ bool Engine::undo(const std::string& id, std::string* err, std::string* prompt_t
     SessionRt* r = rt(id);
     if (!r) return false;
     SessionInfo& s = r->info;
-    if (s.lean) { if (err) *err = kLeanHistory; return false; }
     size_t idx = s.messages.size();
     for (size_t i = s.messages.size(); i > 0; i--)
         if (s.messages[i - 1].role == "user" && !s.messages[i - 1].synthetic) { idx = i - 1; break; }
-    if (idx >= s.messages.size()) { if (err) *err = "nothing to undo"; return false; }
+    if (idx >= s.messages.size()) {
+        if (err) *err = s.dropped ? "The older messages are undone in OpenCodeNX itself" : "nothing to undo";
+        return false;
+    }
+    // Redo puts them back whole: those cut short in memory are read again.
+    std::set<std::string> cut;
+    for (size_t i = idx; i < s.messages.size(); i++)
+        if (s.messages[i].cut) cut.insert(s.messages[i].id);
+    if (!cut.empty()) {
+        std::vector<MessageInfo> whole;
+        bool got = false;
+        try {
+            got = store_.load_messages(id, cut, whole) && whole.size() == cut.size();
+        } catch (const std::bad_alloc&) {
+        }
+        if (!got) { if (err) *err = "Not enough memory to undo this here: OpenCodeNX can"; return false; }
+        for (auto& w : whole)
+            if (MessageInfo* m = s.message(w.id)) *m = std::move(w);
+    }
     RedoEntry entry;
     std::set<std::string> removed;
     for (size_t i = idx; i < s.messages.size(); i++) {
@@ -3151,8 +3439,7 @@ bool Engine::redo(const std::string& id, std::string* err) {
     SessionRt* r = rt(id);
     if (!r) return false;
     SessionInfo& s = r->info;
-    if (s.lean) { if (err) *err = kLeanHistory; return false; }
-    if (s.redo.empty()) { if (err) *err = "nothing to redo"; return false; }
+    if (s.redo.empty()) { if (err) *err = s.redo_left_out ? "OpenCodeNX can redo that: the chat agent left it on the SD card" : "nothing to redo"; return false; }
     RedoEntry entry = s.redo.back();
     s.redo.pop_back();
     std::set<std::string> done;

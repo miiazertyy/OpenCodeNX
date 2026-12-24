@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -158,11 +159,27 @@ public:
     // The messages are read one at a time (and each of their parts), so a
     // long chat never sits in memory as JSON whole.
     bool load(const std::string& id, SessionInfo& out, std::string* err = nullptr, const Lean* lean = nullptr) const;
-    // Squeezes the oldest messages (up to the last of the user's, whose turn
-    // is kept) to their gist until about `want` bytes went; says how many
-    // were squeezed and returns the bytes that went. They are marked cut,
-    // so they are never written back.
-    static size_t squeeze_oldest(std::vector<MessageInfo>& msgs, size_t want, size_t* n = nullptr);
+    // Makes about `want` bytes of room in a chat's messages, what matters
+    // least first: the turns before the last squeezed to their gist, then
+    // left out (the oldest first, up to one of the user's); then the same
+    // inside the last turn, whose newest messages and the user's own stay
+    // (one long turn can fill the memory on its own), and at last their
+    // long texts are cut. `saved`: the last turn is in the files too, else
+    // it's left as it is. What is squeezed is marked cut, so it's never
+    // written back; `gone` gets the ids of those left out.
+    static size_t make_room(std::vector<MessageInfo>& msgs, size_t want, bool saved, size_t* squeezed = nullptr,
+                            std::vector<std::string>* gone = nullptr);
+    // About the memory a chat's messages take.
+    static size_t memory(const std::vector<MessageInfo>& msgs);
+    // Gives a session file from before the log its number, so it can be
+    // added to: the file is copied with it, a piece at a time.
+    bool start_log(const std::string& id, uint64_t gen, std::string* err = nullptr) const;
+    // The files of a session copied under another id, as they are.
+    bool copy_files(const std::string& from, const std::string& to, std::string* err = nullptr) const;
+    // Only these messages of a session, whole.
+    bool load_messages(const std::string& id, const std::set<std::string>& ids, std::vector<MessageInfo>& out, std::string* err = nullptr) const;
+    // The ids of all of a session's messages, in order.
+    bool message_ids(const std::string& id, std::vector<std::string>& out, std::string* err = nullptr) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
     void flush_index() const;   // writes the index if it changed
@@ -175,6 +192,8 @@ public:
     bool get_blob(const std::string& name, std::string& base64) const;
     std::string blob_dir() const;
 private:
+    bool read(const std::string& id, SessionInfo& out, std::string* err, const Lean* lean, const std::set<std::string>* only,
+              std::vector<std::string>* order = nullptr) const;
     struct IndexEntry {
         SessionSummary s;
         uint64_t size = 0;

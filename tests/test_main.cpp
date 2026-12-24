@@ -3459,10 +3459,10 @@ struct ScriptedLlm {
 };
 
 // The chat agent with a chat too big to read whole: it reads it lean,
-// answers in it, and only adds to its files; its history stays as it is
-// (undo waits for OpenCodeNX); OpenCodeNX then reads all of it, the agent's
-// turn included, and folds the log into the file. A chat that doesn't open
-// says why instead of "no such session".
+// answers in it, undoes, redoes and copies it, and only adds to its files;
+// OpenCodeNX then reads all of it, the agent's turn included, and folds the
+// log into the file. A chat that doesn't open says why instead of "no such
+// session".
 TEST(engine_lean_chat) {
     auto text_reply = [](const std::string& t) {
         return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
@@ -3546,14 +3546,22 @@ TEST(engine_lean_chat) {
         e.wait_idle("ses_big");
         SessionInfo si;
         CHECK(e.session_copy("ses_big", si));
-        CHECK(si.lean && si.messages.size() == 62 && si.messages.back().plain_text() == "Done on the console");
+        auto count = [](const SessionInfo& x) { return SessionStore::summary(x).message_count; };   // those left out of memory too
+        CHECK(si.lean && count(si) == 62 && si.messages.back().plain_text() == "Done on the console");
         CHECK(si.messages.back().parts.size() == 1 && si.messages.back().error.empty());
         // What it sent the model: the old outputs cut short, with the note;
         // the second time, squeezed more.
         CHECK(llm.bodies.size() == 2 && contains(llm.bodies[0], "left out here to fit") && llm.bodies[0].size() < 200000);
         CHECK(llm.bodies.size() == 2 && llm.bodies[1].size() < llm.bodies[0].size() && contains(llm.bodies[1], "carry on"));
-        CHECK(!e.undo("ses_big", &err) && contains(err, "open OpenCodeNX"));
-        CHECK(e.fork_session("ses_big", "").empty());
+        CHECK(e.undo("ses_big", &err) && e.session_copy("ses_big", si) && count(si) == 60);
+        CHECK(e.redo("ses_big", &err) && e.session_copy("ses_big", si) && count(si) == 62);
+        // A copy has all of it, up to the message asked for.
+        std::string copy = e.fork_session("ses_big", "msg_103");
+        CHECK(!copy.empty());
+        e.flush_saves();
+        SessionInfo c;
+        CHECK(store.load(copy, c) && c.id == copy && c.title == "Big (fork)" && c.messages.size() == 4);
+        CHECK(c.messages.size() == 4 && c.messages[3].parts.size() == 2 && c.messages[3].parts[1].state.output == out);
         int status = 0;
         std::string body = http_call(port, "GET", "/session/ses_broken", "", "", &status);
         CHECK(status == 503 && contains(body, "didn't open") && contains(body, "open OpenCodeNX"));
@@ -3568,7 +3576,7 @@ TEST(engine_lean_chat) {
         for (const auto& l : notes) {
             lean_said = lean_said || (contains(l, "chat ses_big opened") && contains(l, "read lean") && contains(l, "; heap "));
             broken_said = broken_said || contains(l, "chat ses_broken didn't open");
-            squeezed_said = squeezed_said || (contains(l, "short of memory at model call 1: ") && contains(l, "old messages squeezed"));
+            squeezed_said = squeezed_said || (contains(l, "short of memory at model call 1: the chat takes ") && contains(l, "old messages squeezed"));
         }
         CHECK(lean_said && broken_said && squeezed_said);
     }
@@ -3598,6 +3606,185 @@ TEST(engine_lean_chat) {
     SessionInfo folded;
     CHECK(store.load("ses_big", folded) && folded.messages.size() == 63 && folded.messages.back().id == "msg_x");
     vfs::remove_tree("/lean");
+}
+
+// The chat agent never gives up on a chat for its length: one long turn
+// whose tools read far more than its memory holds, memory running out as an
+// answer comes, as a tool runs and between two steps, a file from before
+// the log. The answer comes, the memory stays within the budget, and the
+// files have every word.
+TEST(engine_short_of_memory) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    auto read_call = [](int i) {
+        return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_" + std::to_string(i) +
+               "\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"filePath\\\":\\\"/som/f" + std::to_string(i) + ".txt\\\"}\"}}]}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    };
+    const int kReads = 14;
+    ScriptedLlm llm;
+    for (int i = 0; i < kReads; i++) llm.replies.push_back(read_call(i));
+    llm.replies.insert(llm.replies.begin() + 5, text_reply("lost on the way"));   // cut off: asked again
+    llm.replies.push_back(text_reply("All read"));
+    CHECK(llm.start());
+    const std::string data = "/som/data";
+    vfs::remove_tree("/som");
+    vfs::mkdirs(data + "/sessions");
+    vfs::write_file(data + "/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    auto mark = [](int i) { return "middle of file " + std::to_string(i) + "."; };
+    for (int i = 0; i < kReads; i++) {
+        std::string t;
+        for (int l = 0; l < 600; l++) t += l == 300 ? mark(i) + "\n" : "line " + std::to_string(l) + " of a file that is read whole, padded\n";
+        vfs::write_file("/som/f" + std::to_string(i) + ".txt", t);
+    }
+    // A chat written before the log, too long for the budget.
+    SessionStore store;
+    store.set_dir(data + "/sessions");
+    SessionInfo s;
+    s.id = "ses_old";
+    s.title = "Old";
+    s.title_generated = true;
+    s.model = "fake/m";
+    s.cwd = "/som";
+    for (int i = 0; i < 40; i++) {
+        MessageInfo m;
+        m.id = "msg_" + std::to_string(100 + i);
+        m.role = i % 2 ? "assistant" : "user";
+        m.completed = 1;
+        Part t;
+        t.type = "text";
+        t.text = "old " + std::to_string(i) + " " + std::string(5000, 'w');
+        m.parts.push_back(t);
+        s.messages.push_back(m);
+    }
+    CHECK(s.log_gen == 0 && store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    // Another chat, open in the overlay meanwhile.
+    s.id = "ses_seen";
+    s.log_gen = 5;
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    const size_t kBudget = 64 * 1024;
+    size_t most = 0, seen_most = 0;
+    std::vector<std::string> notes;
+    {
+        Engine e;
+        e.set_lean_loading(4096, kBudget);
+        e.note = [&](const std::string& l) { notes.push_back(l); };
+        e.init(data, "/som");
+        e.config().auto_approve = true;
+        e.config().auto_compact = false;
+        std::atomic<int> deltas{0}, tools{0}, steps{0};
+        e.subscribe([&](const Event& ev) {
+            if (ev.type == "message.part.delta" && ++deltas == 1) throw std::bad_alloc();   // "lost on the way"
+            if (ev.type == "message.part.updated" && ev.properties["part"]["state"]["status"].str() == "running" && ++tools == 9) throw std::bad_alloc();
+            if (ev.type == "message.updated" && ++steps == 24) throw std::bad_alloc();
+        });
+        llm.hook = [&](size_t) {
+            e.with_session("ses_old", [&](const SessionInfo& si) { most = std::max(most, SessionStore::memory(si.messages)); });
+            e.with_session("ses_seen", [&](const SessionInfo& si) { seen_most = std::max(seen_most, SessionStore::memory(si.messages)); });
+        };
+        PromptInput in;
+        in.session_id = "ses_old";
+        in.text = "read them all";
+        std::string err;
+        CHECK(e.prompt(in, &err));
+        if (!err.empty()) printf("prompt: %s\n", err.c_str());
+        e.wait_idle("ses_old");
+        SessionInfo si;
+        CHECK(e.session_copy("ses_old", si));
+        CHECK(si.lean && si.messages.back().plain_text() == "All read" && si.messages.back().error.empty());
+        for (const auto& m : si.messages)
+            if (!m.error.empty()) printf("error in the chat: %s\n", m.error.c_str());
+        CHECK(deltas >= 1 && tools >= 9 && steps >= 24);
+        e.shutdown();
+    }
+    CHECK(most > 0 && most < kBudget * 2);   // the newest answers stay whole beside the budget
+    size_t biggest = 0;
+    for (const auto& b : llm.bodies) {
+        biggest = std::max(biggest, b.size());
+        CHECK(contains(b, "read them all"));
+    }
+    if (most >= kBudget * 2 || biggest > 400000) printf("most %zu, biggest body %zu\n", most, biggest);
+    bool said = false;
+    for (const auto& n : notes) said = said || (contains(n, "short of memory in ses_old") && contains(n, "going on") && contains(n, "1 other chat let go"));
+    CHECK(said);
+    CHECK(seen_most > 0 && seen_most <= kBudget / 2);
+    // Everything is in the files.
+    SessionInfo whole;
+    CHECK(store.load("ses_old", whole) && !whole.lean && whole.log_gen > 0);
+    for (int i = 0; i < 40; i++) CHECK(whole.message("msg_" + std::to_string(100 + i)) && whole.message("msg_" + std::to_string(100 + i))->parts[0].text.size() > 5000);
+    int found = 0;
+    for (const auto& m : whole.messages)
+        for (const auto& p : m.parts)
+            for (int i = 0; i < kReads; i++)
+                if (p.type == "tool" && contains(p.state.output, mark(i)) && !contains(p.state.output, SessionStore::kLeftOut)) found++;
+    // Two of the reads were cut off by the memory running out (one as it
+    // ran, one before it did), and made way for the next.
+    CHECK(found >= kReads - 2);
+    if (found < kReads - 2) printf("found %d of %d\n", found, kReads);
+    vfs::remove_tree("/som");
+}
+
+// A model that takes less than the chat, the summary included: what it's
+// sent is halved until it fits, with the user's message always in it.
+TEST(engine_model_takes_less) {
+    const std::string over = "data: {\"error\":{\"message\":\"This model's maximum context length is 1000 tokens\",\"code\":\"context_length_exceeded\"}}\n\n";
+    ScriptedLlm llm;
+    for (int i = 0; i < 1 + 5 + 2; i++) llm.replies.push_back(over);   // the call, five tries at a summary, two halvings
+    llm.replies.push_back("data: {\"choices\":[{\"delta\":{\"content\":\"Fits now\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+    CHECK(llm.start());
+    const std::string data = "/less/data";
+    vfs::remove_tree("/less");
+    vfs::mkdirs(data + "/sessions");
+    vfs::write_file(data + "/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    SessionStore store;
+    store.set_dir(data + "/sessions");
+    SessionInfo s;
+    s.id = "ses_less";
+    s.title = "Less";
+    s.title_generated = true;
+    s.model = "fake/m";
+    s.cwd = "/less";
+    s.log_gen = 3;
+    for (int i = 0; i < 64; i++) {
+        MessageInfo m;
+        m.id = "msg_" + std::to_string(100 + i);
+        m.role = i % 2 ? "assistant" : "user";
+        m.completed = 1;
+        Part t;
+        t.type = "text";
+        t.text = "said " + std::to_string(i) + ". " + std::string(2000, 'w');
+        m.parts.push_back(t);
+        s.messages.push_back(m);
+    }
+    CHECK(store.write(s.id, s.to_json(true).dump(), SessionStore::summary(s)));
+    {
+        Engine e;
+        e.init(data, "/less");
+        e.config().auto_approve = true;
+        PromptInput in;
+        in.session_id = "ses_less";
+        in.text = "and now this";
+        std::string err;
+        CHECK(e.prompt(in, &err));
+        e.wait_idle("ses_less");
+        SessionInfo si;
+        CHECK(e.session_copy("ses_less", si) && si.messages.back().plain_text() == "Fits now" && si.messages.back().error.empty());
+        e.shutdown();
+    }
+    CHECK_EQ(llm.bodies.size(), (size_t)9);
+    if (llm.bodies.size() == 9) {
+        CHECK(llm.bodies[5].size() < llm.bodies[1].size() / 4);   // the summary's, shorter each time
+        CHECK(llm.bodies[6].size() < llm.bodies[0].size() && llm.bodies[7].size() < llm.bodies[6].size() && llm.bodies[8].size() < llm.bodies[7].size());
+        for (int i : {0, 6, 7, 8}) CHECK(contains(llm.bodies[(size_t)i], "and now this"));
+        CHECK(!contains(llm.bodies[8], "said 0.") && contains(llm.bodies[8], "said 63."));
+    }
+    vfs::remove_tree("/less");
 }
 
 // A POST with a big body (a chat with screenshots) goes without "Expect:
@@ -3658,7 +3845,7 @@ TEST(engine_turn_that_throws_ends) {
         mode = 1;
         MessageInfo m = turn("first");
         CHECK(m.role == "assistant" && m.completed > 0 && m.finish == "error");
-        CHECK_EQ(m.error, std::string("Not enough memory for this turn: try again, or start a new session."));
+        CHECK_EQ(m.error, std::string("Not enough memory for this turn: send a message to go on."));
         mode = 2;
         m = turn("second");
         CHECK_EQ(m.error, std::string("The turn stopped on an error: boom"));
@@ -10476,6 +10663,15 @@ TEST(ocnxd_server) {
     CHECK_EQ(s["app"]["program_id"].str(), "0100000000010000");
     std::string jpg = http_call(port, "GET", "/v1/screen.jpg", "", tok, &st);
     CHECK(st == 200 && jpg.size() > 100 && (unsigned char)jpg[0] == 0xFF && (unsigned char)jpg[1] == 0xD8);
+    http_call(port, "GET", "/v1/screen.jpg", "", "", &st);
+    CHECK_EQ(st, 401);
+    // Hardly any of the heap free: other requests wait, a screenshot doesn't
+    // need it.
+    be.set_heap(0x148000, 20 * 1024);
+    http_call(port, "GET", "/v1/status", "", tok, &st);
+    CHECK_EQ(st, 503);
+    CHECK(http_call(port, "GET", "/v1/screen.jpg", "", tok, &st) == jpg && st == 200);
+    be.set_heap(0, 0);
     // The report for help, sent from the SD card.
     http_call(port, "GET", "/v1/report.zip", "", "", &st);
     CHECK_EQ(st, 401);
@@ -12053,12 +12249,24 @@ TEST(console_live) {
         CHECK(v.dial(port, "/v1/live/video?fps=30&token=" + cfg.token));
         int op = 0;
         CHECK(v.next(op).find("\"video\":\"jpeg\"") != std::string::npos && op == 1);
-        std::string shot;
-        be.screen_jpeg(shot, false, err);
+        std::string shot(ocnxd::PictureBuffer::kSize, '\0');
+        size_t shot_n = 0;
+        CHECK(be.screen_jpeg(&shot[0], shot.size(), shot_n, false, err));
+        shot.resize(shot_n);
         for (int i = 0; i < 3; i++) {
             std::string f = v.next(op);
             CHECK(op == 2 && f.size() == shot.size() + 1 && f[0] == 1 && f.substr(1) == shot);
         }
+        // Screenshots while it plays, as many as an agent takes.
+        int st = 0, good = 0;
+        for (int i = 0; i < 20; i++) good += http_call(port, "GET", "/v1/screen.jpg", "", cfg.token, &st) == shot && st == 200;
+        CHECK_EQ(good, 20);
+        {   // one is being sent somewhere slow: the live view carries on after it
+            ocnxd::PictureBuffer held(false, 1000);
+            CHECK((bool)held && !ocnxd::PictureBuffer(true, 10) && !ocnxd::PictureBuffer(false, 10));
+        }
+        std::string f = v.next(op);
+        CHECK(op == 2 && f.substr(1) == shot);
     }
     {
         // The game's video (?video=h264): H.264 as the console records it,

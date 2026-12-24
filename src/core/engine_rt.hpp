@@ -33,6 +33,12 @@ struct Engine::SessionRt {
     std::vector<std::pair<std::string, uint64_t>> saved;
     bool saved_full = false;
     size_t log_bytes = 0, full_bytes = 0;
+    // The chat agent, short of memory in this chat: what its messages may
+    // take from then on (0: Engine::set_lean_loading's budget).
+    size_t budget = 0;
+    // The model says the chat is longer than it reads: how many times what
+    // it's sent was halved since (Engine::history_plan), until a summary.
+    int trim = 0;
 };
 
 struct Engine::TaskRt {

@@ -294,16 +294,26 @@ Json messages_json(Engine& e, const std::string& id) {
 
 // The last `limit` messages in short, for the in-game overlay (a few MB of
 // memory): role, text (its last 1500 bytes), its thinking (the last 1200),
-// the tools' titles and errors.
+// the tools' titles (the last 60 of a message) and errors; fewer messages
+// than `limit` when they would come to more than about 200 KB.
 Json brief_json(Engine& e, const std::string& id, size_t limit) {
     Json arr = Json::array();
     e.with_session(id, [&](const SessionInfo& s) {
         std::vector<const MessageInfo*> shown;
         for (const auto& m : s.messages)
             if (!m.synthetic) shown.push_back(&m);
-        size_t from = shown.size() > limit ? shown.size() - limit : 0;
+        size_t from = shown.size();
+        for (size_t size = 0; from > 0 && shown.size() - from < limit; from--) {
+            size_t tools = 0;
+            for (const auto& p : shown[from - 1]->parts) tools += p.type == "tool";
+            size += 3200 + std::min<size_t>(tools, 60) * 180;
+            if (size > 200 * 1024 && from < shown.size()) break;
+        }
         for (size_t i = from; i < shown.size(); i++) {
             const MessageInfo& m = *shown[i];
+            size_t skip_tools = 0;
+            for (const auto& p : m.parts) skip_tools += p.type == "tool" && !p.synthetic;
+            skip_tools = skip_tools > 60 ? skip_tools - 60 : 0;
             std::string text, thinking;
             Json tools = Json::array();
             bool thinking_live = false;
@@ -318,6 +328,7 @@ Json brief_json(Engine& e, const std::string& id, size_t limit) {
                     thinking_live = !p.time_end && !m.completed;
                     if (thinking_live && p.time_start) thought_ms += std::max<int64_t>(0, now_ms() - p.time_start);
                 } else if (p.type == "tool") {
+                    if (skip_tools) { skip_tools--; continue; }
                     Json t = Json::object();
                     t["title"] = utf8_truncate(p.state.title.empty() ? p.tool : p.state.title, 120);
                     t["status"] = p.state.status;
@@ -2389,7 +2400,7 @@ void Server::handle(int fd) {
     }
     if (m == "POST" && action == "fork") {
         std::string nid = e.fork_session(sid, body["messageID"].str());
-        if (nid.empty()) { error(fd, 409, "This chat is too big for the chat agent to copy: open OpenCodeNX for that"); return; }
+        if (nid.empty()) { error(fd, 409, "This chat couldn't be copied: is it working, or the SD card full?"); return; }
         json(fd, session_json(e, nid, false));
         return;
     }

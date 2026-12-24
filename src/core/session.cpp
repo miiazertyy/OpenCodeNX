@@ -1027,6 +1027,8 @@ struct MessageSink : Slim::Sink {
     size_t bytes = 0, squeezed = 0;   // messages before `squeezed` were squeezed
     bool any_squeezed = false;
     std::set<std::string> dropped;    // the ids of those left out
+    const std::set<std::string>* only = nullptr;   // the messages wanted, when it isn't all of them
+    std::vector<std::string>* order = nullptr;     // only the messages' ids are wanted
 
     bool part(const std::string& text) override {
         Json j;
@@ -1055,6 +1057,8 @@ struct MessageSink : Slim::Sink {
         return true;
     }
     void add(MessageInfo m) {
+        if (order) return order->push_back(m.id);
+        if (only && !only->count(m.id)) return;
         bytes += approx_size(m);
         into->push_back(std::move(m));
         fit();
@@ -1062,6 +1066,7 @@ struct MessageSink : Slim::Sink {
     // A log line's message: in place of the one with its id, or at the end.
     void put(MessageInfo m) {
         if (dropped.count(m.id)) return;
+        if (order && std::find(order->begin(), order->end(), m.id) != order->end()) return;
         for (size_t i = 0; i < into->size(); i++) {
             MessageInfo& old = (*into)[i];
             if (old.id != m.id) continue;
@@ -1079,6 +1084,7 @@ struct MessageSink : Slim::Sink {
     }
     void remove(const std::string& id) {
         if (dropped.erase(id)) return;
+        if (order) order->erase(std::remove(order->begin(), order->end(), id), order->end());
         for (size_t i = 0; i < into->size(); i++) {
             if ((*into)[i].id != id) continue;
             bytes -= std::min(bytes, approx_size((*into)[i]));
@@ -1107,11 +1113,22 @@ struct MessageSink : Slim::Sink {
         size_t gone = 0;
         while (n < last_user && bytes - std::min(bytes, gone) > lean->budget / 4 * 3) gone += approx_size((*into)[n++]);
         while (n < last_user && (*into)[n].role != "user") gone += approx_size((*into)[n++]);
-        if (!n) return;
-        for (size_t i = 0; i < n; i++) dropped.insert((*into)[i].id);
-        into->erase(into->begin(), into->begin() + (long)n);
-        bytes -= std::min(bytes, gone);
-        squeezed -= std::min(squeezed, n);
+        leave_out(0, n, gone);
+        if (bytes <= lean->budget) return;
+        // The last turn alone is too long: its oldest messages after the
+        // user's go, the newest few stay.
+        last_user -= std::min(last_user, n);
+        size_t first = last_user + 1;
+        for (n = first, gone = 0; n + 4 < into->size() && bytes - std::min(bytes, gone) > lean->budget / 4 * 3; n++)
+            gone += approx_size((*into)[n]);
+        leave_out(first, n, gone);
+    }
+    void leave_out(size_t from, size_t to, size_t size) {
+        if (to <= from) return;
+        for (size_t i = from; i < to; i++) dropped.insert((*into)[i].id);
+        into->erase(into->begin() + (long)from, into->begin() + (long)to);
+        bytes -= std::min(bytes, size);
+        if (squeezed > from) squeezed -= std::min(squeezed - from, to - from);
     }
     void drop_line() {
         parts.clear();
@@ -1122,21 +1139,65 @@ struct MessageSink : Slim::Sink {
 
 }  // namespace
 
-size_t SessionStore::squeeze_oldest(std::vector<MessageInfo>& msgs, size_t want, size_t* n) {
-    size_t last_user = 0, went = 0, count = 0;
+size_t SessionStore::memory(const std::vector<MessageInfo>& msgs) {
+    size_t n = 0;
+    for (const auto& m : msgs) n += approx_size(m);
+    return n;
+}
+
+size_t SessionStore::make_room(std::vector<MessageInfo>& msgs, size_t want, bool saved, size_t* squeezed, std::vector<std::string>* gone) {
+    size_t last_user = 0, went = 0, end = msgs.size();
     for (size_t i = 0; i < msgs.size(); i++)
         if (msgs[i].role == "user") last_user = i;
-    for (size_t i = 0; i < last_user && went < want; i++) {
-        MessageInfo& m = msgs[i];
-        size_t before = approx_size(m);
-        squeeze(m);
-        for (auto& p : m.parts) p.signature.clear();
-        size_t after = approx_size(m);
-        if (after >= before) continue;   // squeezed already
-        went += before - after;
-        count++;
+    // The answer being written stays as it is.
+    if (end && msgs[end - 1].role != "user" && !msgs[end - 1].completed) end--;
+    auto shrink = [&](size_t from, size_t to) {
+        for (size_t i = from; i < to && went < want; i++) {
+            MessageInfo& m = msgs[i];
+            size_t before = approx_size(m);
+            squeeze(m);
+            for (auto& p : m.parts) p.signature.clear();
+            size_t after = approx_size(m);
+            if (after >= before) continue;   // squeezed already
+            went += before - after;
+            if (squeezed) ++*squeezed;
+        }
+    };
+    auto drop = [&](size_t from, size_t to) {   // [from, to) left out
+        for (size_t i = from; i < to; i++) {
+            went += approx_size(msgs[i]);
+            if (gone) gone->push_back(msgs[i].id);
+        }
+        msgs.erase(msgs.begin() + (long)from, msgs.begin() + (long)to);
+        end -= to - from;
+    };
+    shrink(0, last_user);
+    if (went < want && last_user > 0) {
+        size_t n = 0, room = 0;
+        while (n < last_user && went + room < want) room += approx_size(msgs[n++]);
+        while (n < last_user && msgs[n].role != "user") n++;
+        drop(0, n);
+        last_user -= n;
     }
-    if (n) *n = count;
+    if (went >= want || !saved) return went;
+    constexpr size_t kKeep = 4;   // the last turn's newest messages
+    if (end > last_user + 1 + kKeep) {
+        shrink(last_user + 1, end - kKeep);
+        size_t n = last_user + 1, room = 0;
+        while (n < end - kKeep && went + room < want) room += approx_size(msgs[n++]);
+        if (n > last_user + 1) drop(last_user + 1, n);
+    }
+    if (went < want) shrink(last_user + 1, end);
+    if (went < want && last_user < msgs.size()) {   // what the user sent: a long paste
+        MessageInfo& u = msgs[last_user];
+        size_t before = approx_size(u);
+        bool cut = false;
+        for (auto& p : u.parts) cut = shorten(p.text, 4096) || cut;
+        if (cut) {
+            u.cut = true;
+            went += before - std::min(before, approx_size(u));
+        }
+    }
     return went;
 }
 
@@ -1146,6 +1207,70 @@ size_t SessionStore::squeeze_oldest(std::vector<MessageInfo>& msgs, size_t want,
 // "m" lines replace a message by id or add it at the end, "d" lines remove
 // one. Lines from another generation, and a last line cut short, are skipped.
 bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err, const Lean* lean) const {
+    return read(id, out, err, lean, nullptr);
+}
+
+bool SessionStore::load_messages(const std::string& id, const std::set<std::string>& ids, std::vector<MessageInfo>& out, std::string* err) const {
+    // Lean without cutting anything: only the redo list stays in the file.
+    Lean whole{(size_t)1 << 40, 0};
+    SessionInfo s;
+    if (!read(id, s, err, &whole, &ids)) return false;
+    out = std::move(s.messages);
+    return true;
+}
+
+bool SessionStore::message_ids(const std::string& id, std::vector<std::string>& out, std::string* err) const {
+    Lean little{256, 0};
+    SessionInfo s;
+    out.clear();
+    return read(id, s, err, &little, nullptr, &out);
+}
+
+bool SessionStore::start_log(const std::string& id, uint64_t gen, std::string* err) const {
+    std::string path = vfs::real(dir_ + "/" + id + ".json"), tmp = path + ".tmp";
+    FILE* in = fopen(path.c_str(), "rb");
+    FILE* to = in ? fopen(tmp.c_str(), "wb") : nullptr;
+    bool ok = to != nullptr;
+    if (ok) {
+        int c = fgetc(in);
+        while (c == ' ' || c == '\n' || c == '\r' || c == '\t') c = fgetc(in);
+        ok = c == '{' && fprintf(to, "{\"logGen\":%llu,", (unsigned long long)gen) > 0;
+        std::string buf(16384, '\0');
+        for (size_t n; ok && (n = fread(&buf[0], 1, buf.size(), in)) > 0;) ok = fwrite(buf.data(), 1, n, to) == n;
+        ok = ok && !ferror(in);
+        ok = fclose(to) == 0 && ok;
+    }
+    if (in) fclose(in);
+    std::string log = dir_ + "/" + id + ".log";
+    if (ok && vfs::exists(log)) vfs::remove_file(log);   // of an older file: nothing reads it
+    if (ok) ok = vfs::rename_real(tmp, path) == 0;
+    if (!ok) {
+        if (err) *err = "can't write " + id + ".json: " + vfs::errno_string();
+        if (to && vfs::exists(dir_ + "/" + id + ".json")) remove(tmp.c_str());
+        return false;
+    }
+    vfs::Stat st = vfs::stat(dir_ + "/" + id + ".json");
+    std::lock_guard<std::mutex> lk(idx_mu_);
+    load_index();
+    auto it = index_.find(id);
+    if (it != index_.end()) {
+        it->second.size = st.size;
+        it->second.mtime = st.mtime;
+        index_dirty_ = true;
+    }
+    return true;
+}
+
+bool SessionStore::copy_files(const std::string& from, const std::string& to, std::string* err) const {
+    std::string a = dir_ + "/" + from, b = dir_ + "/" + to;
+    if (vfs::exists(a + ".log") && !vfs::copy_file(a + ".log", b + ".log", err)) return false;
+    if (vfs::copy_file(a + ".json", b + ".json", err)) return true;
+    vfs::remove_file(b + ".log");
+    return false;
+}
+
+bool SessionStore::read(const std::string& id, SessionInfo& out, std::string* err, const Lean* lean, const std::set<std::string>* only,
+                        std::vector<std::string>* order) const {
     FILE* f = fopen(vfs::real(dir_ + "/" + id + ".json").c_str(), "rb");
     if (!f) {
         if (err) *err = vfs::errno_string();
@@ -1156,6 +1281,8 @@ bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* er
     sink.lean = lean && lean->cut ? lean : nullptr;
     sink.err = err;
     sink.into = &msgs;
+    sink.only = only;
+    sink.order = order;
     std::string text;
     int moved = 0;
     Slim slim(f, Slim::kMove, this, id);
@@ -1220,7 +1347,9 @@ bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* er
     out.redo_left_out = redo_left_out;
     out.dropped = sink.dropped.size();
     out.lean = cut || redo_left_out || sink.any_squeezed;
-    return !out.id.empty();
+    if (out.id.empty()) return false;
+    out.id = id;   // a copy's files (copy_files) name the session they were copied from
+    return true;
 }
 
 bool SessionStore::remove(const std::string& id) const {
