@@ -85,6 +85,11 @@ public:
     // The player's finger over time (empty: lifted), from the same start as set_player.
     void set_player_touch(std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> script);
     void set_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); screen_ = std::move(jpg); }
+    // The screen without the overlays, when it isn't the same: "" is refused,
+    // as the console refuses some screens.
+    void set_plain_screen(std::string jpg) { std::lock_guard<std::mutex> g(mu_); plain_ = std::move(jpg); plain_set_ = true; }
+    // The console dropped the virtual controller: its handle is refused.
+    std::atomic<bool> pad_dropped{false};
     // The game's video: these pieces of H.264 in turn, one every ms of real
     // time; none (the default): no game video. split_access_units cuts an
     // Annex B stream (a .h264 file) into pictures.
@@ -171,6 +176,8 @@ private:
     uint64_t player_t0_ = 0;
     std::vector<std::pair<uint64_t, std::vector<TouchPoint>>> player_touch_;
     std::vector<AppInfo> apps_;
+    std::string plain_;
+    bool plain_set_ = false;
     std::string screen_;
     bool picker_ = false;
     uint64_t picker_since_ = 0;

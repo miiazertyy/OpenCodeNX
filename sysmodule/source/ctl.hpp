@@ -239,9 +239,21 @@ public:
     virtual bool dot(Dot d, std::string& err) { (void)d; (void)err; return true; }
     virtual void dot_close() {}
 
+    // The calling thread answers a request (true) or works on something long
+    // (false). libnx starts threads at the lowest priority there is, and on
+    // the one core the system's programs share, anything busier (an overlay
+    // drawing, the chat agent) then kept requests waiting for seconds.
+    virtual void prompt_thread(bool on) { (void)on; }
+
     // accept() on a listening socket (the tests make it fail).
     virtual int accept_conn(int fd, sockaddr* peer, socklen_t* len) { return ::accept(fd, peer, len); }
 };
+
+// The screen into buf. A capture that fails (the console refuses some
+// screens, 2206-0112) or, with look, shows one flat colour is tried on the
+// other stack of layers, with or without the overlays.
+bool take_picture(Backend& be, char* buf, size_t cap, size_t& n, bool overlays, bool look, std::string& err);
+bool jpeg_is_flat(const char* p, size_t n);
 
 // The NAL units of H.264 in Annex B form: each(type, start, end), the unit
 // without its start code.
@@ -356,6 +368,7 @@ private:
     bool step(const Json& s, std::string& err, int depth);
     bool wait(int ms);
     bool apply(std::string& err);
+    bool pad_send(std::string& err);   // pad_ to the console, on a new controller when it dropped the last one
     void use(const std::string& who, int ms);
     bool down() const { return pad_ != PadState() || touching_; }
     void let_go();                   // run_mu_ held: buttons, sticks and finger up
@@ -470,6 +483,7 @@ private:
     // UI's port).
     void send_report(int fd);
     void send_screen(int fd, const std::string& query);   // GET /v1/screen.jpg
+    bool web_taken(int port, uint64_t now);
     std::string report_info();
     std::mutex report_mu_;
     void live_input(int fd);

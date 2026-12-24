@@ -10561,6 +10561,58 @@ TEST(ocnxd_closes_apps) {
 }
 
 // The console's other sysmodules: what is there, its RAM, on and off.
+// What the console refuses for a while: the virtual controller it dropped
+// is plugged in again, and a screen it won't capture (or gives as one flat
+// colour) is taken from its other stack of layers.
+TEST(ocnxd_tries_again) {
+    using namespace ocnxd;
+    vfs::mkdirs("/octa/switch/OpenCodeNX");
+    std::string root = vfs::real("/octa");
+    FakeBackend be;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    int st = 0;
+    std::string type, out;
+    auto press = [&] {
+        out.clear();
+        srv.handle("POST", "/v1/input", "", "{\"who\":\"t\",\"keep_ms\":60000,\"steps\":[{\"press\":\"A\"}]}", st, type, out);
+        return st;
+    };
+    CHECK_EQ(press(), 200);
+    be.pad_dropped = true;
+    be.clear_events();
+    CHECK_EQ(press(), 200);
+    std::string all;
+    for (const auto& e : be.events()) all += e.what + ";";
+    CHECK_EQ(all, std::string("detach;pad - 0 0 0 0;pad A 0 0 0 0;pad - 0 0 0 0;"));
+
+    std::string flat = "\xff\xd8" + std::string(600, 'h'), drawn = flat;
+    for (int i = 0; i < 6000; i++) flat += "\x28\xa2\x8a\x00";
+    for (int i = 0; i < 6000; i++) drawn += std::to_string(i * 7919 % 10007);
+    CHECK(jpeg_is_flat(flat.data(), flat.size()) && !jpeg_is_flat(drawn.data(), drawn.size()));
+    CHECK(!jpeg_is_flat("", 0));
+    std::string buf(PictureBuffer::kSize, '\0'), err;
+    auto look = [&](bool overlays, bool careful = true) {
+        size_t n = 0;
+        err.clear();
+        return take_picture(be, &buf[0], buf.size(), n, overlays, careful, err) ? buf.substr(0, n) : "no: " + err;
+    };
+    be.set_screen(drawn);
+    be.set_plain_screen("");
+    CHECK(look(false) == drawn && look(true) == drawn && look(false, false) == drawn);
+    be.set_plain_screen(flat);
+    CHECK(look(false) == drawn && look(false, false) == flat);
+    be.set_screen(flat);
+    be.set_plain_screen(drawn);
+    CHECK(look(true) == drawn);
+    be.set_plain_screen(flat + "x");
+    CHECK(look(true) == flat && look(false) == flat + "x");   // the screen is black
+    be.set_screen("");
+    CHECK(look(true) == flat + "x");
+    be.set_plain_screen("");
+    CHECK_EQ(look(false), std::string("no: the screenshot failed (2206-0112, 0xe0ce)"));
+    vfs::remove_tree("/octa");
+}
+
 TEST(ocnxd_sysmodules) {
     using namespace ocnxd;
     vfs::mkdirs("/ocsm/switch/OpenCodeNX");
@@ -11285,6 +11337,34 @@ TEST(ocnxd_dead_port) {
     CHECK(count(log, "control port: couldn't accept a connection (Too many open files), 10 in a row") == 1);
     CHECK(count(log, "control port: connections come in again (25 had failed)") == 1);
     CHECK(count(log, "control port: open again") == 2 || count(log, "control port: open again") == 3);
+
+    // OpenCodeNX has the port and says so every minute: the sysmodule
+    // doesn't try to open it meanwhile, and has it soon after it closed.
+    std::string mine = "http://127.0.0.1:" + std::to_string(webp) + "/";
+    be.sys_free = 100 << 20;
+    std::this_thread::sleep_for(std::chrono::milliseconds(1300));   // it has seen which app is on the screen
+    http_call(api, "POST", "/v1/web/release", "{\"by\":\"agent\"}", key, &st);
+    CHECK_EQ(st, 200);
+    int app = socket(AF_INET, SOCK_STREAM, 0);
+    {
+        int one = 1;
+        setsockopt(app, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)webp);
+        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        CHECK(bind(app, (sockaddr*)&a, sizeof a) == 0 && listen(app, 4) == 0);
+    }
+    http_call(api, "POST", "/v1/agent", "{\"url\":\"" + mine + "\",\"name\":\"n\",\"pid\":85}", key, &st);
+    CHECK_EQ(st, 200);
+    http_call(api, "POST", "/v1/web/take", "{}", key, &st);   // it may try at once
+    std::this_thread::sleep_for(std::chrono::milliseconds(3500));
+    CHECK(count(read_log(), "not free yet") == 0);
+    std::string err;
+    be.app_kill(err);
+    close(app);
+    CHECK(status_until(webp, "/", "", 200, 60));
+    CHECK(count(read_log(), "not free yet") == 0);
     srv.stop();
     th.join();
     vfs::remove_tree("/ocdp");

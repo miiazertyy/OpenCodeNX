@@ -438,6 +438,7 @@ bool Server::video_watch(bool on) {
 // that returns at once is old video the system kept, so frames are kept
 // only once a read has had to wait (caught up with the game).
 void Server::video_reader() {
+    be_.prompt_thread(true);
     std::string buf;
     bool open = false;
     std::string params_path = data_dir_ + "/sysmodule/video-params.bin";
@@ -581,7 +582,7 @@ struct Server::LiveOut {
         {
             PictureBuffer pic(true, 200);
             if (!pic) return now_ms() + 20;   // a screenshot is being taken
-            if (be.screen_jpeg(pic.data(), PictureBuffer::kSize, n, overlays, err)) {
+            if (take_picture(be, pic.data(), PictureBuffer::kSize, n, overlays, false, err)) {
                 err.clear();
                 std::string h = ws_head(2, n + 1) + '\x01';
                 ok = ok && send_all(fd, h.data(), h.size());

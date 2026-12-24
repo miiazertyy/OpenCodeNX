@@ -450,6 +450,7 @@ void Server::start_workers() {
 }
 
 void Server::worker() {
+    be_.prompt_thread(true);
     for (;;) {
         std::pair<int, bool> c;
         {
@@ -525,6 +526,24 @@ bool Server::reload_config() {
 // The Web UI's port: the app takes it when it opens (it asks, /v1/web/release,
 // and the sysmodule keeps off it for a while), and it is free again when the
 // app closes, which the sysmodule notices by trying every few seconds.
+// Whether OpenCodeNX or its chat agent said within the last 90 s (they say
+// it every minute) that it answers on that port, and still runs: opening the
+// port then only fails, over and over.
+bool Server::web_taken(int port, uint64_t now) {
+    const std::string here = "http://127.0.0.1:" + std::to_string(port) + "/";
+    uint64_t pid = 0;
+    {
+        std::lock_guard<std::mutex> g(agents_mu_);
+        for (const auto& a : agents_)
+            if (a.url == here && now - a.seen < 90000) {
+                if (a.kind == "chat") pid = ~0ull;
+                else pid = a.pid;
+            }
+    }
+    if (!pid) return false;
+    return pid == ~0ull ? be_.program_running(kChatAgent) : app_seen_ && pid == app_pid_;
+}
+
 void Server::web_step() {
     int want;
     {
@@ -561,6 +580,7 @@ void Server::web_step() {
     if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t < web_reopen_at_) return;
     if (t - web_tried_ < 3000 && !(web_reopening_ && web_tried_ < web_reopen_at_)) return;
     web_tried_ = t;
+    if (web_taken(want, t)) return;
     std::string err;
     int fd = open_listener(want, true, 16, err);
     if (fd < 0) {
@@ -1253,13 +1273,40 @@ std::string Server::report_info() {
     return t;
 }
 
+// One flat colour from edge to edge: each block of the picture is coded as
+// the one before it, so its bytes repeat.
+bool jpeg_is_flat(const char* p, size_t n) {
+    constexpr size_t kPart = 256, kLongest = 64;
+    if (n < 16 * (kPart + kLongest)) return false;
+    for (int part = 2; part < 8; part++) {
+        const char* a = p + n / 8 * (size_t)part;
+        bool repeats = false;
+        for (size_t step = 1; step <= kLongest && !repeats; step++) repeats = memcmp(a, a + step, kPart) == 0;
+        if (!repeats) return false;
+    }
+    return true;
+}
+
+bool take_picture(Backend& be, char* buf, size_t cap, size_t& n, bool overlays, bool look, std::string& err) {
+    bool ok = be.screen_jpeg(buf, cap, n, overlays, err);
+    if (ok && (!look || !jpeg_is_flat(buf, n))) return true;
+    size_t other = 0;
+    std::string e2;
+    if (be.screen_jpeg(buf, cap, other, !overlays, e2) && (!ok || !jpeg_is_flat(buf, other))) {
+        n = other;
+        return true;
+    }
+    // The screen is that colour: its picture was written over.
+    return ok && be.screen_jpeg(buf, cap, n, overlays, err);
+}
+
 void Server::send_screen(int fd, const std::string& query) {
     looked();
     std::string err;
     size_t n = 0;
     PictureBuffer pic(false, 15000);
     if (!pic) err = "another picture of the screen is still on its way; try again in a moment";
-    else if (be_.screen_jpeg(pic.data(), PictureBuffer::kSize, n, query_get(query, "overlays") == "1", err)) err.clear();
+    else if (take_picture(be_, pic.data(), PictureBuffer::kSize, n, query_get(query, "overlays") == "1", true, err)) err.clear();
     int status = err.empty() ? 200 : 503;
     std::string body;
     if (!err.empty()) {
@@ -1872,6 +1919,11 @@ void Server::handle(const std::string& method, const std::string& path, const st
             res["address"] = hex(a);
             res["bytes"] = (double)b.size();
         } else if (path == "/v1/memory/search" && post) {
+            struct Long {   // seconds of work: behind whatever else runs
+                Backend& be;
+                Long(Backend& b) : be(b) { be.prompt_thread(false); }
+                ~Long() { be.prompt_thread(true); }
+            } in_no_hurry{be_};
             std::string cmp = req["cmp"].str("eq");
             if (req["new"].boolean(false) || !search_.state()["active"].boolean()) {
                 VType t;

@@ -221,6 +221,19 @@ bool Input::wait(int ms) {
     return !cancel_;
 }
 
+bool Input::pad_send(std::string& err) {
+    if (be_.pad_set(pad_, err)) return true;
+    // The console dropped the controller it had (it does when what's on the
+    // screen changes), and refuses its old handle from then on: a new one.
+    std::string first = err;
+    be_.pad_detach();
+    be_.sleep_ms(100);
+    if (!be_.pad_set(PadState(), err)) return false;
+    if (note) note("virtual controller: plugged in again (" + first + ")");
+    be_.sleep_ms(kAttachMs);
+    return pad_ == PadState() || be_.pad_set(pad_, err);
+}
+
 bool Input::apply(std::string& err) {
     if (!be_.pad_attached()) {
         // Nothing to press: it isn't plugged in for that.
@@ -231,7 +244,7 @@ bool Input::apply(std::string& err) {
         if (note) note("virtual controller: plugged in for " + name_of(by_));
         be_.sleep_ms(kAttachMs);
     }
-    return be_.pad_set(pad_, err);
+    return pad_send(err);
 }
 
 void Input::use(const std::string& who, int ms) {

@@ -297,6 +297,8 @@ public:
         return true;
     }
 
+    // As the main thread's (OpenCodeNX.json); 0x3B is libnx's for threads.
+    void prompt_thread(bool on) override { svcSetThreadPriority(CUR_THREAD_HANDLE, on ? 0x2C : 0x3B); }
     void sleep_ms(int ms) override { svcSleepThread((s64)ms * 1000000ll); }
     uint64_t now_ms() override { return armTicksToNs(armGetSystemTick()) / 1000000ull; }
 

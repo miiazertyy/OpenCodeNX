@@ -2908,7 +2908,7 @@ void Engine::history_unit(const SessionInfo& s, const HistoryPlan& h, size_t i, 
         const ToolState& st = tp->state;
         if (st.status == "completed") t.text = h.pruned.count(tp->id) ? "[Old tool output cleared to save context. Run the tool again if needed.]" : st.output;
         else if (st.status == "error") { t.text = "Error: " + st.error; t.tool_error = true; }
-        else { t.text = "[Tool execution was interrupted]"; t.tool_error = true; }
+        else { t.text = "[Cut off before it answered. What it was doing may have happened all the same: check before running it again.]"; t.tool_error = true; }
         capped(t.text);
         for (const auto& att : st.metadata["attachments"].elements()) {
             if (!h.images) continue;

@@ -82,16 +82,20 @@ Json FakeBackend::info() {
     return j;
 }
 
-bool FakeBackend::screen_jpeg(char* buf, size_t cap, size_t& size, bool, std::string& err) {
+bool FakeBackend::screen_jpeg(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) {
     std::lock_guard<std::mutex> g(mu_);
-    if (screen_.size() > cap) { err = "the picture is bigger than its buffer"; return false; }
-    memcpy(buf, screen_.data(), screen_.size());
-    size = screen_.size();
+    const std::string& now = plain_set_ && !overlays ? plain_ : screen_;
+    if (now.empty()) { err = "the screenshot failed (2206-0112, 0xe0ce)"; return false; }
+    if (now.size() > cap) { err = "the picture is bigger than its buffer"; return false; }
+    memcpy(buf, now.data(), now.size());
+    size = now.size();
     return true;
 }
 
-bool FakeBackend::pad_set(const PadState& s, std::string&) {
+bool FakeBackend::pad_set(const PadState& s, std::string& err) {
     std::lock_guard<std::mutex> g(mu_);
+    if (!attached_) pad_dropped = false;
+    if (pad_dropped) { err = "setting the controller failed (2202-3602, 0x1c24ca)"; return false; }
     attached_ = true;
     char b[96];
     snprintf(b, sizeof b, " %d %d %d %d", s.lx, s.ly, s.rx, s.ry);
