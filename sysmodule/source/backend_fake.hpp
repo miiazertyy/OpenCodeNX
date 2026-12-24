@@ -17,7 +17,7 @@ class FakeBackend : public Backend {
 public:
     FakeBackend();
     Json info() override;
-    bool screen_jpeg(std::string& out, bool overlays, std::string& err) override;
+    bool screen_jpeg(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) override;
     bool pad_set(const PadState& s, std::string& err) override;
     void pad_detach() override;
     bool pad_attached() override;

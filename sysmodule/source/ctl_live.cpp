@@ -46,7 +46,7 @@ namespace {
 constexpr uint64_t kQuietMs = 3000;      // held with nothing heard this long: let go
 constexpr size_t kMaxMessage = 4096;     // a browser's message, at most
 constexpr int kDefaultFps = 15;
-constexpr size_t kPictureBuffer = 0x80000;     // the console's capture needs 512 KB
+constexpr uint64_t kSlowPictureMs = 2000;      // a screenshot waits this long for a picture on its way to a browser
 constexpr uint64_t kButtonMask = 0xffffull | BTN_HOME | BTN_CAPTURE;
 
 uint64_t now_ms() {
@@ -244,6 +244,40 @@ void Server::live(int fd, const std::string& ws_key, bool video, const std::stri
     if (!send_all(fd, head.data(), head.size())) return;
     if (video) live_video(fd, query);
     else live_input(fd);
+}
+
+// ── The pictures' buffer ──
+
+namespace {
+alignas(0x1000) char g_picture[PictureBuffer::kSize];
+std::mutex g_picture_mu;
+std::condition_variable g_picture_cv;
+bool g_picture_taken = false;
+int g_picture_wanted = 0;   // screenshots waiting for it
+}  // namespace
+
+PictureBuffer::PictureBuffer(bool live, int ms) {
+    std::unique_lock<std::mutex> g(g_picture_mu);
+    if (!live) g_picture_wanted++;
+    mine_ = g_picture_cv.wait_for(g, std::chrono::milliseconds(ms), [&] { return !g_picture_taken && (!live || !g_picture_wanted); });
+    if (!live) g_picture_wanted--;
+    if (mine_) g_picture_taken = true;
+}
+
+PictureBuffer::~PictureBuffer() {
+    if (!mine_) return;
+    {
+        std::lock_guard<std::mutex> g(g_picture_mu);
+        g_picture_taken = false;
+    }
+    g_picture_cv.notify_all();
+}
+
+char* PictureBuffer::data() const { return g_picture; }
+
+bool PictureBuffer::wanted() {
+    std::lock_guard<std::mutex> g(g_picture_mu);
+    return g_picture_wanted > 0;
 }
 
 // Counts an open live session for the dot on the screen, which stays on
@@ -500,21 +534,11 @@ void Server::video_reader() {
 // of each H.264 message; and what the browser asks for.
 struct Server::LiveOut {
     LiveOut(int fd_, Backend& be_, Server& s) : fd(fd_), be(be_), srv(s) {}
-    ~LiveOut() { free(pic); }
     LiveOut(const LiveOut&) = delete;
     LiveOut& operator=(const LiveOut&) = delete;
     int fd;
     Backend& be;
     Server& srv;
-    // The JPEG pictures' buffer: taken once for the whole stream, as 512 KB
-    // taken and given back for each picture soon can't be found whole in
-    // the sysmodule's heap, which froze the picture after the first one.
-    // Given back while the game's video plays instead.
-    char* pic = nullptr;
-    void drop_picture_buffer() {
-        free(pic);
-        pic = nullptr;
-    }
     WsIn w;
     int fps = kDefaultFps;
     bool overlays = false, ok = true, key_asked = false;
@@ -554,17 +578,27 @@ struct Server::LiveOut {
         uint64_t t0 = now_ms();
         std::string err;
         size_t n = 0;
-        if (!pic) pic = (char*)malloc(kPictureBuffer);
-        if (!pic) {
-            size_t hs = 0, hf = 0, hp = 0;
-            err = "the sysmodule is short of memory for the picture (it needs 512 KB in one piece";
-            if (be.heap(hs, hf, hp)) err += "; " + std::to_string(hf / 1024) + " KB of its " + std::to_string(hs / 1024) + " KB are free";
-            err += "): close the console page in other browsers, or open the OpenCodeNX app, which shows it instead";
-        } else if (be.screen_jpeg_into(pic, kPictureBuffer, n, overlays, err)) {
-            err.clear();
-            std::string h = ws_head(2, n + 1) + '\x01';
-            ok = ok && send_all(fd, h.data(), h.size()) && send_all(fd, pic, n);
-            pictures++;
+        {
+            PictureBuffer pic(true, 200);
+            if (!pic) return now_ms() + 20;   // a screenshot is being taken
+            if (be.screen_jpeg(pic.data(), PictureBuffer::kSize, n, overlays, err)) {
+                err.clear();
+                std::string h = ws_head(2, n + 1) + '\x01';
+                ok = ok && send_all(fd, h.data(), h.size());
+                // In pieces: a browser that doesn't keep up isn't waited for
+                // while a screenshot needs the buffer (it connects again).
+                uint64_t sent_from = now_ms();
+                for (size_t at = 0; ok && at < n;) {
+                    size_t k = std::min<size_t>(n - at, 16 * 1024);
+                    ok = send_all(fd, pic.data() + at, k);
+                    at += k;
+                    if (ok && at < n && PictureBuffer::wanted() && now_ms() - sent_from > kSlowPictureMs) {
+                        srv.note("live picture: the browser is too slow, and a screenshot waits");
+                        ok = false;
+                    }
+                }
+                pictures++;
+            }
         }
         if (!err.empty() && err != last_err) {
             srv.note("live picture: " + err);
@@ -575,7 +609,6 @@ struct Server::LiveOut {
     }
     // The start of an H.264 message of n bytes: [2][8 bytes of time][...].
     bool video_head(uint64_t ts, size_t n) {
-        if (pic) drop_picture_buffer();
         char h[9];
         h[0] = 2;
         for (int i = 0; i < 8; i++) h[1 + i] = (char)(ts >> (8 * i));
@@ -612,7 +645,6 @@ void Server::live_video(int fd, const std::string& query) {
     o.can_sound = tap;
     if (tap) video_from_tap(o, gen);
     else video_from_recorder(o, gen, want && video_watch(true));
-    o.drop_picture_buffer();
     if (!o.w.closed)
         ws_send(fd, 8, gen != video_gen_ ? close_payload(4000, "another browser is watching the live picture") : close_payload(1000, ""));
     note("live picture: stopped after " + std::to_string(o.pictures) + " pictures and " + std::to_string(o.video_frames) + " video frames" +

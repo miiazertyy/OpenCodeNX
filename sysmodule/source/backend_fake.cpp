@@ -82,9 +82,11 @@ Json FakeBackend::info() {
     return j;
 }
 
-bool FakeBackend::screen_jpeg(std::string& out, bool, std::string&) {
+bool FakeBackend::screen_jpeg(char* buf, size_t cap, size_t& size, bool, std::string& err) {
     std::lock_guard<std::mutex> g(mu_);
-    out = screen_;
+    if (screen_.size() > cap) { err = "the picture is bigger than its buffer"; return false; }
+    memcpy(buf, screen_.data(), screen_.size());
+    size = screen_.size();
     return true;
 }
 

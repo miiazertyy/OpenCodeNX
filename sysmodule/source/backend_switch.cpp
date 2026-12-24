@@ -69,50 +69,29 @@ public:
         return j;
     }
 
-    bool screen_jpeg(std::string& out, bool overlays, std::string& err) override {
+    bool screen_jpeg(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) override {
         if (!hosversionAtLeast(9, 0, 0)) { err = "screenshots need firmware 9.0.0 or later"; return false; }
         std::lock_guard<std::mutex> g(caps_mu_);
-        if (!caps_) {
-            Result rc = capsscInitialize();
-            if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
-            caps_ = true;
+        Result rc = 0;
+        // Twice: the service's session is opened again when a capture fails.
+        for (int i = 0; i < 2; i++) {
+            if (!caps_) {
+                rc = capsscInitialize();
+                if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
+                caps_ = true;
+            }
+            u64 n = 0;
+            rc = capsscCaptureJpegScreenShot(&n, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
+            if (R_SUCCEEDED(rc) && n) {
+                size = n > cap ? cap : (size_t)n;
+                return true;
+            }
+            capsscExit();
+            caps_ = false;
+            if (!i) svcSleepThread(150000000ll);
         }
-        // The capture needs a 512 KB buffer, though a picture is usually
-        // 100 to 300 KB: the buffer is cut down to the picture before it's
-        // copied out, so the two are never both whole.
-        const size_t cap = 0x80000;
-        void* buf = malloc(cap);
-        if (!buf) { err = "the sysmodule is short of memory for a screenshot right now; try again in a moment"; return false; }
-        u64 size = 0;
-        Result rc = capsscCaptureJpegScreenShot(&size, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
-        if (R_FAILED(rc)) { free(buf); err = rc_text("the screenshot", rc); return false; }
-        if (size > cap) size = cap;
-        void* small = realloc(buf, size ? size : 1);   // shrinks in place
-        if (small) buf = small;
-        size_t hs = 0, hf = 0, hp = 0;
-        if (heap(hs, hf, hp) && hf < size + 64 * 1024) {
-            free(buf);
-            err = "the sysmodule is short of memory for a screenshot right now; try again in a moment";
-            return false;
-        }
-        out.assign((const char*)buf, size);
-        free(buf);
-        return true;
-    }
-
-    bool screen_jpeg_into(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) override {
-        if (!hosversionAtLeast(9, 0, 0)) { err = "screenshots need firmware 9.0.0 or later"; return false; }
-        std::lock_guard<std::mutex> g(caps_mu_);
-        if (!caps_) {
-            Result rc = capsscInitialize();
-            if (R_FAILED(rc)) { err = rc_text("caps:sc", rc); return false; }
-            caps_ = true;
-        }
-        u64 n = 0;
-        Result rc = capsscCaptureJpegScreenShot(&n, buf, cap, overlays ? ViLayerStack_Default : ViLayerStack_Screenshot, 1000000000ull);
-        if (R_FAILED(rc)) { err = rc_text("the screenshot", rc); return false; }
-        size = n > cap ? cap : (size_t)n;
-        return true;
+        err = R_FAILED(rc) ? rc_text("the screenshot", rc) : std::string("the console gave an empty picture");
+        return false;
     }
 
     bool heap(size_t& size, size_t& free_bytes, size_t& peak) override {

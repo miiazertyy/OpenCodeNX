@@ -4,13 +4,14 @@
 #include "ctl.hpp"
 #include "../../src/core/hekate.hpp"
 
-// The heap is always taken in full, so it is the sysmodule's RAM. 1.78 MB
-// covers the socket pool (384 KB), four request threads (64 KB stacks), a
-// screenshot (512 KB while it's captured) and, while something controls the
-// console, the dot on the screen (about 290 KB: the GPU's transfer memory
-// and its layer's buffers); "memory:" lines in logs/sysmodule.log show how much is
+// The heap is always taken in full: with the buffer the screen's pictures
+// are captured into (512 KB, beside it: PictureBuffer), it is the
+// sysmodule's RAM, 1.78 MB. It covers the socket pool (384 KB), four
+// request threads (64 KB stacks) and, while something controls the console,
+// the dot on the screen (about 290 KB: the GPU's transfer memory and its
+// layer's buffers); "memory:" lines in logs/sysmodule.log show how much is
 // used, and a request that would run it out is answered 503.
-#define INNER_HEAP_SIZE 0x1C8000
+#define INNER_HEAP_SIZE 0x148000
 
 namespace ocnxd { Backend* switch_backend(); }
 

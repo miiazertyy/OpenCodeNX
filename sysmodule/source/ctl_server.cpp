@@ -1148,6 +1148,15 @@ void Server::connection(int fd, bool web_port) {
             note_heap(false);
             return;
         }
+        // A screenshot goes out from its own buffer: however little of the
+        // heap is free.
+        if (live_path == "/v1/screen.jpg" && method == "GET" && allowed_here()) {
+            send_screen(fd, query);
+            done_with(fd);
+            conns_--;
+            note_heap(false);
+            return;
+        }
         size_t hsize = 0, hfree = 0, hpeak = 0;
         bool known = be_.heap(hsize, hfree, hpeak);
         if (clen > kMaxBody) {
@@ -1242,6 +1251,30 @@ std::string Server::report_info() {
              " events, " + std::to_string(lim.sessions) + " sessions\n";
     t += "\nSysmodule status (GET /v1/status):\n" + status_json().dump(2) + "\n";
     return t;
+}
+
+void Server::send_screen(int fd, const std::string& query) {
+    looked();
+    std::string err;
+    size_t n = 0;
+    PictureBuffer pic(false, 15000);
+    if (!pic) err = "another picture of the screen is still on its way; try again in a moment";
+    else if (be_.screen_jpeg(pic.data(), PictureBuffer::kSize, n, query_get(query, "overlays") == "1", err)) err.clear();
+    int status = err.empty() ? 200 : 503;
+    std::string body;
+    if (!err.empty()) {
+        Json j = Json::object();
+        j["ok"] = false;
+        j["error"] = err;
+        body = j.dump();
+        n = body.size();
+    }
+    std::string head = "HTTP/1.1 " + std::to_string(status) + " " + status_text(status) + "\r\nContent-Type: " +
+                       (err.empty() ? "image/jpeg" : "application/json") + "\r\nContent-Length: " + std::to_string(n) +
+                       "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+    bool sent = send_all(fd, head.data(), head.size()) && send_all(fd, err.empty() ? pic.data() : body.data(), n);
+    if (!err.empty()) note("screenshot: " + err);
+    else if (!sent) note("screenshot: it couldn't be sent (" + std::to_string(n / 1024) + " KB)");
 }
 
 void Server::send_report(int fd) {
@@ -1728,13 +1761,6 @@ void Server::handle(const std::string& method, const std::string& path, const st
 
     if (path == "/v1/status" && get) {
         res = status_json();
-    } else if (path == "/v1/screen.jpg" && get) {
-        std::string jpg;
-        looked();
-        if (!be_.screen_jpeg(jpg, query_get(query, "overlays") == "1", err)) return fail(503, err);
-        type = "image/jpeg";
-        out = std::move(jpg);
-        return;
     } else if (path == "/v1/overlay" && get) {
         // The overlay, every half second while its panel is open.
         std::lock_guard<std::mutex> g(ovl_mu_);

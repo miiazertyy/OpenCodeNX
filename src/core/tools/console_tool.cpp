@@ -198,6 +198,12 @@ public:
 private:
     static bool look(const console::Target& t, ToolResult& r) {
         console::Reply s = console::call(t, "GET", "/v1/screen.jpg");
+        // Asked again when the console was busy with another picture (or its
+        // sysmodule, an older one, short of memory for it).
+        for (int i = 0; i < 4 && s.status == 503 && !(t.cancel && t.cancel->load()); i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400 << i));
+            s = console::call(t, "GET", "/v1/screen.jpg");
+        }
         if (!s.ok()) {
             r.output += (r.output.empty() ? "" : "\n") + std::string("(no screenshot: ") + s.message() + ")";
             return false;

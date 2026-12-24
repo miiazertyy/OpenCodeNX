@@ -64,11 +64,14 @@ servers do the same (`src/core/accept_health.hpp`), and say so in
 ### Memory
 
 The sysmodule takes about 2.2 MB of the system's memory while it runs: its
-code (about 300 KB), a 128 KB main stack and a 1.78 MB heap, which holds
-the socket pool (384 KB), four request threads with 64 KB stacks, for
-the moment it's taken, a screenshot (512 KB) and, while the console is
+code (about 300 KB), a 128 KB main stack, a 512 KB buffer for the
+pictures of the screen and a 1.28 MB heap, which holds the socket pool
+(384 KB), four request threads with 64 KB stacks and, while the console is
 controlled or watched, the dot on its screen (about 290 KB: the GPU's
-transfer memory and its layer's buffers, let go of after a minute off). A request body is 512 KB at
+transfer memory and its layer's buffers, let go of after a minute off).
+The pictures' buffer is theirs alone: screenshots and the live view take
+turns with it (a screenshot goes first), so they work however little of
+the heap is free. A request body is 512 KB at
 most and nests lists and objects 32 deep at most; input steps are built
 one at a time from the body's text, and a recording is written as text,
 so a minute of stick moves stays a few hundred KB. A request that would

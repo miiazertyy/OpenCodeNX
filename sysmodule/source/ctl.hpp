@@ -117,23 +117,34 @@ constexpr uint64_t kDotHoldMs = 3000;      // input steps and screenshots count 
 constexpr uint64_t kDotReleaseMs = 60000;  // off this long: its layer and memory go back
 constexpr uint64_t kDotRetryMs = 10000;    // after it failed to show
 
+// The screen's pictures are captured into one buffer, set aside for good.
+// Taken from the heap for each picture, 512 KB in one piece soon couldn't
+// be found (requests, the dot and the browsers cut the heap up, and the live
+// view held a second one), and screenshots failed until a restart. One
+// picture at a time; a screenshot goes ahead of the live view's next one.
+class PictureBuffer {
+public:
+    static constexpr size_t kSize = 0x80000;
+    PictureBuffer(bool live, int ms);   // waits up to ms for it
+    ~PictureBuffer();
+    PictureBuffer(const PictureBuffer&) = delete;
+    PictureBuffer& operator=(const PictureBuffer&) = delete;
+    explicit operator bool() const { return mine_; }
+    char* data() const;
+    static bool wanted();   // a screenshot waits for it
+
+private:
+    bool mine_ = false;
+};
+
 // What the console does. Every call returns false and sets err on failure.
 class Backend {
 public:
     virtual ~Backend() {}
     virtual Json info() = 0;  // firmware, Atmosphere, what works
-    virtual bool screen_jpeg(std::string& out, bool overlays, std::string& err) = 0;
-    // The same into a buffer the caller keeps (the live picture's, cap
-    // bytes: 512 KB for the console's capture), so nothing is allocated
-    // for each picture.
-    virtual bool screen_jpeg_into(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) {
-        std::string out;
-        if (!screen_jpeg(out, overlays, err)) return false;
-        if (out.size() > cap) { err = "the picture is bigger than its buffer"; return false; }
-        memcpy(buf, out.data(), out.size());
-        size = out.size();
-        return true;
-    }
+    // The screen as a JPEG picture, into the caller's buffer (cap bytes:
+    // the console's capture needs 512 KB, PictureBuffer).
+    virtual bool screen_jpeg(char* buf, size_t cap, size_t& size, bool overlays, std::string& err) = 0;
 
     // The virtual controller. pad_set attaches it on first use.
     virtual bool pad_set(const PadState& s, std::string& err) = 0;
@@ -458,6 +469,7 @@ private:
     // whole in memory (GET /v1/report.zip, /console/v1/report.zip on the Web
     // UI's port).
     void send_report(int fd);
+    void send_screen(int fd, const std::string& query);   // GET /v1/screen.jpg
     std::string report_info();
     std::mutex report_mu_;
     void live_input(int fd);
