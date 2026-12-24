@@ -115,6 +115,7 @@ int run(const Options& o, const std::atomic<bool>* stop) {
             why = give_back ? "asked to quit" : "OpenCodeNX is opening";
             break;
         }
+        if (tick % 4 == 0) eng.note_working(platform::process_id());
         // Reading (pages, the event stream) doesn't keep it: a browser tab
         // left open would hold the system's memory for good.
         int64_t last = std::max<int64_t>(srv.last_action_ms(), started);

@@ -53,6 +53,8 @@ public:
     int app_front(uint64_t) override { return !menu_says ? -1 : game_front || menu_stale ? 1 : 0; }
     // sleep_ms also takes real time: a millisecond for each of these.
     std::atomic<int> real_per_ms{0};
+    std::atomic<uint64_t> alive_pid{0};   // the one that runs
+    bool process_alive(uint64_t pid) override { return pid == alive_pid.load(); }
     // Processes /v1/agent/close ended.
     std::vector<uint64_t> stopped_pids;
     bool process_stop(uint64_t pid, std::string& err) override {

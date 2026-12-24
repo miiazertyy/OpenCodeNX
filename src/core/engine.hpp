@@ -219,7 +219,18 @@ public:
         std::lock_guard<std::recursive_mutex> lk(mu_);
         closing_for_ = what;
     }
-    int resume_saved(int64_t max_age_s = 30 * 60);
+    // An end without a word (closed from the HOME menu or Settings, a crash,
+    // the power) runs none of that. So while turns run, whoever runs them
+    // notes them as it goes, once a second at most: note_working() writes
+    // <data>/resume-live.json with its process id and when, and removes it
+    // when nothing runs. Once that process is gone, the sysmodule makes it
+    // the note a clean exit leaves; taken with others_gone, which says so
+    // (OpenCodeNX has its port: neither another one nor the chat agent
+    // runs). A task that was carried on kMaxCarried times and cut off again
+    // each time stays as it is: it may be what ends them.
+    static constexpr int kMaxCarried = 2;
+    void note_working(uint64_t pid);
+    int resume_saved(int64_t max_age_s = 30 * 60, bool others_gone = false);
     // Stops the turn. Prompts queued behind it stay, parked, until the user
     // sends them again (queue_send) or removes them.
     void abort(const std::string& session_id);
@@ -406,6 +417,12 @@ private:
     // they're next needed. How many went.
     size_t let_go_idle(const std::string& keep);
     std::string closing_for_;
+    // The sessions at work (a subagent's: its parent), and as last noted in
+    // resume-live.json, with how often each was carried on after a cut.
+    std::vector<std::string> at_work(const std::string& session = "");
+    std::vector<std::string> noted_;
+    int64_t noted_at_ = 0;
+    std::map<std::string, int> carried_;
     void leave_to_app(const std::string& id);
     std::string fork_files(const std::string& id, const std::string& up_to);
     std::vector<llm::ToolSpec> tool_specs(const std::string& session_id, const AgentInfo& agent, const ModelInfo& m);

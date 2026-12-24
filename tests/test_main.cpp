@@ -4534,6 +4534,86 @@ TEST(engine_resume_cut_off_turns) {
     vfs::remove_tree("/rsm");
 }
 
+// Ended without a word (killed from the HOME menu or Settings, a crash, the
+// power): the turn was noted as it ran (note_working), and whoever runs next
+// carries it on, twice at most if it's cut off again each time.
+TEST(engine_resume_killed_turns) {
+    auto text_reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm srv;
+    srv.replies = {text_reply("working"), text_reply("again"), text_reply("and again"), text_reply("no")};
+    CHECK(srv.start());
+    vfs::remove_tree("/rsk");
+    vfs::mkdirs("/rsk/data");
+    const std::string live = "/rsk/data/resume-live.json";
+    vfs::write_file("/rsk/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {}}}}, \"model\": \"fake/m\"}");
+    std::string sid, note;
+    // The note as the turn runs, kept as if the process had ended there.
+    auto turn = [&](Engine& e, const std::function<void()>& start) {
+        note.clear();
+        srv.hook = [&](size_t) {
+            e.note_working(4242);
+            vfs::read_file(live, note);
+        };
+        start();
+        e.wait_idle(sid);
+        for (int i = 0; i < 100 && e.working(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        e.note_working(4242);
+        CHECK(!vfs::exists(live));   // it ended: nothing to carry on
+    };
+    {
+        Engine e;
+        e.init("/rsk/data", "/rsk");
+        e.config().auto_compact = false;
+        sid = e.create_session();
+        CHECK(e.set_session_model(sid, "fake/m"));
+        e.note_working(4242);
+        CHECK(!vfs::exists(live));   // nothing at work
+        turn(e, [&] {
+            PromptInput p;
+            p.session_id = sid;
+            p.text = "do the task";
+            e.prompt(p);
+        });
+        Json j = Json::parse_or(note);
+        CHECK(j["pid"].integer(0) == 4242 && j["sessions"].size() == 1 && j["sessions"][0].str() == sid && j["tries"].size() == 0);
+        // A clean exit leaves the other note instead.
+        vfs::write_file(live, note);
+        CHECK(!e.save_resume() && vfs::exists(live));   // not its own
+        e.shutdown();
+    }
+    for (int k = 1; k <= 3; k++) {
+        Engine e;
+        e.init("/rsk/data", "/rsk");
+        e.config().auto_compact = false;
+        vfs::write_file(live, note);
+        CHECK_EQ(e.resume_saved(), 0);   // it may run still
+        CHECK(vfs::exists(live));
+        // The second time, the console went off with it.
+        if (k == 2) note = Json::parse_or(note).set("up", (int64_t)4000000000).dump(), vfs::write_file(live, note);
+        if (k == 3) {
+            CHECK_EQ(e.resume_saved(1800, true), 0);   // cut off twice since: it stays
+            CHECK(!vfs::exists(live));
+            e.shutdown();
+            break;
+        }
+        turn(e, [&] {
+            CHECK_EQ(e.resume_saved(1800, true), 1);
+            CHECK_EQ(e.resume_saved(1800, true), 0);
+        });
+        CHECK_EQ(Json::parse_or(note)["tries"][sid].integer(0), (int64_t)k);
+        CHECK(srv.bodies.size() == (size_t)k + 1 &&
+              contains(srv.bodies.back(), k == 1 ? "was ended while you were working" : "The console went off or crashed"));
+        e.shutdown();
+    }
+    srv.hook = nullptr;
+    vfs::remove_tree("/rsk");
+}
+
 // The agent's restart through hekate: the entry Atmosphère boots from,
 // hekate's payload set to boot it at once (Erista), its ini changed for one
 // start (Mariko) and put back; the power tool carries the session on after.
@@ -11883,12 +11963,40 @@ TEST(chat_agent_handover) {
     for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(sys.web_listening());
 
+    // Killed in the middle of a task: the note it kept as it ran does the
+    // same, once its process is gone.
+    {
+        std::string err;
+        oc::Server app(e);
+        CHECK(app.start(webp, "", &err));
+        be.alive_pid = 77;
+        vfs::write_file("/och/data/resume-live.json", "{\"time\": " + std::to_string((long long)time(nullptr)) +
+                                                          ", \"up\": 0, \"pid\": 77, \"sessions\": [\"ses_gone\"], \"tries\": {}}");
+        app.stop();
+    }
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.web_listening());
+    std::this_thread::sleep_for(std::chrono::milliseconds(2500));
+    CHECK_EQ(starts.load(), 3);   // still running
+    CHECK(vfs::exists("/och/data/resume-live.json"));
+    be.alive_pid = 0;
+    for (int i = 0; i < 100 && starts.load() < 4; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK_EQ(starts.load(), 4);
+    CHECK(!vfs::exists("/och/data/resume-live.json"));
+    for (int i = 0; i < 100 && vfs::exists("/och/data/resume.json"); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!vfs::exists("/och/data/resume.json"));
+    vfs::read_file("/och/data/logs/sysmodule.log", wlog);
+    CHECK(contains(wlog, "OpenCodeNX was ended in the middle of a task: starting the chat agent to carry it on"));
+    for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!agent_on.load() && sys.web_listening());
+
     // Without 20 MB of system memory free, the button doesn't start it (the
     // console would load 3.5 MB of it before it could check for itself).
     be.sys_free = 15 << 20;
     body = http_call(webp, "POST", "/console/chat", "", "", &st);
     CHECK(contains(Json::parse_or(body)["agent"].str(), "not enough system memory for the chat: 15 MB free, and it needs 20 MB"));
-    CHECK_EQ(starts.load(), 3);
+    CHECK_EQ(starts.load(), 4);
     be.sys_free = -1;
 
     // Turned off in the app: the console page stays, nothing starts.
@@ -11902,7 +12010,7 @@ TEST(chat_agent_handover) {
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
     body = http_call(webp, "POST", "/console/chat", "", "", &st);
     CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
-    CHECK_EQ(starts.load(), 3);
+    CHECK_EQ(starts.load(), 4);
 
     agent_stop = true;
     sys.stop();

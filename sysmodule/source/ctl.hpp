@@ -198,6 +198,8 @@ public:
     // Ends one process (OpenCodeNX paused behind the HOME menu, which holds
     // its port and answers nothing).
     virtual bool process_stop(uint64_t pid, std::string& err) { (void)pid; err = "closing a program isn't possible here"; return false; }
+    // Whether that process runs (true where it isn't known).
+    virtual bool process_alive(uint64_t pid) { (void)pid; return true; }
     // The sysmodule's own heap, so a request that would run it out is turned
     // away instead of crashing the console. False where it isn't known.
     // peak is the most of it ever taken from the system (what INNER_HEAP_SIZE
@@ -624,6 +626,11 @@ private:
     std::string note_last_;
     int note_repeats_ = 0;
     int web_bind_errno_ = -1;
+    // After it takes the port: whether whoever had it was ended without a
+    // word in the middle of a task (resume-live.json), looked at every 2 s
+    // for a minute.
+    bool take_live_note();
+    uint64_t live_until_ = 0, live_checked_ = 0;
     std::mutex q_mu_;
     std::condition_variable q_cv_;
     std::deque<std::pair<int, bool>> queue_;   // fd, on the Web UI's port

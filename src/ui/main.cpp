@@ -380,12 +380,13 @@ int main(int argc, char** argv) {
         // What happens to the WebUI's port when it stops working (the
         // network went down or came back), for reports.
         srv.note = [](const std::string& line) { agentd::log_line(std::string(kDataDir) + "/logs/server.log", line); };
-        if (eng.config().server_enabled) srv.start(eng.config().server_port, eng.config().server_password, &err);
+        bool port = !eng.config().server_enabled || srv.start(eng.config().server_port, eng.config().server_password, &err);
         // A task cut off when OpenCodeNX (or the chat agent, which let go of
         // the port just now) closed carries on; after the agent's restart,
         // hekate_ipl.ini goes back as it was (if the sysmodule hasn't).
         if (platform::is_switch()) oc::hekate::restore_ini();
-        eng.resume_saved();
+        eng.resume_saved(30 * 60, port);
+        int64_t noted = 0;   // when the turns at work were noted, should it be ended without a word
 
         App app(eng, &srv, gfx, 1280, 720);
         app.set_base_font_px(base_px);
@@ -405,6 +406,10 @@ int main(int argc, char** argv) {
             if (f != focus) {   // back from the HOME menu or an overlay: draw again
                 focus = f;
                 app.invalidate();
+            }
+            if (now - noted >= 1000) {
+                noted = now;
+                eng.note_working(platform::process_id());
             }
             padUpdate(&pad);
             u64 down = padGetButtonsDown(&pad);

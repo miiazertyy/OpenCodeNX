@@ -1360,32 +1360,66 @@ bool Engine::busy(const std::string& id) {
     return r && (r->busy || r->worker_running);
 }
 
+std::vector<std::string> Engine::at_work(const std::string& session) {
+    std::vector<std::string> ids;
+    Lock lk(mu_);
+    for (auto& kv : sessions_) {
+        if (!kv.second->busy && !kv.second->worker_running && kv.first != session) continue;
+        // A subagent works for its parent's turn: the parent carries on.
+        std::string cur = kv.first;
+        for (int depth = 0; depth < 32; depth++) {
+            SessionRt* r = rt(cur);
+            if (!r || r->info.parent_id.empty()) break;
+            cur = r->info.parent_id;
+        }
+        if (std::find(ids.begin(), ids.end(), cur) == ids.end()) ids.push_back(cur);
+    }
+    return ids;
+}
+
 bool Engine::save_resume(const std::string& why, const std::string& session) {
     Json ids = Json::array();
-    {
-        Lock lk(mu_);
-        std::set<std::string> seen;
-        for (auto& kv : sessions_) {
-            if (!kv.second->busy && !kv.second->worker_running && kv.first != session) continue;
-            // A subagent works for its parent's turn: the parent carries on.
-            std::string cur = kv.first;
-            for (int depth = 0; depth < 32; depth++) {
-                SessionRt* r = rt(cur);
-                if (!r || r->info.parent_id.empty()) break;
-                cur = r->info.parent_id;
-            }
-            if (seen.insert(cur).second) ids.push_back(cur);
+    for (const auto& id : at_work(session)) ids.push_back(id);
+    bool ok = false;
+    if (ids.size()) {
+        Json j = Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids);
+        if (!why.empty()) j["why"] = why;
+        {
+            Lock lk(mu_);
+            if (!closing_for_.empty()) j["for"] = closing_for_;
         }
+        ok = vfs::write_file(data_dir_ + "/resume.json", j.dump());
+        if (!ok) return false;   // resume-live.json still says it
     }
-    std::string path = data_dir_ + "/resume.json";
-    if (ids.empty()) return false;
-    Json j = Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids);
-    if (!why.empty()) j["why"] = why;
-    {
-        Lock lk(mu_);
-        if (!closing_for_.empty()) j["for"] = closing_for_;
+    Lock lk(mu_);
+    if (!noted_.empty()) vfs::remove_file(data_dir_ + "/resume-live.json");
+    noted_.clear();
+    return ok;
+}
+
+void Engine::note_working(uint64_t pid) {
+    std::vector<std::string> ids = at_work();
+    int64_t now = platform::uptime_ms();
+    Lock lk(mu_);
+    std::string path = data_dir_ + "/resume-live.json";
+    if (ids.empty()) {
+        if (!noted_.empty()) vfs::remove_file(path);
+        noted_.clear();
+        carried_.clear();
+        return;
     }
-    return vfs::write_file(path, j.dump());
+    if (ids == noted_ && now - noted_at_ < 60000) return;
+    noted_ = ids;
+    noted_at_ = now;
+    Json list = Json::array(), tries = Json::object();
+    for (const auto& id : ids) list.push_back(id);
+    for (auto it = carried_.begin(); it != carried_.end();) {
+        if (std::find(ids.begin(), ids.end(), it->first) == ids.end()) { it = carried_.erase(it); continue; }
+        tries[it->first] = it->second;
+        ++it;
+    }
+    vfs::write_file_atomic(path, Json::object().set("time", (int64_t)time(nullptr)).set("up", now / 1000)
+                                     .set("pid", (double)pid).set("sessions", list).set("tries", tries).dump());
 }
 
 void Engine::leave_to_app(const std::string& id) {
@@ -1406,9 +1440,11 @@ void Engine::leave_to_app(const std::string& id) {
     vfs::write_file(path, Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids).dump());
 }
 
-int Engine::resume_saved(int64_t max_age_s) {
-    std::string path = data_dir_ + "/resume.json", text;
+int Engine::resume_saved(int64_t max_age_s, bool others_gone) {
+    std::string path = data_dir_ + "/resume.json", live = data_dir_ + "/resume-live.json", text, cut;
     int n = 0;
+    // Read first: the sysmodule may be turning it into the other one now.
+    if (others_gone && vfs::read_file(live, cut)) vfs::remove_file(live);
     if (!lean_.cut && vfs::read_file(data_dir_ + "/resume-app.json", text)) {
         vfs::remove_file(data_dir_ + "/resume-app.json");
         Json j = Json::parse_or(text);
@@ -1429,27 +1465,48 @@ int Engine::resume_saved(int64_t max_age_s) {
         }
         text.clear();
     }
-    if (!vfs::read_file(path, text)) return n;
-    vfs::remove_file(path);
-    Json j = Json::parse_or(text);
-    int64_t age = (int64_t)time(nullptr) - j["time"].integer(0);
-    if (age < 0 || age > max_age_s) return n;
-    std::string closed_for = j["for"].str();
-    for (const auto& id : j["sessions"].elements()) {
-        PromptInput in;
-        in.session_id = id.str();
-        in.synthetic = true;
-        in.text = j["why"].str() == "reboot"
-                      ? "The console has restarted, as you asked with the power tool, and is up again. Carry on with the task "
-                        "from where you stopped; look at the console's screen or state first, since it has just started."
-                  : !closed_for.empty()
-                      ? "OpenCodeNX closed " + closed_for + ", and you carry on in the background without it. Look at the console's screen to "
-                        "see what is open now, and go on with the task from there."
-                      : "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
-                        "from where you stopped; if you were driving the console, look at its screen first, since it may have "
-                        "moved on.";
-        if (!in.session_id.empty() && !busy(in.session_id) && prompt(in)) n++;
+    auto carry_on = [&](const std::string& note) {
+        Json j = Json::parse_or(note);
+        int64_t age = (int64_t)time(nullptr) - j["time"].integer(0);
+        if (age < 0 || age > max_age_s) return;
+        std::string closed_for = j["for"].str();
+        // resume-live.json's: whoever wrote it ended without a word, or the
+        // console did (it had been on for longer than it is now).
+        bool killed = j["pid"].is_number(), console_too = killed && j["up"].integer(0) > platform::uptime_ms() / 1000;
+        for (const auto& id : j["sessions"].elements()) {
+            PromptInput in;
+            in.session_id = id.str();
+            in.synthetic = true;
+            int tries = killed ? (int)j["tries"][in.session_id].integer(0) : 0;
+            if (in.session_id.empty() || tries >= kMaxCarried || busy(in.session_id)) continue;
+            in.text = j["why"].str() == "reboot"
+                          ? "The console has restarted, as you asked with the power tool, and is up again. Carry on with the task "
+                            "from where you stopped; look at the console's screen or state first, since it has just started."
+                      : console_too
+                          ? "The console went off or crashed while you were working, so your last turn was cut off, and it is on again. "
+                            "Carry on with the task from where you stopped; look at the console's screen or state first, since it has "
+                            "just started, and if your last step is what brought it down, go about it another way."
+                      : killed
+                          ? "OpenCodeNX was ended while you were working (closed from the HOME menu or Settings, or a crash), so your last "
+                            "turn was cut off. If a step of yours did that, that step went through. Carry on with the task from where you "
+                            "stopped; look at the console's screen first, since it has moved on."
+                      : !closed_for.empty()
+                          ? "OpenCodeNX closed " + closed_for + ", and you carry on in the background without it. Look at the console's screen to "
+                            "see what is open now, and go on with the task from there."
+                          : "OpenCodeNX closed or opened while you were working, so your last turn was cut off. Carry on with the task "
+                            "from where you stopped; if you were driving the console, look at its screen first, since it may have "
+                            "moved on.";
+            if (!prompt(in)) continue;
+            n++;
+            Lock lk(mu_);
+            if (killed) carried_[in.session_id] = tries + 1;
+        }
+    };
+    if (vfs::read_file(path, text)) {
+        vfs::remove_file(path);
+        carry_on(text);
     }
+    if (!cut.empty()) carry_on(cut);
     return n;
 }
 

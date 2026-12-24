@@ -578,6 +578,14 @@ void Server::web_step() {
         note("starting the chat agent in place of the OpenCodeNX that was closed");
         wake_agent();
     }
+    if (web_fd_ >= 0 && t < live_until_ && t - live_checked_ >= 2000) {
+        live_checked_ = t;
+        if (take_live_note()) {
+            live_until_ = 0;
+            note("OpenCodeNX was ended in the middle of a task: starting the chat agent to carry it on");
+            wake_agent();
+        }
+    }
     if (web_fd_ >= 0 || want <= 0 || t < web_held_until_ || t < web_reopen_at_) return;
     if (t - web_tried_ < 3000 && !(web_reopening_ && web_tried_ < web_reopen_at_)) return;
     web_tried_ = t;
@@ -600,6 +608,8 @@ void Server::web_step() {
         return;
     }
     accept_health_[1] = oc::AcceptHealth();
+    live_until_ = t + 60000;
+    live_checked_ = 0;
     note("port " + std::to_string(want) + ": answering while OpenCodeNX is closed");
     // Whoever said it was on this port is gone (an app that closed without
     // saying so): the overlay shouldn't keep asking it for sessions.
@@ -618,6 +628,33 @@ void Server::web_step() {
         note("a task was running when OpenCodeNX closed: starting the chat agent to carry it on");
         wake_agent();
     }
+}
+
+// OpenCodeNX and the chat agent note the turns they run as they go
+// (Engine::note_working). When that note's process is gone, or the console
+// went off since, it becomes resume.json, as a clean exit leaves it. A task
+// that already took the console down after it was carried on waits for
+// OpenCodeNX to open instead.
+bool Server::take_live_note() {
+    std::string live = data_dir_ + "/resume-live.json", path = data_dir_ + "/resume.json", text;
+    struct stat st;
+    if (stat(live.c_str(), &st) != 0 || stat(path.c_str(), &st) == 0) return false;
+    if (FILE* f = fopen(live.c_str(), "rb")) {
+        char b[1024];
+        size_t n;
+        while ((n = fread(b, 1, sizeof b, f)) > 0 && text.size() < 16384) text.append(b, n);
+        fclose(f);
+    }
+    Json j;
+    if (!Json::parse(text, j) || !j["pid"].is_number()) return false;
+    if ((uint64_t)j["up"].number(0) * 1000 > be_.uptime_ms()) {   // the console was off, or crashed
+        for (const auto& id : j["sessions"].elements())
+            if (j["tries"][id.str()].integer(0) > 0) return false;
+    } else {
+        uint64_t pid = (uint64_t)j["pid"].number(0);
+        if (!pid || be_.process_alive(pid)) return false;
+    }
+    return rename(live.c_str(), path.c_str()) == 0;
 }
 
 // The picker lists the users left to right and keeps the cursor where it

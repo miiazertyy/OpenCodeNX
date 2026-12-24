@@ -826,7 +826,11 @@ working when the app is closed, and updates it with the app.
   when you close the app, the sysmodule starts the chat agent and it
   carries the task on (when there's memory for it); when the app opens
   again, it carries on whatever the chat agent was doing. Otherwise the
-  app picks the task up the next time it opens (within 30 minutes).
+  app picks the task up the next time it opens (within 30 minutes). That
+  goes for any end: closed from the HOME menu or by Settings, a crash, or
+  the console going off (the task is noted on the SD card as it runs). A
+  task that is cut off again each time is carried on twice, then waits for
+  you.
 * **The console's memory comes first:** the sysmodule and the chat agent
   never take the system memory the console needs. When it runs low, the
   chat agent stops (under 6 MB free, or when the system's shared threads,

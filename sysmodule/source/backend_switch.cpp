@@ -700,6 +700,15 @@ public:
         return ok;
     }
 
+    bool process_alive(uint64_t pid) override {
+        u64 pids[128];
+        s32 n = 0;
+        if (R_FAILED(svcGetProcessList(&n, pids, 128))) return true;
+        for (s32 i = 0; i < n && i < 128; i++)
+            if (pids[i] == pid) return true;
+        return false;
+    }
+
     bool process_stop(uint64_t pid, std::string& err) override {
         Result rc = pmshellInitialize();
         if (R_FAILED(rc)) { err = rc_text("pm:shell", rc); return false; }
