@@ -345,6 +345,7 @@ bool Server::memory_step(bool force) {
                 snprintf(b, sizeof b, "%016llx", (unsigned long long)prog);
                 note(std::string("app: ") + (prog ? b : "none (the HOME menu)"));
                 input_.app_changed();
+                dot_stale_ = true;
             }
             app_pid_ = pid;
             app_seen_ = true;
@@ -772,7 +773,8 @@ void Server::pick_step() {
 
 // The dot on the screen follows what controls or watches the console: on
 // (or a colour up) at once, down or off once what held it has been gone
-// for kDotHoldMs; its layer goes back after kDotReleaseMs off.
+// for a while (kDotInputMs, kDotHoldMs); its layer goes back after
+// kDotReleaseMs off, and is made again when the display may have lost it.
 void Server::dot_step() {
     uint64_t now = be_.now_ms();
     Dot want = input_.busy() || be_.pad_attached() || now < ctl_until_ ? Dot::controlled
@@ -786,12 +788,28 @@ void Server::dot_step() {
         }
         return;
     }
-    if (want == cur || now < dot_retry_) return;
+    if (now < dot_retry_) return;
+    if (dot_layer_ && want != Dot::off && (dot_stale_ || (dot_early_ && now - dot_made_ >= kDotRemakeMs))) {
+        be_.dot_close();
+        dot_layer_ = false;
+    } else if (want == cur && now - dot_drawn_ < kDotAgainMs) {
+        return;
+    }
     std::string err;
     if (be_.dot(want, err)) {
         dot_ = (int)want;
-        if (want != Dot::off) dot_layer_ = true;
-        else dot_off_since_ = now;
+        dot_drawn_ = now;
+        if (want == Dot::off) {
+            dot_off_since_ = now;
+        } else if (!dot_layer_) {
+            dot_layer_ = true;
+            dot_made_ = now;
+            dot_early_ = be_.uptime_ms() < kDotBootMs;
+            dot_stale_ = false;
+            std::string info = be_.dot_info();
+            if (info != dot_info_) note("the dot on the screen: " + info);
+            dot_info_ = info;
+        }
         std::lock_guard<std::mutex> g(dot_mu_);
         dot_err_.clear();
         return;
@@ -967,6 +985,7 @@ void Server::serve() {
                 // made again (accept_health.hpp).
                 int fails = health.fails;
                 int delay = health.reopen_delay_ms();
+                dot_stale_ = true;
                 note(std::string(name) + " port: every connection fails (" + strerror(e) + ", " + std::to_string(fails) +
                      " in a row; the network went down or came back?), so it is opened again" +
                      (delay ? " in " + std::to_string(delay / 1000) + " s" : ""));

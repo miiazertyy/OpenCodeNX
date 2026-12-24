@@ -141,6 +141,7 @@ public:
         return true;
     }
     void dot_close() override { dot_shown = 0; dot_closes++; }
+    std::string dot_info() override { return "on"; }
     // accept(): the next fail_accepts fail with accept_errno, as on the
     // console once its network went down or came back (a listening socket
     // aborted: every accept fails); -1 fails them all until set to 0.

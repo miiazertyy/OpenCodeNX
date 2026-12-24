@@ -113,9 +113,13 @@ const char* dot_name(Dot d);   // "off", "watched", "controlled"
 void dot_picture(Dot d, int size, std::vector<uint16_t>& px);
 constexpr int kDotPx = 24;           // the dot's layer, in the screen's 1920x1080 units
 constexpr int kDotMargin = 28;       // from the top and right edges
-constexpr uint64_t kDotHoldMs = 3000;      // input steps and screenshots count this long after
+constexpr uint64_t kDotHoldMs = 3000;      // screenshots and a live session count this long after
+constexpr uint64_t kDotInputMs = 10000;    // input steps: the agent looks and thinks between them
 constexpr uint64_t kDotReleaseMs = 60000;  // off this long: its layer and memory go back
 constexpr uint64_t kDotRetryMs = 10000;    // after it failed to show
+constexpr uint64_t kDotAgainMs = 2000;     // while it's on, it's drawn again this often
+constexpr uint64_t kDotBootMs = 90000;     // a layer made while the console starts is made again...
+constexpr uint64_t kDotRemakeMs = 5000;    // ...this often, until one is made after that
 
 // The screen's pictures are captured into one buffer, set aside for good.
 // Taken from the heap for each picture, 512 KB in one piece soon couldn't
@@ -238,6 +242,8 @@ public:
     // (off). dot_close lets go of what showing it took (its layer and memory).
     virtual bool dot(Dot d, std::string& err) { (void)d; (void)err; return true; }
     virtual void dot_close() {}
+    // How its layer was made (the display's size, what didn't work), for the log.
+    virtual std::string dot_info() { return ""; }
 
     // The calling thread answers a request (true) or works on something long
     // (false). libnx starts threads at the lowest priority there is, and on
@@ -500,9 +506,16 @@ private:
     std::atomic<int> dot_{0};
     uint64_t dot_off_since_ = 0, dot_retry_ = 0;
     bool dot_layer_ = false;   // the backend holds the dot's layer
+    // When that layer was made, whether the console was still starting then,
+    // and whether what the screen shows changed since (another app, a wake
+    // from sleep): the display may not show such a layer any more, though
+    // nothing fails, so it's made again.
+    uint64_t dot_made_ = 0, dot_drawn_ = 0;
+    bool dot_early_ = false, dot_stale_ = false;
+    std::string dot_info_;
     std::mutex dot_mu_;
     std::string dot_err_;
-    void controlled() { ctl_until_ = be_.now_ms() + kDotHoldMs; }
+    void controlled() { ctl_until_ = be_.now_ms() + kDotInputMs; }
     void looked() { look_until_ = be_.now_ms() + kDotHoldMs; }
     // The game's video (grc:d), read by a thread of its own while someone
     // watches it: frames wait in vid_q_ for the live picture to send them.

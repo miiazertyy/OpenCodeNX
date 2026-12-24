@@ -751,6 +751,11 @@ public:
         dot_shut();
     }
 
+    std::string dot_info() override {
+        std::lock_guard<std::mutex> g(dot_mu_);
+        return dot_info_;
+    }
+
     static std::string result_code(Result rc) {
         char b[24];
         snprintf(b, sizeof b, "%04u-%04u", 2000 + R_MODULE(rc), R_DESCRIPTION(rc));
@@ -777,10 +782,21 @@ private:
         viSetLayerScalingMode(&dot_layer_, ViScalingMode_FitToLayer);
         s32 z = 0;
         viSetLayerZ(&dot_layer_, R_SUCCEEDED(viGetZOrderCountMax(&dot_display_, &z)) && z > 0 ? z : 255);
-        for (u32 st : {(u32)ViLayerStack_Default, (u32)ViLayerStack_Lcd}) layer_to_stack(id, st);
-        // In the display's 1920x1080 units, whatever the screen.
-        viSetLayerSize(&dot_layer_, kDotPx, kDotPx);
-        viSetLayerPosition(&dot_layer_, (float)(1920 - kDotPx - kDotMargin), (float)kDotMargin);
+        // In the display's own units, 1920x1080 whatever the screen.
+        s32 dw = 0, dh = 0;
+        Result rd = viGetDisplayLogicalResolution(&dot_display_, &dw, &dh);
+        if (R_FAILED(rd) || dw < 640 || dw > 7680) dw = 1920;
+        int size = kDotPx * dw / 1920, margin = kDotMargin * dw / 1920;
+        dot_info_ = "on (display " + std::to_string(dw) + "x" + std::to_string(dh) + ", z " + std::to_string(z) + ")";
+        auto part = [&](const char* what, Result r) {
+            if (R_FAILED(r)) dot_info_ += std::string(", ") + rc_text(what, r);
+            return R_SUCCEEDED(r);
+        };
+        bool tv = part("its place on the TV", layer_to_stack(id, ViLayerStack_Default));
+        bool lcd = part("its place on the console's screen", layer_to_stack(id, ViLayerStack_Lcd));
+        if (!tv && !lcd) { err = "no screen takes its layer: " + dot_info_; return false; }
+        part("its size", viSetLayerSize(&dot_layer_, size, size));
+        part("its position", viSetLayerPosition(&dot_layer_, (float)(dw - size - margin), (float)margin));
         rc = nwindowCreateFromLayer(&dot_win_, &dot_layer_);
         if (R_FAILED(rc)) { err = rc_text("the dot's window", rc); return false; }
         dot_win_open_ = true;
@@ -840,6 +856,7 @@ private:
     bool dot_open_ = false, dot_vi_ = false, dot_display_open_ = false, dot_layer_open_ = false, dot_win_open_ = false,
          dot_fb_open_ = false;
     u64 dot_layer_id_ = 0;
+    std::string dot_info_;
     ViDisplay dot_display_ = {};
     ViLayer dot_layer_ = {};
     NWindow dot_win_ = {};

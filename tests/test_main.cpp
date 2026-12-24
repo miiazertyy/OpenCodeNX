@@ -12584,6 +12584,7 @@ TEST(ocnxd_dot) {
 
     vfs::mkdirs("/ocdot/data");
     FakeBackend be;
+    be.uptime = 600000;   // the console has been on for a while
     int closes = 0;
     {
         ocnxd::Server srv(be, vfs::real("/ocdot/data"), vfs::real("/ocdot"));
@@ -12612,13 +12613,14 @@ TEST(ocnxd_dot) {
         };
         CHECK(dot_is("off") && be.dot_draws == 0);
         // The agent presses A: orange at once, while its controller is
-        // plugged in, and for 3 s at least.
+        // plugged in, and for 10 s at least: it thinks between its presses.
         CHECK_EQ(press(), 200);
         CHECK(dot_is("controlled") && be.dot_shown == (int)Dot::controlled);
-        be.sleep_ms(2000);
+        int draws = be.dot_draws;
+        be.sleep_ms(8000);
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        CHECK(status()["dot"].str() == "controlled");
-        be.sleep_ms(1500);
+        CHECK(status()["dot"].str() == "controlled" && be.dot_draws > draws);   // drawn again while it's on
+        be.sleep_ms(2500);
         CHECK(dot_is("off") && be.dot_shown == 0 && be.dot_closes == 0);   // cleared, the layer kept
         // A screenshot: green; the agent pressing something: orange over it.
         int st = 0;
@@ -12626,12 +12628,35 @@ TEST(ocnxd_dot) {
         CHECK(st == 200 && dot_is("watched") && be.dot_shown == (int)Dot::watched);
         CHECK_EQ(press(), 200);
         CHECK(dot_is("controlled"));
-        be.sleep_ms(3500);
+        be.sleep_ms(10500);
         CHECK(dot_is("off"));
         // Off for a minute: its layer goes back.
         be.sleep_ms(61000);
         for (int i = 0; i < 100 && be.dot_closes == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         CHECK_EQ(be.dot_closes.load(), 1);
+        // The console only just started (the agent restarted it): the
+        // display may lose a layer made that early, so it's made again every
+        // 5 s, until one is made once the console has started.
+        auto closes_reach = [&](int n) {
+            for (int i = 0; i < 100 && be.dot_closes < n; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            return be.dot_closes.load();
+        };
+        be.uptime = 12000;
+        CHECK_EQ(press(), 200);
+        CHECK(dot_is("controlled") && be.dot_closes == 1);
+        be.sleep_ms(5500);
+        CHECK_EQ(closes_reach(2), 2);
+        CHECK(dot_is("controlled") && be.dot_shown == (int)Dot::controlled);
+        be.uptime = 100000;
+        CHECK_EQ(press(), 200);
+        be.sleep_ms(5500);
+        CHECK_EQ(closes_reach(3), 3);
+        CHECK_EQ(press(), 200);
+        be.sleep_ms(5500);
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        CHECK(be.dot_closes == 3 && status()["dot"].str() == "controlled");   // that one stays
+        be.sleep_ms(10500);
+        CHECK(dot_is("off"));
         // A browser that only watches the live controller: no dot. Orange
         // from its first press, until its controller is unplugged.
         {
@@ -12650,8 +12675,8 @@ TEST(ocnxd_dot) {
             CHECK(status()["dot"].str() == "controlled");
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        CHECK(status()["dot"].str() == "controlled");   // 3 s after it ends
-        be.sleep_ms(3500);
+        CHECK(status()["dot"].str() == "controlled");   // 10 s after it ends
+        be.sleep_ms(10500);
         CHECK(dot_is("off"));
         // The live picture: green while it's open.
         {
