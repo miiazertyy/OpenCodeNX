@@ -13258,18 +13258,19 @@ TEST(overlay_app) {
     std::string got;
     CHECK(vfs::read_file("/atmosphere/config/oc_ovl_test.ini", got) && got == "[a]\n");
 
-    // A new session from the keyboard: "q", then + sends it.
+    // A new session from the keyboard: "g" (in the middle, where it starts),
+    // then + sends it.
     d = step(ovl::K_B);
     d = step(ovl::K_Y);
     CHECK(d.find("keyboard new: ") == 0);
     d = step(ovl::K_A, "keyboard");
-    CHECK(d.find("keyboard new: q\n") == 0);
+    CHECK(d.find("keyboard new: g\n") == 0);
     d = step(ovl::K_PLUS);
     for (int i = 0; i < 300 && d.find("Q done") == std::string::npos; i++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
         d = step();
     }
-    CHECK(d.find("session ") == 0 && d.find("user: q\n") != std::string::npos && d.find("assistant: Q done") != std::string::npos);
+    CHECK(d.find("session ") == 0 && d.find("user: g\n") != std::string::npos && d.find("assistant: Q done") != std::string::npos);
 
     // On the main screen: − hides the overlay (it keeps running), B closes it.
     step(ovl::K_B);   // back from the session
@@ -13710,8 +13711,8 @@ TEST(overlay_paused_agent) {
     CHECK(contains(d, "The sessions didn't load | OpenCodeNX is paused: started from the album, it stops behind the HOME menu"));
     CHECK(contains(d, "Close OpenCodeNX | "));
     // Unanswered, the list is asked again after a while, not at every poll.
-    // The rows: New session, the error, Close OpenCodeNX.
-    step(ovl::K_DOWN);
+    // New session, then Close OpenCodeNX: the error between them isn't one
+    // to pick.
     d = step(ovl::K_DOWN);
     CHECK(contains(d, "> Close OpenCodeNX"));
     d = step(ovl::K_A);
@@ -13952,74 +13953,75 @@ TEST(overlay_disk) {
     vfs::remove_tree("/ovdk");
 }
 
+// A small HTTP server: each request to handle(), which can also reset
+// the connection (as a process that ends, or a paused one, does).
+struct OvlSrv {
+    int fd = -1, port = 0;
+    std::atomic<bool> quit{false};
+    std::thread th;
+    std::mutex mu;
+    std::function<std::string(const std::string&, const std::string&, const std::string&, bool&)> handle;
+    bool start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        socklen_t al = sizeof a;
+        if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || listen(fd, 16) != 0 || getsockname(fd, (sockaddr*)&a, &al) != 0) return false;
+        port = ntohs(a.sin_port);
+        th = std::thread([this] {
+            while (!quit) {
+                pollfd p{fd, POLLIN, 0};
+                if (poll(&p, 1, 20) <= 0) continue;
+                int c = accept(fd, nullptr, nullptr);
+                if (c < 0) continue;
+                std::string req;
+                char buf[4096];
+                size_t he = std::string::npos;
+                while ((he = req.find("\r\n\r\n")) == std::string::npos) {
+                    ssize_t n = recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    req.append(buf, (size_t)n);
+                }
+                if (he == std::string::npos) { close(c); continue; }
+                size_t len = 0, cl = req.find("Content-Length: ");
+                if (cl != std::string::npos && cl < he) len = strtoul(req.c_str() + cl + 16, nullptr, 10);
+                while (req.size() < he + 4 + len) {
+                    ssize_t n = recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    req.append(buf, (size_t)n);
+                }
+                std::string method = req.substr(0, req.find(' '));
+                size_t ps = req.find(' ') + 1;
+                std::string path = req.substr(ps, req.find(' ', ps) - ps);
+                bool reset = false;
+                std::string out;
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    out = handle(method, path, req.substr(he + 4), reset);
+                }
+                if (reset) {
+                    struct linger l = {1, 0};
+                    setsockopt(c, SOL_SOCKET, SO_LINGER, &l, sizeof l);
+                } else if (send(c, out.data(), out.size(), 0) < 0) {
+                }
+                close(c);
+            }
+        });
+        return true;
+    }
+    ~OvlSrv() {
+        quit = true;
+        if (th.joinable()) th.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
 // The overlay's chat: a session's messages laid out (cards, tools, a bit
 // of Markdown), scrolled with the buttons, the sticks and a finger, and a
 // message that doesn't reach the agent kept and sent again once it
 // answers, unless it had arrived after all.
 TEST(overlay_chat) {
-    // A small HTTP server: each request to handle(), which can also reset
-    // the connection (as a process that ends, or a paused one, does).
-    struct Srv {
-        int fd = -1, port = 0;
-        std::atomic<bool> quit{false};
-        std::thread th;
-        std::mutex mu;
-        std::function<std::string(const std::string&, const std::string&, const std::string&, bool&)> handle;
-        bool start() {
-            fd = socket(AF_INET, SOCK_STREAM, 0);
-            sockaddr_in a{};
-            a.sin_family = AF_INET;
-            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            socklen_t al = sizeof a;
-            if (bind(fd, (sockaddr*)&a, sizeof a) != 0 || listen(fd, 16) != 0 || getsockname(fd, (sockaddr*)&a, &al) != 0) return false;
-            port = ntohs(a.sin_port);
-            th = std::thread([this] {
-                while (!quit) {
-                    pollfd p{fd, POLLIN, 0};
-                    if (poll(&p, 1, 20) <= 0) continue;
-                    int c = accept(fd, nullptr, nullptr);
-                    if (c < 0) continue;
-                    std::string req;
-                    char buf[4096];
-                    size_t he = std::string::npos;
-                    while ((he = req.find("\r\n\r\n")) == std::string::npos) {
-                        ssize_t n = recv(c, buf, sizeof buf, 0);
-                        if (n <= 0) break;
-                        req.append(buf, (size_t)n);
-                    }
-                    if (he == std::string::npos) { close(c); continue; }
-                    size_t len = 0, cl = req.find("Content-Length: ");
-                    if (cl != std::string::npos && cl < he) len = strtoul(req.c_str() + cl + 16, nullptr, 10);
-                    while (req.size() < he + 4 + len) {
-                        ssize_t n = recv(c, buf, sizeof buf, 0);
-                        if (n <= 0) break;
-                        req.append(buf, (size_t)n);
-                    }
-                    std::string method = req.substr(0, req.find(' '));
-                    size_t ps = req.find(' ') + 1;
-                    std::string path = req.substr(ps, req.find(' ', ps) - ps);
-                    bool reset = false;
-                    std::string out;
-                    {
-                        std::lock_guard<std::mutex> g(mu);
-                        out = handle(method, path, req.substr(he + 4), reset);
-                    }
-                    if (reset) {
-                        struct linger l = {1, 0};
-                        setsockopt(c, SOL_SOCKET, SO_LINGER, &l, sizeof l);
-                    } else if (send(c, out.data(), out.size(), 0) < 0) {
-                    }
-                    close(c);
-                }
-            });
-            return true;
-        }
-        ~Srv() {
-            quit = true;
-            if (th.joinable()) th.join();
-            if (fd >= 0) close(fd);
-        }
-    };
     auto answer = [](int code, const std::string& body) {
         return "HTTP/1.1 " + std::to_string(code) + " X\r\nContent-Length: " + std::to_string(body.size()) +
                "\r\nConnection: close\r\n\r\n" + body;
@@ -14063,7 +14065,7 @@ TEST(overlay_chat) {
     std::string kind = "app";
     std::vector<std::string> prompts, closes;
     int attempts = 0;
-    Srv agentsrv, ocnxd;
+    OvlSrv agentsrv, ocnxd;
     agentsrv.handle = [&](const std::string& m, const std::string& path, const std::string& body, bool& reset) {
         if (mode == 1) { reset = true; return std::string(); }
         if (m == "GET" && starts_with(path, "/permission")) return answer(200, "[]");
@@ -14227,10 +14229,10 @@ TEST(overlay_chat) {
     d = step(ovl::K_A);
     CHECK(d.find("keyboard ask: ") == 0);
     d = step(ovl::K_A);
-    CHECK(d.find("keyboard ask: q\n") == 0);
+    CHECK(d.find("keyboard ask: g\n") == 0);
     d = step(ovl::K_PLUS);
     CHECK(d.find("session Polish the chat\n") == 0);
-    CHECK(contains(d, "KEPT q ("));
+    CHECK(contains(d, "KEPT g ("));
     CHECK(contains(d, "STUCK Y closes OpenCodeNX"));
     shot("chat-kept");
     CHECK(prompts.empty());
@@ -14243,7 +14245,7 @@ TEST(overlay_chat) {
     kind = "chat";
     mode = 0;
     for (int i = 0; i < 4 && prompts.empty(); i++) d = step();
-    CHECK(prompts.size() == 1 && prompts[0] == "q");
+    CHECK(prompts.size() == 1 && prompts[0] == "g");
     d = step();
     CHECK(!contains(d, "KEPT"));
     CHECK(prompts.size() == 1);
@@ -14259,7 +14261,7 @@ TEST(overlay_chat) {
     for (int i = 0; i < 4; i++) d = step();
     CHECK(!contains(d, "KEPT"));
     CHECK(prompts.size() == 2);
-    CHECK(contains(d, "user: q\n"));
+    CHECK(contains(d, "user: g\n"));
 
     // An agent that ends each time it gets the message: it's tried three
     // times, then waits for Y.
@@ -14267,17 +14269,274 @@ TEST(overlay_chat) {
     step(ovl::K_A);
     step(ovl::K_A);
     d = step(ovl::K_PLUS);
-    CHECK(contains(d, "KEPT q ("));
+    CHECK(contains(d, "KEPT g ("));
     for (int i = 0; i < 10; i++) d = step();
     CHECK_EQ(attempts, 3);
     CHECK(contains(d, "WAITS Y sends it again") && !contains(d, "STUCK"));
     shot("chat-waits");
     mode = 0;
     d = step(ovl::K_Y);
-    CHECK(prompts.size() == 3 && prompts[2] == "q");
+    CHECK(prompts.size() == 3 && prompts[2] == "g");
     CHECK(!contains(d, "KEPT") && !contains(d, "WAITS"));
 
     vfs::remove_tree("/ovch");
+}
+
+// A new session's chat opens with your message at once, whatever the agent
+// does: it says what it waits for, and goes when an agent answers. Each new
+// session is its own, and the keyboard types as the app's does.
+TEST(overlay_new_session) {
+    auto answer = [](int code, const std::string& body) {
+        return "HTTP/1.1 " + std::to_string(code) + " X\r\nContent-Length: " + std::to_string(body.size()) +
+               "\r\nConnection: close\r\n\r\n" + body;
+    };
+    std::atomic<bool> up{false};       // the chat agent answers
+    std::atomic<int> refuse{0};        // it answers prompts with this
+    std::string chat = "stopped";
+    int starts = 0, created = 0;
+    std::map<std::string, Json> briefs;
+    std::vector<std::string> prompts;   // "session: text"
+    OvlSrv agentsrv, ocnxd;
+    agentsrv.handle = [&](const std::string& m, const std::string& path, const std::string& body, bool&) {
+        if (m == "GET" && starts_with(path, "/permission")) return answer(200, "[]");
+        if (m == "GET" && path == "/question") return answer(200, "[]");
+        if (m == "GET" && starts_with(path, "/variant")) return answer(200, "{\"name\":\"Model One\",\"provider\":\"Fake\"}");
+        if (m == "GET" && starts_with(path, "/session?")) {
+            Json l = Json::array();
+            for (const auto& kv : briefs) l.push_back(Json::object().set("id", kv.first).set("title", "Session " + kv.first));
+            return answer(200, l.dump());
+        }
+        if (m == "POST" && path == "/session") {
+            std::string id = "ses_" + std::to_string(++created);
+            briefs[id] = Json::array();
+            return answer(200, "{\"id\":\"" + id + "\"}");
+        }
+        std::string id = starts_with(path, "/session/") ? path.substr(9, path.find_first_of("/?", 9) - 9) : "";
+        if (!briefs.count(id)) return answer(404, "{\"error\":\"no\"}");
+        if (m == "GET" && contains(path, "/brief")) return answer(200, briefs[id].dump());
+        if (m == "GET") return answer(200, "{\"id\":\"" + id + "\",\"title\":\"Session " + id + "\",\"busy\":false}");
+        if (contains(path, "/prompt_async")) {
+            if (refuse) return answer(refuse, "{\"error\":\"no provider\"}");
+            Json b = Json::parse_or(body);
+            prompts.push_back(id + ": " + b["parts"][0]["text"].str());
+            briefs[id].push_back(Json::object().set("id", "m" + std::to_string(prompts.size())).set("role", "user")
+                                     .set("text", b["parts"][0]["text"].str()).set("tools", Json::array()).set("done", true));
+            return answer(204, "");
+        }
+        return answer(404, "{\"error\":\"no\"}");
+    };
+    CHECK(agentsrv.start());
+    ocnxd.handle = [&](const std::string& m, const std::string& path, const std::string&, bool&) {
+        if (m == "GET" && path == "/v1/agent") {
+            Json list = Json::array();
+            if (up)
+                list.push_back(Json::object().set("url", "http://127.0.0.1:" + std::to_string(agentsrv.port) + "/").set("token", "tok")
+                                   .set("name", "Nintendo Switch").set("kind", "chat").set("age_s", 3).set("pid", 5));
+            return answer(200, Json::object().set("agents", list).set("chat", up ? "running" : chat).dump());
+        }
+        if (m == "POST" && path == "/v1/agent/start") {
+            starts++;
+            chat = "starting";
+            return answer(200, "{\"chat\":\"starting\"}");
+        }
+        if (m == "GET" && path == "/v1/status") return answer(200, "{\"build\":\"t\",\"uptime_s\":5}");
+        return answer(404, "{\"error\":\"no\"}");
+    };
+    CHECK(ocnxd.start());
+
+    vfs::mkdirs("/ovns/sd/switch/OpenCodeNX");
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    ovl::Env env;
+    env.sd = vfs::real("/ovns/sd");
+    env.ocnxd = "http://127.0.0.1:" + std::to_string(ocnxd.port);
+    env.ocnxd_token = "abcdefabcdefabcdef78";
+    env.sync = true;
+    env.timeout_ms = 1000;
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+    ovl::Canvas canvas(ovl::kWidth, ovl::kHeight);
+    auto shot = [&](const char* name = nullptr) {
+        app.draw(canvas);
+        std::string png = canvas.png();
+        if (png_dir && name)
+            if (FILE* f = fopen((std::string(png_dir) + "/" + name + ".png").c_str(), "wb")) {
+                fwrite(png.data(), 1, png.size(), f);
+                fclose(f);
+            }
+        return png;
+    };
+    auto frame = [&](const ovl::Input& in, int ms = 16) {
+        app.tick(in, now);
+        now += (uint64_t)ms;
+    };
+    auto press = [&](uint64_t down, uint64_t held = 0, int ms = 16) {
+        ovl::Input in;
+        in.down = down;
+        in.held = down | held;
+        frame(in, ms);
+        return app.describe();
+    };
+    auto quiet = [&](int ms) {
+        for (; ms > 0; ms -= 100) frame(ovl::Input(), 100);
+        return app.describe();
+    };
+    uint32_t serial = 0;
+    auto finger = [&](int x, int y, bool fresh) {
+        ovl::Input in;
+        in.touching = true;
+        in.touch_x = x;
+        in.touch_y = y;
+        in.finger = fresh ? ++serial : serial;
+        return in;
+    };
+    auto type = [&](int x, int y) {   // a quick tap, as main.cpp says it
+        frame(finger(x, y, true));
+        frame(finger(x, y, false));
+        ovl::Input up;
+        up.tap = true;
+        up.tx = x;
+        up.ty = y;
+        frame(up);
+    };
+
+    std::string d = quiet(300);
+    CHECK(contains(d, "STATUS The chat agent starts with your message") && contains(d, "No sessions yet | "));
+
+    // The keyboard opens, and the chat agent starts meanwhile.
+    d = press(ovl::K_Y);
+    CHECK(starts_with(d, "keyboard new: \n") && contains(d, "SUGGESTS What's on the screen?"));
+    CHECK_EQ(starts, 1);
+    shot("keyboard-first");
+    d = press(ovl::K_ZL);
+    CHECK(starts_with(d, "keyboard new: What's on the screen?\n"));
+    // B deletes; held, faster, then whole words.
+    CHECK(starts_with(press(ovl::K_B), "keyboard new: What's on the screen\n"));
+    for (int i = 0; i < 40; i++) press(0, ovl::K_B, 100);
+    d = press(0);
+    CHECK(starts_with(d, "keyboard new: \n"));
+
+    // A finger: the key it lifts from is typed; the next one can go down
+    // before (two thumbs).
+    type(116, 486);   // e
+    frame(finger(266, 541, true));   // h, then i while h is still down
+    ovl::Input two = finger(331, 486, true);
+    two.tap = true;
+    two.tx = 266;
+    two.ty = 541;
+    frame(two);
+    ovl::Input up_i;
+    up_i.tap = true;
+    up_i.tx = 331;
+    up_i.ty = 486;
+    frame(up_i);
+    CHECK(starts_with(app.describe(), "keyboard new: ehi\n"));
+    // Held, a letter's accents come up, and sliding picks one.
+    frame(finger(116, 486, true));
+    for (int i = 0; i < 30; i++) frame(finger(116, 486, false));
+    d = app.describe();
+    CHECK(contains(d, "[e]") && contains(d, "\xC3\xA9"));   // é
+    shot("keyboard-accents");
+    frame(finger(116 - 42, 486, false));   // the one on its left
+    frame(ovl::Input());
+    d = app.describe();
+    CHECK(starts_with(d, "keyboard new: ehi\xC3\xA9\n") && !contains(d, "[e]"));
+    press(ovl::K_B);
+    // The controller: X is shift for a letter, A held gives its accents,
+    // which left and right pick, L and R move the cursor.
+    press(ovl::K_X);
+    press(ovl::K_A);
+    CHECK(starts_with(press(0), "keyboard new: ehiE\n"));
+    press(ovl::K_A);
+    for (int i = 0; i < 30; i++) press(0, ovl::K_A);
+    CHECK(contains(app.describe(), "[e]"));
+    press(ovl::K_RIGHT, ovl::K_A);
+    d = press(0);
+    CHECK(starts_with(d, "keyboard new: ehiE") && !contains(d, "ehiEe") && d.find('\n') > strlen("keyboard new: ehiE"));
+    press(ovl::K_B);
+    for (int i = 0; i < 4; i++) press(ovl::K_L), press(0);
+    press(ovl::K_Y);   // a space, where the cursor is
+    d = press(ovl::K_R);
+    CHECK(starts_with(d, "keyboard new:  ehiE\n"));
+    // Back and forth, it's still there; + sends it.
+    d = press(ovl::K_MINUS);
+    CHECK(starts_with(d, "home agent\n"));
+    CHECK(starts_with(press(ovl::K_Y), "keyboard new:  ehiE\n"));
+    d = press(ovl::K_PLUS);
+
+    // At once: its chat, with the message, and what it waits for.
+    CHECK(starts_with(d, "session New session") && contains(d, "SENDING ehiE (Starting the chat agent)"));
+    CHECK(prompts.empty());
+    shot("draft");
+    // Another one meanwhile: each its own session.
+    d = press(ovl::K_B);
+    CHECK(contains(d, "  ehiE | Starting the chat agent"));
+    press(ovl::K_Y);
+    press(ovl::K_ZL);
+    d = press(ovl::K_PLUS);
+    CHECK(starts_with(d, "session New session") && contains(d, "SENDING What's on the screen?") && !contains(d, "ehiE"));
+    d = press(ovl::K_B);
+    CHECK(contains(d, "ehiE | ") && contains(d, "What's on the screen? | "));
+    shot("drafts");
+    press(ovl::K_DOWN);
+    d = press(ovl::K_A);   // the newest of them
+    CHECK(starts_with(d, "session New session") && contains(d, "SENDING What's on the screen?"));
+
+    // The agent answers: both go, once each, and the open one becomes its
+    // session.
+    up = true;
+    d = quiet(3000);
+    CHECK_EQ(created, 2);
+    CHECK(prompts.size() == 2 && prompts[0] == "ses_1: ehiE" && prompts[1] == "ses_2: What's on the screen?");
+    CHECK(starts_with(d, "session Session ses_2") && contains(d, "user: What's on the screen?") && !contains(d, "SENDING"));
+    CHECK_EQ(starts, 1);
+
+    // Nothing new: nothing is drawn (the processor is the agent's).
+    quiet(4000);
+    shot();
+    int draws = 0;
+    for (int i = 0; i < 300; i++) {
+        frame(ovl::Input());
+        draws += app.needs_draw();
+    }
+    CHECK_EQ(draws, 0);
+    // An answer: it's drawn.
+    {
+        std::lock_guard<std::mutex> g(agentsrv.mu);
+        briefs["ses_2"].push_back(Json::object().set("id", "a1").set("role", "assistant").set("text", "The HOME menu.")
+                                      .set("tools", Json::array()).set("done", true));
+    }
+    for (int i = 0; i < 200 && !draws; i++) {
+        frame(ovl::Input());
+        draws += app.needs_draw();
+    }
+    CHECK(draws == 1 && contains(app.describe(), "assistant: The HOME menu."));
+    shot("answered");
+
+    // Turned down: it stays, with why; Y sends it again, X takes it away.
+    refuse = 400;
+    press(ovl::K_A);
+    shot("keyboard-reply");
+    press(ovl::K_ZL);
+    d = press(ovl::K_PLUS);
+    CHECK(contains(d, "KEPT Continue (") && contains(d, "WAITS Y sends it again"));
+    shot("refused");
+    d = quiet(9000);
+    CHECK(prompts.size() == 2 && contains(d, "WAITS"));
+    refuse = 0;
+    press(ovl::K_Y);
+    d = quiet(1500);
+    CHECK(prompts.size() == 3 && prompts[2] == "ses_2: Continue" && !contains(d, "KEPT"));
+    refuse = 400;
+    press(ovl::K_A);
+    press(ovl::K_ZL);
+    press(ovl::K_PLUS);
+    d = press(ovl::K_X);
+    CHECK(prompts.size() == 3 && !contains(d, "KEPT") && starts_with(d, "session "));
+    vfs::remove_tree("/ovns");
 }
 
 // The overlay's HTTP client says how a request failed, stops reading once

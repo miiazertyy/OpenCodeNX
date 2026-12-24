@@ -216,6 +216,8 @@ Reply http(const std::string& method, const std::string& url, const std::string&
         }
         r.body.swap(out);
     }
+    r.hash = 1469598103934665603ull;
+    for (unsigned char c : r.body) r.hash = (r.hash ^ c) * 1099511628211ull;
     if (!r.body.empty() && (r.body[0] == '{' || r.body[0] == '[')) Json::parse(r.body, r.json);
     if (!r.ok()) {
         std::string e = r.json["error"].is_string() ? r.json["error"].str()

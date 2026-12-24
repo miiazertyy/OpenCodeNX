@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../src/core/json.hpp"
+#include "../../src/core/keyboard.hpp"
 #include "../../src/core/ttf.hpp"
 
 namespace ovl {
@@ -35,6 +36,9 @@ constexpr int kWidth = 448, kHeight = 720;   // the panel, as Tesla overlays hav
 // Pixels are RGBA4444 as the console's layer takes them (red in the low
 // nibble), straight alpha; colours given to the canvas are 0xAARRGGBB.
 // The canvas draws into its own buffer, or straight into the layer's.
+enum class Icon { Chat, Plus, Model, Terminal, Frozen, Play, Record, Warn, Ask, Back, Right, Down, Check, Cross, Send, Globe,
+                  Shift, Caps, Delete, Enter, Card, Open, Stop, Power };
+
 struct Canvas : oc::MaskTarget {
     int w = 0, h = 0, pitch = 0;   // pitch in pixels
     uint16_t* px = nullptr;
@@ -48,6 +52,8 @@ struct Canvas : oc::MaskTarget {
     void frame(int x, int y, int w, int h, uint32_t c, int t = 1);
     // An 8-bit coverage mask (a glyph) in colour c.
     void mask(int x, int y, const uint8_t* m, int mw, int mh, uint32_t c) override;
+    // A line icon, size x size pixels.
+    void icon(Icon i, int x, int y, int size, uint32_t c);
     unsigned alpha(int x, int y) const { return (px[(size_t)y * pitch + x] >> 12) * 17; }
     // A PNG of the canvas (for tests).
     std::string png() const;
@@ -82,6 +88,7 @@ struct Input {
     int tx = 0, ty = 0;
     bool touching = false;   // a finger on the screen now, at touch_x, touch_y (it drags the chat)
     int touch_x = 0, touch_y = 0;
+    uint32_t finger = 0;     // which finger that is (another one takes over when it lifts)
 };
 
 // ── HTTP/1.1 over plain sockets (ocnxd and the agent are on the console or
@@ -92,6 +99,7 @@ struct Reply {
     std::string detail;   // how it failed, for the overlay's log ("connecting: refused", "got 512 bytes, then nothing")
     int ms = 0;           // how long it took
     size_t bytes = 0;     // the answer's body, as it came
+    uint64_t hash = 0;    // of the body: the same again changes nothing on the screen
     Json json;
     bool ok() const { return status >= 200 && status < 300; }
 };
@@ -108,6 +116,13 @@ struct Env {
     // The console's address on the network ("" offline), for the WebUI's
     // address at the top right; main.cpp asks nifm.
     std::function<std::string()> local_ip;
+    // The date and time in ms (0: unknown), for how old a session is, and
+    // the console's language ("fr"), for the keyboard's first layout.
+    std::function<int64_t()> wall_ms;
+    std::string language;
+    // Called on each of the overlay's threads as it starts (disk: the one
+    // that reads the SD card): main.cpp sets their priority.
+    std::function<void(bool disk)> on_thread;
     int timeout_ms = 8000;           // a request without an answer by then failed
 };
 
@@ -119,6 +134,9 @@ public:
     // One frame: input, then results of requests that finished.
     void tick(const Input& in, uint64_t now_ms);
     void draw(Canvas& c);
+    // Whether the picture changed since draw(): drawing takes time the
+    // agent and the sysmodule need on the same processor core.
+    bool needs_draw() const { return dirty_ || (anim_at_ && now_ >= anim_at_); }
     // Shown over the game (and taking the controller), or hidden.
     bool shown() const { return shown_; }
     void show(bool s);
@@ -154,7 +172,27 @@ private:
     // from the album, so it stops behind the HOME menu (only an application
     // keeps running there).
     struct Agent { std::string url, token, name, kind; int age = 0; uint64_t pid = 0; bool pauses = false; };
-    struct Row { std::string text, sub, id; int kind = 0; bool on = false; };
+    struct Row {
+        std::string text, sub, id;
+        int kind = 0;
+        bool on = false;
+        std::string side;                 // small, at the right ("2 h")
+        int h = 0;                        // how tall it is
+        std::vector<std::string> lines;   // sub, over several lines
+    };
+    // A list that scrolls: the row picked, how far it's scrolled and where
+    // it's going (pixels), a finger's drag and its fling.
+    struct List {
+        int sel = 0;
+        float at = 0, to = 0, vel = 0, from = 0;
+        bool drag = false;
+        int y0 = 0, last = 0;
+        uint64_t t = 0;
+    };
+    // Something a tap presses: a key's button, or an act of its own.
+    struct Hit { int x, y, w, h; uint64_t key; int act; };
+    enum Act { ACT_NONE, ACT_MODEL, ACT_OPTION = 100 };
+    struct Hint { uint64_t key; const char* cap; std::string label; };
 
     void load_config();
     void request(const std::string& method, const std::string& url, const std::string& body,
@@ -173,17 +211,33 @@ private:
     void open_keyboard(const std::string& purpose);
     void keyboard_input(const Input& in);
     void send_text(const std::string& text);
-    void send_to(const std::string& text, const std::string& purpose, const std::string& sid);
     void session_input(const Input& in);
     void home_input(const Input& in);
     void toast(const std::string& s, uint64_t ms = 3000);
     void answer_permission(const std::string& reply);
+    void answer_question(const std::string& answer);
     const Agent* agent() const;
     std::string agent_url(const std::string& path) const;
     void draw_home(Canvas& c);
     void draw_session(Canvas& c);
+    void draw_messages(Canvas& c, int top, int bottom);
+    // The open chat is on the screen: also above the keyboard.
+    bool in_chat() const { return screen_ == S_SESSION || (screen_ == S_KEYBOARD && kb_purpose_ != "new"); }
     void draw_keyboard(Canvas& c);
-    void draw_footer(Canvas& c, const std::string& hints);
+    void draw_footer(Canvas& c, const std::vector<Hint>& hints);
+    int draw_cap(Canvas& c, int x, int y, const char* cap, uint32_t col);   // a button's name in a box; its width
+    void draw_button(Canvas& c, int x, int y, int w, int h, const char* cap, const std::string& label, uint64_t key, bool main);
+    void draw_working(Canvas& c, int x, int y, uint32_t col);
+    uint32_t pulse(uint32_t col);
+    void animate(uint64_t ms) { if (!anim_at_ || now_ + ms < anim_at_) anim_at_ = now_ + ms; }
+    void note_lines(Canvas& c, int top, Icon icon, const std::string& text);
+    bool dirty_ = true;
+    uint64_t anim_at_ = 0;       // when what's shown moves next (0: it doesn't)
+    bool toast_on_ = false;
+    std::vector<Hit> hits_;
+    std::map<std::string, uint64_t> bodies_;   // each answer's hash: the same again changes nothing
+    uint64_t at_ = ~0ull;                      // the screen, tab... those answers were for
+    void run(const Input& in, uint64_t now_ms);
     // The WebUI's address at the top right (as in the app): a tap on it, or
     // ZR on the home screen, shows it as a QR code to open on a phone.
     std::string webui_url() const;
@@ -197,8 +251,18 @@ private:
     std::string qr_text_;  // the QR code drawn, and its modules
     std::vector<uint8_t> qr_mods_;
     int qr_n_ = 0;
-    void draw_list(Canvas& c, int top, int bottom) { draw_rows(c, top, bottom, rows_, sel_, scroll_); }
-    void draw_rows(Canvas& c, int top, int bottom, const std::vector<Row>& rows, int sel, int scroll);
+    void draw_list(Canvas& c, List& l, const std::vector<Row>& rows, int top, int bottom);
+    void draw_row(Canvas& c, const Row& r, int y, bool sel);
+    // Moves the list with the buttons, the right stick or a finger; the row
+    // to act on (A, or a tap), or -1.
+    int list_input(List& l, const std::vector<Row>& rows, const Input& in, int top, int bottom);
+    void list_show(List& l, const std::vector<Row>& rows, int room);   // the row picked comes into view
+    void size_rows(std::vector<Row>& rows);
+    int home_top() const;
+    // The line under the tabs: what the agent does.
+    std::vector<std::string> strip_;
+    uint32_t strip_dot_ = 0;
+    bool strip_pulse_ = false;
     // The model picker (S_MODELS): the agent's GET /model/choices, for the
     // open session (sid) or for new sessions (""); a provider with many
     // models opens on its own (provider).
@@ -224,8 +288,8 @@ private:
     uint64_t through_at_ = 0;
     Screen screen_ = S_HOME;
     int tab_ = T_AGENT;
-    int sel_ = 0, scroll_ = 0;
-    uint64_t now_ = 0, next_poll_ = 0, toast_until_ = 0;
+    List list_;
+    uint64_t now_ = 0, next_poll_ = 0, next_status_ = 0, toast_until_ = 0;
     std::string toast_;
     int toast_above_ = kHeight;   // where a toast's bottom goes (above a card at the bottom)
 
@@ -240,29 +304,44 @@ private:
     uint64_t disk_next_ = 0;     // when the SD card is read again
     std::string disk_stamp_, disk_sid_;   // the open session as last read from the SD card
     uint64_t agent_brief_at_ = 0;         // when the agent last gave the open session's messages
-    // A message typed while no agent answered: it goes when one does (the
-    // chat is started for it when it's stopped).
-    std::string pending_text_, pending_purpose_, pending_sid_;
-    // Why it didn't go when it was sent (the agent didn't take it), and
-    // when: it goes again once the agent answers, unless the session shows
-    // it arrived after all.
-    std::string pending_err_;
-    uint64_t pending_failed_at_ = 0, pending_retry_at_ = 0;
-    // How many times it didn't go: after kTries it waits for Y (an agent
-    // that ends each time it gets it isn't sent it for ever).
-    int pending_tries_ = 0;
-    // The session's last message when it was kept: only a message after it
-    // can be this one (the same words sent before don't count).
-    std::string pending_after_;
+    // Messages on their way to the agent, in the order they were typed. Each
+    // is shown in its chat at once, and stays here until the agent's copy of
+    // the chat has it: one that doesn't get there is kept, and goes again.
+    struct Msg {
+        int n = 0;                 // which one an answer is for
+        std::string text, sid;     // sid "new:1": a new session, which isn't made yet
+        std::string after;         // the chat's last message as it went: only a later one can be it
+        std::string err;           // why it didn't go
+        uint64_t failed_at = 0, retry_at = 0;
+        uint64_t ok_at = 0;        // when the agent took it
+        int tries = 0;             // at kTries it waits for Y (an agent that ends each time isn't sent it for ever)
+        bool going = false;        // its request is on its way
+    };
+    std::vector<Msg> msgs_;
+    int msg_n_ = 0;
     static constexpr int kTries = 3;
+    Msg* msg(int n);
+    const Msg* msg_here(bool failed) const;   // the open chat's first one that isn't in it yet
+    bool arrived(const Msg& m) const;         // the open chat has it
+    void pump();                              // sends what can go
+    void go(int n);
+    void post(int n);
+    void msg_failed(int n, const Reply& r);
+    std::string stage(const Msg& m) const;    // what it waits for, in a few words
+    void open_draft(const std::string& id = "");   // the chat of a new session that isn't made yet
+    int draft_n_ = 0;
+    void reset_chat();
+    // The sysmodule's chat agent, started when it's stopped and a message
+    // is being written or waits.
+    void start_chat();
+    bool chat_asked_ = false;
+    uint64_t chat_next_ = 0;
     bool agent_down_ = false;    // the agent's last request failed on the way (no answer, the connection broke)
     void note_agent(const Reply& r);
-    // A message is kept for this session and the agent, OpenCodeNX on this
+    // A message is kept for the open chat and the agent, OpenCodeNX on this
     // console, doesn't answer: closing it lets the chat agent send it.
     bool stuck_app() const;
-    bool waits_for_y() const;   // a kept message that went kTries times without reaching the agent
-    void retry_pending();
-    bool pending_arrived(const std::string& text) const;
+    bool waits_for_y() const;   // it won't go again by itself
     bool paused_ = false;        // the agent on this console holds its port and answers nothing
     uint64_t list_retry_at_ = 0; // the session list didn't answer: asked again from then
     uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
@@ -277,6 +356,7 @@ private:
     std::string sid_, stitle_;
     Json brief_;
     bool sbusy_ = false;
+    std::string sactivity_;    // what it's doing ("writing")
     int qopt_ = 0;             // the option picked in a question
     // Its messages, laid out once for each change (lay_out_session): a
     // line of text, or a gap, with the card it's in (bg, the bar on its
@@ -295,6 +375,7 @@ private:
     // came in below while it was scrolled up.
     float starget_ = 0, spos_ = 0, svel_ = 0;
     bool sdrag_ = false, snewer_ = false;
+    uint32_t finger_ = 0;      // the finger that drags: another one starts its own
     int sdrag_y_ = 0, sdrag_last_y_ = 0;
     float sdrag_from_ = 0;
     uint64_t stick_at_ = 0, sheld_prev_ = 0, sheld_since_ = 0;
@@ -306,7 +387,7 @@ private:
     // which is picked and where the list is, the main list kept while a
     // provider's is open, and where B goes back to.
     std::vector<Row> mrows_, mrows_main_;
-    int msel_ = 0, mscroll_ = 0, msel_main_ = 0, mscroll_main_ = 0;
+    List mlist_, mlist_main_;
     std::string msid_, mprovider_, mtitle_, merr_;
     bool mloading_ = false;
     Screen mback_ = S_HOME;
@@ -315,10 +396,40 @@ private:
     std::string smodel_, new_model_;
     uint64_t new_model_at_ = 0;
 
-    // The keyboard.
-    std::string kb_text_, kb_purpose_;
-    int kb_row_ = 1, kb_col_ = 0, kb_layer_ = 0;
-    bool kb_shift_ = false;
+    // The keyboard (ovl_kb.cpp), on the engine of the app's: its layouts,
+    // accents, composing and words.
+    struct Key { std::string out, label; int act = 0, row = 0, x = 0, y = 0, w = 0, h = 0; };
+    struct EditLine { size_t start, end; };
+    oc::kb::Editor ed_;
+    oc::kb::WordBank words_;
+    std::string kb_purpose_;               // "new", "ask", or "answer" (a question's)
+    std::vector<Key> keys_;
+    std::vector<std::string> kb_layouts_;  // the ids the app uses, and which one now
+    std::vector<oc::kb::Layout> kb_custom_;
+    int kb_lix_ = 0, kb_layer_ = 0, kb_shift_ = 0, kb_sel_ = 0;   // shift: 2 stays on
+    bool kb_ready_ = false;
+    int kb_touch_ = -1;                    // the key under the finger, and which finger
+    bool kb_touching_ = false;
+    uint32_t kb_finger_ = 0;
+    uint64_t kb_hold_at_ = 0, kb_rep_at_ = 0, kb_del_at_ = 0, kb_move_at_ = 0;
+    std::string kb_held_;                  // what the key held down types
+    std::vector<std::string> kb_alts_;     // a held key's other letters, and which one
+    int kb_alt_ = 0, kb_alt_key_ = -1, kb_alt_home_ = 0;   // (home: the letter itself)
+    int kb_alts_x() const;
+    std::vector<std::string> kb_sugg_;
+    uint64_t kb_sugg_rev_ = ~0ull;
+    size_t kb_sugg_cur_ = 0;
+    void kb_load();
+    void kb_build();
+    const oc::kb::Layout& kb_layout();
+    void kb_press(int key);
+    void kb_suggest();
+    void kb_take(size_t i);
+    int kb_at(int x, int y) const;
+    bool kb_open_alts(int key, const std::string& ch);
+    void kb_close();
+    std::vector<EditLine> kb_lines(int width);
+    int kb_box_top(size_t lines) const;
 
     bool macro_pending_ = false;
     std::string macro_name_;

@@ -26,6 +26,8 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   sysmodule/source/ctl_*.cpp
   sysmodule/source/backend_fake.cpp
   overlay/source/ovl_app.cpp
+  overlay/source/ovl_ui.cpp
+  overlay/source/ovl_kb.cpp
   overlay/source/ovl_draw.cpp
   overlay/source/ovl_net.cpp
   overlay/source/ovl_disk.cpp

@@ -8,7 +8,9 @@
 // getting the controller.
 #include <switch.h>
 
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -26,7 +28,8 @@ void __appExit(void);
 }
 
 static Result g_sock_rc = 0;   // socketInitialize's, for the log
-static bool g_nifm = false;
+static bool g_nifm = false, g_time = false;
+static std::string g_language;   // the console's ("fr", "en-US")
 
 void __appInit(void) {
     if (R_FAILED(smInitialize())) diagAbortWithResult(MAKERESULT(Module_Libnx, LibnxError_InitFail_SM));
@@ -34,6 +37,14 @@ void __appInit(void) {
         SetSysFirmwareVersion fw;
         if (R_SUCCEEDED(setsysGetFirmwareVersion(&fw))) hosversionSet(MAKEHOSVERSION(fw.major, fw.minor, fw.micro));
         setsysExit();
+    }
+    g_time = R_SUCCEEDED(timeInitialize());
+    if (R_SUCCEEDED(setInitialize())) {
+        u64 code = 0;
+        char text[9] = {};
+        if (R_SUCCEEDED(setGetSystemLanguage(&code))) memcpy(text, &code, 8);
+        g_language = text;
+        setExit();
     }
     fsInitialize();
     fsdevMountSdmc();
@@ -62,6 +73,7 @@ void __appInit(void) {
 void __appExit(void) {
     socketExit();
     if (g_nifm) nifmExit();
+    if (g_time) timeExit();
     pmdmntExit();
     plExit();
     hidsysExit();
@@ -210,6 +222,17 @@ int main(int argc, char** argv) {
         snprintf(b, sizeof b, "%u.%u.%u.%u", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, ip >> 24);
         return std::string(b);
     };
+    env.wall_ms = [] {
+        u64 t = 0;
+        return g_time && R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &t)) ? (int64_t)t * 1000 : 0;
+    };
+    env.language = g_language;
+    // A thread starts at the lowest priority there is, and on the core every
+    // system program shares, whatever draws or works then keeps it waiting:
+    // the overlay's get this one's, the SD card's just under it.
+    s32 prio = 0x2C;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    env.on_thread = [prio](bool disk) { svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(disk ? std::min(prio + 1, 0x3B) : prio)); };
     u64 combo = combo_mask(env.combo);
     ovl::App app(env, font);
     if (R_FAILED(g_sock_rc)) {
@@ -228,8 +251,11 @@ int main(int argc, char** argv) {
     take_controller(true);
     u64 dirs = HidNpadButton_Up | HidNpadButton_Down | HidNpadButton_Left | HidNpadButton_Right;
     u64 held_since = 0, last_repeat = 0;
-    bool touching = false;
-    int t0x = 0, t0y = 0, tlx = 0, tly = 0;
+    // The finger followed is the newest: typing with two thumbs, one goes
+    // down before the other is up. Where it started, and where it is.
+    struct { bool on = false; u32 id = 0, serial = 0; int x0 = 0, y0 = 0, x = 0, y = 0; } finger;
+    u32 seen[16];
+    int n_seen = 0;
 
     while (!app.wants_exit()) {
         padUpdate(&pad);
@@ -256,26 +282,38 @@ int main(int argc, char** argv) {
         in.held = held & 0xFFFF;
         in.rstick_y = padGetStickPos(&pad, 1).y;
         HidTouchScreenState ts = {};
-        if (hidGetTouchScreenStates(&ts, 1) && ts.count > 0) {
-            int x = (int)ts.touches[0].x, y = (int)ts.touches[0].y;
-            if (!touching) { t0x = x; t0y = y; }
-            touching = true;
-            tlx = x;
-            tly = y;
-            // A finger that started on the panel drags what's under it.
-            if (t0x < ovl::kWidth) {
-                in.touching = true;
-                in.touch_x = x;
-                in.touch_y = y;
-            }
-        } else if (touching) {
-            touching = false;
-            if (abs(tlx - t0x) < 24 && abs(tly - t0y) < 24 && t0x < ovl::kWidth) {
+        int touches = hidGetTouchScreenStates(&ts, 1) ? std::min((int)ts.count, 16) : 0;
+        const HidTouchState *mine = nullptr, *fresh = nullptr;
+        for (int i = 0; i < touches; i++) {
+            const HidTouchState& t = ts.touches[i];
+            if (std::find(seen, seen + n_seen, t.finger_id) == seen + n_seen) fresh = &t;
+            else if (finger.on && t.finger_id == finger.id) mine = &t;
+        }
+        if (mine) finger.x = (int)mine->x, finger.y = (int)mine->y;
+        if (finger.on && (fresh || !mine)) {   // it lifted, or a newer one takes over
+            finger.on = false;
+            if (abs(finger.x - finger.x0) < 24 && abs(finger.y - finger.y0) < 24 && finger.x0 < ovl::kWidth) {
                 in.tap = true;
-                in.tx = t0x;
-                in.ty = t0y;
+                in.tx = finger.x0;
+                in.ty = finger.y0;
             }
         }
+        if (fresh) {
+            finger.on = true;
+            finger.id = fresh->finger_id;
+            finger.serial++;
+            finger.x0 = finger.x = (int)fresh->x;
+            finger.y0 = finger.y = (int)fresh->y;
+        }
+        // One that started on the panel drags what's under it.
+        if (finger.on && finger.x0 < ovl::kWidth) {
+            in.touching = true;
+            in.touch_x = finger.x;
+            in.touch_y = finger.y;
+            in.finger = finger.serial;
+        }
+        n_seen = touches;
+        for (int i = 0; i < touches; i++) seen[i] = ts.touches[i].finger_id;
 
         if (combo_now) {
             app.show(!app.shown());
@@ -296,11 +334,17 @@ int main(int argc, char** argv) {
             take_controller(hold);
         }
         if (shown) {
-            u32 stride = 0;
-            uint16_t* buf = (uint16_t*)framebufferBegin(&fb, &stride);
-            ovl::Canvas c(buf, ovl::kWidth, ovl::kHeight, (int)(stride / sizeof(uint16_t)));
-            app.draw(c);
-            framebufferEnd(&fb);
+            // Drawn when something changed only: drawing every frame took
+            // the time the agent and the sysmodule need on the same core.
+            bool changed = app.needs_draw();
+            if (changed) {
+                u32 stride = 0;
+                uint16_t* buf = (uint16_t*)framebufferBegin(&fb, &stride);
+                ovl::Canvas c(buf, ovl::kWidth, ovl::kHeight, (int)(stride / sizeof(uint16_t)));
+                app.draw(c);
+                framebufferEnd(&fb);
+            }
+            svcSleepThread((changed ? 5 : 16) * 1000000ull);
         } else {
             // Hidden: a clear layer, or the banner when the agent asks something.
             std::string b = app.banner();

@@ -17,6 +17,8 @@
 
 namespace ovl {
 
+constexpr const char* kNoSessions = "no sessions on the SD card yet";
+
 // The newest `limit` sessions (not a subagent's), newest first, in the
 // shape of the agent's GET /session: {id, title, messages, time: {updated}}.
 // An empty array, and err set, when there's no index to read.

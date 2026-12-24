@@ -504,7 +504,7 @@ Json disk_sessions(const std::string& dir, size_t limit, std::string* err) {
     IndexSink is(limit);
     Scanner sc(is);
     if (!scan_file(dir + "/sessions.index", sc)) {
-        if (err) *err = "no sessions on the SD card yet";
+        if (err) *err = kNoSessions;
         return out;
     }
     if (!is.any) {
