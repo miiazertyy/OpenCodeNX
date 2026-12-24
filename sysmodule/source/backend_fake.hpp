@@ -41,7 +41,18 @@ public:
     bool cheat_remove(uint32_t id, std::string& err) override;
     bool apps(std::vector<AppInfo>& out, std::string& err) override;
     bool running(uint64_t& program_id, uint64_t& pid, std::string& err) override;
-    bool app_close(std::string& err) override;
+    bool app_kill(std::string& err) override;
+    // The HOME menu, as far as closing an app goes: HOME leaves the game
+    // (the cursor on its icon) or goes back to it, X on the icon asks "Close
+    // the software?" and A closes it. menu_says: the console tells what's on
+    // the screen. app_stays: the app won't close. game_presses: what the
+    // game itself was sent (X and A meant for the menu are a mistake).
+    std::atomic<bool> menu_says{true}, app_stays{false}, game_front{true}, menu_elsewhere{false};
+    std::atomic<bool> menu_stale{false};   // the console says "on the screen" whatever happens
+    std::atomic<int> game_presses{0};
+    int app_front(uint64_t) override { return !menu_says ? -1 : game_front || menu_stale ? 1 : 0; }
+    // sleep_ms also takes real time: a millisecond for each of these.
+    std::atomic<int> real_per_ms{0};
     // Processes /v1/agent/close ended.
     std::vector<uint64_t> stopped_pids;
     bool process_stop(uint64_t pid, std::string& err) override {
@@ -59,6 +70,11 @@ public:
     std::function<bool(uint64_t, std::string&)> on_start;
     std::function<void(uint64_t)> on_stop;
     std::function<bool(uint64_t)> is_running;
+    std::vector<Proc> procs;   // what runs, for the sysmodules' tests
+    void processes(std::vector<Proc>& out) override { out = procs; }
+    void memory_pools(std::vector<Pool>& out) override {
+        out = {{"games", 3285ull << 20, 0}, {"applets", 507ull << 20, 131ull << 20}, {"system", 264ull << 20, 241ull << 20}};
+    }
 
     // For tests.
     struct Event { uint64_t t; std::string what; };
@@ -158,6 +174,8 @@ private:
     std::string screen_;
     bool picker_ = false;
     uint64_t picker_since_ = 0;
+    uint64_t pad_was_ = 0;                  // the HOME menu's: what was down,
+    bool asks_ = false, on_icon_ = true;    // whether it asks to close, and has its cursor on the game
     std::atomic<size_t> heap_size_{0}, heap_free_{0};
     std::string dot_fail_;
 };

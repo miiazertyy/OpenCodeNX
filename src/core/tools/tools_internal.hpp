@@ -19,6 +19,7 @@ void register_session_tools(ToolRegistry& reg);
 void register_switch_tools(ToolRegistry& reg);
 void register_runner_tool(ToolRegistry& reg);
 void register_console_tool(ToolRegistry& reg);
+void register_sysmodules_tool(ToolRegistry& reg);
 void register_homebrew_tool(ToolRegistry& reg);
 void set_homebrew_root(const std::string& root);   // where apps are made (/switch; tests change it)
 

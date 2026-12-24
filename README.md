@@ -862,23 +862,36 @@ working when the app is closed, and updates it with the app.
   SysDVR or Switch Frame Tap runs, OpenCodeNX leaves it to them.
 * **The dot:** as an iPhone does for its camera and microphone, a dot at
   the top right of the console's screen says it's being used from
-  elsewhere: orange while it's controlled (the **Console** tab holding the
-  controller, or the agent pressing buttons), green while it's only
-  watched (the live picture, or the agent's screenshots). It goes 3
+  elsewhere: orange while it's controlled (the virtual controller is
+  plugged in, or something touches the screen or types), green while it's
+  only watched (the live picture, or the agent's screenshots). It goes 3
   seconds after, and isn't in screenshots or the game video.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
   real controller and the touch screen can be recorded and played back
   later.
+* **Plugged in only while it's used:** the first button press or stick
+  move plugs the virtual controller in (touching the screen and typing
+  don't need it), and it unplugs itself when whoever used it is done: the
+  agent when its turn ends or you stop it, the **Console** tab when you
+  leave it or after a minute without a press, a macro when it has played.
+  Ask the agent to keep it to play along as a second player, or to unplug
+  it; the **Console** tab has an **Unplug** button.
 * **Game memory:** the running game's memory regions, reading and writing
   (`main+0x1234`, `[heap+0x40]+0x8` for a pointer), searches that narrow
   down a value as it changes, freezing a value, and pausing the game.
 * **Cheats:** Atmosphère's cheats for the running game: list, add, turn on
   or off, remove, and save to the game's cheat file.
 * **Apps:** what runs, the installed games, starting one (from the app),
-  closing it and removing it (asked each time). When a game the agent
+  closing it and removing it (asked each time). The agent closes a game
+  the way you do, from the HOME menu (HOME, X, Close), so it quits by
+  itself; ending one that hangs is a question of its own. When a game the agent
   starts asks who is playing, the sysmodule picks the user (whoever played
   last, or the one the agent names), since the app has closed by then.
+* **Sysmodules:** the agent sees the installed ones (sys-clk,
+  MissionControl, sys-ftpd...), which run, the RAM each takes and what is
+  left, and switches them on or off (asked each time), right away or, for
+  those that need it, at the next restart.
 * **In a game:** with nx-ovlloader and the Tesla menu or Ultrahand, the
   overlay menu has OpenCodeNX: a panel over the game with the agent's
   sessions (ask it something from its keyboard, answer its permission

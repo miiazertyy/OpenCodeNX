@@ -10295,6 +10295,155 @@ TEST(ocnxd_pick_user) {
     vfs::remove_tree("/ocp");
 }
 
+// Closing the running game: from the HOME menu, as a player does.
+TEST(ocnxd_closes_apps) {
+    using namespace ocnxd;
+    vfs::mkdirs("/occl/switch/OpenCodeNX");
+    std::string root = vfs::real("/occl");
+    int st = 0;
+    Json r;
+    auto close = [&](FakeBackend& be, const std::string& body, const std::function<void(ocnxd::Server&)>& first = nullptr) {
+        ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+        std::string type, out;
+        if (first) first(srv);
+        be.clear_events();
+        srv.handle("POST", "/v1/apps/close", "", body, st, type, out);
+        r = Json::parse_or(out, Json());
+        uint64_t prog = 0, pid = 0;
+        std::string e;
+        be.running(prog, pid, e);
+        return prog == 0;
+    };
+    auto did = [&](FakeBackend& be, const std::string& what) {
+        int n = 0;
+        for (const auto& ev : be.events()) n += starts_with(ev.what, what);
+        return n;
+    };
+    {
+        // On the screen: HOME, X, A, and the controller goes again.
+        FakeBackend be;
+        CHECK(close(be, "") && st == 200 && r["program_id"].str() == "0100000000010000");
+        CHECK(did(be, "pad HOME ") == 1 && did(be, "pad X ") == 1 && did(be, "pad A ") == 1);
+        CHECK(did(be, "closed from the HOME menu") == 1 && did(be, "killed") == 0 && be.game_presses == 0);
+        CHECK(!be.pad_attached());
+        CHECK(close(be, "") && st == 409);   // nothing runs now
+    }
+    {
+        // Behind the HOME menu, its cursor anywhere: back to the game, then out.
+        FakeBackend be;
+        be.game_front = false;
+        CHECK(close(be, "{}") && st == 200 && did(be, "pad HOME ") == 2 && be.game_presses == 0);
+        FakeBackend in_settings;
+        in_settings.game_front = false;
+        in_settings.menu_elsewhere = true;
+        CHECK(close(in_settings, "{}") && did(in_settings, "pad HOME ") == 3 && in_settings.game_presses == 0);
+    }
+    {
+        // A console that doesn't say what's on the screen: a second try.
+        FakeBackend be;
+        be.menu_says = false;
+        CHECK(close(be, "{}") && did(be, "pad HOME ") == 1 && be.game_presses == 0);
+        FakeBackend behind;
+        behind.menu_says = false;
+        behind.game_front = false;
+        CHECK(close(behind, "{}") && st == 200);
+        FakeBackend stale;
+        stale.menu_stale = true;
+        CHECK(close(stale, "{}") && st == 200 && stale.game_presses == 0);
+    }
+    {
+        // It stays open: said so, and only an explicit force ends it.
+        FakeBackend be;
+        be.app_stays = true;
+        CHECK(!close(be, "{}") && st == 400 && contains(r["error"].str(), "still open"));
+        CHECK(did(be, "killed") == 0 && !be.pad_attached());
+        CHECK(close(be, R"({"force":true})") && st == 200 && did(be, "killed") == 1 && did(be, "pad ") == 0);
+    }
+    {
+        // OpenCodeNX itself is on the screen: whoever asks has to mean it.
+        FakeBackend be;
+        auto here = [&](ocnxd::Server& srv) {
+            std::string type, out;
+            srv.handle("POST", "/v1/agent", "", R"({"url":"http://127.0.0.1:4096/","token":"t","name":"Switch","kind":"app","pid":85})", st, type, out);
+        };
+        CHECK(!close(be, "{}", here) && st == 409 && contains(r["error"].str(), "OpenCodeNX itself"));
+        CHECK(!close(be, R"({"force":true})", here) && st == 409);
+        CHECK(close(be, R"({"self":true})", here) && st == 200 && did(be, "killed") == 0);
+    }
+    vfs::remove_tree("/occl");
+}
+
+// The console's other sysmodules: what is there, its RAM, on and off.
+TEST(ocnxd_sysmodules) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocsm/switch/OpenCodeNX");
+    std::string root = vfs::real("/ocsm");
+    auto mod = [&](const std::string& id, const std::string& toolbox, bool boot) {
+        std::string dir = "/ocsm/atmosphere/contents/" + id;
+        vfs::mkdirs(dir + (boot ? "/flags" : ""));
+        vfs::write_file(dir + "/exefs.nsp", "x");
+        if (!toolbox.empty()) vfs::write_file(dir + "/toolbox.json", toolbox);
+        if (boot) vfs::write_file(dir + "/flags/boot2.flag", "");
+        return dir;
+    };
+    std::string ftpd = mod("420000000000000E", R"({"name":"sys-ftpd","tid":"420000000000000E","requires_reboot":false})", false);
+    std::string mc = mod("010000000000BD00", R"({"name":"MissionControl","tid":"010000000000bd00","requires_reboot":true})", true);
+    mod("00FF0000636C6BFF", "", true);          // no toolbox.json: changes at a restart
+    mod("420000000000C0DE", R"({"name":"OpenCodeNX","requires_reboot":false})", true);
+    mod("0100000000001000", "", false);         // the HOME menu, patched
+    vfs::mkdirs("/ocsm/atmosphere/contents/0100ABCD00001000/romfs");   // a game's mod
+    FakeBackend be;
+    std::set<uint64_t> on = {0x010000000000BD00ull, 0x420000000000C0DEull};
+    be.is_running = [&](uint64_t id) { return on.count(id) > 0; };
+    be.on_start = [&](uint64_t id, std::string&) { on.insert(id); return true; };
+    be.on_stop = [&](uint64_t id) { on.erase(id); };
+    be.procs = {{0x010000000000BD00ull, 120, 3 << 20}, {0x420000000000C0DEull, 121, 2 << 20}, {0x0100000000001000ull, 90, 60 << 20}};
+    be.sys_free = 12 << 20;
+    ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
+    int st = 0;
+    auto call = [&](const std::string& m, const std::string& path, const std::string& query, const std::string& body) {
+        std::string type, out;
+        srv.handle(m, path, query, body, st, type, out);
+        return Json::parse_or(out, Json());
+    };
+    Json r = call("GET", "/v1/sysmodules", "", "");
+    CHECK(st == 200 && r["sysmodules"].size() == 4 && !r.has("processes"));
+    auto by = [&](const std::string& id) {
+        for (const auto& m : r["sysmodules"].elements())
+            if (m["id"].str() == id) return m;
+        return Json();
+    };
+    Json m = by("010000000000BD00");
+    CHECK(m["name"].str() == "MissionControl" && m["boot"].boolean() && m["running"].boolean() && m["memory"].integer() == 3 << 20 && m["needs_restart"].boolean());
+    m = by("420000000000000E");
+    CHECK(!m["boot"].boolean(true) && !m["running"].boolean(true) && !m["needs_restart"].boolean(true));
+    CHECK(by("420000000000C0DE")["ours"].boolean() && by("00FF0000636C6BFF")["needs_restart"].boolean());
+    CHECK(r["system_free"].integer() == 12 << 20 && r["pools"].size() == 3 && r["pools"][2]["name"].str() == "system");
+    r = call("GET", "/v1/sysmodules", "all=1", "");
+    CHECK(r["processes"].size() == 3 && r["processes"][0]["id"].str() == "0100000000001000");
+    // On and off again: now and at boot.
+    r = call("POST", "/v1/sysmodules", "", R"({"id":"420000000000000E","on":true})");
+    CHECK(st == 200 && r["running"].boolean() && r["boot"].boolean() && !r.has("needs_restart") && on.count(0x420000000000000Eull));
+    CHECK(vfs::is_file(ftpd + "/flags/boot2.flag"));
+    r = call("POST", "/v1/sysmodules", "", R"({"id":"420000000000000E","on":false})");
+    CHECK(st == 200 && !r["running"].boolean(true) && !on.count(0x420000000000000Eull) && !vfs::is_file(ftpd + "/flags/boot2.flag"));
+    // One that needs a restart isn't stopped now.
+    r = call("POST", "/v1/sysmodules", "", R"({"id":"010000000000BD00","on":false})");
+    CHECK(st == 200 && r["running"].boolean() && r["needs_restart"].boolean() && on.count(0x010000000000BD00ull) && !vfs::is_file(mc + "/flags/boot2.flag"));
+    // No system memory left: it waits for the restart, and why is said.
+    be.sys_free = 1 << 20;
+    r = call("POST", "/v1/sysmodules", "", R"({"id":"420000000000000E","on":true})");
+    CHECK(st == 200 && !r["running"].boolean(true) && contains(r["error_now"].str(), "system memory is free") && !on.count(0x420000000000000Eull));
+    // OpenCodeNX's own, the console's own, games and unknown ones.
+    for (const char* id : {"420000000000C0DE", "420000000000C0DF", "0100000000001000", "0100ABCD00001000", "4200000000000099"}) {
+        call("POST", "/v1/sysmodules", "", std::string(R"({"id":")") + id + R"(","on":false})");
+        CHECK_EQ(st, 400);
+    }
+    call("POST", "/v1/sysmodules", "", R"({"id":"420000000000000E"})");
+    CHECK_EQ(st, 400);
+    vfs::remove_tree("/ocsm");
+}
+
 TEST(ocnxd_server) {
     using namespace ocnxd;
     vfs::mkdirs("/ocx/switch/OpenCodeNX");
@@ -10535,15 +10684,107 @@ TEST(ocnxd_server) {
     int before = threads();
     for (int i = 0; i < 40; i++) http_call(port, "GET", "/v1/ping", "", "", &st);
     CHECK(st == 200 && before > 0 && threads() == before);
-    // The virtual controller is unplugged after two minutes unused.
-    call("POST", "/v1/input", R"({"steps":[{"press":"B"}]})");
-    CHECK(be.pad_attached());
-    be.sleep_ms(119000);
-    std::this_thread::sleep_for(std::chrono::milliseconds(700));
-    CHECK(be.pad_attached());
-    be.sleep_ms(2000);
-    for (int i = 0; i < 30 && be.pad_attached(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    // The virtual controller is plugged in only while someone uses it.
+    auto unplugged = [&] {
+        for (int i = 0; i < 40 && be.pad_attached(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        return !be.pad_attached();
+    };
+    auto stays = [&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+        return be.pad_attached();
+    };
+    call("POST", "/v1/input/release", "");
     CHECK(!be.pad_attached());
+    // Touches, typing, a step that presses nothing and one that fails don't need it.
+    be.clear_events();
+    call("POST", "/v1/input", R"({"steps":[{"touch":[5,5]},{"type":"a"},{"set":{}},{"release":"all"},{"stick":"left","x":0,"y":0},{"set":{"touch":[9,9]}},{"set":{}}]})");
+    CHECK(st == 200 && !be.pad_attached());
+    for (auto& ev2 : be.events()) CHECK(!starts_with(ev2.what, "pad") && ev2.what != "detach");
+    // Somebody who doesn't say who they are: 10 s after their last input.
+    r = call("POST", "/v1/input", R"({"steps":[{"press":"B"}]})");
+    CHECK(be.pad_attached() && r["controller"].boolean());
+    r = call("GET", "/v1/status", "");
+    CHECK(r["controller"].boolean() && r["controller_for"].str() == "a request");
+    be.sleep_ms(9000);
+    CHECK(stays());
+    be.sleep_ms(1500);
+    CHECK(unplugged());
+    CHECK(!call("GET", "/v1/status", "").has("controller_for"));
+    // ...and a button they hold stays held, as before.
+    call("POST", "/v1/input", R"({"steps":[{"hold":"ZR"}]})");
+    be.sleep_ms(60000);
+    CHECK(stays());
+    call("POST", "/v1/input", R"({"steps":[{"release":"all"}]})");
+    be.sleep_ms(10500);
+    CHECK(unplugged());
+    // An agent's session: between its moves it stays, its turn's end
+    // unplugs it at once and lets go of what it held.
+    call("POST", "/v1/input", R"({"who":"ses_a","steps":[{"press":"A"},{"hold":"R"}]})");
+    r = call("GET", "/v1/status", "");
+    CHECK(r["controller_for"].str() == "the agent");
+    be.sleep_ms(100000);
+    CHECK(stays());
+    be.clear_events();
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"done"})");
+    CHECK(st == 200 && !r["controller"].boolean() && !be.pad_attached());
+    CHECK(be.events().size() == 2 && be.events()[0].what == "pad - 0 0 0 0" && be.events()[1].what == "detach");
+    // It turns to something else: a moment longer. It never says anything
+    // again (its app was closed): three minutes.
+    call("POST", "/v1/input", R"({"who":"ses_a","steps":[{"press":"A"}]})");
+    call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"idle"})");
+    be.sleep_ms(25000);
+    CHECK(stays());
+    be.sleep_ms(6000);
+    CHECK(unplugged());
+    call("POST", "/v1/input", R"({"who":"ses_a","steps":[{"press":"A"},{"hold":"R"}]})");
+    be.sleep_ms(181000);
+    CHECK(unplugged());
+    // Two of them: it stays until the last one is done.
+    call("POST", "/v1/input", R"({"who":"ses_a","steps":[{"press":"A"}]})");
+    call("POST", "/v1/input", R"({"who":"ses_b","steps":[{"press":"B"}]})");
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"done"})");
+    CHECK(r["controller"].boolean() && stays());
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_b","state":"done"})");
+    CHECK(!r["controller"].boolean() && !be.pad_attached());
+    // Asked to stay: plugged in with nothing pressed, across turns, until
+    // it's told off or ten minutes unused.
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"on"})");
+    CHECK(st == 200 && r["controller"].boolean());
+    call("POST", "/v1/input", R"({"who":"ses_a","steps":[{"press":"A"}]})");
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"done"})");
+    CHECK(r["controller"].boolean());
+    be.sleep_ms(500000);
+    CHECK(stays());
+    be.sleep_ms(110000);
+    CHECK(unplugged());
+    call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"on"})");
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"off"})");
+    CHECK(!r["controller"].boolean() && !be.pad_attached());
+    r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"maybe"})");
+    CHECK(st == 400 && r["error"].str() == "state is on, idle, done or off");
+    // A long sequence stops when its session is done (the user stopped the
+    // turn); somebody else's goes on.
+    {
+        std::atomic<int> code{0};
+        std::string said;
+        std::string many = R"({"who":"ses_a","steps":[{"repeat":1000,"steps":[)";
+        for (int k = 0; k < 40; k++) many += R"({"repeat":1000,"steps":[{"press":"A","ms":20}]},)";
+        many += R"({"wait":1}]}]})";
+        std::thread t([&] {
+            int s2 = 0;
+            said = http_call(port, "POST", "/v1/input", many, tok, &s2);
+            code = s2;
+        });
+        be.real_per_ms = 10;   // two minutes of presses take 12 s
+        for (int i = 0; i < 100 && !be.pad_attached(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        call("POST", "/v1/input/controller", R"({"who":"ses_b","state":"done"})");
+        CHECK(code == 0);
+        r = call("POST", "/v1/input/controller", R"({"who":"ses_a","state":"done"})");
+        CHECK(!r["controller"].boolean() && !be.pad_attached());
+        t.join();
+        be.real_per_ms = 0;
+        CHECK(code == 409 && said.find("stopped") != std::string::npos);
+    }
     srv.stop();
     th.join();
     vfs::remove_tree("/ocx");
@@ -11027,6 +11268,18 @@ TEST(ocnxd_agent_close) {
     }
     CHECK(contains(log, "closed OpenCodeNX (process 4242): it was paused and answered nothing"));
     CHECK(contains(log, "starting the chat agent in place of the OpenCodeNX that was closed"));
+    // One that runs as the console's application: closed from the HOME menu.
+    CHECK_EQ(say(paused_port, "app", 0x55), 200);
+    be.game_front = false;
+    r = close_it(paused_port);
+    CHECK(st == 200 && r["closed"].boolean(false));
+    uint64_t prog = 1, pid = 1;
+    std::string e2;
+    for (int i = 0; i < 100 && prog; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        be.running(prog, pid, e2);
+    }
+    CHECK(prog == 0 && be.stopped_pids.size() == 1);
     stop = true;
     answering.join();
     close(paused);
@@ -11604,7 +11857,17 @@ struct WsClient {
         send(fd, f.data(), f.size(), 0);
     }
     // The next frame: its opcode and payload; op -1 after timeout_ms.
+    // What the live controller says of the virtual controller ({"controller":
+    // ...}) goes to pad_said instead.
+    std::string pad_said;
     std::string next(int& op, int timeout_ms = 3000) {
+        for (;;) {
+            std::string m = next_frame(op, timeout_ms);
+            if (op != 1 || m.compare(0, 14, "{\"controller\":") != 0) return m;
+            pad_said = m;
+        }
+    }
+    std::string next_frame(int& op, int timeout_ms) {
         char tmp[65536];
         for (;;) {
             if (buf.size() >= 2) {
@@ -11728,9 +11991,42 @@ TEST(console_live) {
         CHECK(has_event("keys 2 4,5"));
         ws.text("not json");
         CHECK(ws.next(op).find("a message is a small JSON object") != std::string::npos);
+        CHECK(ws.pad_said == "{\"controller\":true,\"by\":\"the browser\"}");
         be.clear_events();
         ws.hang_up();   // gone without closing: nothing stays down
         CHECK(has_event("pad - 0 0 0 0") && has_event("keys 0"));
+        // The page closed: the controller is unplugged 3 s later.
+        CHECK(be.pad_attached());
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        be.sleep_ms(3500);
+        CHECK(has_event("detach") && !be.pad_attached());
+    }
+    {
+        // Unplugged from the page, and by itself a minute after the last press.
+        WsClient ws;
+        CHECK(ws.dial(port, "/v1/live?token=" + cfg.token));
+        int op = 0;
+        ws.next(op);
+        ws.text("{\"touch\":[1,1]}");
+        ws.text("{\"touch\":null}");
+        CHECK(has_event("touch 1,1") && has_event("touch -") && !be.pad_attached());   // a touch doesn't need it
+        be.clear_events();
+        ws.text("{\"pad\":[2,0,0,0,0]}");
+        CHECK(has_event("pad B 0 0 0 0"));
+        ws.text("{\"unplug\":true}");
+        CHECK(has_event("detach"));
+        ws.next(op, 400);
+        CHECK(ws.pad_said == "{\"controller\":false}");
+        ws.text("{\"pad\":[2,0,0,0,0]}");
+        ws.text("{\"pad\":[0,0,0,0,0]}");
+        for (int i = 0; i < 100 && !be.pad_attached(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        be.sleep_ms(58000);
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        CHECK(be.pad_attached());
+        be.clear_events();
+        be.sleep_ms(3000);
+        CHECK(has_event("detach"));
     }
     {
         // Held, then silence (a connection that dropped without a word).
@@ -11971,11 +12267,12 @@ TEST(ocnxd_dot) {
         };
         auto press = [&] {
             int st = 0;
-            http_call(port, "POST", "/v1/input", R"({"steps":[{"press":"A"}]})", cfg.token, &st);
+            http_call(port, "POST", "/v1/input", R"({"keep_ms":2500,"steps":[{"press":"A"}]})", cfg.token, &st);
             return st;
         };
         CHECK(dot_is("off") && be.dot_draws == 0);
-        // The agent presses A: orange at once, for 3 s after.
+        // The agent presses A: orange at once, while its controller is
+        // plugged in, and for 3 s at least.
         CHECK_EQ(press(), 200);
         CHECK(dot_is("controlled") && be.dot_shown == (int)Dot::controlled);
         be.sleep_ms(2000);
@@ -11995,13 +12292,19 @@ TEST(ocnxd_dot) {
         be.sleep_ms(61000);
         for (int i = 0; i < 100 && be.dot_closes == 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
         CHECK_EQ(be.dot_closes.load(), 1);
-        // A browser holding the live controller: orange for as long as it's open.
+        // A browser that only watches the live controller: no dot. Orange
+        // from its first press, until its controller is unplugged.
         {
             WsClient ws;
             CHECK(ws.dial(port, "/v1/live?token=" + cfg.token));
             int op = 0;
             ws.next(op);
+            ws.text("{\"pad\":[0,0,0,0,0]}");
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            CHECK(status()["dot"].str() == "off" && !be.pad_attached());
+            ws.text("{\"pad\":[1,0,0,0,0]}");
             CHECK(dot_is("controlled"));
+            ws.text("{\"pad\":[0,0,0,0,0]}");
             be.sleep_ms(10000);
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
             CHECK(status()["dot"].str() == "controlled");
@@ -12096,6 +12399,46 @@ TEST(console_tool) {
     CHECK(!r.error && r.images.size() == 1 && r.output.find("Done in 660 ms.") == 0);
     CHECK(be.events().size() > 1 && be.events()[0].what == "pad - 0 0 0 0" && be.events()[1].what == "pad A 0 0 0 0");
     CHECK_EQ(tool->title(Json::parse_or(R"({"action":"press","buttons":["A","ZR"]})")), std::string("console: press A+ZR"));
+    // The virtual controller goes with the turn; "controller" keeps it or unplugs it.
+    CHECK(be.pad_attached());
+    r = run(R"({"action":"status"})");
+    CHECK(r.output.find("Virtual controller: plugged in, used by the agent\n") != std::string::npos);
+    console::pad_done(e, "ses_other", false);   // never used it
+    CHECK(be.pad_attached());
+    console::pad_done(e, sid, false);
+    CHECK(!be.pad_attached());
+    r = run(R"({"action":"status"})");
+    CHECK(r.output.find("Virtual controller: unplugged (your next press plugs it in)\n") != std::string::npos);
+    r = run(R"({"action":"controller","enabled":true})");
+    CHECK(!r.error && r.output.find("stays between your turns") != std::string::npos && be.pad_attached());
+    console::pad_done(e, sid, false);
+    CHECK(be.pad_attached());
+    r = run(R"({"action":"controller","enabled":false})");
+    CHECK(!r.error && r.output == "The virtual controller is unplugged." && !be.pad_attached());
+    r = run(R"({"action":"controller"})");
+    CHECK(be.pad_attached());
+    console::pad_done(e, sid, true);   // the user stopped the turn
+    CHECK(!be.pad_attached());
+    {
+        // Stopped in the middle of a long sequence: the tool returns at once.
+        std::atomic<bool> stop{false};
+        ToolContext c2 = ctx;
+        c2.cancel = &stop;
+        std::string many = R"({"action":"input","steps":[{"repeat":1000,"steps":[)";
+        for (int k = 0; k < 40; k++) many += R"({"repeat":1000,"steps":[{"press":"A","ms":20}]},)";
+        many += R"({"wait":1}]}]})";
+        std::thread stopper([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            stop = true;
+        });
+        be.real_per_ms = 10;
+        ToolResult r2 = tool->execute(Json::parse_or(many), c2);
+        stopper.join();
+        be.real_per_ms = 0;
+        CHECK(r2.error && r2.output == "Stopped.");
+        console::pad_done(e, sid, true);
+        CHECK(!be.pad_attached());
+    }
     r = run(R"({"action":"press"})");
     CHECK(r.error && r.output == "press needs buttons, like [\"A\"]");
     r = run(R"({"action":"input","steps":[{"press":"NOPE"}]})");
@@ -12134,10 +12477,46 @@ TEST(console_tool) {
     needs = tool->permissions(Json::parse_or(R"({"action":"remove","id":"01000000000A0000"})"), ctx);
     CHECK(needs.size() == 1 && needs[0].always.empty());
     CHECK(evaluate(default_rules(), "console", "input") == Effect::Ask);
+    needs = tool->permissions(Json::parse_or(R"({"action":"close"})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].resources[0] == "apps");
+    needs = tool->permissions(Json::parse_or(R"({"action":"close","force":true})"), ctx);
+    CHECK(needs.size() == 1 && needs[0].resources[0] == "end the running app" && contains(needs[0].title, "hasn't saved is lost"));
+    be.app_stays = true;
+    r = run(R"({"action":"close"})");
+    CHECK(r.error && contains(r.output, "still open") && contains(r.output, "force: true ends it at once"));
+    be.app_stays = false;
     r = run(R"({"action":"close"})");
     CHECK(!r.error && r.output == "Closed 0100000000010000.");
     r = run(R"({"action":"read","address":"heap","type":"u32"})");
     CHECK(r.error && r.output == "no game is running");
+
+    // The other sysmodules, through their own tool.
+    {
+        Tool* sm = e.tools().get("sysmodules");
+        CHECK(sm && sm->offered(e));
+        auto go = [&](const std::string& in) { return sm->execute(Json::parse_or(in), ctx); };
+        vfs::mkdirs("/occ/atmosphere/contents/420000000000000E");
+        vfs::write_file("/occ/atmosphere/contents/420000000000000E/exefs.nsp", "x");
+        vfs::write_file("/occ/atmosphere/contents/420000000000000E/toolbox.json", R"({"name":"sys-ftpd","requires_reboot":false})");
+        std::atomic<bool> ftpd{false};
+        be.is_running = [&](uint64_t id) { return id == 0x420000000000000Eull && ftpd; };
+        be.on_start = [&](uint64_t, std::string&) { return ftpd = true; };
+        be.on_stop = [&](uint64_t) { ftpd = false; };
+        r = go(R"({"action":"enable","id":"420000000000000E"})");
+        CHECK(!r.error && r.output == "sys-ftpd is on: it runs now and starts with the console." && ftpd);
+        be.procs = {{0x420000000000000Eull, 130, 3355443}};
+        r = go(R"({"action":"list","all":true})");
+        CHECK(!r.error && contains(r.output, "RAM in use: games 0.0 MB of 3285 MB") && contains(r.output, "420000000000000E  sys-ftpd: on, running, 3.2 MB\n"));
+        CHECK(contains(r.output, "All processes, by RAM:\n420000000000000E  3.2 MB"));
+        r = go(R"({"action":"disable","id":"420000000000000E"})");
+        CHECK(!r.error && contains(r.output, "sys-ftpd is off") && !ftpd);
+        r = go(R"({"action":"disable","id":"420000000000C0DE"})");
+        CHECK(r.error && contains(r.output, "OpenCodeNX's own"));
+        CHECK(sm->permissions(Json::parse_or(R"({"action":"list"})"), ctx).empty());
+        needs = sm->permissions(Json::parse_or(R"({"action":"disable","id":"010000000000BD00"})"), ctx);
+        CHECK(needs.size() == 1 && needs[0].always.empty() && needs[0].title == "sysmodules: disable MissionControl");
+        be.is_running = nullptr;
+    }
 
     // A wrong token, and nothing listening.
     conf["token"] = "ffffffffffffffffffffffffffffffff";
@@ -12229,6 +12608,12 @@ TEST(automation_drives_remote_console) {
         CHECK(r.error && contains(r.output, "HOME"));
         // The sysmodule still answers the user picker the game opens.
         CHECK(contains(r.output, "If it asks who is playing, the sysmodule picks Bo."));
+        // Only what is installed is started: the system's own programs made
+        // the console close OpenCodeNX for nothing.
+        r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"launch","id":"0100000000001000"})"), ctx);
+        CHECK(r.error && r.output == "0100000000001000 is part of the console's system, not a game or app. Action apps lists what launch starts.");
+        r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"launch","id":"01000000000B0000"})"), ctx);
+        CHECK(r.error && contains(r.output, "01000000000B0000 isn't installed on the console."));
         r = e.tools().get("console")->execute(Json::parse_or(R"({"action":"users"})"), ctx);
         CHECK(!r.error && contains(r.output, "1  Bo  (played last)"));
         CHECK(au.remove(a.id));

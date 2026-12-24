@@ -44,9 +44,6 @@ Result write(const Options& o);
 // "opencodenx-report-20261221-1403.zip" (the name a browser saves it as).
 std::string download_name(int64_t now);
 
-// Names of well-known sysmodules by program id (upper-case hex), or "".
-const char* known_name(const std::string& id);
-
 #ifndef OC_REPORT_STORED
 // The app's report (report_app.cpp): its facts, the console's, and the
 // sysmodule's status. by: "the app" or "the WebUI".

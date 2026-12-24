@@ -27,6 +27,13 @@ constexpr uint8_t kLeftShift = 0xE1;
 constexpr int kMaxMs = 120000;              // one request presses for two minutes at most
 constexpr int kMaxSteps = 20000;
 constexpr int kAttachMs = 500;             // for a new controller to be seen
+constexpr int kTapMs = 80;                 // a tap that plugged it in, to be seen too
+constexpr uint64_t kJustNowMs = 10000;     // used just now, when the app on the screen changes
+constexpr size_t kMaxUses = 8;
+
+std::string name_of(const std::string& who) {
+    return who == kLiveUser ? "the browser" : who == kPickUser ? "the user picker" : who == kMacroUser ? "a macro" : who == kCloseUser ? "closing the app" : who.empty() ? "a request" : "the agent";
+}
 
 int clamp_axis(double v) {
     // -1..1 as a fraction of the stick's range; bigger numbers are raw units.
@@ -216,21 +223,151 @@ bool Input::wait(int ms) {
 
 bool Input::apply(std::string& err) {
     if (!be_.pad_attached()) {
+        // Nothing to press: it isn't plugged in for that.
+        if (pad_ == PadState()) return true;
         // A controller that was just plugged in: the console takes a moment
         // to see it, and a press sent at once only wakes it up.
         if (!be_.pad_set(PadState(), err)) return false;
+        if (note) note("virtual controller: plugged in for " + name_of(by_));
         be_.sleep_ms(kAttachMs);
     }
     return be_.pad_set(pad_, err);
 }
 
-void Input::idle(uint64_t idle_ms) {
-    if (!be_.pad_attached()) return;
-    std::unique_lock<std::mutex> g(run_mu_, std::try_to_lock);
-    if (!g.owns_lock()) return;   // steps are running
-    if (pad_.buttons || pad_.lx || pad_.ly || pad_.rx || pad_.ry) return;
-    if (be_.now_ms() - last_ < idle_ms) return;
+void Input::use(const std::string& who, int ms) {
+    std::lock_guard<std::mutex> g(use_mu_);
+    uint64_t now = be_.now_ms();
+    for (auto& u : uses_)
+        if (u.who == who) {
+            u.seen = now;
+            u.until = now + (uint64_t)(u.asked ? std::max(ms, kKeepAskedMs) : ms);
+            return;
+        }
+    if (uses_.size() >= kMaxUses) uses_.erase(uses_.begin());
+    Use u;
+    u.who = who;
+    u.seen = now;
+    u.until = now + (uint64_t)ms;
+    uses_.push_back(std::move(u));
+}
+
+// A button that stays down keeps the controller in use when a person holds
+// it (the live controller lets go by itself when its browser goes quiet) or
+// when a request that named nobody left it so. A session's goes with it.
+bool Input::holds(const Use& u) const { return down() && u.who == by_ && (u.who.empty() || u.who == kLiveUser); }
+
+void Input::let_go() {
+    std::string err;
+    if (pad_ != PadState()) {
+        pad_ = PadState();
+        if (be_.pad_attached()) be_.pad_set(pad_, err);
+    }
+    if (touching_) {
+        touching_ = false;
+        be_.touch_set({}, err);
+    }
+}
+
+void Input::settle() {
+    std::unique_lock<std::mutex> run(run_mu_, std::try_to_lock);
+    if (!run.owns_lock()) return;   // steps are running
+    bool none, held = false;
+    std::string why;
+    {
+        std::lock_guard<std::mutex> g(use_mu_);
+        uint64_t now = be_.now_ms();
+        for (size_t i = 0; i < uses_.size();) {
+            if (now >= uses_[i].until && !holds(uses_[i])) {
+                why_ = name_of(uses_[i].who) + " stopped using it";
+                uses_.erase(uses_.begin() + (long)i);
+                continue;
+            }
+            if (uses_[i].who == by_) held = true;
+            i++;
+        }
+        none = uses_.empty();
+        why = why_;
+    }
+    if (down() && !held) let_go();
+    if (!none || !be_.pad_attached()) return;
     be_.pad_detach();
+    if (note) note("virtual controller: unplugged" + (why.empty() ? std::string() : " (" + why + ")"));
+}
+
+bool Input::plug(const std::string& who, int ms, std::string& err) {
+    std::lock_guard<std::mutex> run(run_mu_);
+    if (!be_.pad_attached()) {
+        if (!be_.pad_set(PadState(), err)) return false;
+        if (note) note("virtual controller: plugged in, " + name_of(who) + " asked for it to stay");
+        be_.sleep_ms(kAttachMs);
+    }
+    use(who, ms);
+    std::lock_guard<std::mutex> g(use_mu_);
+    for (auto& u : uses_)
+        if (u.who == who) {
+            u.asked = true;
+            u.until = u.seen + (uint64_t)ms;
+        }
+    return true;
+}
+
+void Input::leave(const std::string& who, int ms) {
+    std::lock_guard<std::mutex> g(use_mu_);
+    uint64_t t = be_.now_ms() + (uint64_t)ms;
+    for (auto& u : uses_)
+        if (u.who == who && !u.asked && u.until > t) u.until = t;
+}
+
+void Input::done(const std::string& who, bool off) {
+    bool stop;
+    {
+        std::lock_guard<std::mutex> g(use_mu_);
+        stop = busy_ && running_ == who;
+        // Set in here, so it can't reach the steps of whoever comes next
+        // (play() starts with use(), then clears it).
+        if (stop) cancel_ = true;
+        for (size_t i = 0; i < uses_.size(); i++)
+            if (uses_[i].who == who && (off || !uses_[i].asked)) {
+                why_ = name_of(who) + " is done with it";
+                uses_.erase(uses_.begin() + (long)i);
+                break;
+            }
+    }
+    {
+        // Its own steps stop at once; someone else's are left alone.
+        std::unique_lock<std::mutex> run(run_mu_, std::defer_lock);
+        if (stop) {
+            run.lock();
+            cancel_ = false;
+        } else if (!run.try_lock()) {
+            return;   // settle() sees to the rest once they end
+        }
+        if (by_ == who) let_go();
+    }
+    settle();
+}
+
+void Input::app_changed() {
+    std::unique_lock<std::mutex> run(run_mu_, std::try_to_lock);
+    if (!run.owns_lock()) return;   // steps are running: used right now
+    {
+        std::lock_guard<std::mutex> g(use_mu_);
+        uint64_t now = be_.now_ms();
+        for (auto& u : uses_)
+            if (!u.asked && now - u.seen > kJustNowMs && !holds(u)) u.until = now;
+    }
+    run.unlock();
+    settle();
+}
+
+std::string Input::users() {
+    std::lock_guard<std::mutex> g(use_mu_);
+    std::string s;
+    for (const auto& u : uses_) {
+        std::string n = name_of(u.who);
+        if (s.find(n) == std::string::npos) s += (s.empty() ? "" : ", ") + n;
+    }
+    return s;
 }
 
 bool Input::step(const Json& s, std::string& err, int depth) {
@@ -370,16 +507,16 @@ bool Input::step(const Json& s, std::string& err, int depth) {
     return false;
 }
 
-bool Input::run(const Json& steps, Json& report, std::string& err) {
+bool Input::run(const Json& steps, Json& report, std::string& err, const By& by) {
     if (!check(steps, err)) return false;
     return play([&](const std::function<bool(const Json&, size_t)>& each) {
         for (size_t i = 0; i < steps.size(); i++)
             if (!each(steps[i], i)) return false;
         return true;
-    }, report, err);
+    }, report, err, by);
 }
 
-bool Input::run_text(std::string_view steps, Json& report, std::string& err) {
+bool Input::run_text(std::string_view steps, Json& report, std::string& err, const By& by) {
     auto items = [&](const std::function<bool(const Json&, size_t)>& each) {
         return json_items(steps, err, [&](std::string_view text, size_t i) {
             Json s;
@@ -395,20 +532,29 @@ bool Input::run_text(std::string_view steps, Json& report, std::string& err) {
         if (err.empty()) err = "steps are a list";
         return false;
     }
-    return play(items, report, err);
+    return play(items, report, err, by);
 }
 
 bool Input::play(const std::function<bool(const std::function<bool(const Json&, size_t)>&)>& items, Json& report,
-                 std::string& err) {
+                 std::string& err, const By& by) {
     std::lock_guard<std::mutex> g(run_mu_);
+    int keep = by.keep_ms >= 0 ? by.keep_ms : by.who.empty() ? kKeepOtherMs : kKeepSessionMs;
+    use(by.who, keep);
+    by_ = by.who;
     cancel_ = false;
     elapsed_ = 0;
     pressed_ = 0;
     uint64_t t0 = be_.now_ms();
-    busy_ = true;
+    {
+        std::lock_guard<std::mutex> u(use_mu_);
+        running_ = by.who;
+        busy_ = true;
+    }
     struct Done { std::atomic<bool>& b; ~Done() { b = false; } } done{busy_};
+    bool stopped = false;
     bool ok = items([&](const Json& s, size_t i) {
         if (step(s, err, 0)) return true;
+        stopped = cancel_;
         if (err == "stopped" && elapsed_ > kMaxMs) err = "the steps ran past two minutes; stopped there";
         err = "step " + std::to_string(i + 1) + ": " + err;
         return false;
@@ -417,14 +563,26 @@ bool Input::play(const std::function<bool(const std::function<bool(const Json&, 
         // Nothing stays held after a failure.
         std::string e2;
         pad_ = PadState();
-        be_.pad_set(pad_, e2);
+        if (be_.pad_attached()) be_.pad_set(pad_, e2);
         be_.touch_set({}, e2);
+        touching_ = false;
         be_.keys_set(0, {}, e2);
     }
-    last_ = be_.now_ms();
+    if (stopped) {
+        // Someone else took over, or whose steps these are is done.
+        std::lock_guard<std::mutex> u(use_mu_);
+        for (size_t i = 0; i < uses_.size(); i++)
+            if (uses_[i].who == by.who && !uses_[i].asked) {
+                uses_.erase(uses_.begin() + (long)i);
+                break;
+            }
+    } else {
+        use(by.who, keep);
+    }
     report = Json::object();
     report["ms"] = (double)(be_.now_ms() - t0);
     report["held"] = button_names(pad_.buttons);
+    report["controller"] = be_.pad_attached();
     return ok;
 }
 
@@ -437,15 +595,22 @@ std::unique_lock<std::mutex> Input::take() {
         g.lock();
         cancel_ = false;
     }
-    last_ = be_.now_ms();
+    if (by_ != kLiveUser && down()) let_go();   // what the agent left held, too
+    by_ = kLiveUser;
     return g;
 }
 
 bool Input::live_pad(const PadState& p, std::string& err) {
     auto g = take();
-    if (p == pad_ && be_.pad_attached()) return true;
+    bool plugged = be_.pad_attached();
+    if (p == pad_ && (plugged || p == PadState())) return true;
     pad_ = p;
-    return apply(err);
+    if (!apply(err)) return false;
+    // Plugging it in took a moment, and the finger may be up already: the
+    // press still lasts long enough for the game to see it.
+    if (!plugged) be_.sleep_ms(kTapMs);
+    use(kLiveUser, kKeepLiveMs);
+    return true;
 }
 
 bool Input::live_touch(bool down, TouchPoint t, std::string& err) {
@@ -456,6 +621,7 @@ bool Input::live_touch(bool down, TouchPoint t, std::string& err) {
         return be_.touch_set({}, err);
     }
     touching_ = true;
+    use(kLiveUser, kKeepLiveMs);
     return be_.touch_set({t}, err);
 }
 
@@ -473,14 +639,7 @@ bool Input::live_held() {
 void Input::live_up() {
     auto g = take();
     std::string err;
-    if (pad_ != PadState()) {
-        pad_ = PadState();
-        if (be_.pad_attached()) be_.pad_set(pad_, err);
-    }
-    if (touching_) {
-        touching_ = false;
-        be_.touch_set({}, err);
-    }
+    let_go();
     if (keys_down_) {
         keys_down_ = false;
         be_.keys_set(0, {}, err);
@@ -496,7 +655,15 @@ void Input::release() {
     be_.touch_set({}, err);
     touching_ = false;
     be_.keys_set(0, {}, err);
-    be_.pad_detach();
+    {
+        std::lock_guard<std::mutex> u(use_mu_);
+        uses_.clear();
+        why_.clear();
+    }
+    if (be_.pad_attached()) {
+        be_.pad_detach();
+        if (note) note("virtual controller: unplugged");
+    }
     cancel_ = false;
 }
 

@@ -111,7 +111,7 @@ input{background:var(--panel);color:var(--text);border:1px solid var(--bd);paddi
 <div class="note" id="signin" hidden><b>This browser isn't allowed yet.</b> Open OpenCodeNX on the console and reload this page: the console asks whether to allow it.</div>
 <div id="live" hidden>
 <img id="scr" alt="The console's screen" title="Tap, hold or drag to touch the screen" draggable="false">
-<p class="cap">Tap, hold or drag on the picture to touch the console's screen. Games may ignore touches while the console is docked. <span id="lv"></span></p>
+<p class="cap">Tap, hold or drag on the picture to touch the console's screen. Games may ignore touches while the console is docked. <span id="lv"></span> <button id="unplug" hidden title="The virtual controller unplugs itself when nobody uses it">Unplug the controller</button></p>
 <p id="err"></p>
 <div class="pad">
 <div class="grp"><p class="cap">D-pad</p><div class="row"><button data-b="UP">&uarr;</button></div><div class="row"><button data-b="LEFT">&larr;</button><button data-b="DOWN">&darr;</button><button data-b="RIGHT">&rarr;</button></div></div>
@@ -178,7 +178,8 @@ function live() {
   if (!ws) {
     ws = new WebSocket(wsUrl("live"));
     ws.onopen = () => { ok = true; sent = ""; $("#lv").textContent = "Live: buttons stay down while you hold them."; };
-    ws.onclose = () => { ws = null; ok = false; $("#lv").textContent = ""; };
+    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.controller !== undefined) $("#unplug").hidden = !d.controller; } catch (x) {} };
+    ws.onclose = () => { ws = null; ok = false; $("#lv").textContent = ""; $("#unplug").hidden = true; };
   }
   if (!vws) {
     vws = new WebSocket(wsUrl("live/video?fps=15"));
@@ -244,6 +245,7 @@ $("#scr").addEventListener("pointerup", e => {
   if (far(p, f.pts[f.pts.length - 1], 4)) f.pts.push(p);
   steps(far(f.pts[f.pts.length - 1], f.pts[0], 12) ? [{ swipe: f.pts, ms }] : [{ touch: f.pts[0], ms }]);
 });
+$("#unplug").onclick = () => send({ unplug: true });
 $("#send").onclick = () => { const t = $("#txt").value; if (t) { $("#txt").value = ""; steps([{ type: t }]); } };
 $("#txt").onkeydown = e => { if (e.key === "Enter") $("#send").onclick(); };
 $("#report").onclick = async () => {
@@ -261,7 +263,15 @@ $("#report").onclick = async () => {
   } catch (e) { err(e); }
   b.disabled = false; b.textContent = "Report for help";
 };
-$("#close").onclick = async () => { if (!confirm("Close the running game or app?")) return; try { await api("POST", "apps/close", {}); err(); } catch (e) { err(e); } status(); };
+$("#close").onclick = async () => {
+  if (!confirm("Close the running game or app?")) return;
+  try { await api("POST", "apps/close", { self: true }); err(); }
+  catch (e) {
+    if (!confirm(e.message + ". End it now? What it hasn't saved is lost.")) return err(e);
+    try { await api("POST", "apps/close", { self: true, force: true }); err(); } catch (x) { err(x); }
+  }
+  status();
+};
 const KEYS = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", Enter: "A", Backspace: "B", Escape: "B" };
 document.onkeydown = e => {
   if (e.target.tagName === "INPUT" || !KEYS[e.key]) return;

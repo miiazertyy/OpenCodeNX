@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -119,9 +120,11 @@ uint64_t mono_ms() {
 }
 
 // Waits for fd in short steps (each wait holds one of the app's few network
-// sessions): 1 when it is ready, 0 at the deadline, -1 on an error.
-int wait_fd(int fd, short ev, uint64_t deadline) {
+// sessions): 1 when it is ready, 0 at the deadline, -1 on an error, -2 when
+// cancel was set.
+int wait_fd(int fd, short ev, uint64_t deadline, const std::atomic<bool>* cancel = nullptr) {
     for (;;) {
+        if (cancel && cancel->load()) return -2;
         uint64_t n = mono_ms();
         if (n >= deadline) return 0;
         pollfd p{fd, ev, 0};
@@ -146,11 +149,13 @@ std::string header_value(const std::string& head, const char* name) {
     return v;
 }
 
+constexpr const char* kStopped = "stopped";   // by Target::cancel
+
 // One HTTP/1.0 exchange with the sysmodule over a plain socket. No curl in
 // between, and a failure says how far it got. connected: whether the
 // connection was made (when it wasn't, another address may work).
 Reply raw_call(const std::string& host, int port, const std::string& method, const std::string& path, const std::string& token,
-               const std::string& body, long timeout_sec, bool& connected) {
+               const std::string& body, long timeout_sec, bool& connected, const std::atomic<bool>* cancel) {
     Reply r;
     connected = false;
     std::string where = host + ":" + std::to_string(port);
@@ -227,8 +232,12 @@ Reply raw_call(const std::string& host, int port, const std::string& method, con
         }
         if (n == 0) break;   // closed: the end of the answer
         if ((errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
-            int w = wait_fd(fd, POLLIN, deadline);
+            int w = wait_fd(fd, POLLIN, deadline, cancel);
             if (w > 0) continue;
+            if (w == -2) {
+                close(fd);
+                return fail(kStopped);
+            }
             stopped = w == 0 ? "timed out" : strerror(errno);
             break;
         }
@@ -385,11 +394,11 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
         // address can't be reached and it listens on the local network) the
         // console's own address.
         bool connected = false;
-        Reply r = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected);
+        Reply r = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected, t.cancel);
         if (!r.cause.empty() && !connected && r.cause.find("reset") != std::string::npos) {
             // Turned away while it was out of sockets for a moment: once more.
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
-            Reply again = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected);
+            Reply again = raw_call(t.host, t.port, method, path, t.token, body, timeout, connected, t.cancel);
             if (again.cause.empty() || connected) r = std::move(again);
         }
         std::string host = t.host;
@@ -397,7 +406,7 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
             std::string ip = platform::local_ip();
             if (!ip.empty() && ip != host && ip != "0.0.0.0") {
                 bool c2 = false;
-                Reply r2 = raw_call(ip, t.port, method, path, t.token, body, timeout, c2);
+                Reply r2 = raw_call(ip, t.port, method, path, t.token, body, timeout, c2, t.cancel);
                 if (r2.cause.empty() || c2) {
                     r2.cause = r2.cause.empty() ? "" : r2.cause + "; before that, " + r.cause;
                     r = std::move(r2);
@@ -406,6 +415,10 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
                     r.cause += "; and " + r2.cause;
                 }
             }
+        }
+        if (r.cause == kStopped) {
+            r.error = "Stopped.";
+            return r;
         }
         {
             std::lock_guard<std::mutex> g(g_via_mu);
@@ -436,12 +449,17 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     rq.connect_timeout_sec = 5;
     rq.follow_redirects = false;
     rq.max_body = 8u << 20;
+    rq.cancel = t.cancel;
     if (!t.token.empty()) rq.headers.push_back({"Authorization", "Bearer " + t.token});
     if (!body.empty()) rq.headers.push_back({"Content-Type", "application/json"});
     http::Response rs = http::perform(rq);
     Reply r;
     if (!rs.error.empty()) {
         r.cause = rs.error;
+        if (t.cancel && t.cancel->load()) {
+            r.error = "Stopped.";
+            return r;
+        }
         r.error = "the OpenCodeNX sysmodule isn't answering at " + t.base + " (" + rs.error +
                   (t.local ? "; Settings, Console control: is it on? It needs Atmosphere.)" : ")");
         if (t.local && t.engine) {
@@ -456,6 +474,41 @@ Reply call(const Target& t, const std::string& method, const std::string& path, 
     if (r.type.find("json") != std::string::npos) Json::parse(r.body, r.json);
     if (r.status == 401) r.json["error"] = "the OpenCodeNX sysmodule turned the token down (check the token in Settings, Console control)";
     return r;
+}
+
+namespace {
+std::mutex g_pad_mu;
+std::map<std::string, bool> g_pad;   // sessions that used the virtual controller; true: told it's elsewhere
+
+void pad_say(Engine& e, const std::string& session, const char* state) {
+    Target t;
+    std::string err;
+    if (!target(e, t, err)) return;
+    call(t, "POST", "/v1/input/controller", Json::object().set("who", session).set("state", state).dump(), 3);
+}
+}  // namespace
+
+void pad_used(const std::string& session) {
+    std::lock_guard<std::mutex> g(g_pad_mu);
+    g_pad[session] = false;
+}
+
+void pad_elsewhere(Engine& e, const std::string& session) {
+    {
+        std::lock_guard<std::mutex> g(g_pad_mu);
+        auto it = g_pad.find(session);
+        if (it == g_pad.end() || it->second) return;
+        it->second = true;
+    }
+    pad_say(e, session, "idle");
+}
+
+void pad_done(Engine& e, const std::string& session, bool stopped) {
+    {
+        std::lock_guard<std::mutex> g(g_pad_mu);
+        if (!g_pad.erase(session)) return;
+    }
+    pad_say(e, session, stopped ? "off" : "done");
 }
 
 Json state(Engine& e) {

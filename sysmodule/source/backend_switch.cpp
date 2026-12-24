@@ -147,6 +147,52 @@ public:
         return true;
     }
 
+    void processes(std::vector<Proc>& out) override {
+        out.clear();
+        std::lock_guard<std::mutex> g(pm_mu_);
+        if (!pm_) {
+            Result rc = pmdmntInitialize();
+            if (R_SUCCEEDED(rc)) rc = pminfoInitialize();
+            if (R_FAILED(rc)) return;
+            pm_ = true;
+        }
+        u64 pids[128];
+        s32 n = 0;
+        if (R_FAILED(svcGetProcessList(&n, pids, 128))) return;
+        for (s32 i = 0; i < n && i < 128; i++) {
+            Proc p;
+            p.pid = pids[i];
+            // Atmosphere's pm gives the process itself, so its memory can be
+            // asked without stopping it (as a debugger would).
+            struct { NcmProgramLocation loc; u64 keys, flags; } info = {};
+            Handle h = INVALID_HANDLE;
+            Result rc = serviceDispatchInOut(pmdmntGetServiceSession(), 65000, p.pid, info,
+                .out_handle_attrs = { SfOutHandleAttr_HipcCopy },
+                .out_handles = &h,
+            );
+            u64 v = 0;
+            if (R_SUCCEEDED(rc)) {
+                p.program_id = info.loc.program_id;
+                if (R_SUCCEEDED(svcGetInfo(&v, InfoType_UsedMemorySize, h, 0))) p.memory = v;
+                svcCloseHandle(h);
+            } else if (R_SUCCEEDED(pminfoGetProgramId(&v, p.pid))) {
+                p.program_id = v;
+            }
+            if (p.program_id) out.push_back(p);
+        }
+    }
+
+    void memory_pools(std::vector<Pool>& out) override {
+        out.clear();
+        static const char* const kNames[] = {"games", "applets", "system", "system (unsafe)"};
+        for (u64 i = 0; i < 4; i++) {
+            u64 total = 0, used = 0;
+            if (R_SUCCEEDED(svcGetSystemInfo(&total, SystemInfoType_TotalPhysicalMemorySize, INVALID_HANDLE, i)) &&
+                R_SUCCEEDED(svcGetSystemInfo(&used, SystemInfoType_UsedPhysicalMemorySize, INVALID_HANDLE, i)))
+                out.push_back({kNames[i], total, used});
+        }
+    }
+
     bool system_limits(Limits& left) override {
         u64 h = 0;
         if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, CUR_PROCESS_HANDLE, 0)) || !h) return false;
@@ -195,6 +241,10 @@ public:
         std::lock_guard<std::mutex> g(hid_mu_);
         if (attached_) hiddbgDetachHdlsVirtualDevice(handle_);
         attached_ = false;
+        // Virtual controllers go off altogether, as sys-botbase does: the
+        // next press attaches the same memory again.
+        if (hdls_) hiddbgReleaseHdlsWorkBuffer(session_);
+        hdls_ = false;
     }
 
     bool pad_attached() override { std::lock_guard<std::mutex> g(hid_mu_); return attached_; }
@@ -485,7 +535,7 @@ public:
         return true;
     }
 
-    bool app_close(std::string& err) override {
+    bool app_kill(std::string& err) override {
         uint64_t prog = 0, pid = 0;
         if (!running(prog, pid, err)) return false;
         if (!prog) { err = "no game or app is running"; return false; }
@@ -498,6 +548,30 @@ public:
         Result rc = pmshellTerminateProgram(prog);
         if (R_FAILED(rc)) { err = rc_text("closing the app", rc); return false; }
         return true;
+    }
+
+    // The console's own play history (what the user page's play times come
+    // from) notes each time a game comes to the screen or leaves it.
+    int app_front(uint64_t program_id) override {
+        if (R_FAILED(pdmqryInitialize())) return -1;
+        s32 total = 0, first = 0, last = 0, n = 0;
+        PdmAppletEvent ev[16];
+        int front = -1;
+        if (R_SUCCEEDED(pdmqryGetAvailablePlayEventRange(&total, &first, &last))) {
+            // The newest events are at the end; those of other kinds
+            // (accounts, sleep) are skipped, so a few more are looked at.
+            for (s32 from = std::max(first, last - 15), back = 0; back < 4 && front < 0; back++, from = std::max(first, from - 16)) {
+                if (R_FAILED(pdmqryQueryAppletEvent(from, false, ev, 16, &n))) break;
+                for (s32 i = 0; i < n && i < 16; i++) {
+                    if (ev[i].program_id != program_id) continue;
+                    if (ev[i].event_type == PdmAppletEventType_InFocus) front = 1;
+                    else if (ev[i].event_type == PdmAppletEventType_OutOfFocus || ev[i].event_type == PdmAppletEventType_OutOfFocus4) front = 0;
+                }
+                if (from == first) break;
+            }
+        }
+        pdmqryExit();
+        return front;
     }
 
     bool app_remove(uint64_t id, std::string& err) override {

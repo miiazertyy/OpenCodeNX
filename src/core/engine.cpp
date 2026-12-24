@@ -5,6 +5,7 @@
 #include "pty.hpp"
 #include "automation.hpp"
 #include "catalog.hpp"
+#include "console_ctl.hpp"
 #include "diff.hpp"
 
 #include <algorithm>
@@ -1407,6 +1408,12 @@ bool Engine::run_turn(const std::string& id, const PromptInput& in, std::string*
 
 // The session idle again, its turn over (or cut short).
 void Engine::end_turn(const std::string& id) {
+    bool stopped = false;
+    {
+        Lock lk(mu_);
+        if (SessionRt* r = rt(id)) stopped = r->abort;
+    }
+    console::pad_done(*this, id, stopped);   // the virtual controller, if this turn used it
     Lock lk(mu_);   // held throughout: a prompt sent now is "busy" after this "idle"
     SessionRt* r = rt(id);
     if (!r) return;
@@ -2276,6 +2283,7 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         }
     }
 
+    if (tool_name != "console") console::pad_elsewhere(*this, id);
     ToolResult res;
     try {
         res = tool->execute(input, ctx);
@@ -2327,6 +2335,7 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
     std::string was = activity(ctx.session_id);
     set_activity(ctx.session_id, "waiting for permission");
     emit("permission.asked", req.to_json());
+    console::pad_elsewhere(*this, ctx.session_id);
     std::string reply, message;
     {
         Lock lk(mu_);
@@ -2439,6 +2448,7 @@ bool Engine::ask_question(ToolContext& ctx, const Json& questions, Json& answers
     std::string was = activity(ctx.session_id);
     set_activity(ctx.session_id, "waiting for your answer");
     emit("question.asked", q.to_json());
+    console::pad_elsewhere(*this, ctx.session_id);
     bool answered = false;
     {
         Lock lk(mu_);

@@ -5,7 +5,10 @@
 // {"touch": null}, {"keys": [modifiers, usage...]}, {"ping": 1}), so a
 // button stays down while the browser holds it, instead of one request per
 // press. Everything held is let go when the browser leaves, or goes quiet
-// for a few seconds while holding something (a dropped connection).
+// for a few seconds while holding something (a dropped connection). The
+// browser is told when the virtual controller is plugged in and unplugged
+// ({"controller": true, "by": "the browser, the agent"}), and {"unplug":
+// true} from it unplugs it now.
 //
 // /v1/live/video sends the screen as it changes: binary messages whose
 // first byte says what follows (1: a JPEG picture; 2: 8 bytes of time in
@@ -254,11 +257,11 @@ struct Server::Open {
 
 void Server::live_input(int fd) {
     uint32_t gen = ++live_gen_;
-    Open open(live_in_open_, [this] { controlled(); });
-    note("live controller: a browser took it");
+    note("live controller: a browser is at it");
     WsIn w;
     uint64_t heard = now_ms();
     bool held = false;   // the live controller holds something down
+    std::string told;    // who uses the controller, as the browser knows it ("": unplugged)
     ws_send(fd, 1, "{\"ok\":true}");
     auto on_text = [&](const std::string& m) {
         heard = now_ms();
@@ -268,40 +271,54 @@ void Server::live_input(int fd) {
             ws_send(fd, 1, "{\"error\":\"a message is a small JSON object\"}");
             return;
         }
-        bool ok = true;
-        if (j.has("pad") || j.has("touch") || j.has("keys")) through(false);   // to the game, behind the overlay
-        if (j.has("pad")) {
+        if (j["unplug"].boolean(false)) {
+            input_.release();
+            held = false;
+            return;
+        }
+        bool pad = j.has("pad"), touch = j.has("touch"), keys = j.has("keys"), press = false;
+        PadState p;
+        if (pad) {
             const Json& a = j["pad"];
-            PadState p;
             if (a.is_array() && a.size() >= 1 && a[0].is_number()) p.buttons = (uint64_t)a[0].number() & kButtonMask;
             p.lx = axis_of(a, 1);
             p.ly = axis_of(a, 2);
             p.rx = axis_of(a, 3);
             p.ry = axis_of(a, 4);
-            ok = input_.live_pad(p, err);
+            press = p != PadState();
         }
-        if (ok && j.has("touch")) {
+        TouchPoint q;
+        bool down = false;
+        if (touch) {
             const Json& t = j["touch"];
-            TouchPoint q;
-            bool down = t.is_array() && t.size() == 2 && t[0].is_number() && t[1].is_number();
+            down = t.is_array() && t.size() == 2 && t[0].is_number() && t[1].is_number();
             if (down) {
                 q.x = std::min(1279, std::max(0, (int)t[0].number()));
                 q.y = std::min(719, std::max(0, (int)t[1].number()));
+                press = true;
             }
-            ok = input_.live_touch(down, q, err);
         }
-        if (ok && j.has("keys")) {
+        uint64_t mods = 0;
+        std::vector<uint8_t> typed;
+        if (keys) {
             const Json& k = j["keys"];
-            uint64_t mods = 0;
-            std::vector<uint8_t> keys;
             for (size_t i = 0; k.is_array() && i < k.size() && i < 7; i++) {
                 if (!k[i].is_number()) continue;
                 uint64_t v = (uint64_t)k[i].number();
                 if (i == 0) mods = v & 0xfff;
-                else if (v > 0 && v < 256) keys.push_back((uint8_t)v);
+                else if (v > 0 && v < 256) typed.push_back((uint8_t)v);
             }
-            ok = input_.live_keys(mods, keys, err);
+            press = press || mods || !typed.empty();
         }
+        // A page that only watches says "nothing is pressed": the agent goes
+        // on, the overlay keeps the controller and none is plugged in.
+        if (!press && !held) return;
+        through(false);   // to the game, behind the overlay
+        controlled();
+        bool ok = true;
+        if (pad) ok = input_.live_pad(p, err);
+        if (ok && touch) ok = input_.live_touch(down, q, err);
+        if (ok && keys) ok = input_.live_keys(mods, typed, err);
         if (!ok) ws_send(fd, 1, "{\"error\":" + Json(err).dump() + "}");
         held = input_.live_held();
     };
@@ -313,11 +330,22 @@ void Server::live_input(int fd) {
             held = false;
             ws_send(fd, 1, "{\"released\":\"nothing came from the browser for 3 s\"}");
         }
+        if (held) controlled();
+        std::string by = be_.pad_attached() ? input_.users() : "";
+        if (by != told) {
+            told = by;
+            ws_send(fd, 1, by.empty() ? std::string("{\"controller\":false}") : "{\"controller\":true,\"by\":" + Json(by).dump() + "}");
+        }
     }
-    if (held && gen == live_gen_) input_.live_up();
+    if (gen == live_gen_) {
+        // The page is closed or hidden: unplugged in a moment, which a
+        // connection that only blinked comes back within.
+        if (held) input_.live_up();
+        input_.leave(kLiveUser, kKeepLeavingMs);
+    }
     if (!w.closed)
         ws_send(fd, 8, gen != live_gen_ ? close_payload(4000, "another browser took the live controller") : close_payload(1000, ""));
-    note("live controller: let go");
+    note("live controller: the browser left");
 }
 
 void nal_units(const char* p, size_t n, const std::function<void(int, size_t, size_t)>& each) {

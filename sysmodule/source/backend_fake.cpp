@@ -1,6 +1,7 @@
 // backend_fake.cpp: see backend_fake.hpp.
 #include "backend_fake.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <chrono>
@@ -97,6 +98,25 @@ bool FakeBackend::pad_set(const PadState& s, std::string&) {
         picker_ = false;
         log("picker closed");
     }
+    uint64_t down = s.buttons & ~pad_was_;
+    pad_was_ = s.buttons;
+    if (running_ && !picker_) {
+        if (down & BTN_HOME) {
+            asks_ = false;
+            if (game_front) game_front = false, on_icon_ = true;
+            else if (menu_elsewhere) menu_elsewhere = false, on_icon_ = false;   // out of the settings, say
+            else game_front = true;
+        } else if (game_front) {
+            if (down) game_presses++;
+        } else if (down & BTN_X) {
+            asks_ = on_icon_;
+        } else if ((down & BTN_A) && asks_) {
+            asks_ = false;
+            if (!app_stays) running_ = false, game_front = true, log("closed from the HOME menu");
+        } else if (down & BTN_B) {
+            asks_ = false;
+        }
+    }
     return true;
 }
 
@@ -182,7 +202,11 @@ bool FakeBackend::video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, 
     return true;
 }
 
-void FakeBackend::sleep_ms(int ms) { std::lock_guard<std::mutex> g(mu_); clock_ += (uint64_t)ms; }
+void FakeBackend::sleep_ms(int ms) {
+    if (int r = real_per_ms.load()) std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, ms / r)));
+    std::lock_guard<std::mutex> g(mu_);
+    clock_ += (uint64_t)ms;
+}
 uint64_t FakeBackend::now_ms() { std::lock_guard<std::mutex> g(mu_); return clock_; }
 
 bool FakeBackend::process(ProcInfo& p, std::string& err) {
@@ -325,7 +349,7 @@ bool FakeBackend::program_running(uint64_t program_id) {
     return running_ && program_id == 0x0100000000010000ull;
 }
 
-bool FakeBackend::app_close(std::string&) { std::lock_guard<std::mutex> g(mu_); running_ = false; log("close"); return true; }
+bool FakeBackend::app_kill(std::string&) { std::lock_guard<std::mutex> g(mu_); running_ = false; log("killed"); return true; }
 
 bool FakeBackend::app_remove(uint64_t id, std::string& err) {
     std::lock_guard<std::mutex> g(mu_);

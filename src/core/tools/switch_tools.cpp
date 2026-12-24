@@ -808,6 +808,7 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_runner_tool(reg);
 #endif
     register_console_tool(reg);
+    register_sysmodules_tool(reg);
 #ifndef OCNX_AGENTD
     register_homebrew_tool(reg);
 #endif

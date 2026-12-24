@@ -678,6 +678,8 @@ void App::tick(const Input& in, uint64_t now_ms) {
             });
         } else if (Json::parse(read_file(env_.sd + "/switch/OpenCodeNX/console/sequences/" + macro_name_ + ".json"), f)) {
             Json b = Json::object();
+            b["who"] = "macro";
+            b["keep_ms"] = 3000;   // then the virtual controller is unplugged
             b["steps"] = f["steps"];
             std::string name = macro_name_;
             request("POST", env_.ocnxd + "/v1/input", b.dump(), env_.ocnxd_token, [this, name](Reply& r) {

@@ -16,7 +16,11 @@ OpenCodeNX's agent use the console itself while a game runs:
   pausing the game, and cheats in Atmosphère's own format (added, toggled,
   removed, and saved to `/atmosphere/contents/<program id>/cheats/<build id>.txt`).
 * **Apps:** the installed games and apps, the running one, closing it, and
-  removing one (with a typed confirmation).
+  removing one (with a typed confirmation). Closing goes through the HOME
+  menu, as a player does it: HOME, X, Close. The game or app is asked to
+  quit, so it saves and ends by itself. Ending its process at once
+  (`pm:shell`) loses what it hasn't saved and shows "an error occurred", so
+  that takes an explicit `"force": true`.
 
 OpenCodeNX installs it on its first start (with Atmosphère; Settings,
 Console control turns it off), writes `/switch/OpenCodeNX/console-control.json`
@@ -96,9 +100,21 @@ handler can't start its own and the console crashes ("limit reached").
 The chat agent starts only with 64 of each left, the sysmodule stops it
 under 32, and it quits by itself under 24 threads. `logs/sysmodule.log` has a
 `limits:` line every 10 minutes and whenever one runs short, and an
-`app:` line each time the game or app on the screen changes; the virtual
-controller is unplugged then, so it doesn't stay from one game to the
-next.
+`app:` line each time the game or app on the screen changes, and a
+`virtual controller:` line each time it is plugged in or unplugged, with
+who for.
+
+The virtual controller is plugged in only while someone uses it. The
+first button or stick move plugs it in (touches and typing go another
+way). Who uses it comes with the input (`"who"`: an agent's session), and
+it is unplugged once nobody does: a session when its turn is over (the
+app says so at `/v1/input/controller`), 30 s after it turned to something
+else or waits for the user, or 3 minutes after its last input if it never
+says anything again; a browser 3 s after its page closed, or a minute
+after its last press; input that names nobody after 10 s. A session that
+asked for it to stay keeps it between turns, for 10 minutes after its
+last use. When the game or app changes, it stays only for who pressed
+something in the last 10 s.
 
 If the console crashes as it starts, a sysmodule starting at boot would
 make it crash at every start until it's deleted. So when the console has
@@ -146,11 +162,12 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | Route | What it does |
 | --- | --- |
 | `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
-| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller, the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
+| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller (`"controller"`, and `"controller_for"`: who uses it), the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
 | `GET /v1/report.zip` | the report for help (`src/core/report.hpp`): every log, the newest Atmosphère fatal and crash reports and `report.txt` (versions, memory, this status, the sysmodules, mods and overlays on the SD card), written to `/switch/OpenCodeNX/logs/report.zip` and sent from there (`/console/v1/report.zip` on the Web UI's port) |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
-| `POST /v1/input` `{"steps":[...], "overlay"?: true}` | runs input steps (below); while the overlay's panel is open they go to the game behind it, or to the panel with `"overlay": true` |
-| `POST /v1/input/release` | lets go of everything and unplugs the virtual controller |
+| `POST /v1/input` `{"steps":[...], "who"?, "keep_ms"?, "overlay"?: true}` | runs input steps (below) for `who`, whose virtual controller stays plugged in `keep_ms` more (above says how long otherwise); while the overlay's panel is open they go to the game behind it, or to the panel with `"overlay": true` |
+| `POST /v1/input/release` | lets go of everything and unplugs the virtual controller, whoever uses it |
+| `POST /v1/input/controller` `{"who", "state"}` | the virtual controller itself: `on` plugs it in and keeps it for `who` between turns (`keep_ms`, 10 minutes), `idle` when `who` does something else, `done` when its turn is over (its steps stop and what it held is let go), `off` unplugs it even if it asked for it to stay; `{"controller": bool}` says whether it's still plugged in |
 | `GET /v1/live` (WebSocket) | the live controller: buttons, sticks, touch and keys held for as long as the browser holds them (below) |
 | `GET /v1/live/video[?video=h264&fps=N&overlays=1]` (WebSocket) | the live picture: JPEG pictures, or the game's video (below) |
 | `POST /v1/input/record` `{"seconds":5}` | records the player's controller as steps |
@@ -163,7 +180,10 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `GET /v1/memory/results?offset=&limit=` | the matches with their values now |
 | `POST /v1/memory/freeze` `{"address", "type", "value"?}`, `/unfreeze`; `GET /v1/memory/frozen` | frozen addresses |
 | `GET /v1/cheats`; `POST /v1/cheats/add` `{"text", "enabled"}`, `/toggle` `{"id"}`, `/remove` `{"id"}`, `/save` | cheats |
-| `GET /v1/apps`; `POST /v1/apps/close`; `POST /v1/apps/remove` `{"id", "confirm"}` | apps |
+| `GET /v1/apps`; `POST /v1/apps/remove` `{"id", "confirm"}` | apps |
+| `GET /v1/sysmodules` (`?all=1`) | the installed sysmodules: `id`, `name`, `boot` (starts with the console), `running`, `memory` (bytes), `needs_restart`; the memory `pools` and `system_free`; with `all=1` every process with its RAM |
+| `POST /v1/sysmodules` `{"id", "on"}` | on: starts it now and with the console; off: stops it and takes its `boot2.flag` away. One whose `toolbox.json` asks for a restart (or that has none) changes at the next one |
+| `POST /v1/apps/close` `{"force"?, "self"?}` | closes the running game or app from the HOME menu (up to 30 s; the answer says whether it closed), or ends it at once with `"force": true`. When it is OpenCodeNX itself, `"self": true` is needed: its agent asking for this would end its own turn |
 | `GET /v1/users` | the console's users, in the user picker's order, and who played last |
 | `POST /v1/apps/pick_user` `{"user"?, "within_ms"?}` or `{"cancel": true}` | for the next `within_ms` (90 s), when the system's user picker opens, picks `user` (a name or its number; whoever played last by default) with the virtual controller: left to the first user, right to this one, A |
 | `GET /v1/agent`; `POST /v1/agent` `{"url", "token", "name"}` or `{"url", "gone": true}` | the OpenCodeNX servers that control this console say where they are (every minute), for the in-game overlay |
@@ -212,7 +232,10 @@ sticks -32767..32767), `{"touch": [x, y]}` and `{"touch": null}` (1280x720),
 `{"keys": [modifiers, usage...]}` (a USB keyboard's, up to six keys), and
 `{"ping": 1}`. What it holds stays down until the browser lets go, leaves,
 or sends nothing for 3 seconds (`{"released": ...}` says so). The agent's
-input steps stop when the browser takes the controller.
+input steps stop when the browser takes the controller. The browser hears
+when the virtual controller is plugged in and unplugged (`{"controller":
+true, "by": "the browser, the agent"}`, `{"controller": false}`), and
+`{"unplug": true}` from it unplugs it.
 
 `/v1/live/video` sends binary messages whose first byte says what follows:
 1, a JPEG picture; 2, the time in microseconds (8 bytes, little-endian)

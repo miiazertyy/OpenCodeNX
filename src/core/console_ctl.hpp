@@ -2,6 +2,7 @@
 // (sysmodule/). Installs and switches it, and talks to it.
 #pragma once
 
+#include <atomic>
 #include <string>
 
 #include "json.hpp"
@@ -34,6 +35,7 @@ struct Target {
     std::string host;
     int port = 0;
     bool lan = false;
+    const std::atomic<bool>* cancel = nullptr;   // set: stop waiting for the answer
 };
 bool target(Engine& e, Target& t, std::string& err);
 
@@ -47,6 +49,15 @@ struct Reply {
 };
 Reply call(const Target& t, const std::string& method, const std::string& path,
            const std::string& body = "", long timeout_sec = 30);
+// The virtual controller is plugged in while a session uses it: the console
+// tool says when one does (pad_used, before its input), and the engine when
+// it turns to something else or waits for the user (pad_elsewhere: it stays
+// a moment longer) and when its turn is over (pad_done; stopped: the user
+// stopped it, so it goes even if the agent asked for it to stay). Sessions
+// that never pressed anything cost nothing.
+void pad_used(const std::string& session);
+void pad_elsewhere(Engine& e, const std::string& session);
+void pad_done(Engine& e, const std::string& session, bool stopped);
 // A connection to ocnxd for a WebSocket (the live controller and picture):
 // sends the upgrade request for path with the token and ws_key, and returns
 // the socket (blocking) with ocnxd's answer still unread; -1 and err when

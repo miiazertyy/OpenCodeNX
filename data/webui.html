@@ -284,6 +284,7 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .conlive { flex-direction: column; align-items: stretch; gap: 6px; }
 .conlive .crow { display: flex; align-items: center; gap: 8px; }
 .conlive .crow .sp { flex: 1; }
+.conlive .cunplug { height: 22px; padding: 0 8px; font-size: 12px; }
 .conlive .copts { flex-wrap: wrap; gap: 4px 16px; }
 .conlive .copts:empty { display: none; }
 .cfoot { border-top: 1px solid var(--bm); margin-top: 2px; padding-top: 8px; }
@@ -2642,7 +2643,7 @@ const BTN = { A: 1, B: 2, X: 4, Y: 8, LSTICK: 16, RSTICK: 32, L: 64, R: 128, ZL:
 const KEYB = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", KeyL: "A", KeyK: "B", KeyI: "X", KeyJ: "Y", KeyQ: "L", KeyE: "R", KeyU: "ZL", KeyO: "ZR", Enter: "PLUS", Backspace: "MINUS", Home: "HOME", KeyC: "LSTICK", KeyN: "RSTICK" };
 const KEYSTK = { l: ["KeyW", "KeyA", "KeyS", "KeyD"], r: ["KeyT", "KeyF", "KeyG", "KeyH"] };
 const GPB = ["B", "A", "Y", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LSTICK", "RSTICK", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "CAPTURE"];
-const LV = { h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0,
+const LV = { pad: "", h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0,
   vws: null, vok: false, vtried: 0, video: "", vsrc: "", vwhy: "", busy: false, touch: null,
   sound: localStorage.getItem("oc.sound") === "1", canSound: false };
 const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
@@ -2653,6 +2654,7 @@ function liveHTML() {
   const pic = LV.video === "h264" ? "Game video" + (LV.vsrc ? " · " + esc(LV.vsrc) : "") : "Picture";
   const why = LV.video !== "h264" && LV.h264 && LV.vwhy ? ` title="${esc(LV.vwhy)}"` : "";
   return `<div class="crow"><span class="cstat">${st}${LV.vok ? `<span class="csep"${why}>${pic}</span>` : ""}${LV.gp ? `<span class="csep">${esc(LV.gp.slice(0, 40))}</span>` : ""}</span>` +
+    (LV.pad ? `<button class="btn cunplug" data-lvunplug title="The virtual controller is plugged in for ${esc(LV.pad)}. It unplugs itself when nobody uses it">${icon("gamepad")} Unplug</button>` : "") +
     `<span class="sp"></span><span class="ckeys" title="${CON_KEYS}">${icon("help")} Keys</span></div><div class="crow copts">` +
     `<label title="Keys go to the console as a USB keyboard, for text fields"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> Type on the console</label>` +
     (MSE ? `<label title="A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> Game video (beta)</label>` : "") +
@@ -2664,8 +2666,8 @@ function lvConnect() {
     LV.tried = Date.now();
     const ws = LV.ws = new WebSocket(lvUrl("live"));
     ws.onopen = () => { LV.ok = true; LV.sent = ""; renderLive(); };
-    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.error) toast(d.error, "error"); } catch (_) {} };
-    ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; } if (e.code === 4000) toast(e.reason || "Another browser took the controller"); renderLive(); };
+    ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.error) toast(d.error, "error"); if (d.controller !== undefined) { LV.pad = d.controller ? d.by || "" : ""; renderLive(); } } catch (_) {} };
+    ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; LV.pad = ""; } if (e.code === 4000) toast(e.reason || "Another browser took the controller"); renderLive(); };
   }
   if (!LV.vws && Date.now() - LV.vtried > 5000) {
     LV.vtried = Date.now();
@@ -2691,6 +2693,7 @@ function lvClose() {
   lvRelease();
   for (const k of ["ws", "vws"]) if (LV[k]) { const w = LV[k]; LV[k] = null; try { w.close(); } catch (_) {} }
   LV.ok = LV.vok = false;
+  LV.pad = "";
   LV.tried = LV.vtried = 0;
   SND.t = 0;
   lvVideoMode("");
@@ -3004,6 +3007,7 @@ function lvKeys(e) {
 }
 document.addEventListener("keydown", lvKeys);
 document.addEventListener("keyup", lvKeys);
+document.addEventListener("click", e => { if (e.target.closest("[data-lvunplug]")) { lvRelease(); lvSend({ unplug: true }); } });
 $("#rbody").addEventListener("change", e => {
   if (e.target.matches("[data-lvsound]")) {
     LV.sound = e.target.checked;

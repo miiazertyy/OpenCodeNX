@@ -28,6 +28,7 @@ constexpr int kMaxDepth = 32;            // lists and objects in a body, nested
 // A request isn't started with less of the heap free than this: it is
 // answered 503 instead of running out (which would crash the console).
 constexpr size_t kMinFree = 192 * 1024;
+constexpr size_t kMaxWho = 64;   // a session's id, at /v1/input
 constexpr size_t kWorkerStack = 64 * 1024;   // bodies nest 32 deep at most
 // Connections kept at once: waiting for their request, being answered, or
 // read to their end after the answer. Past it a new one is answered 503.
@@ -37,7 +38,6 @@ constexpr uint64_t kDrainMs = 3000;     // the most an answered one is read afte
 constexpr int kCtlLogFirst = 12;         // the control port's first requests are logged (then only failures)
 constexpr int kWorkers = 4;   // threads answering requests
 // The virtual controller is unplugged after this long unused.
-constexpr uint64_t kPadIdleMs = 120000;
 constexpr size_t kMaxRead = 64 * 1024;
 
 std::string hex(uint64_t v) {
@@ -178,6 +178,7 @@ Server::Server(Backend& be, std::string data_dir, std::string sd_root)
         if (stat(to.c_str(), &st) == 0 || rename(from.c_str(), to.c_str()) != 0) remove(from.c_str());
     }
     started_ = be_.now_ms();
+    input_.note = [this](const std::string& t) { note(t); };
 }
 
 Server::~Server() {
@@ -192,6 +193,7 @@ Server::~Server() {
     q_cv_.notify_all();
     for (pthread_t t : workers_) pthread_join(t, nullptr);
     while (conns_ > 0) nap(10);
+    if (close_th_on_) pthread_join(close_th_, nullptr);
     if (vid_started_) {
         {
             std::lock_guard<std::mutex> g(vid_mu_);
@@ -331,9 +333,9 @@ bool Server::memory_step(bool force) {
         }
     }
     limits_short_ = short_of;
-    // The game or app on the screen changed: the virtual controller is let
-    // go, so it doesn't stay plugged in from one to the next (unless the
-    // user picker is being answered for a game the agent started).
+    // The game or app on the screen changed: the virtual controller doesn't
+    // stay plugged in from one to the next, unless what uses it pressed
+    // something just now (it started that app).
     {
         uint64_t prog = 0, pid = 0;
         std::string e;
@@ -342,15 +344,7 @@ bool Server::memory_step(bool force) {
                 char b[40];
                 snprintf(b, sizeof b, "%016llx", (unsigned long long)prog);
                 note(std::string("app: ") + (prog ? b : "none (the HOME menu)"));
-                bool picking;
-                {
-                    std::lock_guard<std::mutex> g(pick_mu_);
-                    picking = pick_.until != 0;
-                }
-                if (!picking && be_.pad_attached()) {
-                    input_.idle(0);
-                    if (!be_.pad_attached()) note("virtual controller: let go (the app on the screen changed)");
-                }
+                input_.app_changed();
             }
             app_pid_ = pid;
             app_seen_ = true;
@@ -621,6 +615,94 @@ void Server::through(bool to_overlay) {
         ovl_state_ = 0;   // it didn't answer: not waited for again until it says something
 }
 
+bool Server::close_app(std::string& err) {
+    std::unique_lock<std::mutex> one(close_mu_, std::try_to_lock);
+    if (!one.owns_lock()) { err = "it is closing already"; return false; }
+    uint64_t prog = 0, pid = 0;
+    if (!be_.running(prog, pid, err)) return false;
+    if (!prog) { err = "no game or app is running"; return false; }
+    auto gone = [&](int ms) {
+        for (;; ms -= 250) {
+            uint64_t p = 0, id = 0;
+            std::string e;
+            if (be_.running(p, id, e) && id != pid) return true;
+            if (ms <= 0 || stop_) return false;
+            be_.sleep_ms(250);
+        }
+    };
+    auto press = [&](const char* button, int wait_ms) {
+        Json steps = Json::array(), rep;
+        steps.push_back(Json::object().set("press", button));
+        steps.push_back(Json::object().set("wait", wait_ms));
+        through(false);
+        bool ok = input_.run(steps, rep, err, {kCloseUser});
+        controlled();
+        return ok;
+    };
+    struct Unplug {
+        Input& in;
+        ~Unplug() { in.done(kCloseUser, true); }
+    } unplug{input_};
+    note("closing " + tid(prog) + " from the HOME menu");
+    // When the console doesn't say what is on the screen, the first HOME may
+    // have brought the app back from behind the HOME menu: a second try then
+    // starts from it.
+    // The same when what it says stays as it was through two presses of HOME.
+    int same = 0;
+    for (int tries = 0; tries < 2; tries++) {
+        // On the HOME menu with the cursor on the app. HOME gets there from
+        // the app; from the menu it goes back to the app first.
+        bool there = false;
+        bool knows = false;
+        for (int i = 0; i < 5 && !there; i++) {
+            int front = same < 2 ? be_.app_front(prog) : -1;
+            knows = front >= 0;
+            if (!press("HOME", 1800)) return false;
+            if (gone(0)) return true;
+            int after = knows ? be_.app_front(prog) : -1;
+            same = knows && after == front ? same + 1 : knows ? 0 : same;
+            there = !knows || (front == 1 && after == 0);
+        }
+        if (!there) {
+            err = "HOME didn't bring up the HOME menu";
+            return false;
+        }
+        // X: "Close the software?", with the cursor on Close.
+        if (!press("X", 1200) || !press("A", 0)) return false;
+        if (gone(knows || tries ? 20000 : 8000)) return true;
+        if (!press("B", 600)) return false;   // a question that stayed on the screen
+        if (knows) break;
+    }
+    err = "it is still open: the HOME menu didn't close it";
+    return false;
+}
+
+void Server::close_stuck(uint64_t pid) {
+    if (close_busy_.exchange(true)) return;   // on its way
+    if (close_th_on_) pthread_join(close_th_, nullptr);
+    struct Arg { Server* s; uint64_t pid; };
+    Arg* a = new Arg{this, pid};
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 32 * 1024);
+    close_th_on_ = pthread_create(&close_th_, &attr, [](void* p) -> void* {
+        Arg a = *(Arg*)p;
+        delete (Arg*)p;
+        std::string err;
+        if (!a.s->close_app(err)) {
+            a.s->note("OpenCodeNX didn't close from the HOME menu (" + err + "): its process is ended");
+            if (!a.s->be_.process_stop(a.pid, err)) a.s->note("it didn't end: " + err);
+        }
+        a.s->close_busy_ = false;
+        return nullptr;
+    }, a) == 0;
+    pthread_attr_destroy(&attr);
+    if (!close_th_on_) {
+        delete a;
+        close_busy_ = false;
+    }
+}
+
 void Server::through_step() {
     std::lock_guard<std::mutex> g(ovl_mu_);
     if (!through_ || be_.now_ms() - through_last_ < 2000 || input_.busy() || input_.live_held()) return;
@@ -638,6 +720,7 @@ void Server::pick_step() {
         std::lock_guard<std::mutex> g(pick_mu_);
         if (pick_.until != p.until) return;   // armed again meanwhile
         pick_ = done ? Pick() : p;
+        if (done && p.tries) input_.done(kPickUser, true);
     };
     uint64_t now = be_.now_ms();
     if (!be_.program_running(kPlayerSelect)) {
@@ -660,7 +743,7 @@ void Server::pick_step() {
     steps.push_back(Json::object().set("press", "A"));
     Json report;
     std::string err;
-    input_.run(steps, report, err);
+    input_.run(steps, report, err, {kPickUser});
     controlled();
     p.tries++;
     p.next = be_.now_ms() + 2500;
@@ -672,7 +755,7 @@ void Server::pick_step() {
 // for kDotHoldMs; its layer goes back after kDotReleaseMs off.
 void Server::dot_step() {
     uint64_t now = be_.now_ms();
-    Dot want = live_in_open_ > 0 || input_.busy() || now < ctl_until_ ? Dot::controlled
+    Dot want = input_.busy() || be_.pad_attached() || now < ctl_until_ ? Dot::controlled
                : live_video_open_ > 0 || now < look_until_            ? Dot::watched
                                                                      : Dot::off;
     Dot cur = (Dot)dot_.load();
@@ -803,7 +886,7 @@ void Server::serve() {
         if (!memory_step()) break;
         timed("checking the system's memory", t);
         t = real_ms();
-        input_.idle(kPadIdleMs);
+        input_.settle();
         through_step();
         timed("letting go of the virtual controller", t);
         if (!config_path_.empty() && real_ms() - checked > 2000) {
@@ -1132,6 +1215,8 @@ Json Server::status_json() {
         res["app"] = app;
     } else res["app"] = nullptr;
     res["controller"] = be_.pad_attached();
+    std::string users = input_.users();
+    if (!users.empty()) res["controller_for"] = users;
     res["search"] = search_.state();
     res["dot"] = dot_name((Dot)dot_.load());
     std::lock_guard<std::mutex> g(dot_mu_);
@@ -1667,12 +1752,31 @@ void Server::handle(const std::string& method, const std::string& path, const st
         std::string_view to_ovl;
         through(json_member(body, "overlay", to_ovl) && to_ovl == "true");
         controlled();
-        bool ran = input_.run_text(steps_text, rep, err);
+        // Who presses, and how long the controller stays plugged in after.
+        Input::By by;
+        std::string_view v;
+        Json j;
+        if (json_member(body, "who", v) && !v.empty() && Json::parse(v, j, nullptr, false)) by.who = j.str().substr(0, kMaxWho);
+        if (json_member(body, "keep_ms", v) && !v.empty() && Json::parse(v, j, nullptr, false) && j.is_number())
+            by.keep_ms = (int)std::max(0.0, std::min((double)kKeepAskedMs, j.number()));
+        bool ran = input_.run_text(steps_text, rep, err, by);
         controlled();
         if (!ran) return fail(err.find("stopped") != std::string::npos ? 409 : 400, err);
         res = rep;
     } else if (path == "/v1/input/release" && post) {
         input_.release();
+    } else if (path == "/v1/input/controller" && post) {
+        // The controller itself: plugged in to stay, or who is done with it.
+        std::string who = req["who"].str().substr(0, kMaxWho), state = req["state"].str();
+        if (state == "on") {
+            int ms = req["keep_ms"].is_number() ? (int)std::max(1000.0, std::min((double)kKeepAskedMs, req["keep_ms"].number())) : kKeepAskedMs;
+            controlled();
+            ok = input_.plug(who, ms, err);
+        } else if (state == "idle") input_.leave(who, kKeepElsewhereMs);
+        else if (state == "done") input_.done(who, false);
+        else if (state == "off") input_.done(who, true);
+        else return fail(400, "state is on, idle, done or off");
+        res["controller"] = be_.pad_attached();
     } else if (path == "/v1/input/record" && post) {
         double secs = req["seconds"].number(5);
         out = "{\"steps\":";
@@ -1882,9 +1986,16 @@ void Server::handle(const std::string& method, const std::string& path, const st
             return fail(400, "only an OpenCodeNX app on this console that said which process it is can be closed from here");
         int port = atoi(url.c_str() + local.size());
         if (local_answers(port, 1500)) return fail(409, "OpenCodeNX answers now: there's nothing to close");
-        if (!be_.process_stop(found.pid, err)) return fail(400, "it didn't close: " + err);
-        note("closed OpenCodeNX (process " + std::to_string(found.pid) +
-             "): it was paused and answered nothing; the chat agent answers in its place");
+        uint64_t prog = 0, pid = 0;
+        if (be_.running(prog, pid, err) && pid == found.pid) {
+            note("closing OpenCodeNX: it is paused and answers nothing; the chat agent answers in its place");
+            close_stuck(pid);
+        } else {
+            // Started from the album: no HOME menu closes it.
+            if (!be_.process_stop(found.pid, err)) return fail(400, "it didn't close: " + err);
+            note("closed OpenCodeNX (process " + std::to_string(found.pid) +
+                 "): it was paused and answered nothing; the chat agent answers in its place");
+        }
         {
             std::lock_guard<std::mutex> g(agents_mu_);
             agents_.erase(std::remove_if(agents_.begin(), agents_.end(), [&](const Agent& ag) { return ag.url == url; }), agents_.end());
@@ -1997,13 +2108,37 @@ void Server::handle(const std::string& method, const std::string& path, const st
         uint64_t prog = 0, pid = 0;
         if (!be_.running(prog, pid, err)) return fail(400, err);
         if (!prog) return fail(409, "no game or app is running");
-        input_.release();
-        ok = be_.app_close(err);
+        // OpenCodeNX's own agent, asking to close the app it runs in.
+        bool ours = false;
+        {
+            std::lock_guard<std::mutex> g(agents_mu_);
+            for (const auto& a : agents_) ours = ours || (a.pid && a.pid == pid && a.kind != "chat");
+        }
+        if (ours && !req["self"].boolean(false))
+            return fail(409, "the app on the screen is OpenCodeNX itself: closing it ends the agent's turn. HOME brings up the HOME menu, and "
+                             "OpenCodeNX keeps working behind it");
+        if (req["force"].boolean(false)) {
+            input_.release();
+            ok = be_.app_kill(err);
+            if (ok) note("ended " + tid(prog) + " at once, as asked");
+        } else {
+            ok = close_app(err);
+            note(ok ? tid(prog) + " closed" : tid(prog) + " didn't close: " + err);
+        }
         res["program_id"] = tid(prog);
+    } else if (path == "/v1/sysmodules" && get) {
+        ok = sysmodules(query.find("all=1") != std::string::npos, res, err);
+    } else if (path == "/v1/sysmodules" && post) {
+        std::string id = req["id"].str();
+        uint64_t v = strtoull(id.c_str(), nullptr, 16);
+        if (id.size() != 16 || !v) return fail(400, "id is the sysmodule's 16-digit id, as the list has it");
+        if (!req["on"].is_bool()) return fail(400, "on is true or false");
+        ok = sysmodule_set(v, req["on"].boolean(), res, err);
     } else if (path == "/v1/apps/remove" && post) {
         std::string id = req["id"].str();
         uint64_t v = strtoull(id.c_str(), nullptr, 16);
         if (id.size() != 16 || !v) return fail(400, "id is the 16-digit program id, like 0100000000010000");
+        if (v < 0x0100000000010000ull) return fail(400, "that id is part of the console's system, not a game or app");
         if (req["confirm"].str() != id) return fail(400, "set confirm to the same id to remove the app and its data");
         ok = be_.app_remove(v, err);
     } else {

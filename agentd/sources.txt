@@ -60,6 +60,7 @@ src/core/tools/html.cpp
 src/core/tools/http_tool.cpp
 src/core/tools/shell_tool.cpp
 src/core/tools/console_tool.cpp
+src/core/tools/sysmodules_tool.cpp
 src/core/tools/switch_tools.cpp
 src/core/tools/mcp_tool.cpp
 src/server/server.cpp

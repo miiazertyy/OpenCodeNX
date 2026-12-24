@@ -165,7 +165,12 @@ public:
     // Apps.
     virtual bool apps(std::vector<AppInfo>& out, std::string& err) = 0;
     virtual bool running(uint64_t& program_id, uint64_t& pid, std::string& err) = 0;  // 0: none
-    virtual bool app_close(std::string& err) = 0;
+    // Ends the running game or app at once (Server::close_app closes it the
+    // normal way): it can't save, and the console says an error occurred.
+    virtual bool app_kill(std::string& err) = 0;
+    // Whether that game or app is the one on the screen: 1, 0 (it waits
+    // behind the HOME menu), or -1 when the console doesn't say.
+    virtual int app_front(uint64_t program_id) { (void)program_id; return -1; }
     virtual bool app_remove(uint64_t id, std::string& err) = 0;
     // The console's users, in the order the user picker shows them; last:
     // the one who played last (-1 when unknown).
@@ -187,6 +192,13 @@ public:
     // (false: unknown). At 0, system services and Atmosphere's own fatal
     // handler fail, and the console crashes.
     virtual bool system_memory(uint64_t& free) { (void)free; return false; }
+    // The processes that run now, with the RAM each takes (0: not known).
+    struct Proc { uint64_t program_id = 0, pid = 0, memory = 0; };
+    virtual void processes(std::vector<Proc>& out) { out.clear(); }
+    // The console's memory, as its system shares it out: games, applets, the
+    // system and its sysmodules.
+    struct Pool { const char* name; uint64_t total, used; };
+    virtual void memory_pools(std::vector<Pool>& out) { out.clear(); }
     // What is left of the limits every system program shares besides memory
     // (-1: unknown). When threads run out, Atmosphere's fatal handler can't
     // start its own and the console crashes ("limit reached").
@@ -257,21 +269,56 @@ bool json_items(std::string_view list, std::string& err, const std::function<boo
 // How deeply the text nests lists and objects.
 int json_depth(std::string_view text);
 
+// The virtual controller is plugged in only while someone uses it: from the
+// first button or stick move (touches and typing don't need it) until
+// everyone who used it is done. Who that is, and how long it waits for their
+// next input:
+constexpr const char* kLiveUser = "live";   // the browser at the live controller
+constexpr const char* kPickUser = "pick";   // the user picker being answered
+constexpr const char* kMacroUser = "macro"; // a macro played from the overlay
+constexpr const char* kCloseUser = "close"; // a game or app being closed
+constexpr int kKeepSessionMs = 180000;      // an agent's session, thinking between its moves (its turn's end unplugs it at once)
+constexpr int kKeepLiveMs = 60000;          // the browser, while its page is open
+constexpr int kKeepOtherMs = 10000;         // a request that doesn't say who it is
+constexpr int kKeepLeavingMs = 3000;        // the browser's page closed (or its connection blinked)
+constexpr int kKeepElsewhereMs = 30000;     // the session does something else, or waits for the user
+constexpr int kKeepAskedMs = 600000;        // it asked for it to stay between turns
+
 class Input {
 public:
     explicit Input(Backend& be) : be_(be) {}
+    // Who asks: a session's id, kLiveUser, kPickUser, or "" (nobody said).
+    // keep_ms: how long the controller stays after this (-1: as above).
+    struct By {
+        std::string who;
+        int keep_ms = -1;
+    };
     // Runs steps (see the README for the step forms). Fails on a bad step
     // before anything is pressed.
-    bool run(const Json& steps, Json& report, std::string& err);
+    bool run(const Json& steps, Json& report, std::string& err, const By& by);
     // The same from the text of the steps list, one step built at a time, so
     // a long recording stays text instead of a tree many times its size.
-    bool run_text(std::string_view steps, Json& report, std::string& err);
+    bool run_text(std::string_view steps, Json& report, std::string& err, const By& by);
     bool check(const Json& steps, std::string& err, int depth = 0);
-    void release();  // everything up, and the controller detached
-    // Unplugs the virtual controller once nothing has used it for idle_ms
-    // and nothing is held, so the console's own controllers are player 1 again.
-    void idle(uint64_t idle_ms);
+    void release();  // everything up, and the controller unplugged, whoever used it
     void cancel() { cancel_ = true; }
+    // Plugs it in now, and keeps it in between turns, until done(who, true)
+    // or ms after who's last input.
+    bool plug(const std::string& who, int ms, std::string& err);
+    // who does something else: it stays ms more at most.
+    void leave(const std::string& who, int ms);
+    // who is done with it: its steps stop, what it held is let go, and the
+    // controller is unplugged unless someone else uses it (or, without off,
+    // who asked for it to stay).
+    void done(const std::string& who, bool off);
+    // The game or app on the screen changed: it stays only for who used it
+    // just now (starting that app, say).
+    void app_changed();
+    // Lets go of what nobody holds any more, and unplugs it once nobody
+    // uses it. serve() calls it all the time.
+    void settle();
+    std::string users();   // "the agent, the browser"; "" when nobody
+    std::function<void(const std::string&)> note;   // plugged in, unplugged: for the log
     // Records the player's controller for ms milliseconds, as "set"/"wait"
     // steps, appended to out as the text of a JSON list.
     bool record(int ms, std::string& out, std::string& err);
@@ -285,22 +332,35 @@ public:
     bool busy() const { return busy_; }   // steps are running
 
 private:
+    struct Use {
+        std::string who;
+        uint64_t until = 0, seen = 0;   // seen: its last input
+        bool asked = false;             // plug(): stays between turns
+    };
     std::unique_lock<std::mutex> take();   // run_mu_, stopping running steps
     bool keys_down_ = false;
     bool check_one(const Json& s, size_t i, std::string& err, int depth);
     bool play(const std::function<bool(const std::function<bool(const Json&, size_t)>&)>& items, Json& report,
-              std::string& err);
+              std::string& err, const By& by);
     bool step(const Json& s, std::string& err, int depth);
     bool wait(int ms);
     bool apply(std::string& err);
+    void use(const std::string& who, int ms);
+    bool down() const { return pad_ != PadState() || touching_; }
+    void let_go();                   // run_mu_ held: buttons, sticks and finger up
+    bool holds(const Use& u) const;  // run_mu_ held: a button it holds keeps it in use
     Backend& be_;
     std::mutex run_mu_;
     std::atomic<bool> cancel_{false};
     PadState pad_;
     bool touching_ = false;   // a "set" step's touch is down
+    std::string by_;          // who pressed last (run_mu_)
+    std::mutex use_mu_;       // after run_mu_
+    std::vector<Use> uses_;
+    std::string running_;     // whose steps run, while busy_
+    std::string why_;         // why the last one stopped using it
     int64_t elapsed_ = 0;
     int pressed_ = 0;
-    std::atomic<uint64_t> last_{0};
     std::atomic<bool> busy_{false};
 };
 
@@ -409,7 +469,7 @@ private:
     std::atomic<uint32_t> live_gen_{0}, video_gen_{0};
     // The dot on the console's screen (Dot): what holds it on now (live
     // sessions open), and until when what happened last keeps it on.
-    std::atomic<int> live_in_open_{0}, live_video_open_{0};
+    std::atomic<int> live_video_open_{0};
     std::atomic<uint64_t> ctl_until_{0}, look_until_{0};
     std::atomic<int> dot_{0};
     uint64_t dot_off_since_ = 0, dot_retry_ = 0;
@@ -457,6 +517,20 @@ private:
     // through() comes before input: it waits (2 s at most) for the overlay
     // to let go, or, for input meant for the overlay, to take it back.
     void through(bool to_overlay);
+    // Closes the running game or app as a person does (HOME, X, Close), so
+    // it gets to save and quit by itself.
+    bool close_app(std::string& err);
+    std::mutex close_mu_;
+    // The other sysmodules (ctl_sysmods.cpp).
+    bool sysmodules(bool all, Json& res, std::string& err);
+    bool sysmodule_set(uint64_t id, bool on, Json& res, std::string& err);
+    // The same for an OpenCodeNX that answers nothing, on a thread of its
+    // own (the overlay that asked goes on polling); its process is ended if
+    // that doesn't work.
+    void close_stuck(uint64_t pid);
+    pthread_t close_th_{};
+    bool close_th_on_ = false;
+    std::atomic<bool> close_busy_{false};
     std::mutex ovl_mu_;
     std::condition_variable ovl_cv_;
     int ovl_state_ = 0;

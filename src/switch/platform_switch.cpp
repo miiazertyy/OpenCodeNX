@@ -245,6 +245,23 @@ bool launch_nro(const std::string& vpath, const std::string& args, std::string* 
     return true;
 }
 
+namespace {
+constexpr uint64_t kFirstTitle = 0x0100000000010000ull;   // under it: the system's own programs
+bool installed_title(uint64_t id) {
+    if (id < kFirstTitle) return false;
+    if (!g_ns) return true;   // can't look: the console decides
+    std::vector<NsApplicationRecord> records(64);
+    for (int offset = 0;;) {
+        s32 count = 0;
+        if (R_FAILED(nsListApplicationRecord(records.data(), (s32)records.size(), offset, &count))) return offset == 0;
+        for (s32 i = 0; i < count; i++)
+            if (records[(size_t)i].application_id == id) return true;
+        if (count < (s32)records.size()) return false;
+        offset += count;
+    }
+}
+}  // namespace
+
 bool launch_application(uint64_t app_id, std::string* err) {
 #ifdef OCNX_AGENTD
     (void)app_id;
@@ -254,6 +271,13 @@ bool launch_application(uint64_t app_id, std::string* err) {
     AppletType t = appletGetAppletType();
     if (t != AppletType_Application && t != AppletType_SystemApplication && t != AppletType_LibraryApplet) {
         if (err) *err = "this loader can't start games (start OpenCodeNX from the Homebrew Menu)";
+        return false;
+    }
+    // Only an installed game or app. Asked for anything else (a system
+    // applet's id, say), the console says yes, closes OpenCodeNX, and then
+    // has nothing it can start.
+    if (!installed_title(app_id)) {
+        if (err) *err = app_id < kFirstTitle ? "that id is part of the console's system, not a game or app" : "no game or app with that id is installed";
         return false;
     }
     Result rc = appletRequestLaunchApplication(app_id, nullptr);

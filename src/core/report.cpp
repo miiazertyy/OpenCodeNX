@@ -5,6 +5,8 @@
 // copies, no newlib time zone code (the sysmodule's code is System memory).
 #include "report.hpp"
 
+#include "sysmodule_names.hpp"
+
 #include <dirent.h>
 #include <sys/stat.h>
 
@@ -395,26 +397,6 @@ std::vector<FileInfo> newest(std::vector<FileInfo> files, size_t n) {
 
 }  // namespace
 
-const char* known_name(const std::string& id) {
-    static const char* const kNames[][2] = {
-        {"420000000000C0DE", "OpenCodeNX's sysmodule"},
-        {"420000000000C0DF", "OpenCodeNX's chat agent"},
-        {"420000000007E51A", "nx-ovlloader (overlays)"},
-        {"00FF0000636C6BFF", "sys-clk"},
-        {"690000000000000D", "sys-con"},
-        {"010000000000BD00", "MissionControl"},
-        {"4200000000000010", "ldn_mitm"},
-        {"0100000000000352", "emuiibo"},
-        {"0100000000000F12", "Fizeau"},
-        {"00FF0000A53BB665", "SysDVR"},
-        {"0100000000000C20", "Switch Frame Tap"},
-    };
-    std::string u = upper(id);
-    for (const auto& k : kNames)
-        if (u == k[0]) return k[1];
-    return "";
-}
-
 std::string download_name(int64_t now) {
     if (now < 946684800) return "opencodenx-report.zip";
     Civil c = civil(now);
@@ -508,7 +490,7 @@ Result write(const Options& o) {
         kind("exefs", "exefs mod", true);
         kind("cheats", "cheats", true);
         std::string name = toolbox_name(base + "/toolbox.json");
-        if (name.empty()) name = known_name(id);
+        if (name.empty()) name = sysmodule_name(id);
         if (name.empty() && o.name_of) name = o.name_of(id);
         char b[200];
         snprintf(b, sizeof b, "  %s  %-28s %s\n", id.c_str(), name.empty() ? "?" : name.c_str(), kinds.empty() ? "(empty)" : kinds.c_str());
