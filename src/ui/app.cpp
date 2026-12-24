@@ -8,6 +8,7 @@
 #include <ctime>
 #include <set>
 
+#include "core/lang.hpp"
 #include "core/http.hpp"
 #include "core/nxsh.hpp"
 #include "core/util.hpp"
@@ -51,6 +52,8 @@ const char* kMark[5] = {"wwww", "w..w", "wssw", "wssw", "wwww"};
 App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
     : eng_(engine), server_(server), g_(gfx), w_(width), h_(height) {
     th_ = &theme_by_name(eng_.config().theme);
+    lang::apply(eng_.config().menu_language);
+    console::share_language(eng_);
     agent_ = eng_.config().default_agent;
     sub_ = eng_.subscribe([this](const Event& e) {
         dirty_ = true;
@@ -75,8 +78,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             std::string st = t["status"].str();
             if (st != "running") {
                 // Ended: a toast and a buzz, wherever the user is.
-                std::string what = st == "completed" ? "Finished" : st == "failed" ? "Failed" : "Stopped";
-                toast(what + ": " + shorten(t["description"].str(), 60) + " (X: Tasks)",
+                std::string what = st == "completed" ? T("Finished") : st == "failed" ? T("Failed") : T("Stopped");
+                toast(T("{0}: {1} (X: Tasks)", {what, shorten(t["description"].str(), 60)}),
                       st == "completed" ? th_->success : st == "failed" ? th_->error : th_->muted);
                 if (st != "cancelled") buzz_ = true;
             }
@@ -107,7 +110,7 @@ void App::toast(const std::string& msg, uint32_t color) {
 
 void App::save_state() {
     std::string err;
-    if (!eng_.config().save_state(&err)) toast("Could not save settings: " + err, th_->error);
+    if (!eng_.config().save_state(&err)) toast(T("Could not save settings: {0}", {err}), th_->error);
     console::sync_web(eng_);   // the sysmodule signs in browsers as the Web UI does
 }
 
@@ -124,7 +127,7 @@ void App::update() {
     if (server_ && server_->running()) {
         int moved = server_->port() != server_->wanted_port() ? server_->port() : 0;
         if (moved && moved != port_told_)
-            toast("Port " + std::to_string(server_->wanted_port()) + " was taken: the Web UI is on port " + std::to_string(moved), th_->warning);
+            toast(T("Port {0} was taken: the Web UI is on port {1}", {std::to_string(server_->wanted_port()), std::to_string(moved)}), th_->warning);
         port_told_ = moved;
     }
     if (int g = runners_gen_.load(); g != runners_seen_) {
@@ -188,7 +191,7 @@ void App::update() {
         int us = (int)updater::state();
         if (us != update_seen_) {
             if (us == (int)updater::State::UpdateAvailable && update_seen_ == (int)updater::State::Checking)
-                toast("OpenCodeNX " + updater::latest().version + " is out: + › Updates", th_->primary);
+                toast(T("OpenCodeNX {0} is out: + › Updates", {updater::latest().version}), th_->primary);
             update_seen_ = us;
             dirty_ = true;
         }
@@ -234,7 +237,7 @@ void App::update() {
             buzz_ = true;
             std::string title;
             eng_.with_session(root, [&](const SessionInfo& si) { title = si.title; });
-            toast("\"" + shorten(title.empty() ? std::string("Untitled") : title, 40) + "\" is waiting for you (Y: sessions)", th_->warning);
+            toast(T("“{0}” is waiting for you (Y: sessions)", {shorten(title.empty() ? T("Untitled") : title, 40)}), th_->warning);
         }
         return false;
     };
@@ -417,7 +420,7 @@ uint32_t App::agent_color(const std::string& name) const {
 std::string App::model_label(const std::string& ref) const {
     const ProviderInfo* p = nullptr;
     ModelInfo m;
-    if (ref.empty()) return "no model";
+    if (ref.empty()) return T("no model");
     if (!eng_.config().resolve_model(ref, p, m)) return ref;
     return m.name.empty() ? m.id : m.name;
 }
@@ -616,7 +619,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
                 if (p.type == "text") plain(ctx, p.text, th.text, proto, out);
                 else if (p.type == "file") {
                     Line l = proto;
-                    l.runs = {run("▪ ", th.accent), run(p.path.empty() ? "attachment" : p.path, th.text),
+                    l.runs = {run("▪ ", th.accent), run(p.path.empty() ? std::string(T("attachment")) : p.path, th.text),
                               run(p.mime.empty() ? "" : "  " + p.mime, th.muted)};
                     out.push_back(l);
                     if (starts_with(p.mime, "image/")) pic_rows(chat_pic("", p.data), proto, out);
@@ -632,7 +635,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
         add_spacer();
         add_block(m.id + ":sum" + gen, [&](std::vector<Line>& out) {
             Line l;
-            l.runs = {run("── ", th.border), run("Session compacted", th.muted, kItalic), run(" ──", th.border)};
+            l.runs = {run("── ", th.border), run(T("Session compacted"), th.muted, kItalic), run(" ──", th.border)};
             out.push_back(l);
             if (cfg.show_details) {
                 Line proto;
@@ -657,7 +660,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
         add_block("", [&](std::vector<Line>& out) {
             Line l = proto;
             l.act = 1;
-            l.runs = {run("+ " + std::to_string(k) + (k == 1 ? " thought" : " thoughts"), th.muted)};
+            l.runs = {run("+ " + count_text(k, T("{0} thought"), T("{0} thoughts")), th.muted)};
             out.push_back(l);
         });
         last_compact_ = false;
@@ -684,7 +687,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
                 add_spacer();
                 add_block("", [&](std::vector<Line>& out) {
                     Line l = proto;
-                    l.runs = {run("Thinking…", th.muted, kItalic)};
+                    l.runs = {run(T("Thinking…"), th.muted, kItalic)};
                     out.push_back(l);
                 });
                 last_compact_ = false;
@@ -695,7 +698,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
             rp.has_bar = true;
             rp.bar = th.border;
             Line head = rp;
-            head.runs = {run("Thinking", th.muted, kBold | kItalic)};
+            head.runs = {run(T("Thinking"), th.muted, kBold | kItalic)};
             markdown_chunks(p, key, gen, th.muted, rp, ctx, &head);
             last_compact_ = false;
         } else if (p.type == "tool") {
@@ -770,7 +773,7 @@ void App::layout_message(const SessionInfo& s, size_t index, const LayoutCtx& ct
                 snprintf(tps, sizeof tps, " · %.1f tok/s", (double)out_tokens * 1000.0 / (double)gen_ms);
                 l.runs.push_back(run(tps, th.muted));
             }
-            if (m.finish == "aborted" || m.error == "Aborted") l.runs.push_back(run(" · interrupted", th.warning));
+            if (m.finish == "aborted" || m.error == "Aborted") l.runs.push_back(run(T(" · interrupted"), th.warning));
             out.push_back(l);
         });
         last_compact_ = false;
@@ -821,7 +824,7 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
 
     if (tool == "read") {
         icon = "→";
-        label = "Read";
+        label = T("Read");
         arg = in["filePath"].str(st.title);
         if (in.has("offset") || in.has("limit"))
             extra = "[" + (in.has("offset") ? "offset=" + std::to_string(in["offset"].integer()) : std::string()) +
@@ -829,23 +832,23 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
                     (in.has("limit") ? "limit=" + std::to_string(in["limit"].integer()) : std::string()) + "]";
     } else if (tool == "write" || tool == "edit" || tool == "patch") {
         icon = "←";
-        label = tool == "write" ? "Write" : tool == "edit" ? "Edit" : "Patch";
+        label = tool == "write" ? T("Write") : tool == "edit" ? T("Edit") : T("Patch");
         if (tool != "patch") arg = in["filePath"].str(st.title);
         if (md.has("added") || md.has("removed"))
             extra = "+" + std::to_string(md["added"].integer()) + " -" + std::to_string(md["removed"].integer());
         if (cfg.show_details) body_diff = md["diff"].str();
     } else if (tool == "list") {
         icon = "→";
-        label = "List";
+        label = T("List");
         arg = in["path"].str(st.title.empty() ? "." : st.title);
-        if (md.has("entries")) extra = std::to_string(md["entries"].integer()) + " entries";
+        if (md.has("entries")) extra = count_text(md["entries"].integer(), T("{0} entry"), T("{0} entries"));
     } else if (tool == "glob" || tool == "grep") {
         icon = "*";
         label = tool == "glob" ? "Glob" : "Grep";
         arg = quoted(in["pattern"].str(st.title));
-        if (in.has("path")) arg += " in " + in["path"].str();
-        if (md.has("count")) extra = std::to_string(md["count"].integer()) + " files";
-        if (md.has("matches")) extra = std::to_string(md["matches"].integer()) + " matches";
+        if (in.has("path")) arg = T("{0} in {1}", {arg, in["path"].str()});
+        if (md.has("count")) extra = count_text(md["count"].integer(), T("{0} file"), T("{0} files"));
+        if (md.has("matches")) extra = count_text(md["matches"].integer(), T("{0} match"), T("{0} matches"));
     } else if (tool == "shell" || tool == "runner") {
         shell_block = true;
         icon = "$";
@@ -854,7 +857,7 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         arg = in["command"].str(st.title);
         body_text = md["output"].str();
         if (body_text.empty() && !running) body_text = st.output;
-        if (md.has("exit") && md["exit"].integer() != 0) extra = "exit " + std::to_string(md["exit"].integer());
+        if (md.has("exit") && md["exit"].integer() != 0) extra = T("exit {0}", {std::to_string(md["exit"].integer())});
         if (!in["description"].str().empty() && !cfg.show_details) extra = in["description"].str() + (extra.empty() ? "" : " · " + extra);
     } else if (tool == "webfetch") {
         icon = "%";
@@ -869,31 +872,31 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         if (md.has("status")) extra = std::to_string(md["status"].integer()) + (in["session"].str().empty() ? "" : " · " + in["session"].str());
         else if (md.has("progress")) {
             uint64_t done = (uint64_t)md["progress"]["done"].number(), total = (uint64_t)md["progress"]["total"].number();
-            extra = total ? std::to_string(done * 100 / total) + "% · " + human_bytes(done) + " of " + human_bytes(total) : human_bytes(done);
+            extra = total ? std::to_string(done * 100 / total) + "% · " + T("{0} of {1}", {human_bytes(done), human_bytes(total)}) : human_bytes(done);
         }
     } else if (tool == "console") {
         icon = "#";
-        label = "Console";
+        label = T("Console");
         arg = st.title;
         if (starts_with(arg, "console: ")) arg = arg.substr(9);
         if (arg.empty()) arg = in["action"].str();
     } else if (tool == "browser") {
         icon = "%";
-        label = "Browser";
+        label = T("Browser");
         std::string a = in["action"].str("snapshot");
         std::string what = !in["url"].str().empty() ? in["url"].str() : !in["target"].str().empty() ? in["target"].str() : in["key"].str();
         arg = a + (what.empty() ? "" : " " + what);
         if (md.has("url") && md["url"].str() != in["url"].str()) extra = md["url"].str();
     } else if (tool == "websearch") {
         icon = "◇";
-        label = "Search";
+        label = T("Search");
         arg = quoted(in["query"].str(st.title));
     } else if (tool == "todowrite" || tool == "todoread") {
         const Json& todos = md.has("todos") ? md["todos"] : in["todos"];
         if (todos.is_array() && !todos.empty()) {
             Line h;
             h.indent = ch * 2;
-            h.runs = {run("◈ ", th.accent), run("Todos", th.text, kBold)};
+            h.runs = {run("◈ ", th.accent), run(T("Todos"), th.text, kBold)};
             out.push_back(h);
             for (const auto& t : todos.elements()) {
                 std::string s = t["status"].str();
@@ -907,13 +910,13 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
             return;
         }
         icon = "◈";
-        label = "Todos";
+        label = T("Todos");
     } else if (tool == "task") {
         icon = "◆";
         std::string agent = md["agent"].str(in["subagent_type"].str("general"));
-        label = capitalize(agent) + " Task";
+        label = T("{0} Task", {capitalize(agent)});
         arg = in["description"].str(st.title);
-        if (running) extra = "working…";
+        if (running) extra = T("working…");
         else if (!st.output.empty() && cfg.show_details) {
             std::string out_text = st.output;
             size_t a = out_text.find("<task_result>"), b = out_text.find("</task_result>");
@@ -923,9 +926,9 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         }
     } else if (tool == "question") {
         icon = "?";
-        label = "Asked";
+        label = T("Asked");
         size_t n = in["questions"].size();
-        arg = std::to_string(n) + (n == 1 ? " question" : " questions");
+        arg = count_text(n, T("{0} question"), T("{0} questions"));
         if (md.has("answers")) {
             std::vector<std::string> a;
             for (const auto& ans : md["answers"].elements()) {
@@ -937,19 +940,19 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         }
     } else if (tool == "skill") {
         icon = "◈";
-        label = "Skill";
+        label = T("Skill");
         arg = in["name"].str(st.title);
     } else if (tool == "sysinfo") {
         icon = "◈";
-        label = "System info";
+        label = T("System info");
         arg.clear();
     } else if (tool == "titles") {
         icon = "◈";
-        label = "Installed games";
+        label = T("Installed games");
         arg = in["search"].str();
     } else if (tool == "homebrew") {
         icon = "◈";
-        label = "Homebrew";
+        label = T("Homebrew");
         arg = st.title.empty() ? in["action"].str("list") : st.title;
     } else if (tool == "appstore" || tool == "github_install") {
         icon = "↓";
@@ -958,7 +961,7 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         if (running && !st.title.empty()) extra = st.title;
     } else if (tool == "power") {
         icon = "▲";
-        label = "Power";
+        label = T("Power");
         arg = in["action"].str();
     }
 
@@ -1118,14 +1121,15 @@ void App::draw_top() {
         int cx = draw_clock(rx, y);
         add_hit(cx - 8, 0, rx - cx + 16, h, [this] {
             static const char* kinds[] = {"digital", "analog", "open", "full"};
-            static const char* names[] = {"Clock", "Analog clock", "Clock and the time OpenCodeNX has been open", "All of them"};
+            static const char* names[] = {OC_TEXT("Clock"), OC_TEXT("Analog clock"), OC_TEXT("Clock and the time OpenCodeNX has been open"),
+                                          OC_TEXT("All of them")};
             auto& c = eng_.config();
             int i = 0;
             while (i < 4 && c.clock != kinds[i]) i++;
             i = (i + 1) % 4;
             c.clock = kinds[i];
             c.save_state();
-            toast(names[i], th_->muted);
+            toast(T(names[i]), th_->muted);
             dirty_ = true;
         });
         rx = cx - 24;
@@ -1152,9 +1156,9 @@ void App::draw_top() {
 
     // Left: the session tabs, like OpenCode's, then "+ New session".
     const int pad = 14;
-    auto tab_label = [](const std::string& t) { return t.empty() ? std::string("New session") : shorten(t, 28); };
+    auto tab_label = [](const std::string& t) { return t.empty() ? std::string(T("New session")) : shorten(t, 28); };
     bool home_tab = sid_.empty();
-    std::string plus = home_tab ? "+ New session" : "+";
+    std::string plus = home_tab ? T("+ New session") : "+";
     int plus_w = g_.width(plus) + pad * 2;
     std::string close = "×";
     int close_w = g_.width(close) + cw;
@@ -1277,8 +1281,9 @@ int App::draw_clock(int right, int y) {
     if (kind == "open" || kind == "full") {
         x -= g_.width(open_for_);
         g_.text(x, y, open_for_, th.muted);
-        x -= g_.width("open ");
-        g_.text(x, y, "open ", blend(th.bg, th.muted, 0.6f));
+        std::string open = std::string(T("open")) + " ";
+        x -= g_.width(open);
+        g_.text(x, y, open, blend(th.bg, th.muted, 0.6f));
         x -= 2 * cw;
     }
     if (kind != "analog") {
@@ -1371,7 +1376,7 @@ void App::draw_chat() {
             if (lines_[i]->act == 2 && line_files_.count(lines_[i]))
                 add_hit(chat_x(), y, chat_w(), lh, [this, f = line_files_[lines_[i]]] {
                     if (vfs::is_file(f)) open_file(f);
-                    else toast(f + " isn't there any more", th_->error);
+                    else toast(T("{0} isn't there any more", {f}), th_->error);
                 });
             if (lines_[i]->pic && (lines_[i]->pic_row == 0 || i == (size_t)first)) pics.push_back({lines_[i], y - lines_[i]->pic_row * lh});
         }
@@ -1471,7 +1476,7 @@ void App::draw_home() {
         int fe = g_.text(fx, y, vfs::display(cwd_), th.muted);
         add_hit(fx - 6, y - 4, fe - fx + 12, lh + 8, [this] { open_folder_picker(); });
         struct H { const char* b; const char* l; Btn btn; };
-        const H hs[] = {{"R", "agents", Btn::R}, {"X", "commands", Btn::X}};
+        const H hs[] = {{"R", T("agents"), Btn::R}, {"X", T("commands"), Btn::X}};
         int total = 0;
         for (const auto& h : hs) total += g_.width(h.b, kBold) + cw + g_.width(h.l) + 2 * cw;
         total -= 2 * cw;
@@ -1493,13 +1498,13 @@ void App::draw_home() {
         y += lh;
     };
     if (no_key) {
-        center("No API key yet: press + and pick \"Providers & API keys\"", th.warning, kBold);
+        center(T("No API key yet: press + and pick \"Providers & API keys\""), th.warning, kBold);
         center("(OpenCode Zen, DeepSeek, OpenAI, Anthropic, OpenRouter, Groq, Mistral, Gemini…)", th.muted);
     } else if (update) {
         std::string v = updater::latest().version;
-        std::string s = us == updater::State::Ready ? "■ v" + v + " is ready: it installs when you close OpenCodeNX"
-                        : us == updater::State::Downloading ? "■ Downloading v" + v + "…"
-                                                             : "■ Update available: v" + v + " (press + then Updates)";
+        std::string s = us == updater::State::Ready ? T("■ v{0} is ready: it installs when you close OpenCodeNX", {v})
+                        : us == updater::State::Downloading ? T("■ Downloading v{0}…", {v})
+                                                             : T("■ Update available: v{0} (press + then Updates)", {v});
         int tw = g_.width(s, kBold);
         int ux = (w_ - tw) / 2;
         g_.text(ux, y, s, th.primary, kBold);
@@ -1516,7 +1521,7 @@ void App::draw_input() {
     // The row above the box: OpenCode's "Jump to latest ↓" when the chat
     // isn't at the bottom.
     if (!follow_ && content_h_ > chat_h_) {
-        std::string s = "Jump to latest ↓";
+        std::string s = T("Jump to latest ↓");
         int sw = g_.width(s);
         int jx = w_ - 2 * cw - sw;
         g_.text(jx, y0, s, th.info);
@@ -1532,9 +1537,9 @@ void App::draw_input() {
         for (auto& c : next)
             if (c == '\n' || c == '\t') c = ' ';
         int tx = bx + 3 * cw, ty = by + lh / 2;
-        int x = g_.text(tx, ty, std::to_string(queued_.size()) + " queued", th.text);
+        int x = g_.text(tx, ty, T("{0} queued", {std::to_string(queued_.size())}), th.text);
         bool parked = queued_.front().parked;
-        if (parked) x = g_.text(x, ty, " (stopped: tap to send)", th.warning);
+        if (parked) x = g_.text(x, ty, T(" (stopped: tap to send)"), th.warning);
         g_.text(x, ty, " · " + next, th.muted, kRegular, bx + bw - 2 * cw - x);
         add_hit(bx, by, bw, bh, [this] { open_queue(); });
     }
@@ -1543,12 +1548,12 @@ void App::draw_input() {
 
 // Examples for the empty prompt, as OpenCode's TUI shows one.
 static const char* kExamples[] = {
-    "What is the tech stack of this project?",
-    "Fix a TODO in the codebase",
-    "Write a small homebrew app that shows the battery",
-    "Clone a git repo and explain how it is organised",
-    "Find the biggest files on the SD card",
-    "Add tests for the last change",
+    OC_TEXT("What is the tech stack of this project?"),
+    OC_TEXT("Fix a TODO in the codebase"),
+    OC_TEXT("Write a small homebrew app that shows the battery"),
+    OC_TEXT("Clone a git repo and explain how it is organised"),
+    OC_TEXT("Find the biggest files on the SD card"),
+    OC_TEXT("Add tests for the last change"),
 };
 
 void App::draw_prompt(int bx, int by, int bw, int bh) {
@@ -1564,8 +1569,8 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
     bool caret = editing && blink_on(frame_ms_);
     if (in_.empty()) {
         size_t ne = sizeof(kExamples) / sizeof(kExamples[0]);
-        std::string ph = std::string("Ask anything… \"") + kExamples[example_ % ne] + "\"";
-        if (busy_) ph = "The agent is working. You can queue another prompt…";
+        std::string ph = T("Ask anything… \"{0}\"", {T(kExamples[example_ % ne])});
+        if (busy_) ph = T("The agent is working. You can queue another prompt…");
         g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 5 * cw);
         if (caret) g_.fill(tx - 4, ty + 3, 2, lh - 6, th.primary);
         in_lines_.clear();
@@ -1597,15 +1602,15 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
         if (!vs.ids.empty()) {
             x = g_.text(x, iy, " · ", th.muted);
             int vx = x;
-            x = g_.text(x, iy, vs.current.empty() ? "default" : vs.current, vs.current.empty() ? th.muted : th.warning);
+            x = g_.text(x, iy, vs.current.empty() ? std::string(T("default")) : vs.current, vs.current.empty() ? th.muted : th.warning);
             add_hit(vx - 6, iy - 4, x - vx + 12, lh + 8, [this] { cycle_variant(); });
         }
     }
 
     if (busy_) {
         int rx = bx + bw - 2 * cw;
-        int hw = hint_width(g_, "B", "interrupt");
-        hint(rx - hw + g_.char_w() * 3, iy, "B", "interrupt", [this] {
+        int hw = hint_width(g_, "B", T("interrupt"));
+        hint(rx - hw + g_.char_w() * 3, iy, "B", T("interrupt"), [this] {
             last_b_ = frame_ms_;
             press(Btn::B);
         });
@@ -1653,18 +1658,18 @@ void App::draw_status() {
     add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
     if (changed_files_ > 0) {
         int cx = x + cw * 3;
-        x = g_.text(cx, y, std::to_string(changed_files_) + (changed_files_ == 1 ? " file changed" : " files changed"), th.warning);
+        x = g_.text(cx, y, count_text(changed_files_, T("{0} file changed"), T("{0} files changed")), th.warning);
         add_hit(cx - 6, y0, x - cx + 12, sh, [this] { open_changes(); });
     }
-    if (eng_.config().auto_approve) x = g_.text(x + cw * 3, y, "auto-approve", th.warning);
+    if (eng_.config().auto_approve) x = g_.text(x + cw * 3, y, T("auto-approve"), th.warning);
     if (!waiting_.empty()) {
         int wx = x + cw * 3;
-        x = g_.text(wx, y, std::to_string(waiting_.size()) + (waiting_.size() == 1 ? " session waits for you" : " sessions wait for you"), th.warning);
+        x = g_.text(wx, y, count_text(waiting_.size(), T("{0} session waits for you"), T("{0} sessions wait for you")), th.warning);
         add_hit(wx - 6, y0, x - wx + 12, sh, [this] { open_sessions(); });
     }
     if (running_tasks_ > 0) {
         int tx = x + cw * 3;
-        x = g_.text(tx, y, std::to_string(running_tasks_) + (running_tasks_ == 1 ? " task running" : " tasks running"), th.primary);
+        x = g_.text(tx, y, count_text(running_tasks_, T("{0} task running"), T("{0} tasks running")), th.primary);
         add_hit(tx - 6, y0, x - tx + 12, sh, [this] { open_tasks(); });
     }
 
@@ -1685,7 +1690,7 @@ void App::draw_status() {
         info = fmt_cost(cost_);
     }
     struct H { const char* b; const char* l; Btn btn; };
-    const H hs[] = {{"X", "commands", Btn::X}, {"Y", "sessions", Btn::Y}, {"+", "menu", Btn::Plus}};
+    const H hs[] = {{"X", T("commands"), Btn::X}, {"Y", T("sessions"), Btn::Y}, {"+", T("menu"), Btn::Plus}};
     int total = 0;
     for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
     total -= cw * 3;
@@ -1715,8 +1720,8 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
     g_.text(x + pad, y + lh, title, th.text, kBold);
     bool kbd = osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text;
     const char* esc = kbd ? "−" : "B";
-    int ew = hint_width(g_, esc, "close") - g_.char_w() * 3;
-    hint(x + w - pad - ew, y + lh, esc, "close", [this] {
+    int ew = hint_width(g_, esc, T("close")) - g_.char_w() * 3;
+    hint(x + w - pad - ew, y + lh, esc, T("close"), [this] {
         if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
         else press(Btn::B);
     });
@@ -1893,8 +1898,8 @@ void App::draw_list(ListModal& l) {
         g_.fill(pw - 1, 0, 1, h_, th.border);
         add_hit(0, 0, pw, h_, [] {});   // taps on the panel don't close it
         g_.text(24, 16, l.title, th.text, kBold);
-        int ew = hint_width(g_, "B", "close");
-        hint(pw - ew - 8, 16, "B", "close", [this] { press(Btn::B); });
+        int ew = hint_width(g_, "B", T("close"));
+        hint(pw - ew - 8, 16, "B", T("close"), [this] { press(Btn::B); });
         x = 24;
         y = dlg_head();
     } else {
@@ -1911,7 +1916,7 @@ void App::draw_list(ListModal& l) {
     }
     if (show_filter) {
         g_.fill(x, y, inner, filter_h - 4, th.element);
-        int fx = g_.text(x + 10, y + 3, "Search: ", th.muted);
+        int fx = g_.text(x + 10, y + 3, T("Search: "), th.muted);
         fx = g_.text(fx, y + 3, l.filter, th.text);
         if (physical_kb() && blink_on(frame_ms_)) g_.fill(fx + 1, y + 6, 2, lh - 6, th.primary);
         y += filter_h;
@@ -1927,7 +1932,7 @@ void App::draw_list(ListModal& l) {
         if (vis[k] == l.sel) pos = (int)k;
     if (l.reveal && pos >= 0) l.sc.reveal((float)(pos * row_h), (float)row_h, (float)view_h);
     l.reveal = false;
-    if (vis.empty()) g_.text(x + 10, y + 5, "Nothing matches.", th.muted, kItalic);
+    if (vis.empty()) g_.text(x + 10, y + 5, T("Nothing matches."), th.muted, kItalic);
     int off = (int)std::floor(l.sc.pos);
     g_.clip(x - 6, y, inner + 12, view_h);
     for (int k = std::max(0, off / row_h); k < (int)vis.size(); k++) {
@@ -2016,8 +2021,8 @@ void App::draw_list(ListModal& l) {
         int thumb = std::max(20, view_h * view_h / total_h);
         float f = std::clamp(l.sc.pos / std::max(1.0f, l.sc.max), 0.0f, 1.0f);
         g_.fill(x + inner + 10, y + (int)((view_h - thumb) * f), 3, thumb, th.border);
-        std::string more = std::to_string(l.first_vis + 1) + "–" + std::to_string(std::max(l.first_vis + 1, l.last_vis + 1)) +
-                           " of " + std::to_string(n);
+        std::string more = T("{0} of {1}", {std::to_string(l.first_vis + 1) + "–" + std::to_string(std::max(l.first_vis + 1, l.last_vis + 1)),
+                                            std::to_string(n)});
         if (!l.side) g_.text(x + inner - g_.width(more), y + view_h + (l.side ? 6 : lh), more, th.muted);
     }
     int hy = y + rows * row_h + (l.side ? 6 : lh);   // after a blank row, as OpenCode's footer
@@ -2034,11 +2039,11 @@ void App::draw_list(ListModal& l) {
         }
         hx = hint(hx, hy, b, label, [this, btn] { press(btn); });
     };
-    if (selectable) put("A", !l.a_label.empty() ? l.a_label : l.side ? "Open" : "Select", Btn::A);
+    if (selectable) put("A", !l.a_label.empty() ? l.a_label : l.side ? T("Open") : T("Select"), Btn::A);
     if (l.on_x) put("X", l.x_label, Btn::X);
     if (l.on_y) put("Y", l.y_label, Btn::Y);
     if (l.on_plus) put("+", l.plus_label, Btn::Plus);
-    if (!physical_kb() && (l.items.size() > 8 || l.side)) put("-", "Search", Btn::Minus);
+    if (!physical_kb() && (l.items.size() > 8 || l.side)) put("-", T("Search"), Btn::Minus);
 }
 
 void App::draw_text_modal(TextModal& t) {
@@ -2063,13 +2068,13 @@ void App::draw_text_modal(TextModal& t) {
     int hy = y + nl * lh + 12 + lh;
     int hx = x;
     if (osk_on()) {
-        hx = hint(hx, hy, "ZR", "ok", [this] { key_enter(false); });
-        hx = hint(hx, hy, "−", "cancel", [this] { osk_event(OskEvent::Hide); });
-        if (t.multiline) hint(hx, hy, "⇧ ⏎", "new line");
+        hx = hint(hx, hy, "ZR", T("ok"), [this] { key_enter(false); });
+        hx = hint(hx, hy, "−", T("cancel"), [this] { osk_event(OskEvent::Hide); });
+        if (t.multiline) hint(hx, hy, "⇧ ⏎", T("new line"));
     } else {
-        hx = hint(hx, hy, "enter", "ok", [this] { key_enter(false); });
-        hx = hint(hx, hy, "esc", "cancel", [this] { press(Btn::B); });
-        if (t.multiline) hint(hx, hy, "shift+enter", "new line");
+        hx = hint(hx, hy, "enter", T("ok"), [this] { key_enter(false); });
+        hx = hint(hx, hy, "esc", T("cancel"), [this] { press(Btn::B); });
+        if (t.multiline) hint(hx, hy, "shift+enter", T("new line"));
     }
 }
 
@@ -2090,8 +2095,8 @@ void App::draw_confirm(ConfirmModal& c) {
     }
     y += lh;
     int hx = x;
-    hx = hint(hx, y, "A", "Yes", [this] { press(Btn::A); });
-    hint(hx, y, "B", "No", [this] { press(Btn::B); });
+    hx = hint(hx, y, "A", T("Yes"), [this] { press(Btn::A); });
+    hint(hx, y, "B", T("No"), [this] { press(Btn::B); });
 }
 
 void App::draw_help() {
@@ -2099,34 +2104,46 @@ void App::draw_help() {
     int lh = g_.line_h();
     struct Row { const char* k; const char* v; };
     const Row rows[] = {
-        {"A", "Type a prompt (software keyboard) / select"},
-        {"B  B", "Stop the agent (press twice) / close dialogs"},
-        {"X", "Command palette"},
-        {"Y", "Sessions"},
-        {"L / R", "Switch agent (build ⇄ plan)"},
-        {"ZL / ZR", "Page up / page down"},
-        {"Stick / D-pad", "Scroll · ← → recall earlier prompts"},
-        {"+", "Menu & settings"},
-        {"-", "This help"},
-        {"Touch", "Tap anything, drag to scroll"},
-        {"Keyboard", "A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor"},
-        {"", "ZL suggestion · ZR send · + layout · − hide · hold A: accents"},
+        {"A", T("Type a prompt (software keyboard) / select")},
+        {"B  B", T("Stop the agent (press twice) / close dialogs")},
+        {"X", T("Command palette")},
+        {"Y", T("Sessions")},
+        {"L / R", T("Switch agent (build ⇄ plan)")},
+        {T("ZL / ZR"), T("Page up / page down")},
+        {T("Stick / D-pad"), T("Scroll · ← → recall earlier prompts")},
+        {"+", T("Menu & settings")},
+        {"-", T("This help")},
+        {T("Touch"), T("Tap anything, drag to scroll")},
+        {T("Keyboard"), T("A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor")},
+        {"", T("ZL suggestion · ZR send · + layout · − hide · hold A: accents")},
         {"", ""},
-        {"@path", "Attach a file to the prompt"},
-        {"/command", "Run a command (/new /undo /models /compact…)"},
-        {"!command", "Run a shell command on the console"},
-        {"Web UI", "Open the address shown at the top on a phone or PC"},
+        {"@path", T("Attach a file to the prompt")},
+        {"/command", T("Run a command (/new /undo /models /compact…)")},
+        {"!command", T("Run a shell command on the console")},
+        {T("Web UI"), T("Open the address shown at the top on a phone or PC")},
     };
-    int n = (int)(sizeof(rows) / sizeof(rows[0]));
-    int pw = std::min(900, w_ - 120);
+    int pw = std::min(1100, w_ - 120);
+    int kw = 0;
+    for (const auto& r : rows) kw = std::max(kw, g_.width(r.k, kBold));
+    kw += 30;
+    std::vector<std::vector<Line>> texts;   // in lines: some languages take more room
+    LayoutCtx ctx = layout_ctx(pw - 2 * dlg_pad() - kw);
+    int n = 0;
+    for (const auto& r : rows) {
+        texts.emplace_back();
+        wrap(ctx, {run(r.v, th.text)}, Line(), texts.back());
+        if (texts.back().empty()) texts.back().emplace_back();
+        n += (int)texts.back().size();
+    }
     int ph = dlg_head() + n * lh + lh;
     int x, y;
-    panel(pw, ph, "Help · OpenCodeNX " + std::string(kVersion), x, y);
-    int kw = g_.width("Stick / D-pad") + 30;
-    for (const auto& r : rows) {
-        g_.text(x, y, r.k, th.primary, kBold);
-        g_.text(x + kw, y, r.v, th.text);
-        y += lh;
+    panel(pw, ph, T("Help · OpenCodeNX {0}", {std::string(kVersion)}), x, y);
+    for (size_t i = 0; i < texts.size(); i++) {
+        g_.text(x, y, rows[i].k, th.primary, kBold);
+        for (const auto& l : texts[i]) {
+            draw_line(l, x + kw, y, pw - 2 * dlg_pad() - kw);
+            y += lh;
+        }
     }
 }
 
@@ -2163,7 +2180,7 @@ void App::draw_permission() {
         }
         if (!perm_.always.empty() && !(perm_.always.size() == 1 && perm_.always[0] == "*")) {
             perm_lines_.push_back(Line{});
-            wrap(ctx, {run("\"Always\" allows: ", th.muted, kItalic), run(join(perm_.always, ", "), th.muted)}, base, perm_lines_);
+            wrap(ctx, {run(T("\"Always\" allows: "), th.muted, kItalic), run(join(perm_.always, ", "), th.muted)}, base, perm_lines_);
         }
     }
     int max_rows = std::max(3, (h_ - 300) / lh);
@@ -2180,8 +2197,8 @@ void App::draw_permission() {
     g_.rect(x, y, pw, ph, accent);
     g_.fill(x, y + 8, 3, ph - 16, accent);
     int cx = x + 28, cy = y + 18;
-    int tx = g_.text(cx, cy, system ? "△ System data · backed up first" : "△ Permission required", accent, kBold);
-    if (!perm_.session_id.empty() && perm_.session_id != sid_) g_.text(tx + 16, cy, "(from a subagent)", th.muted, kItalic);
+    int tx = g_.text(cx, cy, system ? T("△ System data · backed up first") : T("△ Permission required"), accent, kBold);
+    if (!perm_.session_id.empty() && perm_.session_id != sid_) g_.text(tx + 16, cy, T("(from a subagent)"), th.muted, kItalic);
     cy += lh + 10;
     std::string title = perm_.title.empty() ? perm_.tool + " " + perm_.action : perm_.title;
     g_.text(cx, cy, title, th.text, kBold, pw - 56);
@@ -2202,10 +2219,10 @@ void App::draw_permission() {
     }
     cy += rows * lh + 18;
     int hx = cx;
-    hx = hint(hx, cy, "A", "Allow once", [this] { handle_permission(Btn::A); });
-    hx = hint(hx, cy, "X", "Allow always", [this] { handle_permission(Btn::X); });
-    hx = hint(hx, cy, "B", "Reject", [this] { handle_permission(Btn::B); });
-    hint(hx, cy, "Y", "Reject with a message", [this] { handle_permission(Btn::Y); });
+    hx = hint(hx, cy, "A", T("Allow once"), [this] { handle_permission(Btn::A); });
+    hx = hint(hx, cy, "X", T("Allow always"), [this] { handle_permission(Btn::X); });
+    hx = hint(hx, cy, "B", T("Reject"), [this] { handle_permission(Btn::B); });
+    hint(hx, cy, "Y", T("Reject with a message"), [this] { handle_permission(Btn::Y); });
 }
 
 void App::draw_question() {
@@ -2230,7 +2247,7 @@ void App::draw_question() {
     g_.rect(x, y, pw, ph, th.secondary);
     g_.fill(x, y + 8, 3, ph - 16, th.secondary);
     int cx = x + 28, cy = y + 18;
-    std::string head = "? " + q["header"].str("Question");
+    std::string head = "? " + q["header"].str(T("Question"));
     if (qs.size() > 1) head += "  (" + std::to_string(q_index_ + 1) + "/" + std::to_string(qs.size()) + ")";
     g_.text(cx, cy, head, th.secondary, kBold);
     cy += lh + 10;
@@ -2241,7 +2258,7 @@ void App::draw_question() {
     cy += 12;
     for (int i = 0; i < n_opts; i++) {
         bool custom = i == n_opts - 1;
-        std::string label = custom ? "Type your own answer…" : opts[(size_t)i]["label"].str();
+        std::string label = custom ? T("Type your own answer…") : opts[(size_t)i]["label"].str();
         std::string desc = custom ? "" : opts[(size_t)i]["description"].str();
         bool sel = i == q_sel_;
         bool checked = !custom && std::find(q_selected_.begin(), q_selected_.end(), label) != q_selected_.end();
@@ -2259,9 +2276,9 @@ void App::draw_question() {
     }
     cy += 14;
     int hx = cx;
-    hx = hint(hx, cy, "A", multiple ? "Toggle" : "Choose", [this] { handle_question(Btn::A); });
-    if (multiple) hx = hint(hx, cy, "+", "Submit", [this] { handle_question(Btn::Plus); });
-    hint(hx, cy, "B", "Dismiss", [this] { handle_question(Btn::B); });
+    hx = hint(hx, cy, "A", multiple ? T("Toggle") : T("Choose"), [this] { handle_question(Btn::A); });
+    if (multiple) hx = hint(hx, cy, "+", T("Submit"), [this] { handle_question(Btn::Plus); });
+    hint(hx, cy, "B", T("Dismiss"), [this] { handle_question(Btn::B); });
 }
 
 void App::draw_toasts() {
@@ -2358,7 +2375,7 @@ void App::press(Btn b) {
                         if (!physical_kb()) {
                             size_t idx = modals_.size() - 1;
                             std::string cur = l.filter;
-                            ask_text("Search", cur, false, [this, idx](const std::string& t) {
+                            ask_text(T("Search"), cur, false, [this, idx](const std::string& t) {
                                 if (idx < modals_.size() && modals_[idx].kind == Kind::List) modals_[idx].list.filter = trim(t);
                             });
                         }
@@ -2383,11 +2400,11 @@ void App::press(Btn b) {
             if (busy_) {
                 if (frame_ms_ - last_b_ < 2000) {
                     eng_.abort(sid_);
-                    toast("Stopping…", th_->warning);
+                    toast(T("Stopping…"), th_->warning);
                     last_b_ = 0;
                 } else {
                     last_b_ = frame_ms_;
-                    toast("Press B again to stop the agent", th_->warning);
+                    toast(T("Press B again to stop the agent"), th_->warning);
                 }
             }
             break;
@@ -2760,7 +2777,7 @@ void App::handle_permission(Btn b) {
         case Btn::X: eng_.reply_permission(id, "always"); perm_id_.clear(); break;
         case Btn::B: eng_.reply_permission(id, "reject"); perm_id_.clear(); break;
         case Btn::Y:
-            ask_text("Tell the agent what to do instead", "", true, [this, id](const std::string& t) {
+            ask_text(T("Tell the agent what to do instead"), "", true, [this, id](const std::string& t) {
                 eng_.reply_permission(id, "reject", trim(t));
                 if (perm_id_ == id) perm_id_.clear();
             });
@@ -2798,7 +2815,7 @@ void App::handle_question(Btn b) {
         case Btn::Down: q_sel_ = (q_sel_ + 1) % n_opts; break;
         case Btn::A: {
             if (q_sel_ == n_opts - 1) {
-                ask_text(q["question"].str("Your answer"), "", true, [answer](const std::string& t) {
+                ask_text(q["question"].str(T("Your answer")), "", true, [answer](const std::string& t) {
                     if (!trim(t).empty()) answer({trim(t)});
                 });
                 break;
@@ -2843,7 +2860,7 @@ void App::ask_text(const std::string& title, const std::string& initial, bool mu
     modals_.push_back(std::move(m));
     if (osk_allowed_ && !system_kb()) {
         osk_prompt_ = osk_.shown() && (modals_.size() == 1 || modals_[modals_.size() - 2].kind == Kind::Code);
-        osk_.enter_label = "ok";
+        osk_.enter_label = T("ok");
         osk_.autocap = false;
         osk_.multiline = multiline;
         osk_.show(!tapping_);
@@ -2856,23 +2873,23 @@ void App::show_ask() {
     Server::Ask a;
     if (!server_->next_ask(a)) return;
     ListModal l;
-    l.title = "Allow a new device?";
+    l.title = T("Allow a new device?");
     l.tag = "ask:" + a.id;
     ListItem who;
     who.note = true;
-    who.label = "\u201c" + a.name + "\u201d" + (a.ip.empty() ? "" : " at " + a.ip) +
-                " wants to use OpenCodeNX from its browser: your chats, your files and this console.";
+    who.label = T("\u201c{0}\u201d wants to use OpenCodeNX from its browser: your chats, your files and this console.",
+                  {a.ip.empty() ? a.name : a.name + " (" + a.ip + ")"});
     ListItem yes, no;
     yes.id = "allow";
-    yes.label = "Allow";
-    yes.detail = "it stays signed in (+ › Phone & PC lists it)";
+    yes.label = T("Allow");
+    yes.detail = T("it stays signed in (+ › Phone & PC lists it)");
     no.id = "deny";
-    no.label = "Don't allow";
+    no.label = T("Don't allow");
     l.items = {who, yes, no};
     std::string id = a.id;
     l.on_pick = [this, id](const ListItem& it) {
         server_->answer_ask(id, it.id == "allow");
-        toast(it.id == "allow" ? "Allowed" : "Not allowed", it.id == "allow" ? th_->success : th_->muted);
+        toast(it.id == "allow" ? T("Allowed") : T("Not allowed"), it.id == "allow" ? th_->success : th_->muted);
     };
     // Gone (answered elsewhere, or too old): the question goes away.
     l.tick = [this, id] {
@@ -2893,6 +2910,26 @@ void App::confirm(const std::string& title, const std::string& body, std::functi
 }
 
 void App::push_list(ListModal l) {
+    // A long note goes on over the next rows: a translation can be longer
+    // than the panel, where the English fits.
+    int note_w = l.side ? std::min(560, std::max(420, w_ * 2 / 5)) - 48 : (l.qr ? 60 : 84) * g_.char_w();
+    for (size_t i = 0; i < l.items.size(); i++) {
+        if (!l.items[i].note || !l.items[i].detail.empty() || g_.width(l.items[i].label) <= note_w) continue;
+        LayoutCtx ctx = layout_ctx(note_w);
+        std::vector<Line> lines;
+        wrap(ctx, {run(l.items[i].label, th_->text)}, Line{}, lines);
+        std::vector<ListItem> parts;
+        for (const auto& line : lines) {
+            parts.push_back(l.items[i]);
+            parts.back().label.clear();
+            for (const auto& r : line.runs) parts.back().label += r.text;
+        }
+        if (parts.size() < 2) continue;
+        if (l.sel > (int)i) l.sel += (int)parts.size() - 1;
+        l.items.erase(l.items.begin() + (long)i);
+        l.items.insert(l.items.begin() + (long)i, parts.begin(), parts.end());
+        i += parts.size() - 1;
+    }
     if (!modals_.empty() && modals_.back().kind == Kind::List && !l.tag.empty() && modals_.back().list.tag == l.tag) {
         ListModal& cur = modals_.back().list;
         l.sel = cur.sel;
@@ -2950,7 +2987,7 @@ void App::open(const std::string& what) {
 void App::edit_prompt() {
     if (system_kb()) {
         std::string initial = in_.text;
-        ask_text(busy_ ? "Queue a prompt" : "Ask OpenCodeNX", initial, true, [this](const std::string& t) {
+        ask_text(busy_ ? T("Queue a prompt") : T("Ask OpenCodeNX"), initial, true, [this](const std::string& t) {
             in_.set(t);
             if (!trim(t).empty()) send(t);
         });
@@ -2981,7 +3018,7 @@ void App::new_session() {
 
 void App::open_session(const std::string& id) {
     if (!eng_.has_session(id)) {
-        toast("That session no longer exists", th_->error);
+        toast(T("That session no longer exists"), th_->error);
         close_tab(id);
         return;
     }
@@ -3019,12 +3056,12 @@ void App::send(const std::string& text) {
     const ProviderInfo* p = nullptr;
     ModelInfo mi;
     if (!eng_.resolve(sid_, "", "", p, mi, &err)) {
-        toast(err.empty() ? "Pick a model first" : err, th_->error);
+        toast(err.empty() ? T("Pick a model first") : err, th_->error);
         open_connect();
         return;
     }
     if (!p->usable(mi)) {
-        toast("Add an API key for " + p->name + " first", th_->warning);
+        toast(T("Add an API key for {0} first", {p->name}), th_->warning);
         open_connect(p->id);
         return;
     }
@@ -3146,7 +3183,7 @@ void App::draw_pic(uint16_t id, int x, int y, int mw, int mh) {
     if (p.img >= 0) {
         g_.image(p.img, x, y);
         g_.rect(x, y, p.w, p.h, th_->border);
-    } else g_.text(x, y, p.bad ? "▪ A picture in a format this screen doesn't draw: the WebUI shows it" : "▪ Picture…", th_->muted, 0, mw);
+    } else g_.text(x, y, p.bad ? T("▪ A picture in a format this screen doesn't draw: the WebUI shows it") : T("▪ Picture…"), th_->muted, 0, mw);
 }
 
 int App::nro_icon(const std::string& nro, int size) {
@@ -3215,7 +3252,7 @@ void App::apply_osk_settings() {
     s.float_y = c.kb_float_y;
     std::vector<std::string> errs;
     auto custom = kb::load_custom(eng_.data_dir() + "/keyboards", &errs);
-    if (!errs.empty()) toast("Keyboard layout " + errs[0], th_->warning);
+    if (!errs.empty()) toast(T("Keyboard layout {0}", {errs[0]}), th_->warning);
     osk_.configure(s, std::move(custom));
     osk_.on_click = [this] {
         if (eng_.config().kb_rumble) platform::haptic_click();
@@ -3228,7 +3265,7 @@ void App::apply_osk_settings() {
         if (j.is_object()) {
             for (const auto& m : j.items())
                 if (m.second.is_string() && !m.first.empty()) snippets_.emplace_back(m.first, m.second.str());
-        } else toast("snippets.json is not a JSON object of names and texts", th_->warning);
+        } else toast(T("snippets.json is not a JSON object of names and texts"), th_->warning);
     }
     dirty_ = true;
 }
@@ -3236,14 +3273,14 @@ void App::apply_osk_settings() {
 void App::show_osk() {
     osk_prompt_ = false;
     if (!modals_.empty() && modals_.back().kind == Kind::Code) {
-        osk_.enter_label = "return";
+        osk_.enter_label = T("return");
         osk_.autocap = false;
         osk_.multiline = true;
         osk_.show(!tapping_);
         dirty_ = true;
         return;
     }
-    osk_.enter_label = busy_ ? "queue" : "send";
+    osk_.enter_label = busy_ ? T("queue") : T("send");
     osk_.autocap = true;
     osk_.multiline = true;
     osk_.show(!tapping_);

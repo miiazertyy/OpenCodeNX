@@ -69,6 +69,8 @@ Json state(Engine& e);
 // Installs the bundled sysmodule (when this build carries it), writes
 // console-control.json with a token, sets it to start at boot and starts it.
 bool enable(Engine& e, bool lan, std::string& err);
+// The menus' language and its texts, where the overlay reads them.
+void share_language(Engine& e);
 // Stops it and keeps it from starting at boot (the token stays).
 bool disable(Engine& e, std::string& err);
 // At the app's start on the console: turns console control on the first

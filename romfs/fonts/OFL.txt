@@ -1,6 +1,10 @@
 JetBrains Mono (JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf, JetBrainsMono-Italic.ttf)
 Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
 
+Changed for OpenCodeNX: the ligatures and the glyphs' names are taken out, to
+save room (letters are drawn one by one here). Every character is there, drawn
+as in the original.
+
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:
 https://scripts.sil.org/OFL

@@ -182,7 +182,9 @@ int main(int argc, char** argv) {
     for (PlSharedFontType t : {PlSharedFontType_Standard, PlSharedFontType_NintendoExt, PlSharedFontType_ChineseSimplified,
                                PlSharedFontType_ExtChineseSimplified, PlSharedFontType_ChineseTraditional, PlSharedFontType_KO}) {
         PlFontData fd;
-        if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) font.add((const uint8_t*)fd.address, fd.size);
+        if (R_SUCCEEDED(plGetSharedFontByType(&fd, t))) 
+            font.add((const uint8_t*)fd.address, fd.size,
+                     t == PlSharedFontType_ChineseSimplified || t == PlSharedFontType_ExtChineseSimplified || t == PlSharedFontType_ChineseTraditional);
     }
 
     // A layer over everything, on the left: 448x720 pixels scaled to the

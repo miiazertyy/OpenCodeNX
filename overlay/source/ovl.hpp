@@ -195,6 +195,7 @@ private:
     struct Hint { uint64_t key; const char* cap; std::string label; };
 
     void load_config();
+    void load_language();
     void request(const std::string& method, const std::string& url, const std::string& body,
                  const std::string& bearer, std::function<void(Reply&)> done);
     void refresh(uint64_t now);
@@ -459,6 +460,7 @@ private:
     void log_flush();   // the "(N more times)" of the last line
     std::string where(const std::string& url) const;
     std::string log_path_;
+    int64_t language_stamp_ = -1;
     std::mutex log_mu_, fails_mu_;
     std::string log_last_;
     int log_repeats_ = 0;

@@ -182,6 +182,8 @@ jobs:
         run: cmake --build build -j"$(nproc)"
       - name: Unit tests
         run: ./build/oc_tests
+      - name: Every text has its translations
+        run: python3 tools/lang.py
       # The NRO carries node's library and the browser engine without their
       # comments (tools/strip_js.py); the tests run again on that romfs.
       - name: Unit tests on the romfs the NRO packs

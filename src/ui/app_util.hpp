@@ -6,6 +6,7 @@
 #include <string>
 
 #include "app.hpp"
+#include "core/i18n.hpp"
 #include "core/util.hpp"
 
 namespace oc::ui {
@@ -33,6 +34,14 @@ inline std::string fmt_duration(int64_t ms) {
     if (ms < 60000) snprintf(b, sizeof b, "%.1fs", ms / 1000.0);
     else snprintf(b, sizeof b, "%lldm %llds", (long long)(ms / 60000), (long long)(ms / 1000 % 60));
     return b;
+}
+
+inline std::string ago(int64_t ms) {
+    int64_t s = std::max<int64_t>(0, (now_ms() - ms) / 1000);
+    if (s < 60) return T("just now");
+    if (s < 3600) return T("{0} min ago", {std::to_string(s / 60)});
+    if (s < 86400) return T("{0} h ago", {std::to_string(s / 3600)});
+    return T("{0} days ago", {std::to_string(s / 86400)});
 }
 
 inline std::string capitalize(std::string s) {

@@ -1,6 +1,8 @@
 // osk.cpp — see osk.hpp.
 #include "osk.hpp"
 
+#include "core/i18n.hpp"
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -443,11 +445,11 @@ void Osk::draw(Gfx& g, const Theme& th, int sw, int sh, const kb::Editor& ed, in
             int ty = by + (sug_h_ - lh) / 2;
             int x = p.x + 16;
             x = g.text(x, ty, layout().name, th.muted);
-            if (ctrl_) g.text(x + g.char_w() * 2, ty, "ctrl: A all · C copy · X cut · V paste · Z undo · Y redo", th.warning);
+            if (ctrl_) g.text(x + g.char_w() * 2, ty, T("ctrl: A all · C copy · X cut · V paste · Z undo · Y redo"), th.warning);
             else {
                 struct H { const char* b; const char* l; };
-                const H normal[] = {{"A", "type"}, {"B", "⌫"}, {"Y", "space"}, {"X", "⇧"}, {"L R", "move"}, {"ZR", enter_label.c_str()}, {"+", "layout"}, {"−", "hide"}};
-                const H dual[] = {{"L", "left key"}, {"R", "right key"}, {"B", "⌫"}, {"Y", "space"}, {"X", "⇧"}, {"ZR", enter_label.c_str()}, {"−", "hide"}};
+                const H normal[] = {{"A", T("type")}, {"B", "⌫"}, {"Y", T("space")}, {"X", "⇧"}, {"L R", T("move")}, {"ZR", enter_label.c_str()}, {"+", T("layout")}, {"−", T("hide")}};
+                const H dual[] = {{"L", T("left key")}, {"R", T("right key")}, {"B", "⌫"}, {"Y", T("space")}, {"X", "⇧"}, {"ZR", enter_label.c_str()}, {"−", T("hide")}};
                 std::vector<H> hs(set_.dual ? std::begin(dual) : std::begin(normal), set_.dual ? std::end(dual) : std::end(normal));
                 int w = 0;
                 for (const auto& h : hs) w += g.width(h.b, kBold) + g.char_w() + g.width(h.l) + g.char_w() * 2;

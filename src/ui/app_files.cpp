@@ -5,6 +5,7 @@
 #include <cstring>
 
 #include "app.hpp"
+#include "core/i18n.hpp"
 #include "core/nxsh_git.hpp"
 #include "core/permission.hpp"
 #include "core/syntax.hpp"
@@ -170,46 +171,46 @@ void App::set_workspace(const std::string& dir) {
     explorer_root_ = cwd_;
     expanded_.clear();
     layout_gen_++;
-    toast("Workspace: " + vfs::display(cwd_), th_->success);
+    toast(T("Workspace: {0}", {vfs::display(cwd_)}), th_->success);
 }
 
 void App::open_folder_picker() {
     ListModal l;
-    l.title = "Open folder";
+    l.title = T("Open folder");
     l.tag = "folders";
     std::string now = sid_.empty() ? eng_.workspace() : cwd_;
-    l.items.push_back(note("Now", vfs::display(now)));
+    l.items.push_back(note(T("Now"), vfs::display(now)));
     const auto& recent = eng_.config().recent_folders;
     bool any = false;
     for (const auto& r : recent) {
         if (!vfs::is_dir(r)) continue;
-        if (!any) l.items.push_back(header("Recent"));
+        if (!any) l.items.push_back(header(T("Recent")));
         any = true;
-        l.items.push_back(row("open:" + r, r, r == now ? "open now" : "open"));
+        l.items.push_back(row("open:" + r, r, r == now ? T("open now") : "open"));
     }
-    l.items.push_back(header("Browse"));
+    l.items.push_back(header(T("Browse")));
     struct P { const char* path; const char* what; };
-    const P pinned[] = {{"/", "the whole SD card"},      {"/switch", "homebrew"},
-                        {"/atmosphere", "Atmosphère"},   {"/config", "homebrew settings"},
+    const P pinned[] = {{"/", T("the whole SD card")},      {"/switch", T("homebrew")},
+                        {"/atmosphere", "Atmosphère"},   {"/config", T("homebrew settings")},
                         {"/bootloader", "hekate"},       {"/emuMMC", "emuMMC"}};
     for (const auto& p : pinned)
         if (vfs::is_dir(p.path)) l.items.push_back(row(std::string("browse:") + p.path, p.path, p.what));
     std::string home = vfs::home();
-    if (!home.empty() && vfs::is_dir(home)) l.items.push_back(row("browse:" + home, home, "OpenCodeNX's own folder"));
+    if (!home.empty() && vfs::is_dir(home)) l.items.push_back(row("browse:" + home, home, T("OpenCodeNX's own folder")));
     // Beyond the SD card: the NAND, saves and games.
     auto places = console_places();
     if (!places.empty()) {
         std::string kind = platform::storage_kind();
-        l.items.push_back(header("Console" + (kind.empty() ? std::string() : " · " + kind)));
+        l.items.push_back(header(T("Console{0}", {(kind.empty() ? std::string() : " · " + kind)})));
         for (const auto& p : places) l.items.push_back(row("browse:" + p.path, p.name, p.what));
-        l.items.push_back(note("Going online after changing system files can get a console banned."));
+        l.items.push_back(note(T("Going online after changing system files can get a console banned.")));
     }
-    l.a_label = "Open";
+    l.a_label = T("Open");
     l.on_pick = [this](const ListItem& it) {
         if (starts_with(it.id, "open:")) set_workspace(it.id.substr(5));
         else if (starts_with(it.id, "browse:")) browse_folder(it.id.substr(7));
     };
-    l.x_label = "Browse";
+    l.x_label = T("Browse");
     l.on_x = [this](const ListItem& it) {
         size_t c = it.id.find(':');
         if (c != std::string::npos) browse_folder(it.id.substr(c + 1));
@@ -222,11 +223,11 @@ void App::browse_folder(const std::string& dir_in) {
     ListModal l;
     l.title = vfs::display(dir);
     l.tag = "browse";
-    l.items.push_back(row("here", "Open this folder", dir == cwd_ ? "the workspace now" : ""));
-    if (dir != "/") l.items.push_back(row("up", "..", "up a folder"));
+    l.items.push_back(row("here", T("Open this folder"), dir == cwd_ ? T("the workspace now") : ""));
+    if (dir != "/") l.items.push_back(row("up", "..", T("up a folder")));
     std::vector<vfs::Entry> entries;
     std::string err;
-    if (!vfs::list_dir(dir, entries, &err)) l.items.push_back(note("Can't read this folder", err));
+    if (!vfs::list_dir(dir, entries, &err)) l.items.push_back(note(T("Can't read this folder"), err));
     std::sort(entries.begin(), entries.end(), entry_less);
     int files = 0;
     for (const auto& e : entries) {
@@ -236,25 +237,25 @@ void App::browse_folder(const std::string& dir_in) {
         }
         l.items.push_back(row(vfs::join(dir, e.name), e.name + "/"));
     }
-    if (files) l.items.push_back(note(std::to_string(files) + (files == 1 ? " file" : " files") + " here"));
+    if (files) l.items.push_back(note(count_text(files, T("{0} file here"), T("{0} files here"))));
     l.on_pick = [this, dir](const ListItem& it) {
         if (it.id == "here") set_workspace(dir);
         else if (it.id == "up") browse_folder(vfs::dirname(dir));
         else browse_folder(it.id);
     };
-    l.x_label = "Open";
+    l.x_label = T("Open");
     l.on_x = [this, dir](const ListItem& it) {
         std::string target = it.id == "here" ? dir : it.id == "up" ? vfs::dirname(dir) : it.id;
         modals_.pop_back();
         set_workspace(target);
     };
-    l.y_label = "New folder";
+    l.y_label = T("New folder");
     l.on_y = [this, dir](const ListItem&) {
-        ask_text("New folder in sdmc:" + dir, "", false, [this, dir](const std::string& t) {
+        ask_text(T("New folder in sdmc:{0}", {dir}), "", false, [this, dir](const std::string& t) {
             std::string name = trim(t);
             if (name.empty()) return;
             if (name.find('/') != std::string::npos) {
-                toast("A folder name can't contain /", th_->error);
+                toast(T("A folder name can't contain /"), th_->error);
                 return;
             }
             std::string err;
@@ -288,7 +289,7 @@ void App::open_explorer(const std::string& select) {
         for (std::string d = vfs::dirname(select); d.size() > explorer_root_.size(); d = vfs::dirname(d))
             expanded_.insert(d);
     ListModal l;
-    l.title = "Explorer";
+    l.title = T("Explorer");
     l.tag = "explorer";
     l.side = true;
     l.close_on_pick = false;
@@ -304,14 +305,14 @@ void App::open_explorer(const std::string& select) {
             open_file(it.id);
         }
     };
-    l.x_label = "Actions";
+    l.x_label = T("Actions");
     l.on_x = [this](const ListItem& it) { explorer_actions(it); };
-    l.y_label = "Attach";
+    l.y_label = T("Attach");
     l.on_y = [this](const ListItem& it) {
         if (it.id.empty()) return;
         attach_path(it.id);
     };
-    l.plus_label = "Folder";
+    l.plus_label = T("Folder");
     l.on_plus = [this] { open_folder_picker(); };
     // Searching lists matching files from the whole workspace instead of the tree.
     auto shown = std::make_shared<std::string>();
@@ -372,9 +373,9 @@ void App::explorer_items(ListModal& l) {
             mark(it);
             l.items.push_back(it);
         }
-        if (more || hits.size() >= 300) l.items.push_back(note("Showing the first matches; open a smaller folder for more"));
+        if (more || hits.size() >= 300) l.items.push_back(note(T("Showing the first matches; open a smaller folder for more")));
     } else {
-        l.items.push_back(header(root == "/" ? "SD CARD" : upper_ascii(vfs::basename(root))));
+        l.items.push_back(header(root == "/" ? T("SD CARD") : upper_ascii(vfs::basename(root))));
         size_t budget = 3000;
         std::function<void(const std::string&, int)> add = [&](const std::string& dir, int depth) {
             std::vector<vfs::Entry> entries;
@@ -403,8 +404,8 @@ void App::explorer_items(ListModal& l) {
             }
         };
         add(root, 0);
-        if (l.items.size() == 1) l.items.push_back(note("This folder is empty."));
-        if (l.items.size() >= budget) l.items.push_back(note("Close some folders to see the rest"));
+        if (l.items.size() == 1) l.items.push_back(note(T("This folder is empty.")));
+        if (l.items.size() >= budget) l.items.push_back(note(T("Close some folders to see the rest")));
     }
     // The same row stays selected; else the first one.
     l.sel = -1;
@@ -428,7 +429,7 @@ void App::attach_path(const std::string& vpath) {
     in_.insert("@" + rel + " ");
     // Back to the prompt: close the explorer (and what sits on it).
     while (!modals_.empty()) modals_.pop_back();
-    toast("Attached @" + rel, th_->success);
+    toast(T("Attached @{0}", {rel}), th_->success);
 }
 
 void App::explorer_actions(const ListItem& it) {
@@ -438,14 +439,14 @@ void App::explorer_actions(const ListItem& it) {
     std::string parent = dir ? path : vfs::dirname(path);
     ListModal l;
     l.title = vfs::basename(path).empty() ? path : vfs::basename(path);
-    if (!dir) l.items.push_back(row("open", "Open in the editor", "A"));
-    l.items.push_back(row("attach", "Attach to the prompt", "Y"));
-    if (dir) l.items.push_back(row("workspace", "Open as the workspace"));
-    l.items.push_back(row("newfile", "New file…", dir ? "in this folder" : "next to it"));
-    l.items.push_back(row("newdir", "New folder…", dir ? "in this folder" : "next to it"));
-    l.items.push_back(row("rename", "Rename…"));
-    if (!dir) l.items.push_back(row("dup", "Duplicate"));
-    l.items.push_back(row("delete", "Delete", is_system_path(path) ? "system data" : ""));
+    if (!dir) l.items.push_back(row("open", T("Open in the editor"), "A"));
+    l.items.push_back(row("attach", T("Attach to the prompt"), "Y"));
+    if (dir) l.items.push_back(row("workspace", T("Open as the workspace")));
+    l.items.push_back(row("newfile", T("New file…"), dir ? T("in this folder") : T("next to it")));
+    l.items.push_back(row("newdir", T("New folder…"), dir ? T("in this folder") : T("next to it")));
+    l.items.push_back(row("rename", T("Rename…")));
+    if (!dir) l.items.push_back(row("dup", T("Duplicate")));
+    l.items.push_back(row("delete", T("Delete"), is_system_path(path) ? T("system data") : ""));
     auto refresh = [this](const std::string& select) {
         // The actions list has closed; refresh the explorer under it.
         for (auto& m : modals_)
@@ -467,13 +468,13 @@ void App::explorer_actions(const ListItem& it) {
             set_workspace(path);
         } else if (a.id == "newfile" || a.id == "newdir") {
             bool file = a.id == "newfile";
-            ask_text(std::string(file ? "New file in sdmc:" : "New folder in sdmc:") + parent, "", false,
+            ask_text(file ? T("New file in sdmc:{0}", {parent}) : T("New folder in sdmc:{0}", {parent}), "", false,
                      [this, file, parent, refresh](const std::string& t) {
                          std::string name = trim(t);
                          if (name.empty()) return;
                          std::string p = vfs::normalize(parent, name);
                          if (vfs::exists(p)) {
-                             toast(rel_path(p) + " already exists", th_->error);
+                             toast(T("{0} already exists", {rel_path(p)}), th_->error);
                              return;
                          }
                          std::string err;
@@ -488,12 +489,12 @@ void App::explorer_actions(const ListItem& it) {
                          if (file) open_file(p);
                      });
         } else if (a.id == "rename") {
-            ask_text("Rename " + vfs::basename(path), vfs::basename(path), false, [this, path, refresh](const std::string& t) {
+            ask_text(T("Rename {0}", {vfs::basename(path)}), vfs::basename(path), false, [this, path, refresh](const std::string& t) {
                 std::string name = trim(t);
                 if (name.empty() || name == vfs::basename(path)) return;
                 std::string to = vfs::normalize(vfs::dirname(path), name);
                 if (vfs::exists(to)) {
-                    toast(rel_path(to) + " already exists", th_->error);
+                    toast(T("{0} already exists", {rel_path(to)}), th_->error);
                     return;
                 }
                 std::string err;
@@ -521,9 +522,9 @@ void App::explorer_actions(const ListItem& it) {
             if (!vfs::copy_file(path, to, &err)) toast(err, th_->error);
             else refresh(to);
         } else if (a.id == "delete") {
-            std::string body = "**" + rel_path(path) + "**" + (dir ? " and everything in it" : "") + " will be deleted.";
-            if (is_system_path(path)) body += " This is **system data**: the console may not boot without it.";
-            confirm(dir ? "Delete folder?" : "Delete file?", body, [this, path, dir, refresh] {
+            std::string body = dir ? T("**{0}** and everything in it will be deleted.", {rel_path(path)}) : T("**{0}** will be deleted.", {rel_path(path)});
+            if (is_system_path(path)) body += std::string(" ") + T("This is **system data**: the console may not boot without it.");
+            confirm(dir ? T("Delete folder?") : T("Delete file?"), body, [this, path, dir, refresh] {
                 std::string err;
                 bool ok = dir ? vfs::remove_tree(path, &err) : vfs::remove_file(path, &err);
                 if (!ok) {
@@ -533,7 +534,7 @@ void App::explorer_actions(const ListItem& it) {
                 for (size_t i = tabs_.size(); i > 0; i--)
                     if (tabs_[i - 1].path == path || starts_with(tabs_[i - 1].path, path + "/")) close_tab(i - 1, true);
                 refresh("");
-                toast("Deleted " + rel_path(path), th_->success);
+                toast(T("Deleted {0}", {rel_path(path)}), th_->success);
             });
         }
     };
@@ -544,7 +545,7 @@ void App::explorer_actions(const ListItem& it) {
 
 void App::open_changes() {
     ListModal l;
-    l.title = "Changes";
+    l.title = T("Changes");
     l.tag = "changes";
     std::vector<Engine::FileDiff> files;
     if (!sid_.empty()) files = eng_.session_diff(sid_, false);
@@ -554,40 +555,40 @@ void App::open_changes() {
         del += f.removed;
     }
     if (files.empty()) {
-        l.items.push_back(note(sid_.empty() ? "No session yet." : "This session hasn't changed any files."));
+        l.items.push_back(note(sid_.empty() ? T("No session yet.") : T("This session hasn't changed any files.")));
     } else {
-        l.items.push_back(note(std::to_string(files.size()) + (files.size() == 1 ? " file changed" : " files changed"),
+        l.items.push_back(note(count_text(files.size(), T("{0} file changed"), T("{0} files changed")),
                                "+" + std::to_string(add) + " −" + std::to_string(del)));
         for (const auto& f : files) {
             ListItem it = row(f.path, rel_path(f.path),
-                              f.binary ? "binary" : "+" + std::to_string(f.added) + " −" + std::to_string(f.removed));
-            if (f.status == "added") it.badge = "new";
-            else if (f.status == "deleted") it.badge = "deleted";
+                              f.binary ? std::string(T("binary")) : "+" + std::to_string(f.added) + " −" + std::to_string(f.removed));
+            if (f.status == "added") it.badge = T("new");
+            else if (f.status == "deleted") it.badge = T("deleted");
             it.has_color = true;
             it.color = f.status == "added" ? th_->success : f.status == "deleted" ? th_->error : th_->warning;
             l.items.push_back(it);
         }
     }
     l.close_on_pick = false;
-    l.a_label = "Diff";
+    l.a_label = T("Diff");
     l.on_pick = [this](const ListItem& it) { open_diff(it.id); };
-    l.x_label = "Open file";
+    l.x_label = T("Open file");
     l.on_x = [this](const ListItem& it) {
         if (vfs::is_file(it.id)) open_file(it.id);
-        else toast(rel_path(it.id) + " is gone", th_->warning);
+        else toast(T("{0} is gone", {rel_path(it.id)}), th_->warning);
     };
-    l.y_label = "Undo file";
+    l.y_label = T("Undo file");
     l.on_y = [this](const ListItem& it) {
         std::string path = it.id;
-        confirm("Undo the changes to this file?",
-                "**" + rel_path(path) + "** goes back to how it was before this session changed it.", [this, path] {
+        confirm(T("Undo the changes to this file?"),
+                T("**{0}** goes back to how it was before this session changed it.", {rel_path(path)}), [this, path] {
                     std::string err;
                     if (!eng_.revert_file(sid_, path, &err)) {
                         toast(err, th_->error);
                         return;
                     }
                     check_files_now_ = true;
-                    toast("Put back " + rel_path(path), th_->success);
+                    toast(T("Put back {0}", {rel_path(path)}), th_->success);
                     if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "changes")
                         open_changes();   // refreshes in place
                 });
@@ -598,9 +599,9 @@ void App::open_changes() {
 void App::open_diff(const std::string& path) {
     std::string patch;
     for (const auto& f : eng_.session_diff(sid_, true))
-        if (f.path == path) patch = f.binary ? "Binary file, or too big to compare.\n" : f.patch;
+        if (f.path == path) patch = f.binary ? T("Binary file, or too big to compare.\n") : f.patch;
     if (patch.empty()) {
-        toast("No changes left in " + rel_path(path), th_->muted);
+        toast(T("No changes left in {0}", {rel_path(path)}), th_->muted);
         return;
     }
     std::string title = "Δ " + vfs::basename(path);
@@ -631,11 +632,11 @@ bool App::open_file(const std::string& path_in, int line) {
     if (i == tabs_.size()) {
         vfs::Stat st = vfs::stat(path);
         if (!st.exists || st.is_dir) {
-            toast("Can't open " + rel_path(path), th_->error);
+            toast(T("Can't open {0}", {rel_path(path)}), th_->error);
             return false;
         }
         if (st.size > kMaxEdit) {
-            toast(rel_path(path) + " is too big for the editor (" + human_bytes(st.size) + ")", th_->warning);
+            toast(T("{0} is too big for the editor ({1})", {rel_path(path), human_bytes(st.size)}), th_->warning);
             return false;
         }
         std::string text, err;
@@ -644,7 +645,7 @@ bool App::open_file(const std::string& path_in, int line) {
             return false;
         }
         if (vfs::looks_binary(text)) {
-            toast(rel_path(path) + " is a binary file", th_->warning);
+            toast(T("{0} is a binary file", {rel_path(path)}), th_->warning);
             return false;
         }
         CodeTab t;
@@ -678,7 +679,7 @@ bool App::open_file(const std::string& path_in, int line) {
 
 void App::open_editor() {
     if (tabs_.empty()) {
-        toast("No files open. X › Explorer to open one", th_->muted);
+        toast(T("No files open. X › Explorer to open one"), th_->muted);
         return;
     }
     tab_ = std::min(tab_, tabs_.size() - 1);
@@ -697,9 +698,9 @@ void App::close_tab(size_t i, bool force) {
     if (!force && tabs_[i].dirty()) {
         std::string name = tabs_[i].title;
         ListModal l;
-        l.title = "Save " + name + "?";
-        l.items = {note("It has changes that aren't saved."), row("save", "Save and close"), row("drop", "Close without saving"),
-                   row("keep", "Keep editing")};
+        l.title = T("Save {0}?", {name});
+        l.items = {note(T("It has changes that aren't saved.")), row("save", T("Save and close")), row("drop", T("Close without saving")),
+                   row("keep", T("Keep editing"))};
         l.on_pick = [this, i](const ListItem& it) {
             if (it.id == "save") save_tab(i, [this, i] { close_tab(i, true); });
             else if (it.id == "drop") close_tab(i, true);
@@ -725,7 +726,7 @@ void App::save_tab(size_t i, std::function<void()> then) {
     if (i >= tabs_.size()) return;
     CodeTab& t = tabs_[i];
     if (t.readonly || t.path.empty()) {
-        toast(t.path.empty() ? "This view can't be saved" : "This file is read-only", th_->warning);
+        toast(t.path.empty() ? T("This view can't be saved") : T("This file is read-only"), th_->warning);
         return;
     }
     std::string path = t.path;
@@ -738,7 +739,7 @@ void App::save_tab(size_t i, std::function<void()> then) {
         std::string err, backup;
         if (is_system_path(path)) backup = eng_.backup_file(path);
         if (!vfs::mkdirs(vfs::dirname(path), &err) || !vfs::write_file_atomic(path, tb.ed.text, &err)) {
-            toast("Couldn't save: " + err, th_->error);
+            toast(T("Couldn't save: {0}", {err}), th_->error);
             return;
         }
         tb.saved_rev = tb.ed.rev;
@@ -746,20 +747,20 @@ void App::save_tab(size_t i, std::function<void()> then) {
         vfs::Stat st = vfs::stat(path);
         tb.disk_mtime = st.mtime;
         tb.disk_size = st.size;
-        toast("Saved " + rel_path(path) + (backup.empty() ? "" : " (old copy in backups/)"), th_->success);
+        toast(T("Saved {0}", {rel_path(path)}) + (backup.empty() ? "" : T(" (old copy in backups/)")), th_->success);
         if (then) then();
     };
     if (t.disk_changed) {
-        confirm("Save over the file on disk?",
-                "**" + rel_path(path) + "** changed on disk while you were editing it (the agent, or another app). "
-                "Saving replaces that version with yours.",
+        confirm(T("Save over the file on disk?"),
+                "**" + rel_path(path) + T("** changed on disk while you were editing it (the agent, or another app). "
+                "Saving replaces that version with yours."),
                 write);
         return;
     }
     if (is_system_path(path)) {
-        confirm("Save system data?",
-                "**" + rel_path(path) + "** is part of the console's system or boot files. A copy of the old file goes "
-                "to backups/ first. A wrong value here can stop the console from booting.",
+        confirm(T("Save system data?"),
+                "**" + rel_path(path) + T("** is part of the console's system or boot files. A copy of the old file goes "
+                "to backups/ first. A wrong value here can stop the console from booting."),
                 write);
         return;
     }
@@ -826,7 +827,7 @@ void App::check_open_files() {
         }
         reload_tab(t);
         dirty_ = true;
-        if (on_top) toast(t.title + " changed on disk: reloaded", th_->info);
+        if (on_top) toast(T("{0} changed on disk: reloaded", {t.title}), th_->info);
     }
 }
 
@@ -904,7 +905,7 @@ void App::code_find(int dir) {
         if (p == std::string::npos) p = hay.rfind(needle);
     }
     if (p == std::string::npos) {
-        toast("“" + find_ + "” isn't in " + t.title, th_->warning);
+        toast(T("“{0}” isn't in {1}", {find_, t.title}), th_->warning);
         return;
     }
     t.ed.move_to(p);
@@ -917,22 +918,22 @@ void App::code_menu() {
     CodeTab& t = tabs_[tab_];
     ListModal l;
     l.title = t.title;
-    if (!t.readonly) l.items.push_back(row("save", "Save", "X"));
-    if (!t.readonly) l.items.push_back(row("saveall", "Save all"));
-    l.items.push_back(row("find", "Find…", "Y"));
-    if (!t.readonly) l.items.push_back(row("replace", "Replace…"));
-    l.items.push_back(row("goto", "Go to line…"));
+    if (!t.readonly) l.items.push_back(row("save", T("Save"), "X"));
+    if (!t.readonly) l.items.push_back(row("saveall", T("Save all")));
+    l.items.push_back(row("find", T("Find…"), "Y"));
+    if (!t.readonly) l.items.push_back(row("replace", T("Replace…")));
+    l.items.push_back(row("goto", T("Go to line…")));
     if (!t.readonly) {
-        l.items.push_back(row("undo", "Undo", "−"));
-        l.items.push_back(row("redo", "Redo"));
+        l.items.push_back(row("undo", T("Undo"), "−"));
+        l.items.push_back(row("redo", T("Redo")));
     }
     if (!t.path.empty()) {
-        l.items.push_back(row("reload", "Reload from disk", t.disk_changed ? "changed on disk" : ""));
-        l.items.push_back(row("attach", "Attach to the prompt"));
-        l.items.push_back(row("reveal", "Show in the explorer"));
+        l.items.push_back(row("reload", T("Reload from disk"), t.disk_changed ? T("changed on disk") : ""));
+        l.items.push_back(row("attach", T("Attach to the prompt")));
+        l.items.push_back(row("reveal", T("Show in the explorer")));
     }
-    l.items.push_back(row("close", "Close tab"));
-    if (tabs_.size() > 1) l.items.push_back(row("others", "Close the other tabs"));
+    l.items.push_back(row("close", T("Close tab")));
+    if (tabs_.size() > 1) l.items.push_back(row("others", T("Close the other tabs")));
     l.on_pick = [this](const ListItem& it) {
         if (tabs_.empty()) return;
         CodeTab& tb = tabs_[tab_];
@@ -942,10 +943,10 @@ void App::code_menu() {
                 if (tabs_[i].dirty()) save_tab(i);
         } else if (it.id == "find") code_press(Btn::Y);
         else if (it.id == "replace") {
-            ask_text("Replace what", find_, false, [this](const std::string& what) {
+            ask_text(T("Replace what"), find_, false, [this](const std::string& what) {
                 if (what.empty()) return;
                 find_ = what;
-                ask_text("Replace “" + what + "” with", "", false, [this, what](const std::string& with) {
+                ask_text(T("Replace “{0}” with", {what}), "", false, [this, what](const std::string& with) {
                     if (tabs_.empty()) return;
                     CodeTab& tb = tabs_[tab_];
                     std::string hay = lower_ascii(tb.ed.text), needle = lower_ascii(what);
@@ -957,7 +958,7 @@ void App::code_menu() {
                         n++;
                     }
                     if (!n) {
-                        toast("“" + what + "” isn't in " + tb.title, th_->warning);
+                        toast(T("“{0}” isn't in {1}", {what, tb.title}), th_->warning);
                         return;
                     }
                     out.append(tb.ed.text, p, std::string::npos);
@@ -965,11 +966,11 @@ void App::code_menu() {
                     tb.ed.insert(out);   // one step to undo
                     tb.ed.move_to(std::min(cur, tb.ed.text.size()));
                     find_.clear();
-                    toast("Replaced " + std::to_string(n) + (n == 1 ? " time" : " times"), th_->success);
+                    toast(count_text(n, T("Replaced {0} time"), T("Replaced {0} times")), th_->success);
                 });
             });
         } else if (it.id == "goto") {
-            ask_text("Go to line", "", false, [this](const std::string& t) {
+            ask_text(T("Go to line"), "", false, [this](const std::string& t) {
                 int n = atoi(trim(t).c_str());
                 if (n <= 0 || tabs_.empty()) return;
                 CodeTab& tb = tabs_[tab_];
@@ -982,7 +983,7 @@ void App::code_menu() {
         else if (it.id == "redo") tb.ed.redo();
         else if (it.id == "reload") {
             if (tb.dirty())
-                confirm("Reload from disk?", "Your unsaved changes to **" + tb.title + "** will be lost.",
+                confirm(T("Reload from disk?"), T("Your unsaved changes to **{0}** will be lost.", {tb.title}),
                         [this] { if (!tabs_.empty()) reload_tab(tabs_[tab_]); });
             else reload_tab(tb);
         } else if (it.id == "attach") attach_path(tb.path);
@@ -1031,7 +1032,7 @@ void App::code_press(Btn b) {
             break;
         case Btn::A:
             if (t.readonly) {
-                toast(t.path.empty() ? "This is a view: X › Open file to edit" : "This file is read-only", th_->muted);
+                toast(t.path.empty() ? T("This is a view: X › Open file to edit") : T("This file is read-only"), th_->muted);
                 break;
             }
             if (system_kb()) {
@@ -1042,7 +1043,7 @@ void App::code_press(Btn b) {
                 size_t le = line + 1 < t.starts.size() ? t.starts[line + 1] - 1 : t.ed.text.size();
                 std::string cur_line = t.ed.text.substr(ls, le - ls);
                 std::string path = t.path;
-                ask_text("Line " + std::to_string(line + 1), cur_line, true, [this, path, ls, le](const std::string& v) {
+                ask_text(T("Line {0}", {std::to_string(line + 1)}), cur_line, true, [this, path, ls, le](const std::string& v) {
                     for (auto& tb : tabs_)
                         if (tb.path == path && le <= tb.ed.text.size()) {
                             tb.ed.anchor = ls;
@@ -1078,7 +1079,7 @@ void App::code_press(Btn b) {
             break;
         case Btn::Y: {
             std::string initial = t.ed.has_selection() && t.ed.selected().find('\n') == std::string::npos ? t.ed.selected() : find_;
-            ask_text("Find", initial, false, [this](const std::string& q) {
+            ask_text(T("Find"), initial, false, [this](const std::string& q) {
                 find_ = q;
                 if (!q.empty()) code_find(1);
             });
@@ -1086,7 +1087,7 @@ void App::code_press(Btn b) {
         }
         case Btn::Plus: code_menu(); break;
         case Btn::Minus:
-            if (!t.readonly && !t.ed.undo()) toast("Nothing to undo", th_->muted);
+            if (!t.readonly && !t.ed.undo()) toast(T("Nothing to undo"), th_->muted);
             t.reveal = true;
             break;
         case Btn::L:
@@ -1168,11 +1169,11 @@ void App::draw_code() {
     int crumb_h = lh + 10;
     {
         std::string crumbs;
-        if (t.path.empty()) crumbs = "Changes in this session (read-only)";
+        if (t.path.empty()) crumbs = T("Changes in this session (read-only)");
         else {
             std::string rel = rel_path(t.path);
             crumbs = replace_all(rel, "/", "  ›  ");
-            if (t.readonly) crumbs += "   (read-only)";
+            if (t.readonly) crumbs += "   (" + std::string(T("read-only")) + ")";
         }
         g_.text(24, y + 5, crumbs, th.muted, kRegular, w_ - 48);
         y += crumb_h;
@@ -1183,7 +1184,7 @@ void App::draw_code() {
         g_.text(24, y + 6, text, th.text, kRegular, w_ - 48);
         y += lh + 12;
     };
-    if (t.disk_changed) bar("Changed on disk while you were editing.  + › Reload to see it, or X to save yours over it.", th.warning);
+    if (t.disk_changed) bar(T("Changed on disk while you were editing.  + › Reload to see it, or X to save yours over it."), th.warning);
     if (!find_.empty()) {
         if (t.find_rev != t.ed.rev || t.find_key != find_) {
             t.matches.clear();
@@ -1196,10 +1197,10 @@ void App::draw_code() {
         size_t at = 0;
         for (size_t k = 0; k < t.matches.size(); k++)
             if (t.matches[k] <= t.ed.selection().first) at = k + 1;
-        std::string s = "Find “" + find_ + "”   " +
-                        (t.matches.empty() ? std::string("no matches")
-                                           : std::to_string(std::max<size_t>(at, 1)) + " of " + std::to_string(t.matches.size())) +
-                        "   ZL ZR previous / next   B done";
+        std::string s = T("Find “{0}”", {find_}) + "   " +
+                        (t.matches.empty() ? std::string(T("no matches"))
+                                           : T("{0} of {1}", {std::to_string(std::max<size_t>(at, 1)), std::to_string(t.matches.size())})) +
+                        "   " + T("ZL ZR previous / next   B done");
         bar(s, th.primary);
     }
 
@@ -1346,20 +1347,20 @@ void App::draw_code() {
     {
         auto r = line_range(cur_line);
         int col = col_at(text.substr(r.first, r.second - r.first), cur - r.first) + 1;
-        std::string info = "Ln " + std::to_string(cur_line + 1) + ", Col " + std::to_string(col) + "   " + syntax::lang_name(t.lang);
-        if (!t.readonly) info += t.indent == "\t" ? "   Tabs" : "   " + std::to_string(t.indent.size()) + " spaces";
+        std::string info = T("Ln {0}, Col {1}", {std::to_string(cur_line + 1), std::to_string(col)}) + "   " + syntax::lang_name(t.lang);
+        if (!t.readonly) info += t.indent == "\t" ? std::string("   ") + T("Tabs") : "   " + T("{0} spaces", {std::to_string(t.indent.size())});
         if (t.ed.text.find("\r\n") != std::string::npos) info += "   CRLF";
         int ix = g_.text(24, fy + 7, info, th.muted);
-        if (t.dirty()) g_.text(ix + cw * 3, fy + 7, "unsaved", th.warning);
+        if (t.dirty()) g_.text(ix + cw * 3, fy + 7, T("unsaved"), th.warning);
         if (!osk_on()) {
             struct H { const char* b; const char* l; Btn btn; };
             std::vector<H> hs;
-            if (!t.readonly) hs.push_back({"A", "type", Btn::A});
-            hs.push_back({"X", t.path.empty() ? "open file" : "save", Btn::X});
-            hs.push_back({"Y", "find", Btn::Y});
-            hs.push_back({"+", "menu", Btn::Plus});
-            if (tabs_.size() > 1) hs.push_back({"L R", "tabs", Btn::R});
-            hs.push_back({"B", "close", Btn::B});
+            if (!t.readonly) hs.push_back({"A", T("type"), Btn::A});
+            hs.push_back({"X", t.path.empty() ? T("open file") : T("save"), Btn::X});
+            hs.push_back({"Y", T("find"), Btn::Y});
+            hs.push_back({"+", T("menu"), Btn::Plus});
+            if (tabs_.size() > 1) hs.push_back({"L R", T("tabs"), Btn::R});
+            hs.push_back({"B", T("close"), Btn::B});
             int total_w = 0;
             for (const auto& h : hs) total_w += hint_w(g_, h.b, h.l);
             total_w -= cw * 3;

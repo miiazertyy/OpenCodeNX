@@ -125,6 +125,7 @@ public:
     // end, "steer" joins it between two steps.
     std::string followup = "queue";
     std::string language;          // the agent answers in it (empty: the one you write in)
+    std::string menu_language;     // the menus', "fr" (empty: the console's)
     std::vector<std::string> recent_models;
     // The variant picked for each model ("provider/model" -> "high"), as
     // OpenCode remembers it. Missing: the model's default.

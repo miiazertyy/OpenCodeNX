@@ -306,6 +306,7 @@ private:
     void open_settings();
     void open_themes();
     void open_languages();
+    void open_menu_languages();
     void open_connect(const std::string& provider = "", const std::string& then_model = "");
     void start_claude_login(const std::string& provider_id);
     void open_commands();

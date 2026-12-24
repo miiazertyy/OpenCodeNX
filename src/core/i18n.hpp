@@ -5,6 +5,7 @@
 // Stands alone (no other OpenCodeNX code), so the overlay's own build can
 // take it.
 #pragma once
+#include <cstddef>
 #include <initializer_list>
 #include <string>
 
@@ -14,6 +15,8 @@ namespace oc {
 const char* T(const char* en);
 // The same with {0}, {1}... filled in.
 std::string T(const char* en, std::initializer_list<std::string> args);
+// "1 file changed", "3 files changed": {0} is the number. Both are texts T() gave.
+std::string count_text(size_t n, const char* one, const char* many);
 
 namespace i18n {
 // Uses this language ("fr"; "" or "en": English, whatever the table). The

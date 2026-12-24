@@ -19,6 +19,7 @@
 
 #include "../platform/platform.hpp"
 #include "http.hpp"
+#include "i18n.hpp"
 #include "nxsh.hpp"
 #include "runner.hpp"
 #include "util.hpp"
@@ -559,9 +560,9 @@ void Engine::emit_part(const SessionInfo& s, const MessageInfo& m, const Part& p
         if (part.type == "tool")
             a = part.state.status == "running" || part.state.status == "pending"
                     ? part.tool + (part.state.title.empty() ? "" : ": " + utf8_truncate(part.state.title, 60))
-                    : "thinking";
-        else if (part.type == "reasoning") a = "thinking";
-        else if (part.type == "text") a = "writing";
+                    : OC_TEXT("thinking");
+        else if (part.type == "reasoning") a = OC_TEXT("thinking");
+        else if (part.type == "text") a = OC_TEXT("writing");
         if (!a.empty()) set_activity(s.id, a);
     }
     Json p = Json::object();
@@ -2569,7 +2570,7 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
         permissions_.push_back(req);
     }
     std::string was = activity(ctx.session_id);
-    set_activity(ctx.session_id, "waiting for permission");
+    set_activity(ctx.session_id, OC_TEXT("waiting for permission"));
     emit("permission.asked", req.to_json());
     console::pad_elsewhere(*this, ctx.session_id);
     std::string reply, message;
@@ -2682,7 +2683,7 @@ bool Engine::ask_question(ToolContext& ctx, const Json& questions, Json& answers
         questions_.push_back(q);
     }
     std::string was = activity(ctx.session_id);
-    set_activity(ctx.session_id, "waiting for your answer");
+    set_activity(ctx.session_id, OC_TEXT("waiting for your answer"));
     emit("question.asked", q.to_json());
     console::pad_elsewhere(*this, ctx.session_id);
     bool answered = false;

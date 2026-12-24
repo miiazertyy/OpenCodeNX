@@ -11,6 +11,7 @@
 #include <mutex>
 #include <string>
 
+#include "core/i18n.hpp"
 #include "core/mtp.hpp"
 #include "core/util.hpp"
 #include "platform/platform.hpp"
@@ -177,20 +178,20 @@ void service() {
         return;
     }
     while (!g_stop.load()) {
-        set_status("waiting for a PC: connect a USB cable");
+        set_status(OC_TEXT("waiting for a PC: connect a USB cable"));
         while (!g_stop.load() && !UsbTransport::configured()) svcSleepThread(100'000'000ull);
         if (g_stop.load()) break;
         UsbDeviceSpeed sp = UsbDeviceSpeed_High;
         if (hosversionAtLeast(8, 0, 0)) usbDsGetSpeed(&sp);
         t.packet = sp == UsbDeviceSpeed_Super ? 1024 : sp == UsbDeviceSpeed_Full ? 64 : 512;
-        set_status("connected to a PC");
+        set_status(OC_TEXT("connected to a PC"));
         Responder r(t, "/", "Nintendo Switch");
         r.run(g_stop);
         // The cable went (or we stop): wait for the next PC.
     }
     usbDsExit();
     free(t.buf);
-    set_status("off");
+    set_status(OC_TEXT("off"));
     g_running = false;
     g_thread = false;
 }
@@ -207,7 +208,7 @@ bool start(std::string* err) {
     g_stop = false;
     g_running = true;
     g_thread = true;
-    set_status("starting");
+    set_status(OC_TEXT("starting"));
     if (!platform::try_spawn_thread([] { service(); }, 128 * 1024)) {
         g_running = false;
         g_thread = false;

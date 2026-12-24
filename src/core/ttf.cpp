@@ -27,17 +27,24 @@ uint32_t next_cp(const std::string& s, size_t& i) {
 struct TtfFont::Face {
     stbtt_fontinfo info;
     int ascent = 0, descent = 0, gap = 0;
+    bool chinese = false;
 };
 
 TtfFont::TtfFont() = default;
 TtfFont::~TtfFont() = default;
 
-bool TtfFont::add(const uint8_t* ttf, size_t size) {
+void TtfFont::set_chinese(bool on) {
+    if (on != chinese_) cache_.clear();
+    chinese_ = on;
+}
+
+bool TtfFont::add(const uint8_t* ttf, size_t size, bool chinese) {
     (void)size;
     auto f = std::make_unique<Face>();
     int off = stbtt_GetFontOffsetForIndex(ttf, 0);
     if (off < 0 || !stbtt_InitFont(&f->info, ttf, off)) return false;
     stbtt_GetFontVMetrics(&f->info, &f->ascent, &f->descent, &f->gap);
+    f->chinese = chinese;
     faces_.push_back(std::move(f));
     return true;
 }
@@ -50,8 +57,12 @@ const TtfFont::Glyph& TtfFont::glyph(uint32_t cp, int px) {
     if (faces_.empty()) return cache_[key];
     Face* face = faces_[0].get();
     int index = 0;
-    for (auto& f : faces_)
-        if ((index = stbtt_FindGlyphIndex(&f->info, (int)cp)) != 0) { face = f.get(); break; }
+    if (chinese_ && cp >= 0x2E80)
+        for (auto& f : faces_)
+            if (f->chinese && (index = stbtt_FindGlyphIndex(&f->info, (int)cp)) != 0) { face = f.get(); break; }
+    if (!index)
+        for (auto& f : faces_)
+            if ((index = stbtt_FindGlyphIndex(&f->info, (int)cp)) != 0) { face = f.get(); break; }
     if (!index && cp != '?') {
         Glyph copy = glyph(cp == 0x2026 ? '.' : '?', px);
         return cache_[key] = copy;

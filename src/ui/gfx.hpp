@@ -34,6 +34,7 @@ struct FontSource {
     std::string path;
     const void* data = nullptr;
     size_t size = 0;
+    bool chinese = false;   // draws the characters Chinese and Japanese share the Chinese way
 };
 
 // Pixels Gfx draws into without a GPU: bytes R, G, B, A in memory
@@ -57,6 +58,9 @@ public:
     void shutdown();
     // Rebuild with a different size (font scale setting).
     bool set_size(int px);
+    // The menus are in Chinese: its fonts come before the Japanese one (from
+    // the next set_size).
+    void set_chinese(bool on) { chinese_ = on; }
 
     SDL_Renderer* renderer() const { return r_; }
     int line_h() const { return line_h_; }
@@ -134,6 +138,7 @@ private:
     int char_w_ = 10;
     FontSource regular_, bold_, italic_;
     std::vector<FontSource> fallback_src_;
+    bool chinese_ = false;
     TTF_Font* main_[3] = {nullptr, nullptr, nullptr};
     std::vector<TTF_Font*> fallbacks_;
     // Unpacked .ttf.gz files by path: SDL_ttf reads from them while a font is open.

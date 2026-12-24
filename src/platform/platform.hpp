@@ -23,6 +23,8 @@ Json system_info();
 std::string short_env_summary();       // one line per fact, for the prompt
 // Where the system runs from: "sysMMC", "emuMMC", or "" (not a console).
 std::string storage_kind();
+// The language it's set to ("fr", "zh-Hans"); "" on a PC.
+std::string system_language();
 
 struct Title {
     uint64_t id = 0;

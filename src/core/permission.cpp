@@ -1,6 +1,7 @@
 // permission.cpp — see permission.hpp.
 #include "permission.hpp"
 
+#include "i18n.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 #include "../platform/platform.hpp"
@@ -141,22 +142,22 @@ bool is_system_path(const std::string& vpath) {
 std::vector<PlaceInfo> console_places() {
     if (!vfs::has_places()) return {};
     return {
-        {"/@saves", "Game saves", "each user's saves, like JKSV"},
-        {"/@nand/system", "NAND · SYSTEM", "the system's files and saves"},
-        {"/@nand/user", "NAND · USER", "installed games, updates and saves"},
-        {"/@system-saves", "System saves", "the system's own settings and data"},
-        {"/@romfs", "Game files", "installed games' romfs, read-only"},
-        {"/@nand/safe", "NAND · SAFE", "read-only"},
-        {"/@nand/prodinfof", "NAND · PRODINFOF", "calibration data, read-only"},
+        {"/@saves", T("Game saves"), T("each user's saves, like JKSV")},
+        {"/@nand/system", "NAND · SYSTEM", T("the system's files and saves")},
+        {"/@nand/user", "NAND · USER", T("installed games, updates and saves")},
+        {"/@system-saves", T("System saves"), T("the system's own settings and data")},
+        {"/@romfs", T("Game files"), T("installed games' romfs, read-only")},
+        {"/@nand/safe", "NAND · SAFE", T("read-only")},
+        {"/@nand/prodinfof", "NAND · PRODINFOF", T("calibration data, read-only")},
     };
 }
 
 std::string places_warning() {
     std::string kind = platform::storage_kind();
-    std::string where = kind == "emuMMC" ? "your emuMMC (the sysMMC stays as it is)"
-                        : kind == "sysMMC" ? "the console's own NAND (sysMMC)"
-                                           : "the console";
-    return "Beyond the SD card: this changes " + where + ". Going online after changing system files can get a console banned.";
+    std::string where = kind == "emuMMC" ? T("your emuMMC (the sysMMC stays as it is)")
+                        : kind == "sysMMC" ? T("the console's own NAND (sysMMC)")
+                                           : T("the console");
+    return T("Beyond the SD card: this changes {0}. Going online after changing system files can get a console banned.", {where});
 }
 
 Ruleset default_rules() {

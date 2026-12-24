@@ -50,6 +50,8 @@
 #include "core/http.hpp"
 #include "core/keyboard.hpp"
 #include "core/syntax.hpp"
+#include "core/i18n.hpp"
+#include "core/lang.hpp"
 #include "core/json.hpp"
 #include "core/llm.hpp"
 #include <brotli/encode.h>
@@ -10185,7 +10187,8 @@ int main(int argc, char** argv) {
     platform::init();
     std::string only = argc > 1 ? argv[1] : "";
     for (auto& t : tests()) {
-        if (!only.empty() && std::string(t.first).find(only) == std::string::npos) continue;
+        // "=name" is that one test; the runner can then do several side by side.
+        if (only.size() > 1 && only[0] == '=' ? only.substr(1) != t.first : std::string(t.first).find(only) == std::string::npos) continue;
         int before = g_fail;
         t.second();
         printf("%s %s\n", g_fail == before ? "ok  " : "FAIL", t.first);
@@ -13558,6 +13561,110 @@ TEST(overlay_qr_matches_qrcodegen) {
 
 // The WebUI's address at the top right of the overlay, as in the app: a
 // tap on it (or ZR on the home screen) shows it as a QR code; B closes it.
+// The menus' languages: every text of romfs/lang.tsv, the choice, and the
+// overlay in the language OpenCodeNX left it.
+TEST(menu_languages) {
+    CHECK_EQ(lang::closest("fr-CA"), "fr");
+    CHECK_EQ(lang::closest("zh-Hans"), "zh");
+    CHECK_EQ(lang::closest("zh-TW"), "zh");
+    CHECK_EQ(lang::closest("ja"), "ja");
+    CHECK_EQ(lang::closest("it"), "en");
+    CHECK_EQ(lang::closest("frr"), "en");
+    CHECK_EQ(lang::closest(""), "en");
+    CHECK_EQ(lang::choices().size(), (size_t)7);
+    CHECK_EQ(lang::table("en", 'a'), "");
+    // Every language has the same texts, with the same blanks to fill.
+    auto blanks = [](const std::string& t) {
+        std::set<char> out;
+        for (size_t i = 0; i + 2 < t.size(); i++)
+            if (t[i] == '{' && isdigit((unsigned char)t[i + 1]) && t[i + 2] == '}') out.insert(t[i + 1]);
+        return out;
+    };
+    for (char part : {'a', 'o'}) {
+        size_t n = 0;
+        for (const auto& c : lang::choices()) {
+            if (std::string(c.code) == "en") continue;
+            std::vector<std::string> lines = split(lang::table(c.code, part), '\n');
+            size_t texts = 0;
+            for (const auto& l : lines) {
+                size_t tab = l.find('\t');
+                if (tab == std::string::npos) continue;
+                texts++;
+                if (blanks(l.substr(0, tab)) != blanks(l.substr(tab + 1))) CHECK_EQ(l, "other blanks");
+            }
+            CHECK(texts > 100);
+            if (!n) n = texts;
+            CHECK_EQ(texts, n);
+        }
+    }
+    lang::apply("fr");
+    CHECK_EQ(i18n::language(), "fr");
+    CHECK_EQ(std::string(T("Settings")), "Paramètres");
+    CHECK_EQ(T("{0} of {1}", {"2", "5"}), "2 sur 5");
+    CHECK_EQ(std::string(T("a text nobody translated")), "a text nobody translated");
+    lang::apply("en");
+    CHECK_EQ(std::string(T("Settings")), "Settings");
+
+    // Kept with the other choices, and left on the SD card for the overlay.
+    vfs::remove_tree("/mlang");
+    vfs::mkdirs("/mlang/sd/switch/OpenCodeNX");
+    std::string data = "/mlang/sd/switch/OpenCodeNX";
+    {
+        Engine e;
+        CHECK(e.init(data, "/"));
+        CHECK_EQ(e.config().menu_language, "");
+        e.config().menu_language = "de";
+        CHECK(e.config().save_state());
+        console::share_language(e);
+    }
+    Engine e;
+    CHECK(e.init(data, "/"));
+    CHECK_EQ(e.config().menu_language, "de");
+    std::string file;
+    CHECK(vfs::read_file(data + "/console/language.txt", file));
+    CHECK(starts_with(file, "de\n") && contains(file, "\nSend\tSenden\n"));
+
+    std::string ttf;
+    CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+    ovl::Font font;
+    CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+    std::string cjk;   // where there's one, for the pictures
+    for (const char* f : {"/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc", "/usr/share/fonts/truetype/fonts-japanese-gothic.ttf"})
+        if (FILE* h = cjk.empty() ? fopen(f, "rb") : nullptr) {
+            char buf[65536];
+            for (size_t n; (n = fread(buf, 1, sizeof buf, h)) > 0;) cjk.append(buf, n);
+            fclose(h);
+        }
+    if (!cjk.empty()) font.add((const uint8_t*)cjk.data(), cjk.size());
+    ovl::Env env;
+    env.sd = vfs::real("/mlang/sd");
+    env.sync = true;
+    env.timeout_ms = 200;
+    ovl::App app(env, font);
+    uint64_t now = 1000;
+    ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+    for (const auto& l : lang::choices()) {
+        e.config().menu_language = l.code;
+        console::share_language(e);
+        app.show(false);
+        app.show(true);
+        CHECK_EQ(i18n::language(), l.code);
+        for (int i = 0; i < 3; i++) app.tick(ovl::Input(), now += 100);
+        app.draw(c);
+        CHECK(contains(app.describe(), T("Find cheats for this game")) || contains(app.describe(), T("New session")));
+        if (png_dir) {
+            std::string png = c.png();
+            if (FILE* f = fopen((std::string(png_dir) + "/lang-" + l.code + ".png").c_str(), "wb")) {
+                fwrite(png.data(), 1, png.size(), f);
+                fclose(f);
+            }
+        }
+    }
+    lang::apply("en");
+    vfs::remove_tree("/mlang");
+}
+
 TEST(overlay_webui_address) {
     vfs::mkdirs("/ovwa/sd/switch/OpenCodeNX");
     vfs::write_file("/ovwa/sd/switch/OpenCodeNX/console-control.json",

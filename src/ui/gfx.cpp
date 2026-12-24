@@ -148,8 +148,10 @@ bool Gfx::set_size(int px) {
     main_[2] = open(italic_, px);
     if (!main_[1]) { main_[1] = open(regular_, px); if (main_[1]) TTF_SetFontStyle(main_[1], TTF_STYLE_BOLD); }
     if (!main_[2]) { main_[2] = open(regular_, px); if (main_[2]) TTF_SetFontStyle(main_[2], TTF_STYLE_ITALIC); }
-    for (const auto& f : fallback_src_)
-        if (TTF_Font* t = open(f, px)) fallbacks_.push_back(t);
+    for (bool chinese : {chinese_, !chinese_})
+        for (const auto& f : fallback_src_)
+            if (f.chinese == chinese)
+                if (TTF_Font* t = open(f, px)) fallbacks_.push_back(t);
     ascent_ = TTF_FontAscent(main_[0]);
     line_h_ = std::max(TTF_FontLineSkip(main_[0]), TTF_FontHeight(main_[0])) + 2;
     int adv = 0;

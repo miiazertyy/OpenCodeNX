@@ -13,6 +13,7 @@
 #include <memory>
 #include <mutex>
 
+#include "core/i18n.hpp"
 #include "core/hekate.hpp"
 #include "core/util.hpp"
 #include "core/vfs.hpp"
@@ -128,6 +129,15 @@ void shutdown() {
 }
 
 bool is_switch() { return true; }
+std::string system_language() {
+    std::string out;
+    if (R_FAILED(setInitialize())) return out;
+    u64 code = 0;
+    if (R_SUCCEEDED(setGetSystemLanguage(&code))) out.assign((const char*)&code, strnlen((const char*)&code, 8));
+    setExit();
+    return out;
+}
+
 std::string storage_kind() {
     bool emummc = false;
     if (atmosphere_version(&emummc).empty()) return "sysMMC";
@@ -482,43 +492,43 @@ std::vector<std::pair<std::string, std::string>> battery_info() {
     u32 pct = 0;
     double raw = 0;
     if (R_SUCCEEDED(psmGetBatteryChargePercentage(&pct)))
-        out.push_back({"Charge", std::to_string(pct) + "%" +
-                                     (R_SUCCEEDED(psmGetRawBatteryChargePercentage(&raw)) ? " (" + fixed1(raw, "%") + " exactly)" : "")});
+        out.push_back({T("Charge"), R_SUCCEEDED(psmGetRawBatteryChargePercentage(&raw)) ? T("{0}% ({1} exactly)", {std::to_string(pct), fixed1(raw, "%")})
+                                                                                         : std::to_string(pct) + "%"});
     PsmChargerType ct = PsmChargerType_Unconnected;
     bool have_ct = R_SUCCEEDED(psmGetChargerType(&ct));
     bool enabled = true, enough = false;
     psmIsBatteryChargingEnabled(&enabled);
     psmIsEnoughPowerSupplied(&enough);
     if (have_ct)
-        out.push_back({"State", ct == PsmChargerType_Unconnected ? "on battery"
-                                : !enabled                       ? "plugged in, charging is off"
-                                : pct >= 100                     ? "plugged in, full"
-                                                                 : "charging"});
+        out.push_back({T("State"), ct == PsmChargerType_Unconnected ? T("on battery")
+                                : !enabled                       ? T("plugged in, charging is off")
+                                : pct >= 100                     ? T("plugged in, full")
+                                                                 : T("charging")});
     double age = 0;
-    if (R_SUCCEEDED(psmGetBatteryAgePercentage(&age))) out.push_back({"Health", fixed1(age, "%") + " of its first capacity"});
+    if (R_SUCCEEDED(psmGetBatteryAgePercentage(&age))) out.push_back({T("Health"), T("{0} of its first capacity", {fixed1(age, "%")})});
     PsmBatteryChargeInfoFields f = {};
     bool fields = R_SUCCEEDED(psmGetBatteryChargeInfoFields(&f));
-    if (fields && f.battery_charge_milli_voltage) out.push_back({"Voltage", fixed1(f.battery_charge_milli_voltage / 1000.0, " V")});
+    if (fields && f.battery_charge_milli_voltage) out.push_back({T("Voltage"), fixed1(f.battery_charge_milli_voltage / 1000.0, " V")});
     if (fields && f.temperature_celcius) {
         // Thousandths of a degree since 17.0.0, degrees before.
         double c = f.temperature_celcius > 1000 ? f.temperature_celcius / 1000.0 : (double)f.temperature_celcius;
-        out.push_back({"Temperature", fixed1(c, " °C")});
+        out.push_back({T("Temperature"), fixed1(c, " °C")});
     }
     if (have_ct) {
-        std::string c = ct == PsmChargerType_Unconnected  ? "none"
-                        : ct == PsmChargerType_EnoughPower ? "full power"
-                        : ct == PsmChargerType_LowPower    ? "low power (a USB port, or a weak charger)"
-                                                           : "its power isn't supported";
+        std::string c = ct == PsmChargerType_Unconnected  ? T("none")
+                        : ct == PsmChargerType_EnoughPower ? T("full power")
+                        : ct == PsmChargerType_LowPower    ? T("low power (a USB port, or a weak charger)")
+                                                           : T("its power isn't supported");
         if (ct != PsmChargerType_Unconnected && fields && f.charger_input_voltage_limit && f.charger_input_current_limit)
             c += " · " + fixed1(f.charger_input_voltage_limit / 1000.0, " V") + ", " + fixed1(f.charger_input_current_limit / 1000.0, " A");
-        if (ct != PsmChargerType_Unconnected && !enough) c += " · not enough to charge while playing";
-        out.push_back({"Charger", c});
+        if (ct != PsmChargerType_Unconnected && !enough) c += std::string(" · ") + T("not enough to charge while playing");
+        out.push_back({T("Charger"), c});
     }
     PsmBatteryVoltageState vs;
     if (R_SUCCEEDED(psmGetBatteryVoltageState(&vs)) && vs != PsmBatteryVoltageState_Normal)
-        out.push_back({"Power", vs == PsmBatteryVoltageState_NoPerformanceBoost ? "low: no boost modes"
-                                : vs == PsmBatteryVoltageState_NeedsSleep       ? "very low: the console will sleep"
-                                                                                : "empty: the console will turn off"});
+        out.push_back({T("Power"), vs == PsmBatteryVoltageState_NoPerformanceBoost ? T("low: no boost modes")
+                                : vs == PsmBatteryVoltageState_NeedsSleep       ? T("very low: the console will sleep")
+                                                                                : T("empty: the console will turn off")});
     return out;
 }
 
@@ -542,7 +552,7 @@ std::vector<std::pair<std::string, std::string>> hardware_info() {
             if (ok) out.push_back({name, fixed1(c, " °C")});
         };
         temp("SoC", TsLocation_External, TsDeviceCode_LocationExternal);
-        temp("Board", TsLocation_Internal, TsDeviceCode_LocationInternal);
+        temp(T("Board"), TsLocation_Internal, TsDeviceCode_LocationInternal);
         tsExit();
     }
     if (hosversionAtLeast(8, 0, 0) && R_SUCCEEDED(clkrstInitialize())) {
@@ -556,7 +566,7 @@ std::vector<std::pair<std::string, std::string>> hardware_info() {
         };
         clock("CPU", PcvModuleId_CpuBus);
         clock("GPU", PcvModuleId_GPU);
-        clock("Memory", PcvModuleId_EMC);
+        clock(T("Memory"), PcvModuleId_EMC);
         clkrstExit();
     }
     return out;

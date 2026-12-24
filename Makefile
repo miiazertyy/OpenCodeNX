@@ -210,7 +210,8 @@ $(DATA)/webui.bin: data/webui.html
 # (romfs/tcc/include), the console's fonts,
 # the OpenCodeNX sysmodule (console control, built from sysmodule/ first; the app
 # installs it in /atmosphere/contents), the in-game overlay (built from
-# overlay/; the app puts it in /switch/.overlays) and the built-in model list packed with
+# overlay/; the app puts it in /switch/.overlays), the built-in model list and
+# the menus' languages (romfs/lang.tsv) packed with
 # Brotli (about 270 KB smaller than gzip), each unpacked when it is first read
 # (zip::read_bundled); gzip where there is no brotli tool. Before that,
 # tools/strip_js.py takes the comments and indentation out of the JavaScript
@@ -224,7 +225,7 @@ romfs:
 	       $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/browser/*.js.gz $(DATA)/romfs/js/browser/*.js.br \
 	       $(DATA)/romfs/python/*.py $(DATA)/romfs/python/*.py.gz $(DATA)/romfs/python/*.py.br \
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
-	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br
+	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br $(DATA)/romfs/lang.tsv $(DATA)/romfs/lang.tsv.br $(DATA)/romfs/lang.tsv.gz
 	@cp -r $(ROMFS)/. $(DATA)/romfs/
 	@# The console slants Regular for italics (SDL_ttf): 107 KB of room.
 	@rm -f $(DATA)/romfs/fonts/JetBrainsMono-Italic.ttf.gz
@@ -251,12 +252,12 @@ endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
 	@$(BROTLI) -q 11 -w 22 -f --rm $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
-	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
+	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
 	                              $(DATA)/romfs/sysmodule/agentd.nsp \
 	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/sysmodule/exefs.nsp \
+	@gzip -9 -n -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp \
 	              $(DATA)/romfs/sysmodule/agentd.nsp \
 	              $(DATA)/romfs/sysmodule/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif

@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "lang.hpp"
 #include "engine.hpp"
 #include "http.hpp"
 #include "util.hpp"
@@ -112,6 +113,7 @@ void install_agent(Engine& e) {
     }
     std::string tsv, gz;
     if (zip::read_bundled("romfs:/models.tsv", tsv, 16u << 20) && zip::gzip(tsv, gz)) write_if_changed(dir + "/models.tsv.gz", gz, ch, err);
+    if (zip::read_bundled("romfs:/lang.tsv", tsv) && zip::gzip(tsv, gz)) write_if_changed(dir + "/lang.tsv.gz", gz, ch, err);
     vfs::write_file(dir + "/version", APP_VERSION);
 }
 
@@ -570,6 +572,12 @@ std::string mb1(uint64_t b) {
     return t;
 }
 }  // namespace
+
+void share_language(Engine& e) {
+    std::string code = lang::resolve(e.config().menu_language), err;
+    bool ch;
+    write_if_changed(e.data_dir() + "/console/language.txt", code + "\n" + lang::table(code, 'o'), ch, err);
+}
 
 bool enable(Engine& e, bool lan, std::string& err) {
     std::string dir = kProgramDir;

@@ -1,6 +1,8 @@
 // layout.cpp — see layout.hpp.
 #include "layout.hpp"
 
+#include "core/i18n.hpp"
+
 #include "core/util.hpp"
 
 namespace oc::ui {
@@ -313,7 +315,7 @@ void plain(const LayoutCtx& ctx, const std::string& text, uint32_t fg, const Lin
         start = lines.size() - (size_t)max_lines;
         Line p = proto;
         Run r;
-        r.text = "… " + std::to_string(start) + " earlier lines";
+        r.text = T("… {0} earlier lines", {std::to_string(start)});
         r.fg = ctx.theme->muted;
         r.style = kItalic;
         p.runs = {r};
@@ -337,7 +339,7 @@ void diff(const LayoutCtx& ctx, const std::string& text, const Line& proto, std:
         if (max_lines > 0 && n >= max_lines) {
             Line p = proto;
             Run r;
-            r.text = "… diff continues";
+            r.text = T("… diff continues");
             r.fg = th.muted;
             r.style = kItalic;
             p.runs = {r};

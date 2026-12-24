@@ -28,7 +28,10 @@ public:
     TtfFont& operator=(const TtfFont&) = delete;
     // Adds a face (the bytes stay the caller's); a character comes from the
     // first face that has it.
-    bool add(const uint8_t* ttf, size_t size);
+    bool add(const uint8_t* ttf, size_t size, bool chinese = false);
+    // The characters Chinese and Japanese share come from the faces added as
+    // Chinese (or not), as each writes some of them its own way.
+    void set_chinese(bool on);
     bool ok() const { return !faces_.empty(); }
     int width(const std::string& s, int px);
     int line(int px) const { return px + px / 3; }   // line height
@@ -45,6 +48,7 @@ private:
     const Glyph& glyph(uint32_t cp, int px);
     std::vector<std::unique_ptr<Face>> faces_;
     std::map<uint64_t, Glyph> cache_;
+    bool chinese_ = false;
 };
 
 }  // namespace oc

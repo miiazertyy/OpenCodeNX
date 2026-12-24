@@ -18,10 +18,12 @@ src/third_party/quickjs/cutils.c
 src/core/engine.cpp
 src/core/engine_tasks.cpp
 src/core/http.cpp
+src/core/i18n.cpp
 src/core/image.cpp
 src/core/jpeg_decode.cpp
 src/core/jpeg_encode.cpp
 src/core/json.cpp
+src/core/lang.cpp
 src/core/leaked_calls.cpp
 src/core/llm_anthropic.cpp
 src/core/llm_openai.cpp

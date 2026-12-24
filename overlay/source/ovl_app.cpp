@@ -28,6 +28,14 @@ namespace {
 
 constexpr long kLogMax = 64 * 1024;   // then overlay.log becomes overlay.log.1
 
+// What the agent is at, as OpenCodeNX names it: these, or a tool and its work.
+std::string activity_text(const std::string& a) {
+    static const char* const known[] = {OC_TEXT("thinking"), OC_TEXT("writing"), OC_TEXT("waiting for permission"), OC_TEXT("waiting for your answer")};
+    for (const char* k : known)
+        if (a == k) return T(k);
+    return a;
+}
+
 std::string read_file(const std::string& path) {
     std::string out;
     FILE* f = fopen(path.c_str(), "rb");
@@ -125,6 +133,7 @@ App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
         if (stat((log_path_ + ext).c_str(), &st) == 0 || rename(old.c_str(), (log_path_ + ext).c_str()) != 0) remove(old.c_str());
     }
     load_config();
+    load_language();
     log(std::string("started, build ") + OCNX_BUILD + "; the sysmodule at " + env_.ocnxd +
         (env_.ocnxd_token.empty() ? ", without its token (console-control.json has none)" : ""));
     if (!env_.sync) {
@@ -324,10 +333,24 @@ void App::toast(const std::string& s, uint64_t ms) {
     log("said: " + s);
 }
 
+// The menus' language, as OpenCodeNX left it: its code, then its texts.
+void App::load_language() {
+    std::string path = env_.sd + "/switch/OpenCodeNX/console/language.txt";
+    struct stat st;
+    int64_t stamp = stat(path.c_str(), &st) == 0 ? (int64_t)st.st_mtime * 1000003 + (int64_t)st.st_size : 0;
+    if (stamp == language_stamp_) return;
+    language_stamp_ = stamp;
+    std::string text = read_file(path);
+    size_t e = std::min(text.find('\n'), text.size());
+    oc::i18n::use(text.substr(0, e), e < text.size() ? text.substr(e + 1) : "");
+    font_.set_chinese(oc::i18n::language() == "zh");
+}
+
 void App::show(bool s) {
     if (s != shown_) log(s ? "shown" : "hidden");
     shown_ = s;
     if (s) next_poll_ = next_status_ = 0;
+    if (s) load_language();
     dirty_ = true;
     through_at_ = 0;
     if (!s) {
@@ -596,7 +619,7 @@ void App::refresh_session() {
         if (sid != sid_ || !r.ok()) return;
         stitle_ = r.json["title"].str(stitle_);
         sbusy_ = r.json["busy"].boolean(false);
-        sactivity_ = r.json["activity"].str();
+        sactivity_ = activity_text(r.json["activity"].str());
     });
 }
 
@@ -868,7 +891,7 @@ void App::rows_for_tab() {
                 r.on = !kept->failed_at;
             } else if (x["busy"].boolean(false)) {
                 r.on = true;
-                r.sub = x["activity"].str(T("Working"));
+                r.sub = x["activity"].str().empty() ? T("Working") : activity_text(x["activity"].str());
                 if (r.sub.empty()) r.sub = T("Working");
             } else if (n > 0) {
                 r.sub = n == 1 ? T("1 message") : T("{0} messages", {std::to_string(n)});
@@ -943,7 +966,7 @@ void App::activate(const Row& r) {
         std::string name = r.text;
         bool on = r.on;
         request("POST", env_.ocnxd + "/v1/cheats/toggle", "{\"id\":" + r.id + "}", env_.ocnxd_token, [this, name, on](Reply& rep) {
-            toast(rep.ok() ? T(on ? "{0}: off" : "{0}: on", {name}) : rep.error);
+            toast(rep.ok() ? on ? T("{0}: off", {name}) : T("{0}: on", {name}) : rep.error);
             next_poll_ = 0;
         });
         break;

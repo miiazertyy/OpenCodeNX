@@ -3,6 +3,7 @@
 
 #include <cstdlib>
 
+#include "i18n.hpp"
 #include "util.hpp"
 #include "vfs.hpp"
 
@@ -284,7 +285,7 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
 
     AgentInfo build;
     build.name = "build";
-    build.description = "The default agent. Reads, edits, runs commands and installs things on the console.";
+    build.description = OC_TEXT("The default agent. Reads, edits, runs commands and installs things on the console.");
     // No colour: the TUI's palette gives Build blue and Plan purple, as
     // OpenCode's own built-in agents get theirs.
     build.builtin = true;
@@ -292,7 +293,7 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
 
     AgentInfo plan;
     plan.name = "plan";
-    plan.description = "Read-only planning: investigates and proposes changes without making them.";
+    plan.description = OC_TEXT("Read-only planning: investigates and proposes changes without making them.");
     plan.prompt = plan_system_prompt();
     plan.builtin = true;
     plan.permissions.push_back({"edit", "*", Effect::Deny});
@@ -308,7 +309,7 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
     AgentInfo general;
     general.name = "general";
     general.mode = "subagent";
-    general.description = "General-purpose subagent for multi-step research and tasks. It works on its own from your prompt and reports back.";
+    general.description = OC_TEXT("General-purpose subagent for multi-step research and tasks. It works on its own from your prompt and reports back.");
     general.builtin = true;
     general.permissions.push_back(deny("question"));
     general.permissions.push_back(deny("subagent"));
@@ -318,7 +319,7 @@ void AgentRegistry::load(const Json& config, const std::vector<std::string>& md_
     AgentInfo explore;
     explore.name = "explore";
     explore.mode = "subagent";
-    explore.description = "Fast read-only subagent for finding files, searching contents and answering questions about the SD card.";
+    explore.description = OC_TEXT("Fast read-only subagent for finding files, searching contents and answering questions about the SD card.");
     explore.prompt = explore_system_prompt();
     explore.builtin = true;
     explore.permissions = plan.permissions;

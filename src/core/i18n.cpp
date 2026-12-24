@@ -49,8 +49,7 @@ const char* T(const char* en) {
     return it == t->at.end() ? en : t->text.c_str() + it->second;
 }
 
-std::string T(const char* en, std::initializer_list<std::string> args) {
-    const char* s = T(en);
+static std::string fill(const char* s, std::initializer_list<std::string> args) {
     std::string out;
     for (size_t i = 0; s[i]; i++) {
         if (s[i] == '{' && s[i + 1] >= '0' && s[i + 1] <= '9' && s[i + 2] == '}') {
@@ -63,6 +62,10 @@ std::string T(const char* en, std::initializer_list<std::string> args) {
     }
     return out;
 }
+
+std::string T(const char* en, std::initializer_list<std::string> args) { return fill(T(en), args); }
+
+std::string count_text(size_t n, const char* one, const char* many) { return fill(n == 1 ? one : many, {std::to_string(n)}); }
 
 namespace i18n {
 

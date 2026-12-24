@@ -29,6 +29,8 @@
 #include "tour.hpp"
 #endif
 #include "core/console_ctl.hpp"
+#include "core/i18n.hpp"
+#include "core/lang.hpp"
 #include "core/engine.hpp"
 #include "core/miniapp.hpp"
 #include "core/updater.hpp"
@@ -139,7 +141,7 @@ static bool swkbd_input(const std::string& title, const std::string& initial, bo
     if (secret) swkbdConfigMakePresetPassword(&kbd);
     std::string header = utf8_truncate(title, 120);
     swkbdConfigSetHeaderText(&kbd, header.c_str());
-    swkbdConfigSetGuideText(&kbd, multiline ? "@file to attach · /command · !shell" : "");
+    swkbdConfigSetGuideText(&kbd, multiline ? T("@file to attach · /command · !shell") : "");
     swkbdConfigSetInitialText(&kbd, initial.c_str());
     swkbdConfigSetStringLenMax(&kbd, 2000);
     if (multiline) swkbdConfigSetTextDrawType(&kbd, SwkbdTextDrawType_Box);
@@ -342,6 +344,8 @@ int main(int argc, char** argv) {
                 FontSource s;
                 s.data = fd.address;
                 s.size = fd.size;
+                s.chinese = t == PlSharedFontType_ChineseSimplified || t == PlSharedFontType_ExtChineseSimplified ||
+                            t == PlSharedFontType_ChineseTraditional;
                 fallbacks.push_back(s);
             }
         }
@@ -371,6 +375,7 @@ int main(int argc, char** argv) {
             return cpu ? gfx.init(Canvas{nullptr, 1280, 720, 1280}, px, r, b, i, fallbacks, &err)
                        : gfx.init(ren, px, r, b, i, fallbacks, &err);
         };
+        gfx.set_chinese(lang::resolve(eng.config().menu_language) == "zh");
         if (!init_gfx((int)(base_px * eng.config().font_scale), regular, bold, italic)) {
             // Without romfs fonts, use the system font for everything.
             if (!fallbacks.empty()) init_gfx(base_px, fallbacks[0], fallbacks[0], fallbacks[0]);
@@ -500,7 +505,7 @@ int main(int argc, char** argv) {
         // Say so while everything stops (a few seconds at worst).
         exit_log("closing", true);
         if (!platform::in_background()) {
-            app.toast("Closing OpenCodeNX…", 0x9d9d9d);
+            app.toast(T("Closing OpenCodeNX…"), 0x9d9d9d);
             app.update();
             if (cpu) begin_frame();
             app.render();
