@@ -339,6 +339,7 @@ a	Save system data?	Enregistrer des données système ?	¿Guardar datos del sist
 a	Save {0}?	Enregistrer {0} ?	¿Guardar {0}?	{0} speichern?	Сохранить {0}?	保存 {0}？	{0} を保存しますか？
 a	Saved	Enregistré	Guardado	Gespeichert	Сохранено	已保存	保存しました
 a	scan a QR code	scanner un QR code	escanear un código QR	QR-Code scannen	отсканировать QR-код	扫描二维码	QR コードを読み取る
+a	Scan in OpenCode's phone app	Scannez dans l'application mobile d'OpenCode	Escanea en la app móvil de OpenCode	In der Handy-App von OpenCode scannen	Отсканируйте в мобильном приложении OpenCode	在 OpenCode 手机应用中扫描	OpenCode のスマホアプリで読み取る
 a	Scan to download it	Scannez pour le télécharger	Escanea para descargarlo	Zum Herunterladen scannen	Отсканируйте, чтобы скачать	扫码下载	読み取ってダウンロード
 a	Scan with your phone	Scannez avec votre téléphone	Escanea con el teléfono	Mit dem Handy scannen	Отсканируйте телефоном	用手机扫描	スマホで読み取り
 a	Scroll · ← → recall earlier prompts	Défiler · ← → rappellent les messages précédents	Desplazar · ← → recuperan mensajes anteriores	Scrollen · ← → holen frühere Nachrichten zurück	Прокрутка · ← → прежние сообщения	滚动 · ← → 调出之前的消息	スクロール · ← → で前のメッセージ
@@ -353,6 +354,7 @@ a	sessions	sessions	sesiones	Sitzungen	сеансы	会话	セッション
 a	set	défini	definida	gesetzt	задан	已设置	設定済み
 a	Shell command (runs on the console)	Commande shell (lancée sur la console)	Comando de shell (se ejecuta en la consola)	Shell-Befehl (läuft auf der Konsole)	Команда shell (выполняется на консоли)	shell 命令（在主机上运行）	シェルコマンド（本体で実行）
 a	Show in the explorer	Montrer dans l'explorateur	Mostrar en el explorador	In den Dateien zeigen	Показать в проводнике	在文件管理器中显示	エクスプローラーで表示
+a	show the QR code to scan in it	afficher le code QR à y scanner	mostrar el código QR para escanearlo en ella	den QR-Code zum Scannen darin zeigen	показать QR-код для сканирования в нём	显示要在其中扫描的二维码	アプリで読み取る QR コードを表示
 a	Show tool details (diffs, output)	Afficher les détails des outils (diffs, sorties)	Mostrar los detalles de las herramientas (diffs, salida)	Werkzeugdetails anzeigen (Diffs, Ausgabe)	Показывать подробности инструментов (diff, вывод)	显示工具详情（差异、输出）	ツールの詳細を表示（差分、出力）
 a	Showing the first matches; open a smaller folder for more	Seuls les premiers résultats sont affichés ; ouvrez un dossier plus petit pour en voir plus	Se muestran los primeros resultados; abre una carpeta más pequeña para ver más	Nur die ersten Treffer; öffne einen kleineren Ordner für mehr	Показаны первые совпадения; откройте папку поменьше, чтобы увидеть остальные	仅显示前面的匹配项；打开更小的文件夹可查看更多	最初の一致だけを表示しています。小さいフォルダーを開くともっと見られます
 a	Sign in by scanning the QR code	Se connecter en scannant le QR code	Iniciar sesión escaneando el código QR	Durch Scannen des QR-Codes anmelden	Войти, отсканировав QR-код	扫描二维码登录	QR コードを読み取ってログイン
@@ -398,6 +400,7 @@ a	the console's own NAND (sysMMC)	la NAND de la console (sysMMC)	la NAND de la c
 a	the old one stops working	l'ancien ne marche plus	el anterior deja de funcionar	der alte geht nicht mehr	старый перестанет работать	旧的将失效	古いものは使えなくなります
 a	the one you write in	celle dans laquelle vous écrivez	el idioma en que escribes	die, in der du schreibst	тот, на котором вы пишете	你所用的语言	あなたが書いた言語
 a	The overlay is in /switch/.overlays: it needs nx-ovlloader with Tesla or Ultrahand	L'overlay est dans /switch/.overlays : il lui faut nx-ovlloader avec Tesla ou Ultrahand	El overlay está en /switch/.overlays: necesita nx-ovlloader con Tesla o Ultrahand	Das Overlay liegt in /switch/.overlays: Es braucht nx-ovlloader mit Tesla oder Ultrahand	Оверлей лежит в /switch/.overlays: ему нужен nx-ovlloader с Tesla или Ultrahand	悬浮窗位于 /switch/.overlays：需要 nx-ovlloader 和 Tesla 或 Ultrahand	オーバーレイは /switch/.overlays にあります：nx-ovlloader と Tesla か Ultrahand が必要です
+a	the QR code is for it now: in the app, add a server and scan it	le code QR est pour elle : dans l'application, ajoutez un serveur et scannez-le	el código QR es para ella: en la app, añade un servidor y escanéalo	der QR-Code ist jetzt dafür: in der App einen Server hinzufügen und ihn scannen	QR-код теперь для него: в приложении добавьте сервер и отсканируйте код	二维码现在用于它：在应用中添加服务器并扫描	QR コードはアプリ用です：アプリでサーバーを追加してスキャン
 a	The saved credential (API key or claude.ai login) for **{0}** will be deleted from auth.json.	L'identifiant enregistré (clé API ou connexion claude.ai) de **{0}** sera supprimé d'auth.json.	La credencial guardada (clave API o sesión de claude.ai) de **{0}** se eliminará de auth.json.	Die gespeicherten Zugangsdaten (API-Schlüssel oder claude.ai-Anmeldung) für **{0}** werden aus auth.json gelöscht.	Сохранённые учётные данные (ключ API или вход claude.ai) для **{0}** будут удалены из auth.json.	将从 auth.json 中删除 **{0}** 已保存的凭据（API 密钥或 claude.ai 登录）。	**{0}** の保存済み認証情報（API キーまたは claude.ai ログイン）を auth.json から削除します。
 a	The sysmodule is running	Le sysmodule fonctionne	El sysmodule está en marcha	Das Sysmodule läuft	Системный модуль работает	系统模块正在运行	システムモジュールは動作中です
 a	The sysmodule isn't answering yet	Le sysmodule ne répond pas encore	El sysmodule aún no responde	Das Sysmodule antwortet noch nicht	Системный модуль пока не отвечает	系统模块还没有响应	システムモジュールがまだ応答しません
@@ -623,6 +626,7 @@ aw	Online games can get the console banned	Les jeux en ligne peuvent faire banni
 aw	Open file	Ouvrir un fichier	Abrir archivo	Datei öffnen	Открыть файл	打开文件	ファイルを開く
 aw	Open folder	Ouvrir un dossier	Abrir carpeta	Ordner öffnen	Открыть папку	打开文件夹	フォルダーを開く
 aw	Open folder…	Ouvrir un dossier…	Abrir carpeta…	Ordner öffnen…	Открыть папку…	打开文件夹…	フォルダーを開く…
+aw	OpenCode's phone app	L'application mobile d'OpenCode	La app móvil de OpenCode	Die Handy-App von OpenCode	Мобильное приложение OpenCode	OpenCode 手机应用	OpenCode のスマホアプリ
 aw	Other {0} model…	Autre modèle {0}…	Otro modelo de {0}…	Anderes {0}-Modell…	Другая модель {0}…	其他 {0} 模型…	他の {0} モデル…
 aw	Paired PCs	PC associés	PC vinculados	Gekoppelte PCs	Связанные ПК	已配对的电脑	ペアリング済みの PC
 aw	Patch	Patch	Parche	Patch	Патч	补丁	パッチ
@@ -993,6 +997,7 @@ w	If OpenRouter does not come back to this page, open {0} instead. It shows a co
 w	Ignored by git	Ignoré par git	Ignorado por git	Von git ignoriert	Игнорируется git	被 git 忽略	git の無視対象
 w	Images and files	Images et fichiers	Imágenes y archivos	Bilder und Dateien	Изображения и файлы	图片和文件	画像とファイル
 w	in a minute	dans une minute	en un minuto	in einer Minute	через минуту	一分钟内	1 分以内
+w	In OpenCode's app for iPhone, add a server and scan this code: the app then works with the console's sessions. The phone must be on the same network as the console, or on a VPN such as Tailscale that reaches it. A code works once and for 10 minutes.	Dans l'application d'OpenCode pour iPhone, ajoutez un serveur et scannez ce code : l'application travaille alors avec les sessions de la console. Le téléphone doit être sur le même réseau que la console, ou sur un VPN comme Tailscale qui l'atteint. Un code ne sert qu'une fois, pendant 10 minutes.	En la app de OpenCode para iPhone, añade un servidor y escanea este código: la app trabaja entonces con las sesiones de la consola. El teléfono debe estar en la misma red que la consola, o en una VPN como Tailscale que llegue a ella. Un código sirve una sola vez y durante 10 minutos.	In der OpenCode-App für das iPhone einen Server hinzufügen und diesen Code scannen: Die App arbeitet dann mit den Sitzungen der Konsole. Das Handy muss im selben Netzwerk wie die Konsole sein oder in einem VPN wie Tailscale, das sie erreicht. Ein Code gilt einmal und 10 Minuten lang.	В приложении OpenCode для iPhone добавьте сервер и отсканируйте этот код: приложение будет работать с сессиями консоли. Телефон должен быть в той же сети, что и консоль, или в VPN вроде Tailscale, через который она доступна. Код действует один раз и 10 минут.	在 iPhone 版 OpenCode 应用中添加服务器并扫描此码：应用随后即可使用主机上的会话。手机必须与主机在同一网络，或在能访问主机的 VPN（如 Tailscale）中。每个码只能使用一次，有效期 10 分钟。	iPhone 版 OpenCode アプリでサーバーを追加し、このコードを読み取ってください。アプリが本体のセッションで動くようになります。スマホは本体と同じネットワーク、または本体に届く Tailscale などの VPN にある必要があります。コードは 1 回だけ、10 分間有効です。
 w	in the background	en arrière-plan	en segundo plano	im Hintergrund	в фоне	在后台	バックグラウンド
 w	In this browser.	Dans ce navigateur.	En este navegador.	In diesem Browser.	В этом браузере.	用于此浏览器。	このブラウザ用。
 w	In {0}	Dans {0}	En {0}	In {0}	В {0}	位于 {0}	{0} 内
@@ -1119,6 +1124,7 @@ w	Read-only: {0}	Lecture seule : {0}	Solo lectura: {0}	Nur lesen: {0}	Тольк
 w	Reasoning	Raisonnement	Razonamiento	Reasoning	Рассуждение	推理	推論
 w	reasoning	réflexion	razonamiento	Denken	размышления	推理	推論
 w	Reconnecting…	Reconnexion…	Reconectando…	Verbinde neu…	Переподключение…	正在重新连接…	再接続中…
+w	Refresh	Actualiser	Actualizar	Aktualisieren	Обновить	刷新	更新
 w	Reject with a message…	Refuser avec un message…	Rechazar con un mensaje…	Mit Nachricht ablehnen…	Отклонить с сообщением…	拒绝并附上消息…	メッセージを付けて拒否…
 w	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
 w	Remote: a URL	Distant : une URL	Remoto: una URL	Entfernt: eine URL	Удалённый: URL	远程：URL	リモート：URL

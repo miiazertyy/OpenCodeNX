@@ -697,6 +697,7 @@ std::string Engine::create_session(const std::string& parent_id, const std::stri
     s.parent_id = parent_id;
     s.created = s.updated = now_ms();
     s.title = title.empty() ? "New session - " + local_time_string(s.created) : title;
+    s.title_generated = !title.empty();   // a title given is the one wanted: none is written over it
     std::string a = agent.empty() ? config_.default_agent : agent;
     const AgentInfo* ai = agents_.get(a);
     if (!ai || ai->disabled || ai->hidden) a = "build";
@@ -734,6 +735,7 @@ std::vector<SessionSummary> Engine::list_sessions(bool include_children) {
             s.cost = m.cost;
             s.agent = m.agent;
             s.model = m.model;
+            s.cwd = m.cwd;
         }
         if (!include_children && !s.parent_id.empty()) continue;
         out.push_back(s);
@@ -1672,6 +1674,11 @@ bool Engine::push_user_message(const std::string& id, const PromptInput& in, boo
 
         MessageInfo u;
         u.id = new_id("msg");
+        if (in.message_id.size() > 4 && in.message_id.size() <= 64 && starts_with(in.message_id, "msg_") &&
+            std::all_of(in.message_id.begin(), in.message_id.end(),
+                        [](char c) { return isalnum((unsigned char)c) || c == '_' || c == '-'; }) &&
+            !s.message(in.message_id))
+            u.id = in.message_id;
         u.role = "user";
         u.agent = s.agent;
         u.model = s.model;

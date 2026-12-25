@@ -73,6 +73,7 @@
 #include "core/image.hpp"
 #include "platform/platform.hpp"
 #include "server/agentd.hpp"
+#include "server/api_v2.hpp"
 #include "server/server.hpp"
 #include "server/ftp_server.hpp"
 #ifndef __SWITCH__
@@ -16356,4 +16357,393 @@ TEST(server_mcp_routes) {
     srv.stop();
     e.shutdown();
     vfs::remove_tree("/mcps");
+}
+
+
+// ── OpenCode's /api, for OpenCode's phone app ──
+
+// A JSON Schema check with the keywords OpenCode's openapi.json uses, for
+// the copy of its shapes in tests/opencode_api (MIT, see the LICENSE there).
+struct ApiSchemas {
+    Json root;
+    bool ok = false;
+    std::vector<std::string> errors;
+    ApiSchemas() {
+#ifdef OC_SOURCE_DIR
+        std::ifstream f(std::string(OC_SOURCE_DIR) + "/tests/opencode_api/schemas.json");
+        std::stringstream ss;
+        ss << f.rdbuf();
+        ok = Json::parse(ss.str(), root, nullptr, false);
+#endif
+    }
+    const Json& ref(const std::string& r) {
+        static const std::string pre = "#/components/schemas/";
+        return root["components"]["schemas"][r.substr(pre.size())];
+    }
+    bool match(const Json& s, const Json& v, const std::string& at, std::vector<std::string>& why) {
+        if (s.is_null()) return true;
+        if (s.has("$ref")) return match(ref(s["$ref"].str()), v, at, why);
+        if (s.has("not")) {
+            std::vector<std::string> w;
+            if (match(s["not"], v, at, w)) { why.push_back(at + ": matches a 'not'"); return false; }
+        }
+        for (const char* k : {"anyOf", "oneOf"}) {
+            if (!s.has(k)) continue;
+            std::vector<std::string> all;
+            bool any = false;
+            for (const auto& b : s[k].elements()) {
+                std::vector<std::string> w;
+                if (match(b, v, at, w)) { any = true; break; }
+                all.insert(all.end(), w.begin(), w.end());
+            }
+            if (!any) {
+                why.push_back(at + ": no choice fits (" + (all.empty() ? "" : all[0]) + (all.size() > 1 ? "; " + all.back() : "") + ")");
+                return false;
+            }
+        }
+        if (s.has("allOf"))
+            for (const auto& b : s["allOf"].elements())
+                if (!match(b, v, at, why)) return false;
+        if (s.has("enum")) {
+            bool in = false;
+            for (const auto& x : s["enum"].elements()) in = in || x == v;
+            if (!in) { why.push_back(at + ": " + v.dump() + " not in " + s["enum"].dump()); return false; }
+        }
+        if (s.has("const") && !(s["const"] == v)) { why.push_back(at + ": not " + s["const"].dump()); return false; }
+        if (s.has("type")) {
+            std::vector<std::string> types;
+            if (s["type"].is_array()) for (const auto& t : s["type"].elements()) types.push_back(t.str());
+            else types.push_back(s["type"].str());
+            bool fit = false;
+            for (const auto& t : types)
+                fit = fit || (t == "null" && v.is_null()) || (t == "string" && v.is_string()) || (t == "boolean" && v.is_bool()) ||
+                      (t == "number" && v.is_number()) || (t == "integer" && v.is_number() && v.number() == (double)(int64_t)v.number()) ||
+                      (t == "object" && v.is_object()) || (t == "array" && v.is_array());
+            if (!fit) { why.push_back(at + ": " + utf8_truncate(v.dump(), 80) + " is not " + s["type"].dump()); return false; }
+        }
+        if (v.is_string() && s.has("pattern") && !std::regex_search(v.str(), std::regex(s["pattern"].str()))) {
+            why.push_back(at + ": '" + v.str() + "' doesn't match " + s["pattern"].str());
+            return false;
+        }
+        if (v.is_number()) {
+            if (s.has("minimum") && v.number() < s["minimum"].number()) { why.push_back(at + ": under the minimum"); return false; }
+            if (s.has("maximum") && v.number() > s["maximum"].number()) { why.push_back(at + ": over the maximum"); return false; }
+            if (s.has("exclusiveMinimum") && v.number() <= s["exclusiveMinimum"].number()) { why.push_back(at + ": too small"); return false; }
+        }
+        if (v.is_object()) {
+            for (const auto& r : s["required"].elements())
+                if (!v.has(r.str())) { why.push_back(at + ": no '" + r.str() + "'"); return false; }
+            for (const auto& kv : v.items()) {
+                const Json* ps = s["properties"].is_object() ? s["properties"].find(kv.first) : nullptr;
+                bool matched = ps != nullptr;
+                if (ps && !match(*ps, kv.second, at + "." + kv.first, why)) return false;
+                for (const auto& pp : s["patternProperties"].items())
+                    if (std::regex_search(kv.first, std::regex(pp.first))) {
+                        matched = true;
+                        if (!match(pp.second, kv.second, at + "." + kv.first, why)) return false;
+                    }
+                if (matched) continue;
+                const Json& ap = s["additionalProperties"];
+                if (ap.is_bool() && !ap.boolean() && (s.has("properties") || s.has("patternProperties"))) {
+                    why.push_back(at + ": '" + kv.first + "' isn't allowed");
+                    return false;
+                }
+                if (ap.is_object() && !match(ap, kv.second, at + "." + kv.first, why)) return false;
+            }
+        }
+        if (v.is_array()) {
+            size_t pre = s["prefixItems"].size();
+            for (size_t i = 0; i < v.size(); i++) {
+                const Json& is = i < pre ? s["prefixItems"][i] : s["items"];
+                if (is.is_bool() && !is.boolean()) { why.push_back(at + ": too many items"); return false; }
+                if (is.is_object() && !match(is, v[i], at + "[" + std::to_string(i) + "]", why)) return false;
+            }
+            if (s.has("minItems") && (int64_t)v.size() < s["minItems"].integer()) { why.push_back(at + ": too few items"); return false; }
+        }
+        return true;
+    }
+    bool route(const std::string& name, const Json& v) {
+        if (!root["routes"].has(name)) { errors.push_back(name + ": no such route in the copy"); return false; }
+        std::vector<std::string> why;
+        if (match(root["routes"][name], v, name, why)) return true;
+        errors.push_back(why.empty() ? name : why.back());
+        return false;
+    }
+    bool event(const Json& ev) {
+        std::string t = ev["type"].str();
+        if (!root["events"].has(t)) { errors.push_back(t + ": not an event OpenCode has"); return false; }
+        std::vector<std::string> why;
+        if (match(root["events"][t], ev, t, why)) return true;
+        errors.push_back(why.empty() ? t : why.back());
+        return false;
+    }
+};
+
+static std::string api_call(int port, const std::string& method, const std::string& path, const std::string& body,
+                            const std::string& token, int* status = nullptr) {
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_port = htons((uint16_t)port);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return ""; }
+    std::string req = method + " " + path + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: application/json\r\n" +
+                      (token.empty() ? "" : "Authorization: Basic " + base64_encode("opencode:" + token) + "\r\n") +
+                      "Accept: application/json\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+    send(fd, req.data(), req.size(), 0);
+    std::string out;
+    char buf[4096];
+    for (ssize_t n; (n = recv(fd, buf, sizeof buf, 0)) > 0;) out.append(buf, (size_t)n);
+    close(fd);
+    if (status) *status = out.size() > 12 ? atoi(out.c_str() + 9) : 0;
+    size_t h = out.find("\r\n\r\n");
+    return h == std::string::npos ? out : out.substr(h + 4);
+}
+
+// OpenCode's phone app pairs with the console's code and works a session
+// through OpenCode's newer API: every answer and every event has OpenCode's
+// shape, and the events tell the turn in OpenCode's order.
+TEST(api_v2_phone_app) {
+    ApiSchemas sc;
+    CHECK(sc.ok);
+    if (!sc.ok) return;
+    ScriptedLlm llm;
+    llm.replies = {
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_p1\",\"type\":\"function\",\"function\":{\"name\":\"read\","
+        "\"arguments\":\"{\\\"filePath\\\":\\\"/phone/notes.txt\\\"}\"}}]}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"It says \"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{\"content\":\"hello.\"}}]}\n\n"
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+    CHECK(llm.start());
+    vfs::remove_tree("/phone");
+    vfs::mkdirs("/phone/data/sessions");
+    vfs::mkdirs("/phone/sub");
+    vfs::write_file("/phone/notes.txt", "hello\n");
+    vfs::write_file("/phone/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/phone/data", "/");
+    e.config().server_pairing = true;
+    e.config().auto_approve = true;
+    Server srv(e);
+    int port = 0;
+    for (int p = 47901; p < 47921 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    int st = 0;
+
+    // Pairing: the code the console shows, once.
+    Json payload = Json::parse_or(srv.app_pair_payload());
+    std::string code = payload["code"].str();
+    CHECK(!code.empty() && payload["urls"].size() == 1 && starts_with(payload["urls"][0].str(), "http://"));
+    api_call(port, "GET", "/api/info", "", "", &st);
+    CHECK_EQ(st, 401);
+    Json tok = Json::parse_or(api_call(port, "GET", "/auth/connect/" + code, "", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK(sc.route("GET /auth/connect/{code}", tok));
+    std::string token = tok["token"].str();
+    CHECK(!token.empty());
+    api_call(port, "GET", "/auth/connect/" + code, "", "", &st);
+    CHECK_EQ(st, 401);   // one use
+    // A browser that opens OpenCode's pairing link goes on to the WebUI with the code.
+    {
+        std::string h2;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(connect(fd, (sockaddr*)&a, sizeof a) == 0);
+        std::string rq = "GET /auth/connect/AB12-CD34 HTTP/1.1\r\nHost: x\r\nAccept: text/html,*/*\r\nConnection: close\r\n\r\n";
+        send(fd, rq.data(), rq.size(), 0);
+        char b[2048];
+        for (ssize_t n; (n = recv(fd, b, sizeof b, 0)) > 0;) h2.append(b, (size_t)n);
+        close(fd);
+        CHECK(starts_with(h2, "HTTP/1.1 302") && contains(h2, "Location: /#pair=AB12CD34\r\n"));
+    }
+
+    auto get = [&](const std::string& path, const std::string& route, int want = 200) {
+        Json j = Json::parse_or(api_call(port, "GET", path, "", token, &st));
+        CHECK_EQ(st, want);
+        if (st == want && !route.empty()) CHECK(sc.route(route, j));
+        return j;
+    };
+    Json info = get("/api/info", "GET /api/info");
+    CHECK(starts_with(info["version"].str(), "2.4.5+opencodenx."));
+    get("/api/location?location%5Bdirectory%5D=%2Fphone", "GET /api/location");
+    get("/api/model", "GET /api/model");
+    get("/api/model/default", "GET /api/model/default");
+    get("/api/provider", "GET /api/provider");
+    Json agents = get("/api/agent", "GET /api/agent");
+    CHECK(agents["data"].size() >= 2);
+    get("/api/command", "GET /api/command");
+    get("/api/skill", "GET /api/skill");
+    get("/api/experimental/push", "GET /api/experimental/push");
+    get("/api/experimental/voice/models", "GET /api/experimental/voice/models");
+    Json fl = get("/api/fs/list?location%5Bdirectory%5D=%2Fphone", "GET /api/fs/list");
+    CHECK(contains(fl.dump(), "\"path\":\"sub\",\"type\":\"directory\"") && contains(fl.dump(), "\"notes.txt\""));
+    get("/api/fs/list?location%5Bdirectory%5D=%2Fphone&path=..%2F..", "", 400);
+
+    // The live events, as the app reads them.
+    std::mutex em;
+    std::vector<Json> events;
+    std::atomic<bool> stop{false};
+    std::thread sse([&] {
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return; }
+        std::string req = "GET /api/event?auth_token=" + base64_encode("opencode:" + token) + " HTTP/1.1\r\nHost: x\r\n\r\n";
+        send(fd, req.data(), req.size(), 0);
+        std::string buf;
+        char b[4096];
+        while (!stop) {
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, 100) <= 0) continue;
+            ssize_t n = recv(fd, b, sizeof b, 0);
+            if (n <= 0) break;
+            buf.append(b, (size_t)n);
+            for (size_t e2; (e2 = buf.find("\n\n")) != std::string::npos;) {
+                std::string frame = buf.substr(0, e2);
+                buf.erase(0, e2 + 2);
+                size_t d = frame.find("data: ");
+                if (d == std::string::npos) continue;
+                std::lock_guard<std::mutex> g(em);
+                events.push_back(Json::parse_or(frame.substr(d + 6)));
+            }
+        }
+        close(fd);
+    });
+    for (int i = 0; i < 50; i++) {
+        {
+            std::lock_guard<std::mutex> g(em);
+            if (!events.empty()) break;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
+    Json made = Json::parse_or(api_call(port, "POST", "/api/session",
+                                        "{\"title\":\"From the phone\",\"location\":{\"directory\":\"/phone\"}}", token, &st));
+    CHECK_EQ(st, 200);
+    CHECK(sc.route("POST /api/session", made));
+    std::string sid = made["data"]["id"].str();
+    CHECK_EQ(made["data"]["location"]["directory"].str(), std::string("/phone"));
+    api_call(port, "POST", "/api/session", "{\"location\":{\"directory\":\"/nowhere\"}}", token, &st);
+    CHECK_EQ(st, 404);
+
+    Json sent = Json::parse_or(api_call(port, "POST", "/api/session/" + sid + "/prompt",
+                                        "{\"id\":\"msg_phone1\",\"text\":\"What does the note say?\"}", token, &st));
+    CHECK_EQ(st, 200);
+    CHECK(sc.route("POST /api/session/{sessionID}/prompt", sent));
+    CHECK_EQ(sent["data"]["id"].str(), std::string("msg_phone1"));
+    for (int i = 0; i < 300; i++) {
+        bool idle = false;
+        {
+            std::lock_guard<std::mutex> g(em);
+            for (const auto& ev : events) idle = idle || ev["type"].str() == "session.idle";
+        }
+        if (idle) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+    Json msgs = get("/api/session/" + sid + "/message?order=asc", "GET /api/session/{sessionID}/message");
+    std::string kinds;
+    for (const auto& m : msgs["data"].elements()) kinds += m["type"].str() + " ";
+    CHECK_EQ(kinds, std::string("user assistant assistant idle "));
+    const Json& d = msgs["data"];
+    CHECK_EQ(d[0]["id"].str(), std::string("msg_phone1"));
+    CHECK_EQ(d[0]["text"].str(), std::string("What does the note say?"));
+    CHECK_EQ(d[1]["content"][0]["type"].str(), std::string("tool"));
+    CHECK_EQ(d[1]["content"][0]["state"]["status"].str(), std::string("completed"));
+    CHECK(contains(d[1]["content"][0]["state"]["content"][0]["text"].str(), "hello"));
+    CHECK_EQ(d[1]["finish"].str(), std::string("tool-calls"));
+    CHECK_EQ(d[2]["content"][0]["text"].str(), std::string("It says hello."));
+    CHECK_EQ(d[3]["outcome"].str(), std::string("succeeded"));
+    // Pages, newest first, and the cursor back.
+    Json p1 = get("/api/session/" + sid + "/message?limit=2", "GET /api/session/{sessionID}/message");
+    CHECK_EQ(p1["data"].size(), (size_t)2);
+    CHECK_EQ(p1["data"][0]["type"].str(), std::string("idle"));
+    Json p2 = get("/api/session/" + sid + "/message?cursor=" + p1["cursor"]["next"].str(), "GET /api/session/{sessionID}/message");
+    CHECK_EQ(p2["data"].size(), (size_t)2);
+    CHECK_EQ(p2["data"][1]["id"].str(), std::string("msg_phone1"));
+
+    get("/api/session?parentID=null", "GET /api/session");
+    Json one = get("/api/session/" + sid, "GET /api/session/{sessionID}");
+    CHECK_EQ(one["data"]["title"].str(), std::string("From the phone"));
+    get("/api/session/active", "GET /api/session/active");
+    get("/api/session/" + sid + "/inbox", "GET /api/session/{sessionID}/inbox");
+    get("/api/session/" + sid + "/permission", "GET /api/session/{sessionID}/permission");
+    get("/api/session/" + sid + "/form", "GET /api/session/{sessionID}/form");
+    get("/api/permission/request", "GET /api/permission/request");
+    Json projects = get("/api/project", "GET /api/project");
+    CHECK(contains(projects.dump(), "\"canonical\":\"/phone\""));
+    get("/api/session/ses_nope", "", 404);
+    Json fork = Json::parse_or(api_call(port, "POST", "/api/session/" + sid + "/fork", "{}", token, &st));
+    CHECK(st == 200 && sc.route("POST /api/session/{sessionID}/fork", fork));
+    Json intr = Json::parse_or(api_call(port, "POST", "/api/session/" + sid + "/interrupt", "{}", token, &st));
+    CHECK(st == 200 && sc.route("POST /api/session/{sessionID}/interrupt", intr) && !intr["interrupted"].boolean());
+    Json pc = Json::parse_or(api_call(port, "POST", "/api/pair", "{}", token, &st));
+    CHECK(st == 200 && sc.route("POST /api/pair", pc));
+    api_call(port, "PATCH", "/api/session/" + sid, "{\"title\":\"Renamed\"}", token, &st);
+    CHECK_EQ(st, 204);
+    std::this_thread::sleep_for(std::chrono::milliseconds(700));
+    stop = true;
+    sse.join();
+
+    std::string order;
+    {
+        std::lock_guard<std::mutex> g(em);
+        for (const auto& ev : events) {
+            CHECK(sc.event(ev));
+            std::string t = ev["type"].str();
+            if (t == "session.text.delta" && order.size() > 11 && order.compare(order.size() - 11, 11, "text.delta ") == 0) continue;
+            if (starts_with(t, "session.")) t = t.substr(8);
+            order += t + " ";
+        }
+    }
+    if (!contains(order, "step.ended tool.success ")) printf("    events: %s\n", order.c_str());
+    CHECK(contains(order, "server.connected created "));
+    CHECK(contains(order, "inbox.enqueued inbox.delivered "));
+    CHECK(contains(order, "execution.started"));
+    CHECK(contains(order, "step.started tool.input.started tool.input.ended tool.called step.ended tool.success "));
+    CHECK(contains(order, "step.started text.started text.delta text.ended step.ended"));
+    CHECK(contains(order, "status execution.succeeded idle"));
+    CHECK(contains(order, "renamed"));
+    for (const auto& err : sc.errors) printf("    schema: %s\n", err.c_str());
+    CHECK(sc.errors.empty());
+    srv.stop();
+}
+
+// Questions are OpenCode's forms, permissions its permission requests,
+// in the events and back.
+TEST(api_v2_forms) {
+    ApiSchemas sc;
+    CHECK(sc.ok);
+    if (!sc.ok) return;
+    Engine e;
+    e.init("/switch/OpenCodeNX", "/");
+    apiv2::Stream st(e);
+    std::vector<Json> out;
+    Json q = Json::parse_or(R"({"id":"que_1","sessionID":"ses_f","messageID":"msg_1","callID":"c1","questions":[
+        {"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"warm"},{"label":"Blue"}],"multiple":false},
+        {"question":"Which days?","header":"Days","options":[{"label":"Mon"},{"label":"Tue"}],"multiple":true}]})");
+    st.translate(Event{"question.asked", q}, out);
+    st.translate(Event{"question.replied", Json::parse_or(R"({"sessionID":"ses_f","requestID":"que_1","answers":[["Blue"],["Mon","Tue"]]})")}, out);
+    st.translate(Event{"permission.asked", Json::parse_or(R"({"id":"per_1","sessionID":"ses_f","messageID":"msg_1","callID":"c2","tool":"bash",
+        "permission":"bash","patterns":["rm x"],"always":["rm *"],"title":"rm x","metadata":{},"time":1})")}, out);
+    st.translate(Event{"permission.replied", Json::parse_or(R"({"sessionID":"ses_f","requestID":"per_1","reply":"once"})")}, out);
+    CHECK_EQ(out.size(), (size_t)4);
+    for (const auto& ev : out) CHECK(sc.event(ev));
+    CHECK_EQ(out[0]["data"]["form"]["fields"][1]["type"].str(), std::string("multiselect"));
+    CHECK_EQ(out[1]["data"]["answer"].dump(), std::string("{\"q0\":\"Blue\",\"q1\":[\"Mon\",\"Tue\"]}"));
+    CHECK_EQ(out[2]["data"]["source"]["id"].str(), std::string("c2"));
+    Json back = apiv2::answers_of(q["questions"], Json::parse_or(R"({"q0":"Red","q1":["Tue"]})"));
+    CHECK_EQ(back.dump(), std::string("[[\"Red\"],[\"Tue\"]]"));
+    for (const auto& err : sc.errors) printf("    schema: %s\n", err.c_str());
 }

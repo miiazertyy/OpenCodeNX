@@ -90,6 +90,10 @@ struct PromptInput {
     std::string model;              // provider/model; empty: agent/session/config
     std::string variant;            // model variant for this prompt (high, max...); empty: the one picked with /effort
     std::vector<Part> files;        // extra file parts (images, attachments)
+    // The user message's id when the client chose it (OpenCode's prompt
+    // id, so a retry finds the same message): "msg_" and letters, digits,
+    // _ or -. Empty, or one the session already has: a new one.
+    std::string message_id;
     bool synthetic = false;         // hidden in the UI
     // In the session's queue (Engine::queued): its id there, whether it joins
     // the running turn at the next step (steer), and whether it waits for

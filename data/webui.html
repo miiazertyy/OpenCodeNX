@@ -711,6 +711,8 @@ svg.i.only-m { display: none; }
 .form p { color: var(--muted); margin: 0 0 12px; font-size: 14px; }
 .form .note { color: var(--faint); font-size: 12px; }
 .devs .li { cursor: default; }
+.appqr { display: flex; align-items: flex-end; gap: 12px; margin: 4px 0 8px; }
+.appqr img { background: #fff; border-radius: 8px; padding: 6px; box-shadow: var(--shadow-xs, 0 0 0 1px var(--border)); }
 .dlg.palette { width: min(600px, 100%); }
 .dlg.palette .db { padding: 0; }
 .pin { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--bm); color: var(--icon-muted); }
@@ -4974,6 +4976,8 @@ async function settingsPage(page) {
       const ago = t => { const s = Math.max(0, (now() - t) / 1000); return s < 60 ? tr("just now") : s < 3600 ? tr("{0} min ago", Math.floor(s / 60)) : s < 86400 ? tr("{0} h ago", Math.floor(s / 3600)) : tr("{0} days ago", Math.floor(s / 86400)); };
       el.innerHTML = `<h2>${title}</h2>` +
         srow(tr("The console's address"), tr("Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console."), `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
+        `<h3>${tr("OpenCode's phone app")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("In OpenCode's app for iPhone, add a server and scan this code: the app then works with the console's sessions. The phone must be on the same network as the console, or on a VPN such as Tailscale that reaches it. A code works once and for 10 minutes.")}</p>` +
+        `<div class="appqr"><img id="appqr" alt="" width="168" height="168"><button class="btn ghost" id="appqrnew">${tr("Refresh")}</button></div>` +
         `<h3>${tr("Signed-in browsers")}</h3><div class="devs">` +
         (devs.length ? devs.map(d => srow(esc(d.name), tr("Seen {0}", ago(d.last_seen)), `<button class="btn ghost warn" data-rm="${esc(d.id)}">${tr("Remove")}</button>`)).join("") : `<p style="color:var(--faint);font-size:13px">${tr("None.")}</p>`) +
         `</div><h3>${tr("Paired PCs")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("On a PC, Mac or Linux box with OpenCodeNX, run {0} with the code shown on the console. The agent then runs commands there in its own shell, and the session's folder goes over and comes back.", `<code style="font-family:var(--mono)">opencodenx runner CODE</code>`)}</p><div class="devs" id="pcs">` +
@@ -4982,6 +4986,9 @@ async function settingsPage(page) {
       el.querySelectorAll("[data-rm]").forEach(b => b.onclick = async () => { await api("DELETE", "/pair/devices/" + b.dataset.rm).catch(fail); settingsPage("devices"); });
       el.querySelectorAll("[data-rmpc]").forEach(b => b.onclick = async () => { await api("DELETE", "/runner/" + b.dataset.rmpc).catch(fail); settingsPage("devices"); });
       $("#signout").onclick = () => { PW = ""; localStorage.removeItem("oc.pw"); closeModal(); location.reload(); };
+      const appqr = () => api("GET", "/pair/app.svg").then(svg => { if ($("#appqr")) $("#appqr").src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg); }).catch(fail);
+      $("#appqrnew").onclick = appqr;
+      appqr();
       break;
     }
     case "shortcuts": {

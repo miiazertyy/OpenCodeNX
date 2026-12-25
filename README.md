@@ -708,6 +708,27 @@ the card out:
 Both stay on across restarts until they are turned off, and only the SD
 card is shared (never the system's own partitions).
 
+### OpenCode's phone app
+
+OpenCode's own app for iPhone works with the console as with an OpenCode
+server: its sessions, their messages, the agent's answers as they come,
+permission prompts, questions, models and agents. The console speaks
+OpenCode's newer HTTP API (`/api`, with its event stream) next to the one
+the WebUI uses, and every answer is checked against OpenCode's published
+schema in the tests.
+
+1. In **+ › Phone & PC**, pick **OpenCode's phone app**: the QR code beside
+   the list becomes the app's (the WebUI shows it too, in **Settings ›
+   Phone & PC**).
+2. In the app, add a server and scan it. It signs in with that one-time
+   code, as with `opencode serve`.
+
+The phone has to reach the console's address, so it must be on the same
+Wi-Fi, or on a VPN such as Tailscale that reaches the console's network. OpenCode's own tunnel (the `opentunnel.xyz` addresses) is for its
+desktop server and doesn't reach a console. The console tells the app what
+it is (its version reads `2.4.5+opencodenx…`): it is OpenCodeNX answering
+in OpenCode's format, not OpenCode itself.
+
 ### A paired PC
 
 For what the console has no tools for (a compiler, `npm install` with

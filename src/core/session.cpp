@@ -831,6 +831,7 @@ SessionSummary SessionStore::summary(const SessionInfo& s) {
     o.parent_id = s.parent_id;
     o.agent = s.agent;
     o.model = s.model;
+    o.cwd = s.cwd;
     o.created = s.created;
     o.updated = s.updated;
     o.message_count = s.messages.size() + s.dropped;
@@ -878,6 +879,7 @@ void SessionStore::load_index() const {
         ie.s.parent_id = e["parentID"].str();
         ie.s.agent = e["agent"].str();
         ie.s.model = e["model"].str();
+        ie.s.cwd = e["cwd"].str();
         ie.s.created = e["created"].integer();
         ie.s.updated = e["updated"].integer();
         ie.s.message_count = (size_t)std::max<int64_t>(0, e["messages"].integer());
@@ -898,6 +900,7 @@ void SessionStore::save_index() const {
         if (!ie.s.parent_id.empty()) e["parentID"] = ie.s.parent_id;
         e["agent"] = ie.s.agent;
         e["model"] = ie.s.model;
+        if (!ie.s.cwd.empty() && ie.s.cwd != "/") e["cwd"] = ie.s.cwd;
         e["created"] = (double)ie.s.created;
         e["updated"] = (double)ie.s.updated;
         e["messages"] = (double)ie.s.message_count;
@@ -1445,6 +1448,7 @@ std::vector<SessionSummary> SessionStore::list() const {
         s.parent_id = j["parentID"].str();
         s.agent = j["agent"].str();
         s.model = j["model"].str();
+        s.cwd = j["cwd"].str();
         s.created = j["time"]["created"].integer();
         s.updated = j["time"]["updated"].integer();
         s.message_count = (size_t)std::max<int64_t>(0, j["__count"].integer());

@@ -1,6 +1,7 @@
 // server.cpp — see server.hpp.
 #include "server.hpp"
 #include "agentd.hpp"
+#include "api_v2.hpp"
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -31,6 +32,7 @@
 #include "../core/runner.hpp"
 #include "../core/updater.hpp"
 #include "../core/variant.hpp"
+#include "../ui/qrcodegen.hpp"
 #include "../core/util.hpp"
 #include "../core/vfs.hpp"
 #include "../platform/platform.hpp"
@@ -96,6 +98,7 @@ const char* status_text(int code) {
     switch (code) {
         case 200: return "OK";
         case 204: return "No Content";
+        case 302: return "Found";
         case 400: return "Bad Request";
         case 401: return "Unauthorized";
         case 403: return "Forbidden";
@@ -537,6 +540,86 @@ std::string Server::pair_url(const std::string& extra) {
     if (auth_required()) frag = "pair=" + clean_code(pairing_code());
     if (!extra.empty()) frag += (frag.empty() ? "" : "&") + extra;
     return url() + (frag.empty() ? "" : "#" + frag);
+}
+
+std::string Server::app_pair_payload() {
+    std::string base = url();
+    if (!base.empty() && base.back() == '/') base.pop_back();
+    Json urls = Json::array();
+    urls.push_back(base);
+    return Json::object().set("code", pairing_code()).set("urls", urls).dump();
+}
+
+// OpenCode's V2 event stream: the engine's events, translated for this
+// connection (apiv2::Stream keeps what it has told it), with a comment
+// every 15 s as OpenCode's server sends.
+void Server::api_events(int fd, const std::string& query) {
+    Engine& e = engine_;
+    apiv2::Stream st(e);
+    for (const auto& kv : split(query, '&', false)) {
+        size_t eq = kv.find('=');
+        if (eq == std::string::npos || kv.substr(0, eq) != "types") continue;
+        apiv2::Query one = apiv2::parse_query(kv);
+        for (const auto& t : split(one.get("types"), ',', false))
+            if (!t.empty()) st.types.insert(t);
+    }
+    std::mutex qm;
+    std::condition_variable qcv;
+    std::deque<Event> q;
+    bool overflow = false;
+    int sub = e.subscribe([&](const Event& ev) {
+        std::lock_guard<std::mutex> g(qm);
+        if (ev.type == "message.part.delta" && !q.empty() && q.back().type == ev.type) {
+            Json& last = q.back().properties;
+            const Json& now = ev.properties;
+            if (last["partID"].str() == now["partID"].str() && last["field"].str() == now["field"].str()) {
+                last["delta"] = last["delta"].str() + now["delta"].str();
+                return;
+            }
+        }
+        if (q.size() > 5000) { overflow = true; return; }
+        q.push_back(ev);
+        qcv.notify_one();
+    });
+    std::string h = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache, no-transform\r\n"
+                    "Connection: keep-alive\r\nAccess-Control-Allow-Origin: *\r\nX-Accel-Buffering: no\r\n"
+                    "X-Content-Type-Options: nosniff\r\n\r\n";
+    Json hello = st.connected();
+    hello["data"]["stream"] = hello["id"].str();
+    bool ok = send_str(fd, h) && send_str(fd, "data: " + hello.dump() + "\n\n");
+    auto last_beat = std::chrono::steady_clock::now();
+    std::vector<Json> evs;
+    while (ok && running_) {
+        std::deque<Event> batch;
+        {
+            std::unique_lock<std::mutex> lk(qm);
+            qcv.wait_for(lk, std::chrono::milliseconds(500), [&] { return !q.empty(); });
+            if (!q.empty() && q.back().type == "message.part.delta") {
+                lk.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(30));
+                lk.lock();
+            }
+            batch.swap(q);
+            if (overflow) { ok = false; break; }
+        }
+        std::string out;
+        for (const auto& ev : batch) {
+            evs.clear();
+            st.translate(ev, evs);
+            for (const auto& j : evs) out += "data: " + j.dump() + "\n\n";
+        }
+        if (!out.empty()) ok = send_str(fd, out);
+        if (ok && std::chrono::steady_clock::now() - last_beat > std::chrono::seconds(15)) {
+            ok = send_str(fd, ": heartbeat\n\n");
+            last_beat = std::chrono::steady_clock::now();
+        }
+        struct pollfd p{fd, POLLIN, 0};
+        if (ok && poll(&p, 1, 0) > 0) {
+            char c;
+            if (recv(fd, &c, 1, MSG_DONTWAIT) <= 0) ok = false;
+        }
+    }
+    e.unsubscribe(sub);
 }
 
 std::string Server::report_link() {
@@ -1099,6 +1182,35 @@ void Server::handle(int fd) {
         json(fd, Json::object().set("required", auth_required()).set("password", !password_.empty()).set("ask", true));
         return;
     }
+    // OpenCode's phone app: it scanned {"code", "urls"} (Phone & PC, "OpenCode
+    // app") and trades the code for a token it sends as Basic auth's password.
+    if (m == "GET" && starts_with(req.path, "/auth/connect/")) {
+        std::string code = req.path.substr(14), dec;
+        for (size_t i = 0; i < code.size(); i++) {
+            if (code[i] == '%' && i + 2 < code.size()) { dec += (char)strtol(code.substr(i + 1, 2).c_str(), nullptr, 16); i += 2; }
+            else dec += code[i];
+        }
+        // A browser that opened the link (OpenCode's own pairing link) goes on
+        // to the WebUI, which signs itself in with the code; an app asking
+        // for JSON gets its token.
+        std::string accept = req.header("accept");
+        if (!contains(accept, "json") && contains(accept, "text/html")) {
+            std::string c;
+            for (char ch : dec)
+                if (isalnum((unsigned char)ch)) c += (char)toupper((unsigned char)ch);
+            respond(fd, 302, "", "text/plain", "Location: /#pair=" + c.substr(0, 16) + "\r\n");
+            return;
+        }
+        std::string token = pair(dec, "OpenCode app");
+        if (token.empty()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            json(fd, Json::object().set("_tag", "UnauthorizedError")
+                         .set("message", "That code is not valid any more: open Phone & PC on the console and scan its OpenCode app code again."), 401);
+            return;
+        }
+        json(fd, Json::object().set("token", token));
+        return;
+    }
     // The sysmodule tells the headless agent to go: idle, or the app opening.
     if (agentd_ && m == "POST" && req.path == "/agentd/quit") {
         std::string tok = console::control_token(e);
@@ -1176,10 +1288,16 @@ void Server::handle(int fd) {
             size_t colon = dec.find(':');
             secret = colon == std::string::npos ? dec : dec.substr(colon + 1);
         } else if (starts_with(auth, "Bearer ")) secret = auth.substr(7);
-        else secret = req.param("password");
+        else if (!req.param("auth_token").empty()) {   // OpenCode's: base64 of "opencode:<token>"
+            std::string dec = base64_decode(req.param("auth_token"));
+            size_t colon = dec.find(':');
+            secret = colon == std::string::npos ? dec : dec.substr(colon + 1);
+        } else secret = req.param("password");
         bool ok = (!password_.empty() && secret == password_) || token_valid(secret);
         if (!ok) {
-            error(fd, 401, password_.empty() ? "sign in by scanning the QR code on the console" : "password required");
+            std::string why = password_.empty() ? "sign in by scanning the QR code on the console" : "password required";
+            if (starts_with(req.path, "/api/")) json(fd, Json::object().set("_tag", "UnauthorizedError").set("message", why), 401);
+            else error(fd, 401, why);
             return;
         }
     }
@@ -1187,6 +1305,30 @@ void Server::handle(int fd) {
 #ifndef OCNX_AGENTD
     if (m == "GET" && req.path == "/report.zip") { send_report(fd, e, "the WebUI"); return; }
 #endif
+
+    // ── OpenCode's newer API (/api/...), for OpenCode's phone app ──
+    if (starts_with(req.path, "/api/")) {
+        if (m == "GET" && req.path == "/api/event") { api_events(fd, req.query); return; }
+        if (m == "POST" && req.path == "/api/pair") {
+            std::string code = pairing_code();
+            int64_t left;
+            {
+                Lock lk(pair_mu_);
+                left = std::max<int64_t>(0, (pair_code_ms_ + 10 * 60 * 1000 - now_ms()) / 1000);
+            }
+            json(fd, Json::object().set("code", code).set("expires_in", (double)left));
+            return;
+        }
+        apiv2::Reply r;
+        std::string base = url();
+        if (!base.empty() && base.back() == '/') base.pop_back();
+        if (apiv2::route(e, m, req.path, apiv2::parse_query(req.query), body, {base}, r)) {
+            respond(fd, r.status, r.body);
+            return;
+        }
+        json(fd, Json::object().set("_tag", "NotFoundError").set("message", "No such route: " + m + " " + req.path), 404);
+        return;
+    }
 
     // ── Updates (the console installs them when the app closes) ──
     if (m == "GET" && req.path == "/update") { json(fd, updater::status_json()); return; }
@@ -1382,6 +1524,24 @@ void Server::handle(int fd) {
             arr.push_back(j);
         }
         json(fd, arr);
+        return;
+    }
+    // The QR code OpenCode's phone app scans, for the WebUI to show.
+    if (m == "GET" && req.path == "/pair/app.svg") {
+        std::string svg;
+        try {
+            auto q = qrcodegen::QrCode::encodeText(app_pair_payload().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            int n = q.getSize(), b = 2;
+            std::string d;
+            for (int y = 0; y < n; y++)
+                for (int x = 0; x < n; x++)
+                    if (q.getModule(x, y)) d += "M" + std::to_string(x + b) + " " + std::to_string(y + b) + "h1v1h-1z";
+            std::string w = std::to_string(n + 2 * b);
+            svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 " + w + " " + w + "\" shape-rendering=\"crispEdges\">"
+                  "<rect width=\"" + w + "\" height=\"" + w + "\" fill=\"#fff\"/><path d=\"" + d + "\" fill=\"#000\"/></svg>";
+        } catch (const std::exception&) {}
+        if (svg.empty()) respond(fd, 500, "{\"error\":\"no QR code\"}", "application/json");
+        else respond(fd, 200, svg, "image/svg+xml", "Cache-Control: no-store\r\n");
         return;
     }
     if (m == "DELETE" && parts.size() == 3 && parts[0] == "pair" && parts[1] == "devices") {

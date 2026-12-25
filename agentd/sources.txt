@@ -66,5 +66,7 @@ src/core/tools/sysmodules_tool.cpp
 src/core/tools/switch_tools.cpp
 src/core/tools/mcp_tool.cpp
 src/server/server.cpp
+src/server/api_v2.cpp
+src/ui/qrcodegen.cpp
 src/server/agentd.cpp
 src/server/agentd_stubs.cpp

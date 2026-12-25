@@ -55,6 +55,9 @@ public:
     bool auth_required() const;
     std::string pairing_code();                 // e.g. "7KQ4-M2XD", renewed after use or 10 minutes
     std::string pair_url(const std::string& extra = "");   // url() + #pair=CODE[&extra]
+    // What OpenCode's phone app scans (OpenCode's own `opencode pair` code):
+    // {"code": the pairing code, "urls": [this server]}.
+    std::string app_pair_payload();
     // Trades a code for a device token; "" when the code is wrong.
     std::string pair(const std::string& code, const std::string& device_name);
     void renew_pairing_code();
@@ -109,6 +112,7 @@ private:
     std::atomic<int64_t> last_request_ms_{0}, last_action_ms_{0};
     std::atomic<int> quit_{0};
     void handle(int fd);
+    void api_events(int fd, const std::string& query);   // GET /api/event (api_v2.hpp)
     void load_devices();   // with pair_mu_ held
     void save_devices();   // with pair_mu_ held
 
