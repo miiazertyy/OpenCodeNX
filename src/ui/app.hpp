@@ -257,7 +257,7 @@ private:
     // Returns the lines' height; draws only the `max_lines` around the cursor.
     int draw_editor(const kb::Editor& ed, int x, int y, int w, int max_lines, bool caret, bool secret, uint32_t fg);
     uint64_t visual_key() const;
-    void draw_spinner(int x, int y, uint32_t color);
+    void draw_spinner(int x, int y, uint32_t color, uint32_t bg = 0);
     // A logo "pixel" is pw by ph (a column by half a row, as OpenCode's
     // half-block logo); returns the right edge.
     int draw_wordmark(int x, int y, int pw, int ph, bool nx);

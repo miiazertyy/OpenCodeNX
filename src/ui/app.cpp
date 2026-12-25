@@ -1575,10 +1575,14 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
     int tx = bx + 3 * cw, ty = by + prompt_pad();
     bool editing = typing() && modals_.empty();
     bool caret = editing && blink_on(frame_ms_);
-    if (in_.empty()) {
+    if (in_.empty() && busy_) {
+        // While the agent works OpenCode's prompt is empty but for the
+        // terminal's blinking block cursor.
+        if (blink_on(frame_ms_)) g_.fill(tx, ty + 2, cw, lh - 2, th.text);
+        in_lines_.clear();
+    } else if (in_.empty()) {
         size_t ne = sizeof(kExamples) / sizeof(kExamples[0]);
         std::string ph = T("Ask anything… \"{0}\"", {T(kExamples[example_ % ne])});
-        if (busy_) ph = T("The agent is working. You can queue another prompt…");
         g_.text(tx, ty + 1, ph, th.muted, kRegular, bw - 5 * cw);
         if (caret) g_.fill(tx - 4, ty + 3, 2, lh - 6, th.primary);
         in_lines_.clear();
@@ -1615,40 +1619,18 @@ void App::draw_prompt(int bx, int by, int bw, int bh) {
         }
     }
 
-    if (busy_) {
-        int rx = bx + bw - 2 * cw;
-        int hw = hint_width(g_, "B", T("interrupt"));
-        hint(rx - hw + g_.char_w() * 3, iy, "B", T("interrupt"), [this] {
-            last_b_ = frame_ms_;
-            press(Btn::B);
-        });
-        rx -= hw;
-        std::string retry;
-        {
-            std::lock_guard<std::mutex> lk(toast_mu_);
-            retry = retry_msg_;
-        }
-        std::string st = retry.empty() ? fmt_duration(frame_ms_ - (turn_start_ > 0 ? turn_start_ : busy_since_)) : retry;
-        int sw = g_.width(st);
-        if (rx - sw > x + 120) {
-            rx -= sw;
-            g_.text(rx, iy, st, retry.empty() ? th.muted : th.warning);
-            rx -= g_.char_w() * 2;
-        }
-        rx -= 8 * 10;
-        if (rx > x + 20) draw_spinner(rx, iy + lh / 2 - 3, ac);
-    }
 }
 
-void App::draw_spinner(int x, int y, uint32_t color) {
+void App::draw_spinner(int x, int y, uint32_t color, uint32_t bg) {
     const Theme& th = *th_;
+    if (!bg) bg = th.panel;
     const int n = 8, sz = 7, gap = 3;
     int pos = (int)((frame_ms_ / 90) % (2 * n - 2));
     if (pos >= n) pos = 2 * n - 2 - pos;
     for (int i = 0; i < n; i++) {
         int d = std::abs(i - pos);
         float t = d == 0 ? 1.0f : d == 1 ? 0.55f : d == 2 ? 0.25f : 0.08f;
-        g_.fill(x + i * (sz + gap), y, sz, sz, blend(th.panel, color, t));
+        g_.fill(x + i * (sz + gap), y, sz, sz, blend(bg, color, t));
     }
 }
 
@@ -1660,10 +1642,26 @@ void App::draw_status() {
     int y = y0;   // the row under the prompt; a blank row below it
     int cw = g_.char_w();
 
-    // Left: where the agent works, like OpenCode's "~/project:branch".
+    // Left: where the agent works, like OpenCode's "~/project:branch";
+    // while it works, OpenCode's spinner and "esc interrupt" in its place.
     int x0 = 2 * cw;
-    int x = g_.text(x0, y, vfs::display(cwd_), th.muted);
-    add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
+    int x = x0;
+    if (busy_) {
+        draw_spinner(x, y + g_.line_h() / 2 - 3, agent_color(agent_), th.bg);
+        x = hint(x + 8 * 10 + cw, y, "B", T("interrupt"), [this] {
+            last_b_ = frame_ms_;
+            press(Btn::B);
+        }) - cw * 3;
+        std::string retry;
+        {
+            std::lock_guard<std::mutex> lk(toast_mu_);
+            retry = retry_msg_;
+        }
+        if (!retry.empty()) x = g_.text(x + cw * 3, y, retry, th.warning);
+    } else {
+        x = g_.text(x0, y, vfs::display(cwd_), th.muted);
+        add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
+    }
     if (changed_files_ > 0) {
         int cx = x + cw * 3;
         x = g_.text(cx, y, count_text(changed_files_, T("{0} file changed"), T("{0} files changed")), th.warning);
