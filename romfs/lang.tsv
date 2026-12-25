@@ -797,7 +797,6 @@ o	The sysmodule ended	Le sysmodule s'est arrêté	El sysmodule se cerró	Das Sys
 o	The sysmodule ended: {0}. Open OpenCodeNX to start it again.	Le sysmodule s'est arrêté : {0}. Ouvrez OpenCodeNX pour le relancer.	El sysmodule se cerró: {0}. Abre OpenCodeNX para iniciarlo otra vez.	Das Sysmodule wurde beendet: {0}. Öffne OpenCodeNX, um es neu zu starten.	Системный модуль завершился: {0}. Откройте OpenCodeNX, чтобы запустить его снова.	系统模块已结束：{0}。打开 OpenCodeNX 重新启动它。	システムモジュールが終了しました：{0}。OpenCodeNX を開くと再び起動します。
 o	The sysmodule isn't answering: open OpenCodeNX to start it	Le sysmodule ne répond pas : ouvrez OpenCodeNX pour le lancer	El sysmodule no responde: abre OpenCodeNX para iniciarlo	Das Sysmodule antwortet nicht: Öffne OpenCodeNX, um es zu starten	Системный модуль не отвечает: откройте OpenCodeNX, чтобы запустить его	系统模块无响应：打开 OpenCodeNX 来启动它	システムモジュールが応答しません：OpenCodeNX を開いて起動してください
 o	This agent's OpenCodeNX is older: update it to pick the model here	L'OpenCodeNX de cet agent est plus ancien : mettez-le à jour pour choisir le modèle ici	El OpenCodeNX de este agente es más antiguo: actualízalo para elegir el modelo aquí	Das OpenCodeNX dieses Agenten ist älter: Aktualisiere es, um hier das Modell zu wählen	У этого агента старый OpenCodeNX: обновите его, чтобы выбирать модель здесь	此代理的 OpenCodeNX 版本较旧：更新后可在这里选择模型	このエージェントの OpenCodeNX は古い版です：更新するとここでモデルを選べます
-o	Thought	A réfléchi	Pensó	Nachgedacht	Размышление	已思考	思考済み
 o	Thought for {0}	A réfléchi {0}	Pensó {0}	{0} nachgedacht	Размышление: {0}	思考了 {0}	{0} 思考
 o	Try again	Réessaie	Inténtalo otra vez	Noch einmal	Попробуй ещё раз	再试一次	もう一度試して
 o	Type	Écrire	Escribir	Tippen	Ввести	输入	入力
@@ -835,6 +834,7 @@ ow	On	Activé	Activado	An	Вкл	开	オン
 ow	Once	Une fois	Una vez	Einmal	Один раз	一次	一度
 ow	Play	Écouter	Reproducir	Abspielen	Воспроизвести	播放	再生
 ow	The sysmodule isn't answering	Le sysmodule ne répond pas	El sysmodule no responde	Das Sysmodule antwortet nicht	Системный модуль не отвечает	系统模块无响应	システムモジュールが応答しません
+ow	Thought	A réfléchi	Pensó	Nachgedacht	Размышление	已思考	思考済み
 ow	Working	En cours	Trabajando	In Arbeit	Работает	工作中	作業中
 w	 in {0}	 dans {0}	 en {0}	 in {0}	 в {0}	 （位于 {0}）	 （{0} 内）
 w	1. Open this link (here or on any device) and sign in with your Claude account:	1. Ouvrez ce lien (ici ou sur n'importe quel appareil) et connectez-vous à votre compte Claude :	1. Abre este enlace (aquí o en cualquier dispositivo) e inicia sesión con tu cuenta de Claude:	1. Öffne diesen Link (hier oder auf einem beliebigen Gerät) und melde dich mit deinem Claude-Konto an:	1. Откройте эту ссылку (здесь или на любом устройстве) и войдите в свой аккаунт Claude:	1. 打开此链接（在此处或任何设备上），用你的 Claude 账号登录：	1. このリンクを（ここか他の端末で）開き、Claude アカウントでログインします：
@@ -939,6 +939,7 @@ w	Download as Markdown	Télécharger en Markdown	Descargar como Markdown	Als Mar
 w	Downloads the latest release and checks it; installs nothing	Télécharge la dernière version et la vérifie ; n'installe rien	Descarga la última versión y la comprueba; no instala nada	Lädt die neueste Version herunter und prüft sie; installiert nichts	Скачивает последнюю версию и проверяет её; ничего не устанавливает	下载最新版本并检查，不会安装	最新版をダウンロードして確認します。インストールはしません
 w	Edit automation	Modifier l'automatisation	Editar la automatización	Automatisierung bearbeiten	Изменить автоматизацию	编辑自动化	オートメーションを編集
 w	Edit {0}	Modifier {0}	Editar {0}	{0} bearbeiten	Изменить {0}	编辑 {0}	{0} を編集
+w	Edited	Modifié	Editó	Bearbeitet	Изменено	已编辑	編集
 w	Empty folder	Dossier vide	Carpeta vacía	Leerer Ordner	Пустая папка	空文件夹	空のフォルダー
 w	Environment	Environnement	Entorno	Umgebung	Окружение	环境变量	環境変数
 w	Every	Toutes les	Cada	Alle	Каждые	每隔	間隔
@@ -953,6 +954,8 @@ w	Every {0} hours	Toutes les {0} heures	Cada {0} horas	Alle {0} Stunden	Кажд
 w	Every {0} minutes	Toutes les {0} minutes	Cada {0} minutos	Alle {0} Minuten	Каждые {0} мин	每 {0} 分钟	{0} 分ごと
 w	Expand all	Tout développer	Expandir todo	Alle ausklappen	Развернуть всё	全部展开	すべて展開
 w	Expert mode	Mode expert	Modo experto	Expertenmodus	Режим эксперта	专家模式	エキスパートモード
+w	Explored	Exploré	Exploró	Erkundet	Изучено	已探索	探索
+w	Exploring	Exploration	Explorando	Wird erkundet	Исследование	正在探索	探索中
 w	Export	Exporter	Exportar	Exportieren	Экспортировать	导出	エクスポート
 w	Export as Markdown	Exporter en Markdown	Exportar como Markdown	Als Markdown exportieren	Экспорт в Markdown	导出为 Markdown	Markdown で書き出す
 w	Extensions	Extensions	Extensiones	Erweiterungen	Расширения	扩展	拡張機能
@@ -1021,6 +1024,7 @@ w	Local network	Réseau local	Red local	Lokales Netzwerk	Локальная се
 w	Local: a command the console runs	Local : une commande que la console exécute	Local: un comando que ejecuta la consola	Lokal: ein Befehl, den die Konsole ausführt	Локальный: команда, которую запускает консоль	本地：由主机运行的命令	ローカル：本体が実行するコマンド
 w	Log in	Se connecter	Iniciar sesión	Anmelden	Войти	登录	ログイン
 w	log in with claude.ai or add a key	se connecter avec claude.ai ou ajouter une clé	inicia sesión con claude.ai o añade una clave	mit claude.ai anmelden oder einen Schlüssel hinzufügen	войти через claude.ai или добавить ключ	用 claude.ai 登录或添加密钥	claude.ai でログインするかキーを追加
+w	Making edits	Application des modifications	Realizando ediciones	Änderungen werden vorgenommen	Внесение изменений	正在修改	編集を実行中
 w	Making it…	Création…	Creando…	Wird erstellt…	Создаётся…	正在生成…	作成中…
 w	Messages	Messages	Mensajes	Nachrichten	Сообщения	消息	メッセージ
 w	Middle click	Clic du milieu	Clic central	Mittelklick	Щелчок средней кнопкой	中键点击	中クリック
@@ -1110,6 +1114,7 @@ w	Previous 7 days	7 derniers jours	Últimos 7 días	Letzte 7 Tage	Последн
 w	Projects	Projets	Proyectos	Projekte	Проекты	项目	プロジェクト
 w	Providers	Fournisseurs	Proveedores	Anbieter	Провайдеры	提供商	プロバイダー
 w	Queue	Mettre en attente	Poner en cola	In Warteschlange stellen	Поставить в очередь	加入队列	キューに追加
+w	Ran	Exécuté	Ejecutó	Ausgeführt	Выполнено	已运行	実行
 w	Read-only: {0}	Lecture seule : {0}	Solo lectura: {0}	Nur lesen: {0}	Только чтение: {0}	只读：{0}	読み取り専用：{0}
 w	Reasoning	Raisonnement	Razonamiento	Reasoning	Рассуждение	推理	推論
 w	reasoning	réflexion	razonamiento	Denken	размышления	推理	推論
@@ -1127,6 +1132,7 @@ w	Review	Revue	Revisión	Überprüfung	Проверка	审查	レビュー
 w	Run it in nxsh, the console's shell (on the console it always is)	L'exécuter dans nxsh, le shell de la console (toujours le cas sur la console)	Ejecutarlo en nxsh, el shell de la consola (en la consola siempre es así)	In nxsh ausführen, der Shell der Konsole (auf der Konsole immer so)	Запускать в nxsh, оболочке консоли (на консоли так всегда)	在主机的 shell nxsh 中运行（在主机上始终如此）	本体のシェル nxsh で実行（本体では常にそうなります）
 w	Run now	Exécuter	Ejecutar ahora	Jetzt ausführen	Запустить	立即运行	今すぐ実行
 w	Running	En cours	En ejecución	Läuft	Выполняется	运行中	実行中
+w	Running commands	Exécution des commandes	Ejecutando comandos	Befehle werden ausgeführt	Выполнение команд	正在运行命令	コマンドを実行中
 w	Running…	En cours…	En curso…	Läuft…	Выполняется…	运行中…	実行中…
 w	Runs in	Dossier	Carpeta	Läuft in	Папка	运行位置	実行場所
 w	Runs on the console while OpenCodeNX is open; a run missed while it was closed is skipped. Tools still ask for permission unless auto-approve is on.	S'exécute sur la console tant qu'OpenCodeNX est ouvert ; une exécution manquée pendant sa fermeture est sautée. Les outils demandent toujours l'autorisation, sauf avec l'auto-approbation.	Se ejecuta en la consola mientras OpenCodeNX está abierto; una ejecución perdida mientras estaba cerrado se salta. Las herramientas siguen pidiendo permiso salvo con la autoaprobación.	Läuft auf der Konsole, solange OpenCodeNX offen ist; ein währenddessen verpasster Lauf wird übersprungen. Werkzeuge fragen weiterhin um Erlaubnis, außer beim automatischen Erlauben.	Работает на консоли, пока открыт OpenCodeNX; запуск, пропущенный, пока он был закрыт, не повторяется. Инструменты по-прежнему просят разрешение, если авторазрешение выключено.	OpenCodeNX 打开时在主机上运行；关闭期间错过的运行会跳过。除非开启自动批准，工具仍会请求权限。	OpenCodeNX を開いている間、本体で実行されます。閉じている間に逃した実行は飛ばします。自動承認がオフなら、ツールは許可を求めます。
@@ -1233,6 +1239,7 @@ w	This is {0}	Version actuelle : {0}	Versión actual: {0}	Aktuelle Version: {0}	
 w	this link	ce lien	este enlace	diesen Link	эту ссылку	此链接	このリンク
 w	This model needs a key. {0} or pick a free model.	Ce modèle demande une clé. {0} ou choisir un modèle gratuit.	Este modelo necesita una clave. {0} o elegir un modelo gratuito.	Dieses Modell braucht einen Schlüssel. {0} oder ein kostenloses Modell wählen.	Этой модели нужен ключ. {0} или выбрать бесплатную модель.	此模型需要密钥。{0}，或选择免费模型。	このモデルにはキーが必要です。{0}するか、無料モデルを選んでください。
 w	This session works there from now on, and new sessions start there.	Cette session y travaille désormais, et les nouvelles sessions y démarrent.	Esta sesión trabaja ahí desde ahora, y las sesiones nuevas empiezan ahí.	Diese Sitzung arbeitet ab jetzt dort, und neue Sitzungen starten dort.	Теперь этот сеанс работает там, и новые сеансы начинаются там.	此会话今后在那里工作，新会话也从那里开始。	このセッションは今後そこで作業し、新しいセッションもそこから始まります。
+w	Thoughts	Pensées	Pensamientos	Gedanken	Мысли	思考	思考
 w	Thu	Jeu	Jue	Do	Чт	周四	木
 w	Time	Heure	Hora	Uhrzeit	Время	时间	時刻
 w	To-dos	À faire	Pendientes	Aufgaben	Дела	待办	ToDo
@@ -1257,6 +1264,7 @@ w	Unsaved	Non enregistré	Sin guardar	Nicht gespeichert	Не сохранено	
 w	Uploaded to {0}	Envoyé vers {0}	Subido a {0}	Hochgeladen nach {0}	Загружено в {0}	已上传到 {0}	{0} にアップロードしました
 w	Use one session for every run	Utiliser une seule session pour toutes les exécutions	Usar una sola sesión para todas las ejecuciones	Eine Sitzung für alle Läufe verwenden	Один сеанс для всех запусков	每次运行都用同一个会话	毎回同じセッションを使う
 w	Use {0} to attach an image or upload a file to the SD card	Utilisez {0} pour joindre une image ou envoyer un fichier sur la carte SD	Usa {0} para adjuntar una imagen o subir un archivo a la tarjeta SD	Mit {0} ein Bild anhängen oder eine Datei auf die SD-Karte hochladen	Нажмите {0}, чтобы прикрепить картинку или загрузить файл на SD-карту	用 {0} 附加图片或把文件上传到 SD 卡	{0} で画像を添付、またはファイルを SD カードにアップロード
+w	Used	Utilisé	Usó	Verwendet	Использовано	已使用	使用
 w	Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.	Utilise votre abonnement Claude Pro/Max. La connexion est enregistrée dans auth.json sur la carte SD.	Usa tu suscripción Claude Pro/Max. El inicio de sesión se guarda en auth.json en la tarjeta SD.	Nutzt dein Claude-Pro/Max-Abo. Die Anmeldung wird in auth.json auf der SD-Karte gespeichert.	Используется ваша подписка Claude Pro/Max. Вход хранится в auth.json на SD-карте.	使用你的 Claude Pro/Max 订阅。登录信息保存在 SD 卡的 auth.json 中。	Claude Pro/Max のサブスクリプションを使います。ログイン情報は SD カードの auth.json に保存されます。
 w	Variant	Variante	Variante	Variante	Вариант	变体	バリアント
 w	vision	vision	visión	Bilder	картинки	视觉	画像入力
@@ -1288,6 +1296,11 @@ w	{0} and everything in it will be deleted.	{0} et tout son contenu seront suppr
 w	{0} at {1}	{0} à {1}	{0} a las {1}	{0} um {1}	{0} в {1}	{0} {1}	{0} {1}
 w	{0} attachment	{0} pièce jointe	{0} adjunto	{0} Anhang	вложений: {0}	{0} 个附件	添付 {0} 件
 w	{0} attachments	{0} pièces jointes	{0} adjuntos	{0} Anhänge	вложений: {0}	{0} 个附件	添付 {0} 件
+w	{0} command	{0} commande	{0} comando	{0} Befehl	команд: {0}	{0} 条命令	{0}件のコマンド
+w	{0} commands	{0} commandes	{0} comandos	{0} Befehle	команд: {0}	{0} 条命令	{0}件のコマンド
+w	{0} edited file	{0} fichier modifié	{0} archivo editado	{0} bearbeitete Datei	изменённых файлов: {0}	{0} 个已编辑文件	{0}件の編集済みファイル
+w	{0} edited files	{0} fichiers modifiés	{0} archivos editados	{0} bearbeitete Dateien	изменённых файлов: {0}	{0} 个已编辑文件	{0}件の編集済みファイル
+w	{0} failed	{0} en échec	{0} fallidos	{0} fehlgeschlagen	С ошибкой: {0}	{0} 个失败	{0}件失敗
 w	{0} goes back to how it was before this session changed it. The other files stay as they are.	{0} redevient comme avant les changements de cette session. Les autres fichiers restent tels quels.	{0} vuelve a como estaba antes de los cambios de esta sesión. Los demás archivos se quedan como están.	{0} wird wieder so, wie es vor dieser Sitzung war. Die anderen Dateien bleiben, wie sie sind.	{0} станет таким, как до изменений этого сеанса. Остальные файлы останутся как есть.	{0} 会恢复到此会话更改之前的样子。其他文件保持不变。	{0} はこのセッションが変更する前の状態に戻ります。他のファイルはそのままです。
 w	{0} has unsaved changes.	{0} a des changements non enregistrés.	{0} tiene cambios sin guardar.	{0} hat nicht gespeicherte Änderungen.	В {0} есть несохранённые изменения.	{0} 有未保存的更改。	{0} に未保存の変更があります。
 w	{0} installs when OpenCodeNX closes on the console	{0} s'installe à la fermeture d'OpenCodeNX sur la console	{0} se instala al cerrar OpenCodeNX en la consola	{0} wird installiert, wenn OpenCodeNX auf der Konsole geschlossen wird	{0} установится, когда OpenCodeNX закроется на консоли	{0} 会在主机上的 OpenCodeNX 关闭时安装	{0} は本体で OpenCodeNX を閉じるとインストールされます
@@ -1295,16 +1308,28 @@ w	{0} is the latest	{0} est la dernière version	{0} es la última versión	{0} 
 w	{0} line	{0} ligne	{0} línea	{0} Zeile	строк: {0}	{0} 行	{0} 行
 w	{0} lines	{0} lignes	{0} líneas	{0} Zeilen	строк: {0}	{0} 行	{0} 行
 w	{0} of {1} done	{0} sur {1} faites	{0} de {1} hechos	{0} von {1} erledigt	готово {0} из {1}	已完成 {0}/{1}	{1} 件中 {0} 件完了
+w	{0} page	{0} page	{0} página	{0} Seite	страниц: {0}	{0} 个页面	{0}ページ
+w	{0} pages	{0} pages	{0} páginas	{0} Seiten	страниц: {0}	{0} 个页面	{0}ページ
 w	{0} providers	{0} fournisseurs	{0} proveedores	{0} Anbieter	провайдеров: {0}	{0} 个提供商	プロバイダー {0} 件
+w	{0} read	{0} lecture	{0} lectura	{0} Lesevorgang	чтений: {0}	{0} 次读取	{0}件の読み取り
+w	{0} reads	{0} lectures	{0} lecturas	{0} Lesevorgänge	чтений: {0}	{0} 次读取	{0}件の読み取り
 w	{0} run	{0} exécution	{0} ejecución	{0} Lauf	запусков: {0}	运行 {0} 次	{0} 回実行
 w	{0} running	{0} en cours	{0} en curso	{0} laufen	выполняется: {0}	{0} 个运行中	{0} 件実行中
 w	{0} runs	{0} exécutions	{0} ejecuciones	{0} Läufe	запусков: {0}	运行 {0} 次	{0} 回実行
+w	{0} search	{0} recherche	{0} búsqueda	{0} Suche	поисков: {0}	{0} 次搜索	{0}件の検索
+w	{0} searches	{0} recherches	{0} búsquedas	{0} Suchen	поисков: {0}	{0} 次搜索	{0}件の検索
+w	{0} skill	{0} compétence	{0} habilidad	{0} Fähigkeit	навыков: {0}	{0} 个技能	{0}件のスキル
+w	{0} skills	{0} compétences	{0} habilidades	{0} Fähigkeiten	навыков: {0}	{0} 个技能	{0}件のスキル
 w	{0} to go	encore {0}	faltan {0}	noch {0}	осталось: {0}	还剩 {0} 项	残り {0} 件
 w	{0} tool	{0} outil	{0} herramienta	{0} Werkzeug	инструментов: {0}	{0} 个工具	ツール {0} 個
+w	{0} web search	{0} recherche Web	{0} búsqueda web	{0} Websuche	веб-поисков: {0}	{0} 次网页搜索	{0}件のWeb検索
+w	{0} web searches	{0} recherches Web	{0} búsquedas web	{0} Websuchen	веб-поисков: {0}	{0} 次网页搜索	{0}件のWeb検索
 w	{0} will be deleted.	{0} sera supprimé.	{0} se eliminará.	{0} wird gelöscht.	{0} будет удалён.	{0} 将被删除。	{0} が削除されます。
 w	{0}d ago	il y a {0} j	hace {0} d	vor {0} T.	{0} дн. назад	{0} 天前	{0} 日前
 w	{0}h ago	il y a {0} h	hace {0} h	vor {0} Std.	{0} ч назад	{0} 小时前	{0} 時間前
 w	{0}m ago	il y a {0} min	hace {0} min	vor {0} Min.	{0} мин назад	{0} 分钟前	{0} 分前
+w	{0}m {1}s	{0} min {1} s	{0}m {1}s	{0}m {1}s	{0} мин {1} с	{0} 分钟 {1} 秒	{0}分 {1}秒
+w	{0}s	{0} s	{0}s	{0}s	{0} с	{0} 秒	{0}秒
 w	“Allow always” allows: {0}	« Toujours autoriser » autorise : {0}	«Permitir siempre» permite: {0}	„Immer erlauben“ erlaubt: {0}	«Разрешать всегда» разрешает: {0}	“始终允许”会允许：{0}	「常に許可」の対象：{0}
 w	“Log in with claude.ai” uses your Claude Pro/Max subscription — no API key needed.	« Se connecter avec claude.ai » utilise votre abonnement Claude Pro/Max, sans clé API.	«Iniciar sesión con claude.ai» usa tu suscripción Claude Pro/Max, sin clave API.	„Mit claude.ai anmelden“ nutzt dein Claude-Pro/Max-Abo, ganz ohne API-Schlüssel.	«Войти через claude.ai» использует вашу подписку Claude Pro/Max, ключ API не нужен.	“用 claude.ai 登录”使用你的 Claude Pro/Max 订阅，无需 API 密钥。	「claude.ai でログイン」は Claude Pro/Max のサブスクリプションを使います。API キーは不要です。
 w	“{0}” is waiting for you	« {0} » vous attend	«{0}» te espera	„{0}“ wartet auf dich	«{0}» ждёт вас	“{0}”正在等你	「{0}」があなたを待っています

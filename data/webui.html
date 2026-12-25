@@ -443,6 +443,10 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .msg.u { margin: 28px 0 16px; }
 .msg.u:first-child { margin-top: 0; }
 .msg:empty { display: none; }
+/* A message that just arrived rises into place, as OpenCode's do. */
+.msg.enter { animation: msgin .24s cubic-bezier(.2, .8, .2, 1) both; }
+@keyframes msgin { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) { .msg.enter { animation: none; } }
 .umsg { display: flex; flex-direction: column; align-items: flex-end; }
 .ubody { max-width: min(82%, 64ch); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .utext { background: var(--l2); padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; }
@@ -495,6 +499,45 @@ summary:hover .chev { color: var(--icon); }
 .tool .tb { margin: 4px 0 6px 24px; }
 .tool .ta[data-file] { cursor: pointer; } .tool .ta[data-file]:hover { color: var(--text); text-decoration: underline; }
 .tpics { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 6px 24px; }
+/* The timeline's rows, as OpenCode's compact ones: the verb muted, what it
+   worked on bright, one weight, a 28px row; open, its steps sit 14px in on a
+   1px rail. */
+.tgrp { margin: 4px 0; }
+.tgrp > summary { list-style: none; display: flex; align-items: center; gap: 6px; height: 28px; font-size: 13px; font-weight: var(--w-regular); letter-spacing: -0.04px; cursor: pointer; min-width: 0; }
+div.tgrp > summary { cursor: default; }
+.tgrp > summary::-webkit-details-marker { display: none; }
+.tgrp .gv { color: var(--muted); flex: none; white-space: nowrap; }
+.tgrp .gd { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; }
+.tgrp .gf { color: var(--bad); flex: none; white-space: nowrap; }
+.tgrp > summary > .chev { width: 16px; height: 16px; flex: none; opacity: 0; transition: opacity .15s, transform .15s; }
+.tgrp > summary:hover > .chev, .tgrp[open] > summary > .chev, .tgrp > summary:focus-visible > .chev { opacity: 1; }
+.tgrp > .gl { position: relative; padding: 0 0 6px 14px; }
+.tgrp > .gl::before { content: ""; position: absolute; left: 2px; top: 6px; bottom: 10px; width: 1px; background: color-mix(in srgb, var(--bd) 50%, transparent); pointer-events: none; }
+.tgrp > .gl:hover::before { background: var(--bd); }
+.tgrp > .gl.md { color: var(--muted); font-size: 13px; padding-top: 2px; padding-bottom: 10px; }
+.tgrp > .gl.md code { color: var(--muted); }
+.tgrp .gl .part { margin: 0; }
+.tgrp .gl .tool .tn { color: var(--muted); font-weight: var(--w-regular); }
+.tgrp .gl .tool .ta, .tgrp .gl .tool .ta.path { color: var(--text); font-family: inherit; font-size: 13px; }
+.tgrp .gl .tool > summary > .ti, .tgrp .gl .tool > .th > .ti { display: none; }
+.tgrp .gl .tool > summary, .tgrp .gl .tool .th { gap: 6px; }
+.tgrp .gl .tool .tb, .tgrp .gl .tool .er { margin-left: 0; }
+.gpics .tpics { margin-left: 0; }
+.tfiles { display: flex; flex-direction: column; gap: 8px; margin: 16px 0 4px; }
+.fcard { border: 1px solid var(--bm); border-radius: 8px; background: var(--base); overflow: hidden; }
+.fcard > summary { list-style: none; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 6px 0 12px; font-size: 12px; cursor: pointer; }
+.fcard > summary::-webkit-details-marker { display: none; }
+.fcard > summary:hover { background: color-mix(in srgb, var(--hover) 50%, transparent); }
+.fcard[open] > summary { border-bottom: 1px solid var(--bm); }
+.fcard .fi { width: 16px; height: 16px; flex: none; color: var(--icon-muted); }
+.fcard .fn { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.fcard .fdir { color: var(--faint); }
+.fcard .fc { display: flex; gap: 6px; flex: none; font-variant-numeric: tabular-nums; }
+.fcard .fc .a { color: var(--ok); } .fcard .fc .d { color: var(--bad); }
+.fcard > summary > .ib { margin-left: auto; opacity: 0; }
+.fcard > summary:hover > .ib, .fcard > summary > .ib:focus-visible { opacity: 1; }
+.fcard > summary > .chev { width: 16px; height: 16px; flex: none; }
+.fcard > pre.diff { border-radius: 0; box-shadow: none; background: transparent; }
 .tpics img, .uatt img { cursor: zoom-in; }
 .tpics img { display: block; max-height: 240px; max-width: min(100%, 420px); min-width: 48px; min-height: 48px; background: var(--l2); box-shadow: 0 0 0 0.5px var(--bd); }
 .fpic { display: block; max-width: 100%; max-height: 75vh; margin: 8px auto; }
@@ -1441,7 +1484,7 @@ function diffHTML(text, max) {
 }
 
 // ─── Tool calls: compact rows that open ─────────────────────────────────────
-function toolHTML(p) {
+function toolHTML(p, nopics) {
   const st = p.state || {}, inp = st.input || {}, md_ = st.metadata || {}, tool = p.tool;
   const running = st.status === "pending" || st.status === "running", failed = st.status === "error";
   const details = S.config.show_details !== false;
@@ -1541,10 +1584,111 @@ function toolHTML(p) {
     `<span class="tn">${esc(label)}</span>${arg ? `<span class="ta${path ? " path" : ""}"${path === "file" ? ` data-file="${esc(arg)}" title="${tr("Open")}"` : ""}>${esc(arg)}</span>` : ""}${extra ? `<span class="tx">${extra}</span>` : ""}`;
   const err = failed && st.error ? `<div class="er">${esc(st.error)}</div>` : "";
   const cls = `part tool${running ? " run" : ""}${failed ? " err" : ""}`;
-  const pics = picsHTML(md_.attachments);
+  const pics = nopics ? "" : picsHTML(md_.attachments);
   if (!body) return `<div class="${cls}"><div class="th">${head}</div>${err}${pics}</div>`;
   const open = p.id in S.open ? S.open[p.id] : (details && ((tool !== "shell" && tool !== "runner") || running || !!err));
   return `<details class="${cls}" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${head}${icon("chevron-right", "chev")}</summary>${err}<div class="tb">${body}</div></details>${pics}`;
+}
+// ─── The timeline, as OpenCode's compact one ───────────────────────────────
+// The agent's work between two answers reads as one row named by what it
+// did most ("Edited games.md · 2 reads, 1 command"), opening to each step on
+// a rail. Thoughts alone read "Thought 4s". A subagent keeps its own row.
+const TL_KIND = { read: "read", list: "search", glob: "search", grep: "search", webfetch: "page", websearch: "web", skill: "skill", write: "edit", edit: "edit", patch: "edit", shell: "run", runner: "run" };
+const TL_TITLE = { todowrite: "To-dos", todoread: "To-dos", console: "Console", homebrew: "Homebrew", browser: "Browser", http: "HTTP", question: "Asked", sysinfo: "System info", titles: "Installed games", appstore: "App Store", github_install: "GitHub", power: "Power", task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" };
+const tlSolo = p => p.type === "tool" && p.tool === "task";
+const tlRunning = p => p.type === "tool" ? (p.state || {}).status === "pending" || (p.state || {}).status === "running" : p.type === "reasoning" && !(p.time && p.time.end);
+function editFiles(p) {
+  const st = p.state || {}, inp = st.input || {}, md_ = st.metadata || {};
+  if (p.tool === "patch") return Array.isArray(md_.files) && md_.files.length ? md_.files.map(f => f.path || f.filePath || String(f)) : [st.title || "patch"];
+  return [inp.filePath || st.title || ""];
+}
+function groupLabel(items) {
+  const tools = items.filter(p => p.type === "tool");
+  const reads = new Set(), files = new Set(), used = [];
+  let searches = 0, pages = 0, web = 0, skills = 0, commands = 0, failed = 0;
+  for (const p of tools) {
+    const st = p.state || {}, k = TL_KIND[p.tool] || "tool";
+    if (st.status === "error") failed++;
+    if (k === "read") reads.add((st.input || {}).filePath || p.id);
+    else if (k === "search") searches++;
+    else if (k === "page") pages++;
+    else if (k === "web") web++;
+    else if (k === "skill") skills++;
+    else if (k === "edit") editFiles(p).forEach(f => files.add(f));
+    else if (k === "run") commands++;
+    else { const t = tr(TL_TITLE[p.tool] || cap(p.tool)); if (!used.includes(t)) used.push(t); }
+  }
+  const explore = main => [
+    reads.size && trn(reads.size, main ? tr("{0} file") : tr("{0} read"), main ? tr("{0} files") : tr("{0} reads")),
+    searches && trn(searches, tr("{0} search"), tr("{0} searches")),
+    web && trn(web, tr("{0} web search"), tr("{0} web searches")),
+    pages && trn(pages, tr("{0} page"), tr("{0} pages")),
+    skills && trn(skills, tr("{0} skill"), tr("{0} skills")),
+  ].filter(Boolean);
+  const cmd = commands ? [trn(commands, tr("{0} command"), tr("{0} commands"))] : [];
+  const modes = { edit: files.size > 0, run: commands > 0, tool: used.length > 0, explore: explore(true).length > 0 };
+  const mode = ["edit", "run", "tool", "explore"].find(m => modes[m]);
+  if (!mode) return null;
+  const fl = [...files];
+  const main = {
+    edit: fl.length <= 2 ? fl.map(f => f.split("/").pop()).join(", ") : trn(fl.length, tr("{0} file"), tr("{0} files")),
+    run: cmd[0], tool: used.join(", "), explore: explore(true).join(", "),
+  }[mode];
+  const others = {
+    explore: explore(false), edit: fl.length ? [trn(fl.length, tr("{0} edited file"), tr("{0} edited files"))] : [], run: cmd, tool: used,
+  };
+  const rest = ["edit", "run", "tool", "explore"].filter(m => m !== mode).flatMap(m => others[m]);
+  const live = items.some(tlRunning);
+  const verb = live ? { edit: tr("Making edits"), run: tr("Running commands"), tool: tr("Working"), explore: tr("Exploring") }[mode]
+    : { edit: tr("Edited"), run: tr("Ran"), tool: tr("Used"), explore: tr("Explored") }[mode];
+  return { verb, main, rest, failed, live, tools: tools.length };
+}
+function thoughtHTML(p, streaming) {
+  const open = p.id in S.open ? S.open[p.id] : false;
+  const secs = p.time && p.time.end && p.time.start ? Math.round((p.time.end - p.time.start) / 1000) : null;
+  const dur = secs === null ? "" : secs < 60 ? tr("{0}s", secs) : tr("{0}m {1}s", Math.floor(secs / 60), secs % 60);
+  return `<details class="part tgrp" data-part="${esc(p.id)}"${open ? " open" : ""}><summary><span class="gv${streaming ? " shim" : ""}">${streaming ? tr("Thinking") : tr("Thought")}</span>${!streaming && dur ? `<span class="gv">${dur}</span>` : ""}${icon("chevron-right", "chev")}</summary><div class="gl md">${md(p.text)}</div></details>`;
+}
+function groupHTML(items, streamingId) {
+  const thoughts = items.filter(p => p.type === "reasoning");
+  if (thoughts.length === items.length) {
+    if (thoughts.length === 1) return thoughtHTML(thoughts[0], thoughts[0].id === streamingId);
+    const live = thoughts.some(t => t.id === streamingId);
+    const key = "g:" + items[0].id, open = key in S.open ? S.open[key] : false;
+    return `<details class="part tgrp" data-part="${esc(key)}"${open ? " open" : ""}><summary><span class="gv${live ? " shim" : ""}">${live ? tr("Thinking") : tr("Thoughts")}</span>${icon("chevron-right", "chev")}</summary><div class="gl">${thoughts.map(t => thoughtHTML(t, t.id === streamingId)).join("")}</div></details>`;
+  }
+  const L = groupLabel(items);
+  if (!L) return items.map(p => p.type === "tool" ? toolHTML(p) : "").join("");
+  const key = "g:" + items[0].id, open = key in S.open ? S.open[key] : false;
+  const body = items.map(p => p.type === "reasoning" ? thoughtHTML(p, p.id === streamingId) : toolHTML(p, true)).join("");
+  const pics = items.filter(p => p.type === "tool").map(p => picsHTML(((p.state || {}).metadata || {}).attachments)).join("");
+  return `<details class="part tgrp" data-part="${esc(key)}"${open ? " open" : ""}><summary>` +
+    `<span class="gv${L.live ? " shim" : ""}">${esc(L.verb)}</span>${L.main ? `<span class="gd">${esc(L.main)}</span>` : ""}` +
+    (L.rest.length ? `<span class="gv">·</span><span class="gd">${esc(L.rest.join(", "))}</span>` : "") +
+    (L.failed ? `<span class="gv">·</span><span class="gf">${esc(L.failed === L.tools ? tr("Failed") : tr("{0} failed", L.failed))}</span>` : "") +
+    `${icon("chevron-right", "chev")}</summary><div class="gl">${body}</div></details>${pics ? `<div class="gpics">${pics}</div>` : ""}`;
+}
+// The files a turn changed, as OpenCode's cards: name, +N −M, the diff inside.
+function turnFilesHTML(idx) {
+  let from = 0;
+  for (let j = idx; j >= 0; j--) if (S.msgs[j].info.role === "user" && !S.msgs[j].info.synthetic) { from = j + 1; break; }
+  const files = new Map();
+  for (let j = from; j <= idx; j++) for (const p of S.msgs[j].parts || []) {
+    if (p.type !== "tool" || TL_KIND[p.tool] !== "edit") continue;
+    const st = p.state || {}, md_ = st.metadata || {};
+    if (st.status !== "completed" || !md_.diff) continue;
+    const path = editFiles(p)[0];
+    const f = files.get(path) || { added: 0, removed: 0, diffs: [] };
+    f.added += md_.added || 0; f.removed += md_.removed || 0; f.diffs.push(md_.diff);
+    files.set(path, f);
+  }
+  if (!files.size) return "";
+  return `<div class="tfiles">` + [...files].map(([path, f]) => {
+    const key = "f:" + S.msgs[idx].info.id + ":" + path, open = key in S.open ? S.open[key] : false;
+    const i = path.lastIndexOf("/"), dir = i > 0 ? path.slice(0, i + 1) : "", name = path.slice(i + 1);
+    return `<details class="fcard" data-part="${esc(key)}"${open ? " open" : ""}><summary>${icon("file-document", "fi")}<span class="fn">${dir ? `<span class="fdir">${esc(dir)}</span>` : ""}${esc(name)}</span>` +
+      `<span class="fc"><span class="a">+${f.added}</span><span class="d">−${f.removed}</span></span><button class="ib sm" data-file="${esc(path)}" title="${tr("Open")}">${icon("open-file")}</button>${icon("chevron-right", "chev")}</summary>${f.diffs.map(x => diffHTML(x, 400)).join("")}</details>`;
+  }).join("") + "</div>";
 }
 // Pictures a tool gave back (screenshots, images it read): the console keeps
 // them in blobs/, fetched once with the sign-in and kept as object URLs.
@@ -1605,18 +1749,24 @@ function msgHTML(m, idx) {
   if (info.summary) {
     return `<div class="divider">${tr("Session compacted")}</div>` + (S.config.show_details !== false ? `<div class="asst md" style="color:var(--muted)">${md(parts.map(p => p.text || "").join("\n"))}</div>` : "");
   }
-  let h = "";
-  parts.forEach((p, pi) => {
-    if (p.synthetic) return;
+  let h = "", run = [];
+  const vis = parts.filter(p => !p.synthetic);
+  const last = vis[vis.length - 1];
+  const streamingId = !info.time.completed && last && last.type === "reasoning" ? last.id : "";
+  const flush = () => { if (run.length) h += groupHTML(run, streamingId); run = []; };
+  vis.forEach(p => {
+    if (p.type === "reasoning") {
+      if (!(p.text || "").trim() && p.id !== streamingId) return;
+      if (S.config.show_thinking === false) { if (p.id === streamingId) { flush(); h += `<div class="part tgrp"><summary><span class="gv shim">${tr("Thinking")}</span></summary></div>`; } return; }
+      run.push(p); return;
+    }
+    if (p.type === "tool" && !tlSolo(p)) { run.push(p); return; }
+    flush();
     if (p.type === "text" && (p.text || "").trim()) h += `<div class="part md">${md(p.text)}</div>`;
-    else if (p.type === "reasoning" && (p.text || "").trim()) {
-      const streaming = !info.time.completed && pi === parts.length - 1;
-      if (S.config.show_thinking === false) { if (streaming) h += `<div class="part reason"><summary>${icon("brain")}<span class="shim">${tr("Thinking")}</span></summary></div>`; return; }
-      const open = p.id in S.open ? S.open[p.id] : streaming;
-      h += `<details class="part reason" data-part="${esc(p.id)}"${open ? " open" : ""}><summary>${icon("brain")}<span${streaming ? ' class="shim"' : ""}>${tr("Thinking")}</span>${icon("chevron-right", "chev")}</summary><div class="md">${md(p.text)}</div></details>`;
-    } else if (p.type === "tool") h += toolHTML(p);
+    else if (p.type === "tool") h += toolHTML(p);
     else if (p.type === "file") h += `<div class="part tool"><div class="th">${icon("file-document", "ti")}<span class="ta path"${p.path && p.path[0] === "/" ? ` data-file="${esc(p.path)}"` : ""}>${esc(p.path)}</span><span class="tx">${esc(p.mime)}</span></div>${p.data ? picsHTML([p]) : ""}</div>`;
   });
+  flush();
   if (info.error && info.error !== "Aborted") h += `<div class="errbox">${esc(info.error)}</div>`;
   const next = S.msgs[idx + 1];
   // The footer closes a turn: not while the session is still working on it.
@@ -1624,6 +1774,7 @@ function msgHTML(m, idx) {
     let start = info.time.created;
     for (let j = idx - 1; j >= 0; j--) if (S.msgs[j].info.role === "user") { start = S.msgs[j].info.time.created; break; }
     const mi = modelInfo(info.model);
+    if (S.config.show_changed_files !== false) h += turnFilesHTML(idx);
     h += `<div class="mfoot"><span style="color:${agentColor(info.agent)}">${esc(cap(info.agent))}</span>` +
       (mi ? `<span>·</span><span>${esc(mi.name)}</span>` : "") + (info.variant ? `<span>·</span><span>${esc(info.variant)}</span>` : "") + (info.time.completed > start ? `<span>·</span><span>${fmtDur(info.time.completed - start)}</span>` : "") +
       (info.finish === "aborted" || info.error === "Aborted" ? `<span>·</span><span style="color:var(--warn)">${tr("interrupted")}</span>` : "") +
@@ -1661,9 +1812,9 @@ function render() {
     for (const id of dirtyMsgs) {
       const i = S.msgs.findIndex(m => m.info.id === id);
       if (i < winStart) continue;
-      let el = document.getElementById("m-" + id);
-      if (!el) { el = document.createElement("div"); el.id = "m-" + id; box.appendChild(el); }
-      el.className = msgClass(S.msgs[i]);
+      let el = document.getElementById("m-" + id), fresh = false;
+      if (!el) { el = document.createElement("div"); el.id = "m-" + id; box.appendChild(el); fresh = true; }
+      el.className = msgClass(S.msgs[i]) + (fresh || el.classList.contains("enter") ? " enter" : "");
       el.innerHTML = msgHTML(S.msgs[i], i);
       // The previous message's footer depends on what follows it.
       if (i > winStart) { const prev = document.getElementById("m-" + S.msgs[i - 1].info.id); if (prev) prev.innerHTML = msgHTML(S.msgs[i - 1], i - 1); }
