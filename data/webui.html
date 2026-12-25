@@ -270,8 +270,6 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .conpad .mid { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; flex-wrap: wrap; }
 .conlive .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--icon-faint); display: inline-block; margin-right: 4px; }
 .conlive .dot.on { background: #12c905; }
-.conview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; display: none; }
-.conview.h264 video { display: block; }
 .conmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; font-size: 12px; color: var(--muted); }
 .conmeta .sp { flex: 1; }
 .conon { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 0 24px 24px; font-size: 13px; color: var(--muted); }
@@ -3077,7 +3075,7 @@ function consoleHTML() {
   const st = R.conStatus || {};
   const app = st.app ? esc(st.app.name || st.app.program_id) + (st.app.version ? " v" + esc(st.app.version) : "") : tr("HOME menu");
   let h = `<div class="rsum"><span class="capp">${app}</span><span class="sp"></span><span>${st.firmware ? esc(st.firmware) + (st.simulated ? " · " + tr("simulated") : "") : ""}</span></div>`;
-  h += `<div class="conview${LV.video === "h264" ? " h264" : ""}"><img id="conimg" alt="${tr("The console's screen")}" title="${tr("Tap, hold or drag to touch the screen")}" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
+  h += `<div class="conview"><img id="conimg" alt="${tr("The console's screen")}" title="${tr("Tap, hold or drag to touch the screen")}" draggable="false"${R.conUrl ? ` src="${R.conUrl}"` : ""}>${R.conErr ? `<div class="conerr">${esc(R.conErr)}</div>` : ""}</div>`;
   h += conPad() + `<div class="conmeta conlive" id="conlive">${liveHTML()}</div>`;
   if (c.here) h += `<div class="conmeta cfoot"><label><input type="checkbox" data-con="lan"${c.lan ? " checked" : ""}> ${tr("Local network")}${c.lan && c.address ? " · " + esc(c.address) + ":" + c.port : ""}</label><span class="sp"></span>` +
     `<button class="btn" data-con="token" title="${tr("Copy the token a PC needs")}">${tr("Copy token")}</button><button class="btn" data-con="disable">${tr("Turn off")}</button></div>`;
@@ -3085,13 +3083,23 @@ function consoleHTML() {
 }
 // The keyboard's keys, by where they are on a US keyboard (a tooltip).
 const CON_KEYS = tr("WASD left stick · TFGH right stick · arrows D-pad · L A · K B · I X · J Y · Q L · E R · U ZL · O ZR · Enter + · Backspace − · Home HOME · C LS · N RS. A controller plugged in works too.");
-let conBusy = false, conTick = 0;
+// The screen is a picture, not a live view: one when the tab opens, one
+// when asked (New picture), and one a moment after the controller, a key
+// or a finger did something. Nothing is taken while nobody uses it, so the
+// console isn't kept busy capturing its screen.
+let conBusy = false, conStatusAt = 0, conShotAt = 0, conWasOpen = false;
+function conShotSoon(ms = 450) { const t = Date.now() + ms; if (!conShotAt || t < conShotAt) conShotAt = t; }
 async function conFrame() {
-  if (conBusy || !conOpen() || document.hidden) return;
+  if (!conOpen() || document.hidden) { conWasOpen = false; return; }
+  if (!conWasOpen) { conWasOpen = true; conShotSoon(0); }
+  if (conBusy) return;
+  const now = Date.now();
+  if (now - conStatusAt < 5000 && !(conShotAt && now >= conShotAt)) return;
   conBusy = true;
   try {
-    if (++conTick % 8 === 0) { R.conStatus = await api("GET", "/console/v1/status"); }
-    if (LV.vok) { conBusy = false; return; }
+    if (now - conStatusAt >= 5000) { conStatusAt = now; R.conStatus = await api("GET", "/console/v1/status"); }
+    if (!conShotAt || Date.now() < conShotAt) { conBusy = false; return; }
+    conShotAt = 0;
     const r = await fetch("/console/v1/screen.jpg", { headers: PW ? { Authorization: "Bearer " + PW } : {} });
     if (r.ok) {
       const u = URL.createObjectURL(await r.blob());
@@ -3109,9 +3117,9 @@ async function conFrame() {
   } catch (e) { R.conErr = e.message; }
   conBusy = false;
 }
-setInterval(conFrame, 600);
+setInterval(conFrame, 200);
 async function conInput(steps) {
-  try { await api("POST", "/console/v1/input", { steps }); conFrame(); } catch (e) { fail(e); }
+  try { await api("POST", "/console/v1/input", { steps }); conShotSoon(); } catch (e) { fail(e); }
 }
 async function conAction(what) {
   try {
@@ -3124,30 +3132,25 @@ async function conAction(what) {
   } catch (e) { fail(e); }
   renderPanel();
 }
-// ─── The live controller and picture: WebSockets to the sysmodule ────────────
+// ─── The live controller: a WebSocket to the sysmodule ───────────────────────
 // /console/v1/live takes the buttons, sticks, finger and keys as they change,
-// so a button stays down while it's held; /console/v1/live/video sends the
-// screen as it changes. Without them (an older sysmodule) the pad taps.
+// so a button stays down while it's held. Without it (an older sysmodule)
+// the pad taps.
 const BTN = { A: 1, B: 2, X: 4, Y: 8, LSTICK: 16, RSTICK: 32, L: 64, R: 128, ZL: 256, ZR: 512, PLUS: 1024, MINUS: 2048, LEFT: 4096, UP: 8192, RIGHT: 16384, DOWN: 32768, HOME: 262144, CAPTURE: 524288 };
 const KEYB = { ArrowUp: "UP", ArrowDown: "DOWN", ArrowLeft: "LEFT", ArrowRight: "RIGHT", KeyL: "A", KeyK: "B", KeyI: "X", KeyJ: "Y", KeyQ: "L", KeyE: "R", KeyU: "ZL", KeyO: "ZR", Enter: "PLUS", Backspace: "MINUS", Home: "HOME", KeyC: "LSTICK", KeyN: "RSTICK" };
 const KEYSTK = { l: ["KeyW", "KeyA", "KeyS", "KeyD"], r: ["KeyT", "KeyF", "KeyG", "KeyH"] };
 const GPB = ["B", "A", "Y", "X", "L", "R", "ZL", "ZR", "MINUS", "PLUS", "LSTICK", "RSTICK", "UP", "DOWN", "LEFT", "RIGHT", "HOME", "CAPTURE"];
-const LV = { pad: "", h264: localStorage.getItem("oc.h264") === "1", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0,
-  vws: null, vok: false, vtried: 0, video: "", vsrc: "", vwhy: "", busy: false, touch: null,
-  sound: localStorage.getItem("oc.sound") === "1", canSound: false };
+const LV = { pad: "", ws: null, ok: false, tried: 0, held: new Map(), keys: new Set(), stk: { l: [0, 0], r: [0, 0] }, sent: "", ping: 0, kb: false, kbSent: "", gp: "", raf: 0, touch: null };
 const lvUrl = p => (location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/console/v1/" + p + (PW ? (p.includes("?") ? "&" : "?") + "password=" + encodeURIComponent(PW) : "");
-const lvSend = o => { if (LV.ok) LV.ws.send(JSON.stringify(o)); };
+const lvSend = o => { if (LV.ok) { LV.ws.send(JSON.stringify(o)); if (!o.ping) conShotSoon(); } };
 function liveHTML() {
   const st = LV.ok ? `<span class="dot on"></span>${tr("Live")}` : LV.ws ? `<span class="dot"></span>${tr("Connecting…")}` :
     `<span class="dot" title="${tr("The live controller didn't connect: restart the sysmodule in Settings › Console control")}"></span>${tr("Taps only")}`;
-  const pic = LV.video === "h264" ? tr("Game video") + (LV.vsrc ? " · " + esc(LV.vsrc) : "") : tr("Picture");
-  const why = LV.video !== "h264" && LV.h264 && LV.vwhy ? ` title="${esc(LV.vwhy)}"` : "";
-  return `<div class="crow"><span class="cstat">${st}${LV.vok ? `<span class="csep"${why}>${pic}</span>` : ""}${LV.gp ? `<span class="csep">${esc(LV.gp.slice(0, 40))}</span>` : ""}</span>` +
+  return `<div class="crow"><span class="cstat">${st}${LV.gp ? `<span class="csep">${esc(LV.gp.slice(0, 40))}</span>` : ""}</span>` +
+    `<button class="btn" data-lvshot title="${tr("A new picture of the screen. One is also taken a moment after each button or touch")}">${icon("image")} ${tr("New picture")}</button>` +
     (LV.pad ? `<button class="btn cunplug" data-lvunplug title="${tr("The virtual controller is plugged in for {0}. It unplugs itself when nobody uses it", esc(LV.pad))}">${icon("gamepad")} ${tr("Unplug")}</button>` : "") +
     `<span class="sp"></span><span class="ckeys" title="${CON_KEYS}">${icon("help")} ${tr("Keys")}</span></div><div class="crow copts">` +
-    `<label title="${tr("Keys go to the console as a USB keyboard, for text fields")}"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> ${tr("Type on the console")}</label>` +
-    (MSE ? `<label title="${tr("A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures")}"><input type="checkbox" data-lvh264${LV.h264 ? " checked" : ""}> ${tr("Game video (beta)")}</label>` : "") +
-    (LV.canSound && LV.h264 ? `<label title="${tr("The game's sound, from Switch Frame Tap (with its Game audio on)")}"><input type="checkbox" data-lvsound${LV.sound ? " checked" : ""}> ${tr("Game sound")}</label>` : "") + `</div>`;
+    `<label title="${tr("Keys go to the console as a USB keyboard, for text fields")}"><input type="checkbox" data-lvkb${LV.kb ? " checked" : ""}> ${tr("Type on the console")}</label></div>`;
 }
 function renderLive() { const el = $("#conlive"); if (el) el.innerHTML = liveHTML(); }
 function lvConnect() {
@@ -3158,34 +3161,13 @@ function lvConnect() {
     ws.onmessage = e => { try { const d = JSON.parse(e.data); if (d.error) toast(d.error, "error"); if (d.controller !== undefined) { LV.pad = d.controller ? d.by || "" : ""; renderLive(); } } catch (_) {} };
     ws.onclose = e => { if (LV.ws === ws) { LV.ws = null; LV.ok = false; LV.pad = ""; } if (e.code === 4000) toast(e.reason || tr("Another browser took the controller")); renderLive(); };
   }
-  if (!LV.vws && Date.now() - LV.vtried > 5000) {
-    LV.vtried = Date.now();
-    const v = LV.vws = new WebSocket(lvUrl("live/video?fps=20" + (LV.h264 && MSE ? "&video=h264" + (LV.sound ? "&sound=1" : "") : "")));
-    v.binaryType = "arraybuffer";
-    v.onmessage = e => {
-      if (typeof e.data === "string") {
-        let d = {};
-        try { d = JSON.parse(e.data); } catch (_) {}
-        if (d.video) { LV.vok = true; LV.vsrc = d.source || ""; LV.vwhy = d.why || ""; LV.canSound = !!d.sound; if (d.video !== LV.video) mvReset(); lvVideoMode(d.video); renderLive(); }
-        if (d.error !== undefined) conShowErr(d.error);
-        return;
-      }
-      const u8 = new Uint8Array(e.data);
-      if (u8[0] === 1) lvJpeg(u8.subarray(1));
-      else if (u8[0] === 2) { const dv = new DataView(e.data); lvH264(u8.subarray(9), dv.getUint32(1, true) + dv.getUint32(5, true) * 2 ** 32); }
-      else if (u8[0] === 3) lvSound(e.data);
-    };
-    v.onclose = () => { if (LV.vws === v) { LV.vws = null; LV.vok = false; lvVideoMode(""); renderLive(); } };
-  }
 }
 function lvClose() {
   lvRelease();
-  for (const k of ["ws", "vws"]) if (LV[k]) { const w = LV[k]; LV[k] = null; try { w.close(); } catch (_) {} }
-  LV.ok = LV.vok = false;
+  if (LV.ws) { const w = LV.ws; LV.ws = null; try { w.close(); } catch (_) {} }
+  LV.ok = false;
   LV.pad = "";
-  LV.tried = LV.vtried = 0;
-  SND.t = 0;
-  lvVideoMode("");
+  LV.tried = 0;
 }
 function lvRelease() {
   LV.held.clear(); LV.keys.clear(); LV.stk = { l: [0, 0], r: [0, 0] };
@@ -3201,224 +3183,6 @@ function conShowErr(m) {
   if (!m) { if (el) el.remove(); return; }
   if (!el) { el = document.createElement("div"); el.className = "conerr"; v.appendChild(el); }
   el.textContent = m;
-}
-function lvJpeg(bytes) {
-  const img = $("#conimg");
-  if (LV.busy && img) return;   // still showing the last one: this one is skipped
-  const u = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" })), old = R.conUrl;
-  R.conUrl = u;
-  if (R.conErr) conShowErr("");
-  if (!img) { if (old) URL.revokeObjectURL(old); return; }
-  LV.busy = true;
-  img.onload = img.onerror = () => { LV.busy = false; if (old) URL.revokeObjectURL(old); };
-  img.src = u;
-}
-// ─── The game's sound (from Switch Frame Tap): 16-bit PCM into Web Audio ───
-const SND = { ac: null, t: 0, cushion: 0.06, dry: 0 };
-function sndStart() {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  if (!SND.ac) SND.ac = new AC({ latencyHint: "interactive" });
-  if (SND.ac.state === "suspended") SND.ac.resume().catch(() => {});
-  return SND.ac;
-}
-// A browser plays sound only after a click or a key on the page: the first one starts it.
-for (const ev of ["pointerdown", "keydown"]) addEventListener(ev, () => { if (LV.sound && LV.canSound) sndStart(); }, true);
-function lvSound(buf) {
-  const ac = LV.sound ? sndStart() : null;
-  if (!ac || ac.state !== "running") return;
-  const ch = new Uint8Array(buf, 1, 1)[0], rate = new DataView(buf).getUint32(2, true);
-  const pcm = new Int16Array(buf, 6, (buf.byteLength - 6) >> 1), frames = Math.floor(pcm.length / (ch || 1));
-  if (!ch || !frames) return;
-  const b = ac.createBuffer(ch, frames, rate);
-  for (let c = 0; c < ch; c++) {
-    const out = b.getChannelData(c);
-    for (let i = 0; i < frames; i++) out[i] = pcm[i * ch + c] / 32768;
-  }
-  // Played a moment ahead: a longer moment each time the sound runs dry (it
-  // comes in bursts when the console is busy), back down after a quiet minute.
-  const now = ac.currentTime;
-  if (SND.t < now) {
-    if (SND.t) { SND.cushion = Math.min(0.2, SND.cushion + 0.02); SND.dry = now; }
-    SND.t = now + SND.cushion;
-  } else if (SND.t > now + SND.cushion + 0.25) {
-    return;   // far ahead of the picture: this piece is dropped
-  } else if (SND.cushion > 0.06 && now - SND.dry > 60) {
-    SND.cushion -= 0.01;
-    SND.dry = now;
-  }
-  const src = ac.createBufferSource();
-  src.buffer = b;
-  src.connect(ac.destination);
-  src.start(SND.t);
-  SND.t += b.duration;
-}
-function lvVideoMode(m) {
-  LV.video = m;
-  if (m !== "h264") mvReset();
-  const v = document.querySelector(".conview");
-  if (v) v.classList.toggle("h264", m === "h264");
-}
-// ─── The game's video: H.264 into fragmented MP4 for the page's player ──────
-const MSE = window.ManagedMediaSource || window.MediaSource;
-const MV = { el: null, ms: null, sb: null, q: [], seq: 0, t: 0, ts: 0, init: null, sps: null, pps: null };
-function mvReset() {
-  if (MV.ms && MV.el) { MV.el.removeAttribute("src"); MV.el.load(); }
-  Object.assign(MV, { ms: null, sb: null, q: [], seq: 0, t: 0, ts: 0, init: null });
-}
-// The player starts over: a key frame now, instead of at the next one.
-function mvRestart() {
-  mvReset();
-  if (LV.vws && LV.vws.readyState === 1) LV.vws.send('{"key":true}');
-}
-function nalsOf(u8) {
-  const out = [], n = u8.length;
-  let i = 0, s = -1;
-  while (i + 3 <= n) {
-    let c = 0;
-    if (u8[i] === 0 && u8[i + 1] === 0) c = u8[i + 2] === 1 ? 3 : i + 4 <= n && u8[i + 2] === 0 && u8[i + 3] === 1 ? 4 : 0;
-    if (!c) { i++; continue; }
-    if (s >= 0 && i > s) out.push(u8.subarray(s, i));
-    s = i += c;
-  }
-  if (s >= 0 && s < n) out.push(u8.subarray(s));
-  return out;
-}
-const mp4box = (type, ...parts) => {
-  const len = parts.reduce((a, p) => a + p.length, 8), b = new Uint8Array(len);
-  new DataView(b.buffer).setUint32(0, len);
-  for (let i = 0; i < 4; i++) b[4 + i] = type.charCodeAt(i);
-  let o = 8;
-  for (const p of parts) { b.set(p, o); o += p.length; }
-  return b;
-};
-const u8of = (...a) => new Uint8Array(a.flatMap(v => Array.isArray(v) ? v : [v]));
-const be32 = v => [v >>> 24 & 255, v >>> 16 & 255, v >>> 8 & 255, v & 255], be16 = v => [v >> 8 & 255, v & 255];
-const zeros = n => new Array(n).fill(0);
-const MATRIX = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 64, 0, 0, 0];
-// The picture's size from its SPS.
-function spsSize(sps) {
-  const b = [];
-  for (let i = 1; i < sps.length; i++) { if (sps[i] === 3 && b.length >= 2 && b[b.length - 1] === 0 && b[b.length - 2] === 0) continue; b.push(sps[i]); }
-  let p = 0;
-  const bit = () => (b[p >> 3] >> (7 - (p++ & 7))) & 1, bits = n => { let v = 0; while (n--) v = v * 2 + bit(); return v; };
-  const ue = () => { let z = 0; while (!bit() && z < 31) z++; return 2 ** z - 1 + bits(z); }, se = () => { const v = ue(); return v & 1 ? (v + 1) / 2 : -v / 2; };
-  const prof = bits(8);
-  bits(16); ue();
-  let cf = 1;
-  if ([100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135].includes(prof)) {
-    cf = ue();
-    if (cf === 3) bit();
-    ue(); ue(); bit();
-    if (bit()) for (let i = 0; i < (cf !== 3 ? 8 : 12); i++) if (bit()) { let last = 8, next = 8; for (let j = 0; j < (i < 6 ? 16 : 64); j++) { if (next) next = (last + se() + 256) % 256; last = next || last; } }
-  }
-  ue();
-  const poc = ue();
-  if (poc === 0) ue(); else if (poc === 1) { bit(); se(); se(); for (let n = ue(); n > 0; n--) se(); }
-  ue(); bit();
-  const w = ue() + 1, h = ue() + 1, fm = bit();
-  if (!fm) bit();
-  bit();
-  let c = [0, 0, 0, 0];
-  if (bit()) c = [ue(), ue(), ue(), ue()];
-  const cx = cf === 0 ? 1 : 2, cy = (cf === 1 ? 2 : 1) * (2 - fm);
-  return [w * 16 - (c[0] + c[1]) * cx, (2 - fm) * h * 16 - (c[2] + c[3]) * cy];
-}
-function mp4Init(sps, pps) {
-  const [w, h] = spsSize(sps);
-  const avcC = mp4box("avcC", u8of(1, sps[1], sps[2], sps[3], 0xff, 0xe1, be16(sps.length)), sps, u8of(1, be16(pps.length)), pps);
-  const avc1 = mp4box("avc1", u8of(zeros(6), 0, 1, zeros(16), be16(w), be16(h), 0, 0x48, 0, 0, 0, 0x48, 0, 0, zeros(4), 0, 1, zeros(32), 0, 0x18, 0xff, 0xff), avcC);
-  const full = (t, v, ...p) => mp4box(t, u8of(v, 0, 0, 0), ...p);
-  const stbl = mp4box("stbl", full("stsd", 0, u8of(be32(1)), avc1), full("stts", 0, u8of(be32(0))), full("stsc", 0, u8of(be32(0))),
-    full("stsz", 0, u8of(be32(0), be32(0))), full("stco", 0, u8of(be32(0))));
-  const minf = mp4box("minf", mp4box("vmhd", u8of(0, 0, 0, 1, zeros(8))), mp4box("dinf", full("dref", 0, u8of(be32(1)), mp4box("url ", u8of(0, 0, 0, 1)))), stbl);
-  const mdia = mp4box("mdia", full("mdhd", 0, u8of(zeros(8), be32(90000), be32(0), 0x55, 0xc4, 0, 0)),
-    full("hdlr", 0, u8of(zeros(4), [118, 105, 100, 101], zeros(12), [86, 105, 100, 101, 111, 0])), minf);
-  const tkhd = mp4box("tkhd", u8of(0, 0, 0, 3, zeros(8), be32(1), zeros(4), be32(0), zeros(8), zeros(8), MATRIX, be16(w), 0, 0, be16(h), 0, 0));
-  const mvhd = full("mvhd", 0, u8of(zeros(8), be32(1000), be32(0), 0, 1, 0, 0, 1, 0, zeros(10), MATRIX, zeros(24), be32(2)));
-  const mvex = mp4box("mvex", full("trex", 0, u8of(be32(1), be32(1), be32(0), be32(0), be32(0))));
-  return [mp4box("ftyp", u8of([105, 115, 111, 109], 0, 0, 2, 0, [105, 115, 111, 109], [105, 115, 111, 50], [97, 118, 99, 49], [109, 112, 52, 49])),
-    mp4box("moov", mvhd, mp4box("trak", tkhd, mdia), mvex)];
-}
-function mp4Frame(nals, key, dur) {
-  const size = nals.reduce((a, n) => a + 4 + n.length, 0), mdat = new Uint8Array(8 + size), dv = new DataView(mdat.buffer);
-  dv.setUint32(0, 8 + size);
-  mdat.set([109, 100, 97, 116], 4);
-  let o = 8;
-  for (const n of nals) { dv.setUint32(o, n.length); mdat.set(n, o + 4); o += 4 + n.length; }
-  const t = MV.t;
-  MV.t += dur;
-  const full = (tp, v, f, ...p) => mp4box(tp, u8of(v, f >> 16 & 255, f >> 8 & 255, f & 255), ...p);
-  const traf = len => mp4box("traf", full("tfhd", 0, 0x020000, u8of(be32(1))),
-    full("tfdt", 1, 0, u8of(be32(Math.floor(t / 2 ** 32)), be32(t >>> 0))),
-    full("trun", 0, 0x0701, u8of(be32(1), be32(len), be32(dur), be32(size), be32(key ? 0x02000000 : 0x01010000))));
-  const mfhd = full("mfhd", 0, 0, u8of(be32(++MV.seq)));
-  let moof = mp4box("moof", mfhd, traf(0));
-  moof = mp4box("moof", mfhd, traf(moof.length + 8));
-  const out = new Uint8Array(moof.length + mdat.length);
-  out.set(moof);
-  out.set(mdat, moof.length);
-  return out;
-}
-function mvPump() {
-  const sb = MV.sb, v = MV.el;
-  if (!sb || sb.updating) return;
-  if (MV.q.length) {
-    try { sb.appendBuffer(MV.q.shift()); } catch (e) { mvRestart(); }
-    return;
-  }
-  const b = v.buffered;
-  if (!b.length) return;
-  const end = b.end(b.length - 1);
-  // Live: never more than a moment behind the console.
-  if (end - v.currentTime > 0.3 || v.currentTime < b.start(0)) v.currentTime = Math.max(b.start(0), end - 0.04);
-  if (v.paused) v.play().catch(() => {});
-  if (v.currentTime - b.start(0) > 20) try { sb.remove(0, v.currentTime - 10); } catch (_) {}
-}
-// One message of the game's video: H.264 and its time in microseconds.
-function lvH264(data, ts) {
-  if (!MV.el) {
-    MV.el = document.createElement("video");
-    Object.assign(MV.el, { muted: true, playsInline: true, autoplay: true, disableRemotePlayback: true });
-  }
-  const box = document.querySelector(".conview");
-  if (box && MV.el.parentNode !== box) box.insertBefore(MV.el, box.children[1] || null);
-  // Pictures, each from a VCL unit that starts one (first_mb_in_slice 0).
-  const aus = [];
-  let cur = null, sps = null;
-  for (const n of nalsOf(data)) {
-    const t = n[0] & 31, slice = t === 1 || t === 5;
-    if (t === 7) MV.sps = sps = n; else if (t === 8) MV.pps = n;
-    if (!cur || (cur.vcl && (t === 9 || t === 6 || t === 7 || t === 8 || (slice && n[1] & 0x80)))) aus.push(cur = { nals: [], key: false, vcl: false });
-    if (slice) { cur.vcl = true; cur.key = cur.key || t === 5; }
-    if (t !== 7 && t !== 8 && t !== 9) cur.nals.push(n);
-  }
-  // Each picture lasts until the next: 60 a second from Switch Frame Tap, 30 from the recorder.
-  const dur = MV.ts && ts > MV.ts ? Math.min(9000, Math.max(750, Math.round((ts - MV.ts) * 0.09))) : 3000;
-  MV.ts = ts;
-  // A new size (docked, handheld): the player starts again with it.
-  if (sps && MV.init && (sps.length !== MV.init.length || sps.some((x, i) => x !== MV.init[i]))) mvReset();
-  for (const a of aus) {
-    if (!a.vcl) continue;
-    if (!MV.ms) {
-      if (!a.key || !MV.sps || !MV.pps) continue;
-      MV.init = MV.sps;
-      const codec = "avc1." + [...MV.sps.subarray(1, 4)].map(x => x.toString(16).padStart(2, "0")).join("");
-      if (!MSE.isTypeSupported(`video/mp4; codecs="${codec}"`)) { conShowErr(tr("This browser can't play the game's video ({0})", codec)); return; }
-      const ms = MV.ms = new MSE();
-      MV.el.src = URL.createObjectURL(ms);
-      MV.q = mp4Init(MV.sps, MV.pps);
-      ms.addEventListener("sourceopen", () => {
-        if (MV.ms !== ms) return;
-        MV.sb = ms.addSourceBuffer(`video/mp4; codecs="${codec}"`);
-        MV.sb.addEventListener("updateend", mvPump);
-        mvPump();
-      });
-    }
-    MV.q.push(mp4Frame(a.nals, a.key, dur));
-    if (MV.q.length > 90) { mvRestart(); return; }   // the player isn't keeping up: start again at a key frame
-  }
-  mvPump();
 }
 function lvGamepad() {
   let pads = [];
@@ -3496,23 +3260,11 @@ function lvKeys(e) {
 }
 document.addEventListener("keydown", lvKeys);
 document.addEventListener("keyup", lvKeys);
-document.addEventListener("click", e => { if (e.target.closest("[data-lvunplug]")) { lvRelease(); lvSend({ unplug: true }); } });
+document.addEventListener("click", e => {
+  if (e.target.closest("[data-lvunplug]")) { lvRelease(); lvSend({ unplug: true }); }
+  if (e.target.closest("[data-lvshot]")) conShotSoon(0);
+});
 $("#rbody").addEventListener("change", e => {
-  if (e.target.matches("[data-lvsound]")) {
-    LV.sound = e.target.checked;
-    localStorage.setItem("oc.sound", LV.sound ? "1" : "0");
-    SND.t = 0;
-    if (LV.sound) sndStart();
-    if (LV.vws && LV.vws.readyState === 1) LV.vws.send(JSON.stringify({ sound: LV.sound }));
-    return;
-  }
-  if (e.target.matches("[data-lvh264]")) {
-    LV.h264 = e.target.checked;
-    localStorage.setItem("oc.h264", LV.h264 ? "1" : "0");
-    if (LV.vws) { const w = LV.vws; LV.vws = null; LV.vok = false; w.close(); }
-    LV.vtried = 0;
-    return;
-  }
   if (!e.target.matches("[data-lvkb]")) return;
   lvRelease();
   LV.kb = e.target.checked;

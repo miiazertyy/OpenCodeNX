@@ -529,7 +529,6 @@ ao	Reject	Refuser	Rechazar	Ablehnen	Отклонить	拒绝	拒否
 ao	Stop	Arrêter	Detener	Stoppen	Остановить	停止	停止
 ao	Your answer	Votre réponse	Tu respuesta	Deine Antwort	Ваш ответ	你的回答	あなたの答え
 ao	{0} messages	{0} messages	{0} mensajes	{0} Nachrichten	Сообщений: {0}	{0} 条消息	メッセージ {0} 件
-aow	Agent	Agent	Agente	Agent	Агент	代理	エージェント
 aow	Delete	Supprimer	Eliminar	Löschen	Удалить	删除	削除
 aow	Dismiss	Ignorer	Descartar	Verwerfen	Закрыть	忽略	閉じる
 aow	Free	Gratuit	Gratis	Kostenlos	Бесплатно	免费	無料
@@ -538,13 +537,11 @@ aow	Model	Modèle	Modelo	Modell	Модель	模型	モデル
 aow	Models	Modèles	Modelos	Modelle	Модели	模型	モデル
 aow	New session	Nouvelle session	Nueva sesión	Neue Sitzung	Новый сеанс	新会话	新しいセッション
 aow	Open	Ouvrir	Abrir	Öffnen	Открыть	打开	開く
-aow	Saved {0}	{0} enregistré	{0} guardado	{0} gespeichert	Сохранено: {0}	已保存 {0}	{0} を保存しました
 aow	SD card	Carte SD	Tarjeta SD	SD-Karte	SD-карта	SD 卡	SD カード
 aow	Send	Envoyer	Enviar	Senden	Отправить	发送	送信
 aow	Session	Session	Sesión	Sitzung	Сеанс	会话	セッション
 aow	Sessions	Sessions	Sesiones	Sitzungen	Сеансы	会话	セッション
 aow	Stopped	Arrêté	Detenido	Gestoppt	Остановлено	已停止	停止
-aow	Tasks	Tâches	Tareas	Aufgaben	Задачи	任务	タスク
 aow	Thinking	Raisonnement	Razonamiento	Gedanken	Размышления	思考	思考
 aow	thinking	réfléchit	pensando	denkt nach	размышляет	思考中	思考中
 aow	Untitled	Sans titre	Sin título	Ohne Titel	Без названия	无标题	無題
@@ -555,6 +552,7 @@ aow	writing	écrit	escribiendo	schreibt	пишет	书写中	書いています
 aow	{0} models	{0} modèles	{0} modelos	{0} Modelle	Моделей: {0}	{0} 个模型	モデル {0} 個
 aw	add a key	ajouter une clé	añadir una clave	Schlüssel hinzufügen	добавить ключ	添加密钥	キーを追加
 aw	Add an API key for {0} first	Ajoutez d'abord une clé API pour {0}	Primero añade una clave API para {0}	Füge zuerst einen API-Schlüssel für {0} hinzu	Сначала добавьте ключ API для {0}	请先为 {0} 添加 API 密钥	先に {0} の API キーを追加してください
+aw	Agent	Agent	Agente	Agent	Агент	代理	エージェント
 aw	All	Tout	Todo	Alles	Все	全部	すべて
 aw	All good: an update would download and install.	Tout va bien : une mise à jour se téléchargerait et s'installerait.	Todo bien: una actualización se descargaría y se instalaría.	Alles gut: Ein Update würde geladen und installiert.	Всё в порядке: обновление скачается и установится.	一切正常：更新可以下载并安装。	問題ありません：更新はダウンロードしてインストールできます。
 aw	All providers	Tous les fournisseurs	Todos los proveedores	Alle Anbieter	Все провайдеры	所有提供商	すべてのプロバイダー
@@ -651,6 +649,7 @@ aw	Rename…	Renommer…	Renombrar…	Umbenennen…	Переименовать�
 aw	Report for help	Rapport pour l'aide	Informe para pedir ayuda	Bericht für Hilfe	Отчёт для помощи	求助报告	サポート用レポート
 aw	Run a shell command on the console	Lancer une commande shell sur la console	Ejecutar un comando de shell en la consola	Shell-Befehl auf der Konsole ausführen	Выполнить команду shell на консоли	在主机上运行 shell 命令	本体でシェルコマンドを実行
 aw	Save	Enregistrer	Guardar	Speichern	Сохранить	保存	保存
+aw	Saved {0}	{0} enregistré	{0} guardado	{0} gespeichert	Сохранено: {0}	已保存 {0}	{0} を保存しました
 aw	Search	Rechercher	Buscar	Suchen	Поиск	搜索	検索
 aw	Session compacted	Session compactée	Sesión compactada	Sitzung komprimiert	Сеанс сжат	会话已压缩	セッションが圧縮されました
 aw	Settings	Paramètres	Ajustes	Einstellungen	Настройки	设置	設定
@@ -664,6 +663,7 @@ aw	Switch model	Changer de modèle	Cambiar modelo	Modell wechseln	Сменить
 aw	Switch model variant	Changer de variante	Cambiar de variante	Variante wechseln	Сменить вариант модели	切换模型变体	バリアントを切り替え
 aw	System	Système	Sistema	System	Система	系统	システム
 aw	System info	Infos système	Información del sistema	Systeminfo	О системе	系统信息	システム情報
+aw	Tasks	Tâches	Tareas	Aufgaben	Задачи	任务	タスク
 aw	Tell the agent what to do instead	Dire à l'agent quoi faire à la place	Decirle al agente qué hacer en su lugar	Dem Agenten sagen, was er stattdessen tun soll	Сказать агенту, что сделать вместо этого	告诉代理该怎么做	代わりにすることをエージェントに伝える
 aw	Test again	Tester à nouveau	Probar otra vez	Noch einmal testen	Проверить ещё раз	再测试一次	もう一度テスト
 aw	Testing…	Test…	Probando…	Teste…	Проверка…	测试中…	テスト中…
@@ -708,7 +708,6 @@ o	A again closes OpenCodeNX	Encore A pour fermer OpenCodeNX	A otra vez cierra Op
 o	A again to close it	Encore A pour la fermer	A otra vez para cerrarlo	Noch einmal A zum Schließen	Ещё раз A — закрыть	再按 A 关闭	もう一度 A で閉じます
 o	a question	une question	una pregunta	eine Frage	вопрос	一个问题	質問
 o	A to answer	A pour répondre	A para responder	A zum Antworten	A — ответить	按 A 回答	A で回答
-o	A to play it in the game	A pour la jouer dans le jeu	A para reproducirla en el juego	A spielt es im Spiel ab	A — выполнить в игре	按 A 在游戏中播放	A でゲーム中に再生
 o	Agent: {0}	Agent : {0}	Agente: {0}	Agent: {0}	Агент: {0}	代理：{0}	エージェント：{0}
 o	Allow {0}?	Autoriser {0} ?	¿Permitir {0}?	{0} erlauben?	Разрешить {0}?	允许 {0}？	{0} を許可しますか？
 o	Allow? {0}	Autoriser ? {0}	¿Permitir? {0}	Erlauben? {0}	Разрешить? {0}	允许？{0}	許可しますか？ {0}
@@ -717,9 +716,7 @@ o	Answer	Répondre	Responder	Antworten	Ответить	回答	回答
 o	Ask anything…	Demandez ce que vous voulez…	Pregunta lo que quieras…	Frag irgendwas…	Спросите что угодно…	随便问…	何でも聞いてください…
 o	Ask the agent anything	Demandez ce que vous voulez à l'agent	Pregúntale lo que quieras al agente	Frag den Agenten irgendwas	Спросите агента о чём угодно	随便问代理	エージェントに何でも聞いてください
 o	Back	Retour	Atrás	Zurück	Назад	返回	戻る
-o	Can't save {0}	Impossible d'enregistrer {0}	No se puede guardar {0}	{0} lässt sich nicht speichern	Не удаётся сохранить {0}	无法保存 {0}	{0} を保存できません
 o	Change	Modifier	Cambiar	Ändern	Сменить	更改	変更
-o	Cheats	Cheats	Trucos	Cheats	Читы	金手指	チート
 o	Choose the model	Choisir le modèle	Elegir el modelo	Modell wählen	Выберите модель	选择模型	モデルを選ぶ
 o	Close OpenCodeNX	Fermer OpenCodeNX	Cerrar OpenCodeNX	OpenCodeNX schließen	Закрыть OpenCodeNX	关闭 OpenCodeNX	OpenCodeNX を閉じる
 o	Closed OpenCodeNX (the chat agent is off in its settings)	OpenCodeNX fermé (l'agent de discussion est désactivé dans ses paramètres)	OpenCodeNX cerrado (el agente de chat está desactivado en sus ajustes)	OpenCodeNX geschlossen (der Chat-Agent ist in den Einstellungen aus)	OpenCodeNX закрыт (чат-агент выключен в его настройках)	已关闭 OpenCodeNX（聊天代理在其设置中已关闭）	OpenCodeNX を閉じました（チャットエージェントは設定でオフです）
@@ -735,26 +732,20 @@ o	It goes once OpenCodeNX is open (the chat agent is off in its settings)	Il par
 o	It's paused behind the HOME menu, or busy. Open it to send your message, or close it: the chat agent sends it.	En pause derrière le menu HOME, ou occupé. Ouvrez-le pour envoyer votre message, ou fermez-le : l'agent de discussion l'envoie.	Está en pausa tras el menú HOME, u ocupado. Ábrelo para enviar tu mensaje, o ciérralo: el agente de chat lo envía.	Es pausiert hinter dem HOME-Menü oder ist beschäftigt. Öffne es, um deine Nachricht zu senden, oder schließe es: Der Chat-Agent sendet sie.	Он на паузе за меню HOME или занят. Откройте его, чтобы отправить сообщение, или закройте: отправит чат-агент.	它在 HOME 菜单后暂停了，或正忙。打开它来发送消息，或关闭它：由聊天代理发送。	HOME メニューの裏で一時停止中か、処理中です。開くとメッセージを送ります。閉じるとチャットエージェントが送ります。
 o	Its sessions stay, and the chat agent answers here	Ses sessions restent, et l'agent de discussion répond ici	Sus sesiones se quedan, y el agente de chat responde aquí	Die Sitzungen bleiben, und der Chat-Agent antwortet hier	Сеансы останутся, а отвечать здесь будет чат-агент	会话会保留，由聊天代理在这里回答	セッションは残り、ここではチャットエージェントが答えます
 o	Left	Gauche	Izquierda	Links	Влево	左	左
-o	Let go	Libérer	Soltar	Loslassen	Отпустить	解除	解除
 o	Loading the models	Chargement des modèles	Cargando los modelos	Lade die Modelle	Загрузка моделей	正在加载模型	モデルを読み込み中
 o	Looking for the agent	Recherche de l'agent	Buscando al agente	Suche den Agenten	Поиск агента	正在寻找代理	エージェントを探しています
-o	Macros	Macros	Macros	Makros	Макросы	宏	マクロ
 o	Model: {0} (for new sessions)	Modèle : {0} (nouvelles sessions)	Modelo: {0} (sesiones nuevas)	Modell: {0} (neue Sitzungen)	Модель: {0} (новые сеансы)	模型：{0}（新会话）	モデル：{0}（新しいセッション）
 o	New	Nouveau	Nueva	Neu	Новый	新建	新規
 o	New messages	Nouveaux messages	Mensajes nuevos	Neue Nachrichten	Новые сообщения	新消息	新しいメッセージ
 o	Newest	Dernier	Lo último	Neueste	Последнее	最新	最新
 o	Next	Suivant	Siguiente	Weiter	Далее	下一个	次
 o	No agent answers: open OpenCodeNX to talk	Aucun agent ne répond : ouvrez OpenCodeNX pour discuter	Ningún agente responde: abre OpenCodeNX para hablar	Kein Agent antwortet: Öffne OpenCodeNX zum Reden	Ни один агент не отвечает: откройте OpenCodeNX	没有代理响应：打开 OpenCodeNX 来聊天	応答するエージェントがいません：OpenCodeNX を開いてください
-o	No cheats for this game. Ask the agent to add some.	Aucun cheat pour ce jeu. Demandez à l'agent d'en ajouter.	No hay trucos para este juego. Pídele al agente que añada algunos.	Keine Cheats für dieses Spiel. Bitte den Agenten um welche.	Для этой игры нет читов. Попросите агента добавить.	这个游戏没有金手指。让代理添加一些吧。	このゲームのチートはありません。エージェントに頼んで追加できます。
 o	No model works now: connect a provider in OpenCodeNX or the WebUI	Aucun modèle ne marche : connectez un fournisseur dans OpenCodeNX ou l'interface web	Ningún modelo funciona ahora: conecta un proveedor en OpenCodeNX o en la interfaz web	Kein Modell geht gerade: Verbinde einen Anbieter in OpenCodeNX oder der Web-Oberfläche	Ни одна модель сейчас не работает: подключите провайдера в OpenCodeNX или веб-интерфейсе	目前没有可用的模型：请在 OpenCodeNX 或网页界面连接提供商	使えるモデルがありません：OpenCodeNX か Web UI でプロバイダーを接続してください
 o	No sessions yet	Aucune session	Aún no hay sesiones	Noch keine Sitzungen	Сеансов пока нет	还没有会话	セッションはまだありません
-o	No tasks	Aucune tâche	No hay tareas	Keine Aufgaben	Задач нет	没有任务	タスクなし
 o	Not sent: {0}	Pas envoyé : {0}	No enviado: {0}	Nicht gesendet: {0}	Не отправлено: {0}	未发送：{0}	未送信：{0}
 o	Not sent: {0}. It goes again when the agent answers.	Pas envoyé : {0}. Il repart dès que l'agent répond.	No enviado: {0}. Se reenvía cuando el agente responda.	Nicht gesendet: {0}. Geht raus, wenn der Agent antwortet.	Не отправлено: {0}. Отправится снова, когда агент ответит.	未发送：{0}。代理响应后会重新发送。	未送信：{0}。エージェントが応答すると再送します。
-o	Nothing is frozen. Ask the agent to freeze a value it finds in the game's memory.	Rien n'est figé. Demandez à l'agent de figer une valeur trouvée dans la mémoire du jeu.	No hay nada congelado. Pídele al agente que congele un valor de la memoria del juego.	Nichts ist eingefroren. Bitte den Agenten, einen Wert im Spielspeicher einzufrieren.	Ничего не заморожено. Попросите агента заморозить значение из памяти игры.	没有冻结的数值。让代理冻结它在游戏内存中找到的数值。	固定中の値はありません。ゲームのメモリで見つけた値の固定をエージェントに頼めます。
 o	Nothing yet: write a message.	Rien pour l'instant : écrivez un message.	Nada aún: escribe un mensaje.	Noch nichts: Schreib eine Nachricht.	Пока пусто: напишите сообщение.	还没有内容：写条消息吧。	まだ何もありません：メッセージを書いてください。
 o	On a phone or a PC on the same network	Sur un téléphone ou un PC du même réseau	En un teléfono o un PC de la misma red	Auf einem Handy oder PC im selben Netz	На телефоне или ПК в той же сети	在同一网络的手机或电脑上	同じネットワークのスマホか PC で
-o	On/off	Activer/couper	Activar/quitar	An/aus	Вкл/выкл	开/关	オン／オフ
 o	Open the WebUI	Ouvrir l'interface web	Abrir la interfaz web	Web-Oberfläche öffnen	Открыть веб-интерфейс	打开网页界面	Web UI を開く
 o	OpenCodeNX asks: {0}	OpenCodeNX demande : {0}	OpenCodeNX pregunta: {0}	OpenCodeNX fragt: {0}	OpenCodeNX спрашивает: {0}	OpenCodeNX 询问：{0}	OpenCodeNX からの質問：{0}
 o	OpenCodeNX doesn't answer	OpenCodeNX ne répond pas	OpenCodeNX no responde	OpenCodeNX antwortet nicht	OpenCodeNX не отвечает	OpenCodeNX 无响应	OpenCodeNX が応答しません
@@ -765,9 +756,6 @@ o	Page	Page	Página	Seite	Страница	页	ページ
 o	Pick them in OpenCodeNX or the WebUI	Choisissez-les dans OpenCodeNX ou l'interface web	Elígelos en OpenCodeNX o en la interfaz web	Wähle sie in OpenCodeNX oder der Web-Oberfläche	Выберите их в OpenCodeNX или веб-интерфейсе	请在 OpenCodeNX 或网页界面中选择	OpenCodeNX か Web UI で選んでください
 o	Press {0} to answer	Appuyez sur {0} pour répondre	Pulsa {0} para responder	Drücke {0} zum Antworten	Нажмите {0}, чтобы ответить	按 {0} 回答	{0} で回答
 o	Read from the SD card	Lu sur la carte SD	Leído de la tarjeta SD	Von der SD-Karte gelesen	Прочитано с SD-карты	从 SD 卡读取	SD カードから読み込み
-o	Record	Enregistrer	Grabar	Aufnehmen	Записать	录制	記録
-o	Record a macro	Enregistrer une macro	Grabar una macro	Makro aufnehmen	Записать макрос	录制宏	マクロを記録
-o	Recording failed: {0}	Échec de l'enregistrement : {0}	Falló la grabación: {0}	Aufnahme fehlgeschlagen: {0}	Не удалось записать: {0}	录制失败：{0}	記録に失敗：{0}
 o	Remove it	Le retirer	Quitarlo	Entfernen	Убрать	移除	取り消す
 o	Right	Droite	Derecha	Rechts	Вправо	右	右
 o	Send again	Renvoyer	Reenviar	Erneut senden	Отправить снова	重新发送	再送信
@@ -778,7 +766,6 @@ o	Space	Espace	Espacio	Leertaste	Пробел	空格	空白
 o	Starting the chat agent	Démarrage de l'agent de discussion	Iniciando el agente de chat	Starte den Chat-Agenten	Запуск чат-агента	正在启动聊天代理	チャットエージェントを起動中
 o	Starting the session	Démarrage de la session	Iniciando la sesión	Starte die Sitzung	Запуск сеанса	正在启动会话	セッションを開始中
 o	Take a screenshot	Prends une capture d'écran	Haz una captura de pantalla	Mach einen Screenshot	Сделай снимок экрана	截个屏	スクリーンショットを撮って
-o	Tasks are the agent's, and none is running	Les tâches sont celles de l'agent, et aucune n'est en cours	Las tareas son del agente, y no hay ninguna en curso	Die Aufgaben gehören dem Agenten, und keine läuft	Это задачи агента, и сейчас ни одна не выполняется	这里是代理的任务，目前没有运行中的	エージェントのタスクです。実行中のものはありません
 o	That session is gone	Cette session n'existe plus	Esa sesión ya no existe	Diese Sitzung gibt es nicht mehr	Этого сеанса больше нет	该会话已不存在	そのセッションはもうありません
 o	The agent answered {0}	L'agent a répondu {0}	El agente respondió {0}	Der Agent hat {0} geantwortet	Агент ответил {0}	代理返回 {0}	エージェントの応答：{0}
 o	the agent answered {0}	l'agent a répondu {0}	el agente respondió {0}	der Agent hat {0} geantwortet	агент ответил {0}	代理返回 {0}	エージェントの応答：{0}
@@ -795,7 +782,6 @@ o	The chat agent starts with your message	L'agent de discussion démarre avec vo
 o	The console isn't on a network: no WebUI address yet	La console n'est sur aucun réseau : pas encore d'adresse	La consola no está en ninguna red: aún no hay dirección	Die Konsole ist in keinem Netz: noch keine Adresse	Консоль не в сети: адреса пока нет	主机未连接网络：还没有网页地址	本体がネットワークにつながっていません：Web UI のアドレスはまだありません
 o	The model didn't change: {0}	Le modèle n'a pas changé : {0}	El modelo no cambió: {0}	Das Modell blieb gleich: {0}	Модель не изменилась: {0}	模型未更改：{0}	モデルは変わりませんでした：{0}
 o	The models come from the agent, and none answers now	Les modèles viennent de l'agent, et aucun ne répond	Los modelos vienen del agente, y ninguno responde ahora	Die Modelle kommen vom Agenten, und keiner antwortet gerade	Модели даёт агент, а сейчас ни один не отвечает	模型列表来自代理，目前没有代理响应	モデルはエージェントから届きますが、今は応答がありません
-o	The next 10 seconds of your controller	Les 10 prochaines secondes de votre manette	Los próximos 10 segundos de tu mando	Die nächsten 10 Sekunden deines Controllers	Следующие 10 секунд вашего контроллера	你的手柄接下来的 10 秒	これから 10 秒間のコントローラー操作
 o	the one in use is here	celui utilisé est ici	el que se usa está aquí	das genutzte ist hier	текущая здесь	正在使用的在这里	使用中のものはこちら
 o	The question isn't there any more	La question n'est plus là	La pregunta ya no está	Die Frage ist nicht mehr da	Этого вопроса больше нет	该问题已不存在	その質問はもうありません
 o	The sessions didn't load	Les sessions ne se sont pas chargées	Las sesiones no se cargaron	Die Sitzungen wurden nicht geladen	Сеансы не загрузились	会话未能加载	セッションを読み込めませんでした
@@ -810,16 +796,13 @@ o	Type	Écrire	Escribir	Tippen	Ввести	输入	入力
 o	Type your answer…	Tapez votre réponse…	Escribe tu respuesta…	Eigene Antwort eingeben…	Введите свой ответ…	输入你的答案…	回答を入力…
 o	Up	Haut	Arriba	Hoch	Вверх	上	上
 o	Use	Utiliser	Usar	Nutzen	Выбрать	使用	使う
-o	Values	Valeurs	Valores	Werte	Значения	数值	値
 o	Waiting for the answer	En attente de la réponse	Esperando la respuesta	Warte auf die Antwort	Ожидание ответа	等待回答	応答を待っています
 o	What's on the screen?	Qu'y a-t-il à l'écran ?	¿Qué hay en la pantalla?	Was ist auf dem Bildschirm?	Что на экране?	屏幕上有什么？	画面に何が映っている？
 o	Working on 1 session	Travaille sur 1 session	Trabajando en 1 sesión	Arbeitet an 1 Sitzung	Работает над 1 сеансом	正在处理 1 个会话	1 件のセッションで作業中
 o	Working on {0} sessions	Travaille sur {0} sessions	Trabajando en {0} sesiones	Arbeitet an {0} Sitzungen	Сеансов в работе: {0}	正在处理 {0} 个会话	{0} 件のセッションで作業中
 o	Write a message…	Écrivez un message…	Escribe un mensaje…	Schreib eine Nachricht…	Напишите сообщение…	写条消息…	メッセージを書く…
-o	X to stop	X pour arrêter	X para detener	X hält an	X — остановить	按 X 停止	X で停止
 o	Y again closes OpenCodeNX	Encore Y pour fermer OpenCodeNX	Y otra vez cierra OpenCodeNX	Noch einmal Y schließt OpenCodeNX	Ещё раз Y — закрыть OpenCodeNX	再按 Y 关闭 OpenCodeNX	もう一度 Y で OpenCodeNX を閉じます
 o	Your chats show here	Vos discussions s'affichent ici	Tus chats aparecen aquí	Deine Chats erscheinen hier	Здесь появятся ваши чаты	你的聊天会显示在这里	チャットがここに表示されます
-o	{0} bytes, frozen · A to let go	{0} octets, figée · A pour libérer	{0} bytes, congelado · A para soltar	{0} Bytes, eingefroren · A zum Loslassen	Байт: {0}, заморожено · A — отпустить	{0} 字节，已冻结 · 按 A 解除	{0} バイト、固定中 · A で解除
 o	{0} d	{0} j	{0} d	{0} T	{0} д	{0} 天	{0} 日
 o	{0} doesn't answer	{0} ne répond pas	{0} no responde	{0} antwortet nicht	{0} не отвечает	{0} 无响应	{0} が応答しません
 o	{0} earlier tools	{0} outils avant	{0} herramientas anteriores	{0} frühere Werkzeuge	инструментов ранее: {0}	之前 {0} 个工具	前のツール {0} 個
@@ -827,18 +810,13 @@ o	{0} h	{0} h	{0} h	{0} Std.	{0} ч	{0} 小时	{0} 時間
 o	{0} is ready	{0} est prêt	{0} está listo	{0} ist bereit	{0} готов	{0} 已就绪	{0} の準備ができました
 o	{0} min	{0} min	{0} min	{0} Min.	{0} мин	{0} 分钟	{0} 分
 o	{0} more	{0} de plus	{0} más	{0} weitere	ещё {0}	还有 {0} 个	ほか {0} 件
-o	{0}: off	{0} : désactivé	{0}: desactivado	{0}: aus	{0}: выкл	{0}：关	{0}：オフ
-o	{0}: on	{0} : activé	{0}: activado	{0}: an	{0}: вкл	{0}：开	{0}：オン
 ow	Close	Fermer	Cerrar	Schließen	Закрыть	关闭	閉じる
 ow	Hide	Masquer	Ocultar	Ausblenden	Скрыть	隐藏	非表示
 ow	HOME menu	Menu HOME	Menú HOME	HOME-Menü	Меню HOME	HOME 菜单	HOME メニュー
 ow	Message	Message	Mensaje	Nachricht	Сообщение	消息	メッセージ
 ow	Model: {0}	Modèle : {0}	Modelo: {0}	Modell: {0}	Модель: {0}	模型：{0}	モデル：{0}
 ow	now	maintenant	ahora	jetzt	сейчас	现在	今
-ow	Off	Désactivé	Desactivado	Aus	Выкл	关	オフ
-ow	On	Activé	Activado	An	Вкл	开	オン
 ow	Once	Une fois	Una vez	Einmal	Один раз	一次	一度
-ow	Play	Écouter	Reproducir	Abspielen	Воспроизвести	播放	再生
 ow	The sysmodule isn't answering	Le sysmodule ne répond pas	El sysmodule no responde	Das Sysmodule antwortet nicht	Системный модуль не отвечает	系统模块无响应	システムモジュールが応答しません
 ow	Thought	A réfléchi	Pensó	Nachgedacht	Размышление	已思考	思考済み
 ow	Working	En cours	Trabajando	In Arbeit	Работает	工作中	作業中
@@ -848,7 +826,7 @@ w	2. After you authorize, the browser shows a page with an authentication code. 
 w	A background task ended	Une tâche en arrière-plan est terminée	Terminó una tarea en segundo plano	Eine Hintergrundaufgabe ist beendet	Фоновая задача завершилась	一个后台任务已结束	バックグラウンドタスクが終了しました
 w	A binary file or a folder: no diff to show.	Fichier binaire ou dossier : pas de différences à afficher.	Un archivo binario o una carpeta: no hay diferencias que mostrar.	Eine Binärdatei oder ein Ordner: kein Diff zum Anzeigen.	Двоичный файл или папка: показать различия нельзя.	二进制文件或文件夹：没有可显示的差异。	バイナリファイルかフォルダーのため、差分はありません。
 w	A binary file: download it to open it.	Fichier binaire : téléchargez-le pour l'ouvrir.	Un archivo binario: descárgalo para abrirlo.	Eine Binärdatei: zum Öffnen herunterladen.	Двоичный файл: скачайте его, чтобы открыть.	二进制文件：下载后才能打开。	バイナリファイルです。開くにはダウンロードしてください。
-w	A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures	La vidéo du jeu lui-même : celle de Switch Frame Tap s'il est installé (jusqu'à 1080p, 60 images par seconde), sinon celle de l'enregistreur de la console (720p, 30). Le menu HOME reste en images	El vídeo del propio juego: el de Switch Frame Tap si está instalado (hasta 1080p, 60 imágenes por segundo); si no, el de la grabadora de la consola (720p, 30). El menú HOME sigue en imágenes	Das Video des Spiels selbst: von Switch Frame Tap, wenn es installiert ist (bis 1080p, 60 Bilder pro Sekunde), sonst vom Rekorder der Konsole (720p, 30). Das HOME-Menü bleibt bei Einzelbildern	Видео самой игры: из Switch Frame Tap, если он установлен (до 1080p, 60 кадров в секунду), иначе из записи консоли (720p, 30). Меню HOME остаётся картинками	游戏本身的画面：装有 Switch Frame Tap 时由它提供（最高 1080p，每秒 60 帧），否则来自主机的录像功能（720p，30 帧）。HOME 菜单仍为图片	ゲーム自体の映像です。Switch Frame Tap があればそこから（最大 1080p、毎秒 60 コマ）、なければ本体の録画機能から（720p、30 コマ）。HOME メニューは静止画のままです
+w	A new picture of the screen. One is also taken a moment after each button or touch	Une nouvelle image de l’écran. Une autre est aussi prise juste après chaque bouton ou toucher	Una nueva imagen de la pantalla. También se toma una justo después de cada botón o toque	Ein neues Bild des Bildschirms. Kurz nach jeder Taste oder Berührung wird auch eines aufgenommen	Новый снимок экрана. Он также делается сразу после каждой кнопки или касания	屏幕的新截图。每次按键或触摸后也会稍后截取一张	画面の新しい画像。ボタンやタッチのたびに、少し後にも撮影されます
 w	a new session each run	une nouvelle session à chaque exécution	una sesión nueva en cada ejecución	jedes Mal eine neue Sitzung	новый сеанс при каждом запуске	每次运行新建一个会话	実行のたびに新しいセッション
 w	A short chime with each notification.	Un court carillon à chaque notification.	Un breve sonido con cada notificación.	Ein kurzer Ton bei jeder Benachrichtigung.	Короткий сигнал при каждом уведомлении.	每条通知都会响一声。	通知ごとに短いチャイムを鳴らします。
 w	About	À propos	Acerca de	Über	О программе	关于	情報
@@ -992,9 +970,6 @@ w	Forked into a new session	Dupliquée dans une nouvelle session	Bifurcada en un
 w	Free models work now; connect a key for the rest	Les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	Los modelos gratuitos ya funcionan; conecta una clave para el resto	Kostenlose Modelle funktionieren schon; für den Rest einen Schlüssel verbinden	Бесплатные модели уже работают; для остальных добавьте ключ	免费模型现在就能用；其余模型需要连接密钥	無料モデルはすぐ使えます。残りはキーを接続してください
 w	Fri	Ven	Vie	Fr	Пт	周五	金
 w	from line {0}	à partir de la ligne {0}	desde la línea {0}	ab Zeile {0}	со строки {0}	从第 {0} 行起	{0} 行目から
-w	Game sound	Son du jeu	Sonido del juego	Spielton	Звук игры	游戏声音	ゲームの音
-w	Game video	Vidéo du jeu	Vídeo del juego	Spielvideo	Видео игры	游戏画面	ゲームの映像
-w	Game video (beta)	Vidéo du jeu (bêta)	Vídeo del juego (beta)	Spielvideo (Beta)	Видео игры (бета)	游戏画面（测试版）	ゲームの映像（ベータ）
 w	General	Général	General	Allgemein	Основные	常规	一般
 w	Glob	Glob	Glob	Glob	Glob	Glob	Glob
 w	Go home	Aller à l'accueil	Ir al inicio	Zur Startseite	На главную	回到主页	ホームへ
@@ -1068,6 +1043,7 @@ w	New automation	Nouvelle automatisation	Nueva automatización	Neue Automatisier
 w	New file	Nouveau fichier	Archivo nuevo	Neue Datei	Новый файл	新建文件	新しいファイル
 w	New line	Nouvelle ligne	Línea nueva	Neue Zeile	Новая строка	换行	改行
 w	New MCP server	Nouveau serveur MCP	Nuevo servidor MCP	Neuer MCP-Server	Новый сервер MCP	新建 MCP 服务器	新しい MCP サーバー
+w	New picture	Nouvelle image	Nueva imagen	Neues Bild	Новый снимок	新截图	新しい画像
 w	New plugin with OpenCodeNX	Nouveau plugin avec OpenCodeNX	Nuevo plugin con OpenCodeNX	Neues Plugin mit OpenCodeNX	Новый плагин с OpenCodeNX	用 OpenCodeNX 新建插件	OpenCodeNX で新しいプラグイン
 w	New sessions start there.	Les nouvelles sessions y démarrent.	Las sesiones nuevas empiezan ahí.	Neue Sitzungen starten dort.	Новые сеансы начинаются там.	新会话从那里开始。	新しいセッションはそこから始まります。
 w	New skill with OpenCodeNX	Nouvelle compétence avec OpenCodeNX	Nueva habilidad con OpenCodeNX	Neue Fähigkeit mit OpenCodeNX	Новый навык с помощью OpenCodeNX	使用 OpenCodeNX 新建技能	OpenCodeNX で新しいスキル
@@ -1103,8 +1079,10 @@ w	Not yet	Pas encore	Todavía no	Noch nicht	Ещё не было	尚未运行	�
 w	Nothing found.	Rien trouvé.	No se encontró nada.	Nichts gefunden.	Ничего не найдено.	什么也没找到。	見つかりませんでした。
 w	Notifications	Notifications	Notificaciones	Benachrichtigungen	Уведомления	通知	通知
 w	Notifications are blocked for this page in the browser's settings	Les notifications sont bloquées pour cette page dans les réglages du navigateur	Las notificaciones están bloqueadas para esta página en los ajustes del navegador	Benachrichtigungen sind für diese Seite in den Browsereinstellungen blockiert	Уведомления для этой страницы заблокированы в настройках браузера	浏览器设置中已屏蔽此页面的通知	このページの通知はブラウザの設定でブロックされています
+w	Off	Désactivé	Desactivado	Aus	Выкл	关	オフ
 w	OK	OK	Aceptar	OK	ОК	确定	OK
 w	Older	Plus anciennes	Anteriores	Älter	Ранее	更早	それ以前
+w	On	Activé	Activado	An	Вкл	开	オン
 w	On a PC, Mac or Linux box with OpenCodeNX, run {0} with the code shown on the console. The agent then runs commands there in its own shell, and the session's folder goes over and comes back.	Sur un PC, un Mac ou une machine Linux avec OpenCodeNX, lancez {0} avec le code affiché sur la console. L'agent y exécute alors des commandes dans son propre shell ; le dossier de la session y est copié, puis revient.	En un PC, Mac o equipo Linux con OpenCodeNX, ejecuta {0} con el código que muestra la consola. El agente ejecuta entonces comandos allí en su propio shell, y la carpeta de la sesión va y vuelve.	Führe auf einem PC, Mac oder Linux-Rechner mit OpenCodeNX {0} mit dem Code aus, den die Konsole zeigt. Der Agent führt dort dann Befehle in dessen eigener Shell aus; der Ordner der Sitzung wandert hin und zurück.	На ПК, Mac или Linux с OpenCodeNX запустите {0} с кодом, показанным на консоли. Тогда агент выполняет команды там, в собственной оболочке, а папка сеанса передаётся туда и обратно.	在装有 OpenCodeNX 的 PC、Mac 或 Linux 电脑上，用主机显示的代码运行 {0}。之后代理会在它自己的 shell 中运行命令，会话的文件夹会传过去再传回来。	OpenCodeNX を入れた PC、Mac、Linux で、本体に表示されたコードを付けて {0} を実行します。するとエージェントがそのシェルでコマンドを実行し、セッションのフォルダーが行き来します。
 w	On some days	Certains jours	Algunos días	An manchen Tagen	В некоторые дни	指定日期	曜日を指定
 w	On the console too. Auto: the one you write in.	Sur la console aussi. Auto : celle dans laquelle vous écrivez.	También en la consola. Auto: el idioma en el que escribes.	Auch auf der Konsole. Auto: die Sprache, in der du schreibst.	И на консоли тоже. Авто: на том языке, на котором вы пишете.	主机上也一样。自动：与你输入的语言相同。	本体でも同じです。自動：あなたが書いた言語。
@@ -1143,6 +1121,7 @@ w	Picture	Image	Imagen	Bild	Картинка	图片	画像
 w	Pin	Épingler	Fijar	Anheften	Закрепить	置顶	ピン留め
 w	Pinned	Épinglées	Fijadas	Angeheftet	Закреплённые	已置顶	ピン留め済み
 w	Places	Emplacements	Lugares	Orte	Места	位置	場所
+w	Play	Écouter	Reproducir	Abspielen	Воспроизвести	播放	再生
 w	Preferences	Préférences	Preferencias	Präferenzen	Предпочтения	偏好设置	環境設定
 w	Press {0}	Appuyer sur {0}	Pulsar {0}	{0} drücken	Нажать {0}	按下 {0}	{0} を押す
 w	Press {0} to search sessions, commands and settings	Appuyez sur {0} pour chercher des sessions, des commandes et des paramètres	Pulsa {0} para buscar sesiones, comandos y ajustes	Drücke {0}, um Sitzungen, Befehle und Einstellungen zu suchen	Нажмите {0}, чтобы искать сеансы, команды и настройки	按 {0} 搜索会话、命令和设置	{0} でセッション、コマンド、設定を検索
@@ -1266,7 +1245,6 @@ w	The console's address	L'adresse de la console	La dirección de la consola	Die 
 w	The console's screen	L'écran de la console	La pantalla de la consola	Der Bildschirm der Konsole	Экран консоли	主机的屏幕	本体の画面
 w	The design of this WebUI follows OpenCode's web app: colours, sizes, wording and icons (MIT).	Le design de cette interface suit l'app web d'OpenCode : couleurs, tailles, textes et icônes (MIT).	El diseño de esta interfaz sigue la app web de OpenCode: colores, tamaños, textos e iconos (MIT).	Das Design dieser Oberfläche folgt OpenCodes Web-App: Farben, Größen, Texte und Symbole (MIT).	Дизайн этого интерфейса повторяет веб-приложение OpenCode: цвета, размеры, тексты и значки (MIT).	此网页界面的设计遵循 OpenCode 的网页应用：颜色、尺寸、文字和图标（MIT）。	この Web UI のデザインは OpenCode の Web アプリに沿っています：色、サイズ、文言、アイコン（MIT）。
 w	The file changed on the console: reloaded	Le fichier a changé sur la console : rechargé	El archivo cambió en la consola: recargado	Die Datei wurde auf der Konsole geändert: neu geladen	Файл изменился на консоли: загружен заново	主机上的文件已更改：已重新加载	本体でファイルが変更されたため、再読み込みしました
-w	The game's sound, from Switch Frame Tap (with its Game audio on)	Le son du jeu, depuis Switch Frame Tap (avec son option Game audio activée)	El sonido del juego, desde Switch Frame Tap (con su opción Game audio activada)	Der Ton des Spiels, von Switch Frame Tap (mit eingeschaltetem Game audio)	Звук игры из Switch Frame Tap (с включённым Game audio)	游戏的声音，来自 Switch Frame Tap（需开启其 Game audio）	ゲームの音。Switch Frame Tap から（Game audio をオンにした場合）
 w	The left stick: drag it	Le stick gauche : faites-le glisser	El stick izquierdo: arrástralo	Der linke Stick: ziehen	Левый стик: перетащите	左摇杆：拖动	左スティック：ドラッグ
 w	The live controller didn't connect: restart the sysmodule in Settings › Console control	La manette en direct ne s'est pas connectée : redémarrez le sysmodule dans Paramètres › Contrôle de la console	El mando en vivo no se conectó: reinicia el sysmodule en Ajustes › Control de la consola	Der Live-Controller hat sich nicht verbunden: starte das Sysmodul unter Einstellungen › Konsolensteuerung neu	Контроллер не подключился напрямую: перезапустите системный модуль в Настройки › Управление консолью	实时手柄未连接：请在“设置 › 主机控制”中重启系统模块	ライブコントローラーに接続できませんでした。「設定 › 本体の操作」でシステムモジュールを再起動してください
 w	The menus' language, here, in the app and in the overlay.	La langue des menus, ici, dans l'app et dans l'overlay.	El idioma de los menús, aquí, en la app y en el overlay.	Die Sprache der Menüs, hier, in der App und im Overlay.	Язык меню здесь, в приложении и в оверлее.	菜单的语言，用于这里、应用和悬浮窗。	ここ、アプリ、オーバーレイのメニューの言語。
@@ -1282,7 +1260,6 @@ w	The virtual controller is plugged in for {0}. It unplugs itself when nobody us
 w	Their tools join the agent's, named {0}. They are saved in opencodenx.json, in the “mcp” section as in OpenCode.	Leurs outils s'ajoutent à ceux de l'agent, nommés {0}. Ils sont enregistrés dans opencodenx.json, dans la section « mcp » comme dans OpenCode.	Sus herramientas se unen a las del agente, con el nombre {0}. Se guardan en opencodenx.json, en la sección «mcp» como en OpenCode.	Ihre Werkzeuge kommen zu denen des Agenten hinzu und heißen {0}. Sie werden in opencodenx.json gespeichert, im Abschnitt „mcp“ wie bei OpenCode.	Их инструменты добавляются к инструментам агента под именами {0}. Они хранятся в opencodenx.json, в разделе «mcp», как в OpenCode.	它们的工具会加入代理的工具，名称为 {0}。它们保存在 opencodenx.json 的“mcp”部分，与 OpenCode 相同。	これらのツールは {0} という名前でエージェントに加わります。OpenCode と同じく opencodenx.json の「mcp」に保存されます。
 w	They run on the console while OpenCodeNX is open.	Elles s'exécutent sur la console tant qu'OpenCodeNX est ouvert.	Se ejecutan en la consola mientras OpenCodeNX está abierto.	Sie laufen auf der Konsole, solange OpenCodeNX offen ist.	Они работают на консоли, пока открыт OpenCodeNX.	OpenCodeNX 打开时在主机上运行。	OpenCodeNX を開いている間、本体で実行されます。
 w	They run on this PC while opencodenx serve runs, and can control the console while the app is closed.	Elles s'exécutent sur ce PC tant qu'opencodenx serve tourne, et peuvent contrôler la console quand l'app est fermée.	Se ejecutan en este PC mientras opencodenx serve está en marcha, y pueden controlar la consola con la app cerrada.	Sie laufen auf diesem PC, solange opencodenx serve läuft, und können die Konsole steuern, während die App geschlossen ist.	Они работают на этом ПК, пока запущен opencodenx serve, и могут управлять консолью, когда приложение закрыто.	opencodenx serve 运行时在这台电脑上运行，应用关闭时也能控制主机。	opencodenx serve の実行中にこの PC で実行され、アプリを閉じていても本体を操作できます。
-w	This browser can't play the game's video ({0})	Ce navigateur ne peut pas lire la vidéo du jeu ({0})	Este navegador no puede reproducir el vídeo del juego ({0})	Dieser Browser kann das Spielvideo nicht abspielen ({0})	Этот браузер не может показать видео игры ({0})	此浏览器无法播放游戏画面（{0}）	このブラウザではゲームの映像を再生できません（{0}）
 w	This browser is signed in	Ce navigateur est connecté	Este navegador tiene la sesión iniciada	Dieser Browser ist angemeldet	Этот браузер вошёл	此浏览器已登录	このブラウザはログイン済みです
 w	This can't be undone.	C'est définitif.	No se puede deshacer.	Das lässt sich nicht rückgängig machen.	Это нельзя отменить.	此操作无法撤销。	この操作は元に戻せません。
 w	This is {0}	Version actuelle : {0}	Versión actual: {0}	Aktuelle Version: {0}	Текущая версия: {0}	当前版本：{0}	現在のバージョン：{0}

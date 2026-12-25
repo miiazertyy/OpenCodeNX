@@ -13429,9 +13429,6 @@ TEST(overlay_app) {
     auto ocx = [&](const std::string& path, const std::string& body) {
         return ovl::http("POST", ob + path, body, cfg.token, 5000);
     };
-    CHECK(ocx("/v1/cheats/add", "{\"text\":\"[Inf HP]\\n04000000 00001230 000003E7\\n\"}").ok());
-    CHECK(ocx("/v1/memory/freeze", "{\"address\":\"heap+0x2000\",\"type\":\"u32\",\"value\":999}").ok());
-    vfs::write_file("/ovt/sd/switch/OpenCodeNX/console/sequences/jump.json", "{\"steps\":[{\"press\":\"A\",\"ms\":50}]}");
 
     // The agent's server, which tells ocnxd where it is.
     Engine e;
@@ -13492,28 +13489,11 @@ TEST(overlay_app) {
     std::string d = step(0, "agent");
     CHECK(d.find("home agent\n") == 0 && d.find("New session") != std::string::npos && d.find("Fix the config") != std::string::npos);
 
-    // Cheats: on, then off with A.
-    step(ovl::K_R);
-    d = step(ovl::K_R, "cheats");
-    CHECK(d.find("home cheats\n> Inf HP | On\n") == 0);
-    d = step(ovl::K_A);
-    CHECK(d.find("> Inf HP | Off") != std::string::npos && d.find("toast: Inf HP: off") != std::string::npos);
-    // Frozen values: A lets go.
-    d = step(ovl::K_R, "values");
-    CHECK(d.find("home values\n> 0x20002000 = 999 | 4 bytes") == 0);
-    d = step(ovl::K_A);
-    CHECK(d.find("toast: Let go") != std::string::npos && d.find("0x20002000") == std::string::npos);
-    // Macros: A hides the panel and plays it on the game.
-    d = step(ovl::K_R, "macros");
-    CHECK(d.find("home macros\n> Record a macro") == 0 && d.find("  jump | ") != std::string::npos);
-    be.clear_events();
-    step(ovl::K_DOWN);
-    d = step(ovl::K_A);
-    CHECK(d == "hidden");
-    step();
-    CHECK(be.events().size() > 1 && be.events()[1].what == "pad A 0 0 0 0");
-    app.show(true);
-    step(ovl::K_R);   // back to the agent's tab
+    // One screen: the agent's sessions (cheats, frozen values, macros and
+    // tasks are the app's and the WebUI's). L and R change nothing.
+    CHECK_EQ(step(ovl::K_R), d);
+    CHECK_EQ(step(ovl::K_L), d);
+    CHECK(d.find("Cheats") == std::string::npos && d.find("Macros") == std::string::npos);
 
     // The agent asks; hidden, the overlay shows it as a banner.
     PromptInput in;
@@ -15050,9 +15030,9 @@ TEST(overlay_log) {
         env.sync = true;
         ovl::App app(env, font);
         uint64_t now = 1000;
-        auto tick = [&] {
+        auto tick = [&] {   // a step long enough for every poll to come again
             app.tick(ovl::Input(), now);
-            now += 2000;
+            now += 4100;
         };
         CHECK(contains(logged(), "started, build host; the sysmodule at " + base));
         // The sysmodule closes without answering, three times: logged once.

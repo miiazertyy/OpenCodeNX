@@ -1,6 +1,5 @@
 // ovl_app.cpp: what the overlay does: it asks the sysmodule and the agent
-// (sessions, prompts, questions, tasks, cheats, frozen values, macros), and
-// gets messages to the agent. How it looks is in ovl_ui.cpp and ovl_kb.cpp.
+// (sessions, prompts, questions), and gets messages to the agent. How it looks is in ovl_ui.cpp and ovl_kb.cpp.
 #include "ovl_disk.hpp"
 #include "ovl_ui.hpp"
 
@@ -355,8 +354,8 @@ void App::show(bool s) {
     through_at_ = 0;
     if (!s) {
         through_ = false;
-        // Said at once, ahead of a macro played next (requests go in turn),
-        // so its input doesn't wait for a panel that's gone.
+        // Said at once, so the agent's input doesn't wait for a panel
+        // that's gone.
         if (through_said_ && !through_unknown_ && !env_.ocnxd.empty()) {
             through_said_ = 0;
             request("GET", env_.ocnxd + "/v1/overlay?state=0", "", env_.ocnxd_token, [](Reply&) {});
@@ -407,10 +406,12 @@ std::string App::banner() const {
 void App::refresh(uint64_t now) {
     if (in_flight_ > 0 || now < next_poll_) return;
     // Closer together while a message is on its way, or the open chat's
-    // agent works.
+    // agent works; hidden, only often enough for the agent's questions to
+    // show at the top of the screen in a few seconds (each poll costs the
+    // sysmodule and the agent a connection).
     bool waits = false;
     for (const auto& m : msgs_) waits = waits || m.tries < kTries;
-    next_poll_ = now + (!shown_ ? (waits ? 1000 : 3000) : waits ? 400 : in_chat() && sbusy_ ? 800 : 1500);
+    next_poll_ = now + (!shown_ ? (waits ? 1500 : 5000) : waits ? 500 : in_chat() && sbusy_ ? 1000 : 2500);
     request("GET", env_.ocnxd + "/v1/agent", "", env_.ocnxd_token, [this](Reply& r) {
         // One or two lost in a row keep what the last one said (the agents,
         // and why the chat agent didn't start); the third says why.
@@ -447,11 +448,11 @@ void App::refresh(uint64_t now) {
         agents_ = list;
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
         if (agent()) refresh_agent_lists();
-        else if (had) { perms_ = Json(); questions_ = Json(); sessions_ = Json(); tasks_ = Json(); }
+        else if (had) { perms_ = Json(); questions_ = Json(); sessions_ = Json(); }
     });
     if (!shown_) return;
     if (now >= next_status_) {
-        next_status_ = now + 1500;
+        next_status_ = now + 4000;
         request("GET", env_.ocnxd + "/v1/status", "", env_.ocnxd_token, [this](Reply& r) {
             if (r.ok()) {
                 status_ = r.json;
@@ -479,29 +480,6 @@ void App::refresh(uint64_t now) {
             logged_status_ = false;
         });
     }
-    if (screen_ == S_HOME && tab_ == T_CHEATS)
-        request("GET", env_.ocnxd + "/v1/cheats", "", env_.ocnxd_token, [this](Reply& r) {
-            cheats_err_ = r.ok() ? "" : r.error;
-            cheats_ = r.ok() ? r.json["cheats"] : Json();
-        });
-    if (screen_ == S_HOME && tab_ == T_VALUES)
-        request("GET", env_.ocnxd + "/v1/memory/frozen", "", env_.ocnxd_token, [this](Reply& r) {
-            frozen_err_ = r.ok() ? "" : r.error;
-            frozen_ = r.ok() ? r.json["frozen"] : Json();
-        });
-    if (screen_ == S_HOME && tab_ == T_MACROS) {
-        macros_.clear();
-        std::string dir = env_.sd + "/switch/OpenCodeNX/console/sequences";
-        if (DIR* d = opendir(dir.c_str())) {
-            while (struct dirent* e = readdir(d)) {
-                std::string n = e->d_name;
-                if (n.size() > 5 && n.compare(n.size() - 5, 5, ".json") == 0) macros_.push_back(n.substr(0, n.size() - 5));
-            }
-            closedir(d);
-        }
-        std::sort(macros_.begin(), macros_.end());
-        dirty_ = true;
-    }
 }
 
 void App::refresh_agent_lists() {
@@ -517,7 +495,7 @@ void App::refresh_agent_lists() {
     request("GET", agent_url("/question"), "", tok, [this](Reply& r) { questions_ = r.ok() ? r.json : Json(); });
     if (!shown_) return;
     if (in_chat()) refresh_session();
-    else if (tab_ == T_AGENT && now_ >= list_retry_at_)
+    else if (now_ >= list_retry_at_)
         request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) {
             // Unanswered, it's asked again a little later rather than at
             // every poll: each request left waiting costs the agent a thread.
@@ -557,8 +535,6 @@ void App::refresh_agent_lists() {
                 logged_list_err_ = sessions_err_;
             }
         });
-    else if (tab_ == T_TASKS)
-        request("GET", agent_url("/task"), "", tok, [this](Reply& r) { tasks_ = r.ok() ? r.json : Json(); });
 }
 
 void App::refresh_disk(uint64_t now) {
@@ -591,7 +567,7 @@ void App::refresh_disk(uint64_t now) {
                 if (!agent()) toast(r.error);
             }
         });
-    } else if (screen_ == S_HOME && tab_ == T_AGENT) {
+    } else if (screen_ == S_HOME) {
         disk_job([dir] {
             Reply r;
             r.json = disk_sessions(dir, 15, &r.error);
@@ -638,7 +614,7 @@ void App::tick(const Input& in, uint64_t now_ms) {
     }
     run(in, now_ms);
     // Another screen, or something of it that ended.
-    uint64_t at = (uint64_t)screen_ | (uint64_t)tab_ << 4 | (uint64_t)qr_open_ << 8 | (uint64_t)through_ << 9 | (uint64_t)shown_ << 10 |
+    uint64_t at = (uint64_t)screen_ | (uint64_t)qr_open_ << 8 | (uint64_t)through_ << 9 | (uint64_t)shown_ << 10 |
                   (uint64_t)agent_ix_ << 11;
     if (at != at_) {
         at_ = at;
@@ -672,39 +648,6 @@ void App::run(const Input& in, uint64_t now_ms) {
         if (d.second) d.second(d.first);
     }
     pump();
-    if (macro_pending_ && !shown_) {
-        macro_pending_ = false;
-        Json f;
-        if (macro_name_ == "\x01record") {
-            request("POST", env_.ocnxd + "/v1/input/record", "{\"seconds\":10}", env_.ocnxd_token, [this](Reply& r) {
-                show(true);
-                if (!r.ok()) { toast(T("Recording failed: {0}", {r.error})); return; }
-                std::string dir = env_.sd + "/switch/OpenCodeNX/console/sequences/";
-                std::string name;
-                for (int n = 1; n < 1000; n++) {
-                    name = "macro-" + std::to_string(n);
-                    if (read_file(dir + name + ".json").empty()) break;
-                }
-                Json f = Json::object();
-                f["steps"] = r.json["steps"];
-                f["seconds"] = 10;
-                f["recorded"] = "overlay";
-                if (write_file(dir + name + ".json", f.dump(1) + "\n")) toast(T("Saved {0}", {name}));
-                else toast(T("Can't save {0}", {name}));
-                tab_ = T_MACROS;
-                next_poll_ = 0;
-            });
-        } else if (Json::parse(read_file(env_.sd + "/switch/OpenCodeNX/console/sequences/" + macro_name_ + ".json"), f)) {
-            Json b = Json::object();
-            b["who"] = "macro";
-            b["keep_ms"] = 3000;   // then the virtual controller is unplugged
-            b["steps"] = f["steps"];
-            std::string name = macro_name_;
-            request("POST", env_.ocnxd + "/v1/input", b.dump(), env_.ocnxd_token, [this, name](Reply& r) {
-                if (!r.ok()) { show(true); toast(name + ": " + r.error); }
-            });
-        }
-    }
     refresh(now_ms);
     refresh_disk(now_ms);
     poll_through(now_ms);
@@ -773,7 +716,7 @@ void App::rows_for_tab() {
     rows_.clear();
     strip_.clear();
     strip_pulse_ = false;
-    if (tab_ == T_AGENT) {
+    {
         // What the agent does, in a line.
         std::string s;
         int busy = 0;
@@ -905,51 +848,6 @@ void App::rows_for_tab() {
             r.side = ago(x["time"]["updated"].integer(), wall);
             rows_.push_back(r);
         }
-    } else if (tab_ == T_TASKS) {
-        for (const auto& t : tasks_.elements()) {
-            Row r;
-            r.kind = 5;
-            r.id = t["id"].str();
-            r.text = t["description"].str(t["title"].str(t["command"].str(r.id)));
-            std::string st = t["status"].str();
-            r.on = st == "running";
-            r.sub = st + (r.on ? std::string(" \xC2\xB7 ") + T("X to stop") : std::string());
-            rows_.push_back(r);
-        }
-    } else if (tab_ == T_CHEATS) {
-        for (const auto& c : cheats_.elements()) {
-            Row r;
-            r.kind = 6;
-            r.id = std::to_string(c["id"].integer());
-            r.text = c["name"].str();
-            r.on = c["enabled"].boolean(false);
-            r.sub = r.on ? T("On") : T("Off");
-            rows_.push_back(r);
-        }
-    } else if (tab_ == T_VALUES) {
-        for (const auto& f : frozen_.elements()) {
-            Row r;
-            r.kind = 7;
-            r.id = f["address"].str();
-            unsigned long long v = strtoull(f["value"].str().c_str(), nullptr, 16);
-            r.text = r.id + " = " + std::to_string(v);
-            r.sub = T("{0} bytes, frozen \xC2\xB7 A to let go", {std::to_string(f["width"].integer())});
-            rows_.push_back(r);
-        }
-    } else if (tab_ == T_MACROS) {
-        Row rec;
-        rec.kind = 9;
-        rec.text = T("Record a macro");
-        rec.sub = T("The next 10 seconds of your controller");
-        rows_.push_back(rec);
-        for (const auto& m : macros_) {
-            Row r;
-            r.kind = 8;
-            r.id = m;
-            r.text = m;
-            r.sub = T("A to play it in the game");
-            rows_.push_back(r);
-        }
     }
     size_rows(rows_);
     if (was_kind >= 0)
@@ -968,26 +866,6 @@ void App::activate(const Row& r) {
     case 3: open_keyboard("new"); break;
     case 12: open_models(""); break;
     case 14: open_draft(r.id); break;
-    case 6: {
-        std::string name = r.text;
-        bool on = r.on;
-        request("POST", env_.ocnxd + "/v1/cheats/toggle", "{\"id\":" + r.id + "}", env_.ocnxd_token, [this, name, on](Reply& rep) {
-            toast(rep.ok() ? on ? T("{0}: off", {name}) : T("{0}: on", {name}) : rep.error);
-            next_poll_ = 0;
-        });
-        break;
-    }
-    case 7: {
-        Json b = Json::object();
-        b["address"] = r.id;
-        request("POST", env_.ocnxd + "/v1/memory/unfreeze", b.dump(), env_.ocnxd_token, [this](Reply& rep) {
-            toast(rep.ok() ? T("Let go") : rep.error);
-            next_poll_ = 0;
-        });
-        break;
-    }
-    case 8: play_macro(r.id); break;
-    case 9: record_macro(); break;
     case 10:
         if (close_armed_ && now_ < close_armed_) close_paused();
         else {
@@ -1021,24 +899,12 @@ void App::close_paused() {
         paused_ = false;
         agent_down_ = false;
         list_retry_at_ = 0;
-        sessions_ = perms_ = questions_ = tasks_ = Json();
+        sessions_ = perms_ = questions_ = Json();
         sessions_err_.clear();
         toast(chat_ == "off" ? T("Closed OpenCodeNX (the chat agent is off in its settings)")
                              : T("Closed OpenCodeNX: the chat agent starts in a moment"), 5000);
         next_poll_ = 0;
     });
-}
-
-void App::play_macro(const std::string& name) {
-    macro_name_ = name;
-    macro_pending_ = true;
-    show(false);
-}
-
-void App::record_macro() {
-    macro_name_ = "\x01record";
-    macro_pending_ = true;
-    show(false);
 }
 
 // ── Messages to the agent ──
@@ -1333,10 +1199,9 @@ void App::answer_question(const std::string& answer) {
 
 std::string App::describe() {
     std::string out;
-    static const char* tabs[T_COUNT] = {"agent", "tasks", "cheats", "values", "macros"};
     if (!shown_) return "hidden" + (banner().empty() ? std::string() : ": " + banner());
     if (screen_ == S_HOME) {
-        out = std::string("home ") + tabs[tab_] + "\n";
+        out = "home agent\n";
         for (size_t i = 0; i < rows_.size(); i++)
             out += std::string((int)i == list_.sel ? "> " : "  ") + rows_[i].text + " | " + rows_[i].sub + "\n";
         for (size_t i = 0; i < strip_.size(); i++) out += (i ? " " : "STATUS ") + strip_[i] + (i + 1 == strip_.size() ? "\n" : "");

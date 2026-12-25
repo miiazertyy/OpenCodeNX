@@ -1,11 +1,12 @@
 // ovl.hpp: OpenCodeNX's in-game overlay.
 //
 // An overlay for nx-ovlloader (the Tesla menu or Ultrahand loads it): a
-// panel on the left of the screen, over the running game, that shows the
-// game's cheats and frozen values from ocnxd, plays recorded controller
-// macros, and chats with the agent that controls the console (an OpenCodeNX
-// on a PC, or the app itself): its sessions, its permission prompts and
-// questions, and its tasks.
+// panel on the left of the screen, over the running game, that chats with
+// the agent that controls the console (the app, the chat agent the
+// sysmodule starts while the app is closed, or an OpenCodeNX on a PC): its
+// sessions, its permission prompts and its questions. The game's cheats,
+// frozen values, macros and the agent's tasks are in the app and the WebUI:
+// the overlay stays small, as it shares the console's memory with the game.
 //
 // Everything here is portable C++ drawn into a plain RGBA buffer, so host
 // tests can run it against a pretend console and look at the pictures. The
@@ -154,7 +155,6 @@ public:
     // Tests: waits until no request is in flight.
     void settle(int timeout_ms = 5000);
     // Macros are played after the panel hides; main.cpp releases the game's input first.
-    bool hiding_for_macro() const { return macro_pending_; }
     // Tests: what the panel shows, as text.
     std::string describe();
     // A line in the overlay's log (/switch/OpenCodeNX/logs/overlay.log), after
@@ -163,7 +163,6 @@ public:
     // reports; never a token. The same line again only counts.
     void log(const std::string& line, const std::string& extra = "");
 
-    enum Tab { T_AGENT, T_TASKS, T_CHEATS, T_VALUES, T_MACROS, T_COUNT };
     enum Screen { S_HOME, S_SESSION, S_KEYBOARD, S_MODELS };
 
 private:
@@ -274,8 +273,6 @@ private:
     // The model of the open session (sid) or of new sessions (""), asked of
     // the agent (GET /variant).
     void refresh_model(const std::string& sid);
-    void play_macro(const std::string& name);
-    void record_macro();
     void close_paused();
 
     Env env_;
@@ -288,7 +285,6 @@ private:
     bool through_ = false, through_asking_ = false, through_unknown_ = false;
     uint64_t through_at_ = 0;
     Screen screen_ = S_HOME;
-    int tab_ = T_AGENT;
     List list_;
     uint64_t now_ = 0, next_poll_ = 0, next_status_ = 0, toast_until_ = 0;
     std::string toast_;
@@ -298,7 +294,7 @@ private:
     std::vector<Agent> agents_;
     int agent_ix_ = 0;
     bool agents_known_ = false;
-    Json status_, cheats_, frozen_, sessions_, perms_, questions_, tasks_;
+    Json status_, sessions_, perms_, questions_;
     std::string sessions_err_;   // why the session list didn't load
     Json disk_list_;             // the same list, from the SD card
     std::string disk_list_err_;
@@ -346,13 +342,12 @@ private:
     bool paused_ = false;        // the agent on this console holds its port and answers nothing
     uint64_t list_retry_at_ = 0; // the session list didn't answer: asked again from then
     uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
-    std::string cheats_err_, frozen_err_, agent_err_;
+    std::string agent_err_;
     int status_fails_ = 0;  // failed status polls in a row
     int agent_fails_ = 0;   // failed /v1/agent polls in a row
     int perm_fails_ = 0;    // failed permission polls in a row
     std::string sys_off_;   // why the sysmodule ended (its stopped.txt or disabled.txt), when it doesn't answer
     std::string chat_;   // the sysmodule's chat agent: "stopped", "starting", "running", "off" or why not
-    std::vector<std::string> macros_;
     std::vector<Row> rows_;
 
     // The open session.
@@ -434,8 +429,6 @@ private:
     std::vector<EditLine> kb_lines(int width);
     int kb_box_top(size_t lines) const;
 
-    bool macro_pending_ = false;
-    std::string macro_name_;
 
     // Requests run on a worker thread; their results come back to tick().
     struct Job { std::string method, url, body, bearer; std::function<void(Reply&)> done; };

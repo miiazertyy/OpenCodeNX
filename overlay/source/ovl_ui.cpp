@@ -405,33 +405,18 @@ void App::draw_row(Canvas& c, const Row& r, int y, bool sel) {
     }
 }
 
-// ── The tabs ──
+// ── The home screen: the agent's sessions ──
 
 int App::home_top() const {
-    return kHeader + kTabs + (strip_.empty() ? 6 : 10 + (int)strip_.size() * 18);
+    return kHeader + (strip_.empty() ? 6 : 10 + (int)strip_.size() * 18);
 }
 
 void App::home_input(const Input& in) {
-    int before = tab_;
-    if (in.down & K_R) tab_ = (tab_ + 1) % T_COUNT;
-    if (in.down & K_L) tab_ = (tab_ + T_COUNT - 1) % T_COUNT;
-    if (in.tap && in.ty >= kHeader && in.ty < kHeader + kTabs) {
-        if (in.tx < 34) tab_ = (tab_ + T_COUNT - 1) % T_COUNT;
-        else if (in.tx >= kWidth - 34) tab_ = (tab_ + 1) % T_COUNT;
-        else tab_ = std::min(T_COUNT - 1, (in.tx - 34) * T_COUNT / (kWidth - 68));
-    }
-    if (tab_ != before) {
-        list_ = List();
-        rows_.clear();
-        next_poll_ = 0;
-        rows_for_tab();
-        return;
-    }
     // B leaves the overlay; - hides it and keeps the agent's questions
     // coming as a line at the top of the screen.
     if (in.down & K_B) { exit_ = true; return; }
     if (in.down & K_MINUS) { show(false); return; }
-    if ((in.down & K_X) && tab_ == T_AGENT && agents_.size() > 1) {
+    if ((in.down & K_X) && agents_.size() > 1) {
         agent_ix_ = (agent_ix_ + 1) % (int)agents_.size();
         sessions_ = perms_ = questions_ = Json();
         next_poll_ = 0;
@@ -444,31 +429,13 @@ void App::home_input(const Input& in) {
         return;
     }
     if (rows_.empty()) return;
-    if ((in.down & K_Y) && tab_ == T_AGENT) open_keyboard("new");
-    if ((in.down & K_Y) && tab_ == T_MACROS) record_macro();
-    if ((in.down & K_X) && tab_ == T_TASKS && agent() && rows_[list_.sel].on) {
-        std::string id = rows_[list_.sel].id;
-        request("POST", agent_url("/task/" + id + "/cancel"), "{}", agent()->token, [this](Reply& r) {
-            toast(r.ok() ? T("Stopped") : r.error);
-            next_poll_ = 0;
-        });
-    }
+    if (in.down & K_Y) open_keyboard("new");
 }
 
 void App::draw_home(Canvas& c) {
-    static const char* names[T_COUNT] = {OC_TEXT("Agent"), OC_TEXT("Tasks"), OC_TEXT("Cheats"), OC_TEXT("Values"), OC_TEXT("Macros")};
-    int tw = (kWidth - 68) / T_COUNT, ty = kHeader;
-    draw_cap(c, 10, ty + 12, "L", C_DIM);
-    draw_cap(c, kWidth - 29, ty + 12, "R", C_DIM);
-    for (int i = 0; i < T_COUNT; i++) {
-        std::string t = font_.fit(T(names[i]), 14, tw - 2);
-        int w = font_.width(t, 14);
-        font_.draw(c, 34 + i * tw + (tw - w) / 2, ty + 12, t, 14, i == tab_ ? C_TEXT : C_DIM);
-        if (i == tab_) c.fill(34 + i * tw + 4, ty + kTabs - 3, tw - 8, 3, C_ACCENT);
-    }
-    c.fill(0, ty + kTabs - 1, kWidth, 1, C_LINE);
+    int ty = kHeader;
     if (!strip_.empty()) {
-        int y = ty + kTabs + 8;
+        int y = ty + 8;
         c.fill(kPad, y + 5, 7, 7, strip_pulse_ ? pulse(strip_dot_) : strip_dot_);
         for (const auto& l : strip_) {
             font_.draw(c, kPad + 16, y, l, 13, C_DIM);
@@ -476,28 +443,16 @@ void App::draw_home(Canvas& c) {
         }
         if (agents_.size() > 1) {
             int w = font_.width(T("Next"), 12);
-            font_.draw(c, kWidth - kPad - w, ty + kTabs + 8, T("Next"), 12, C_DIM);
-            draw_cap(c, kWidth - kPad - w - 24, ty + kTabs + 7, "X", C_DIM);
-            hits_.push_back({kWidth - kPad - w - 34, ty + kTabs, w + 50, 30, K_X, ACT_NONE});
+            font_.draw(c, kWidth - kPad - w, ty + 8, T("Next"), 12, C_DIM);
+            draw_cap(c, kWidth - kPad - w - 24, ty + 7, "X", C_DIM);
+            hits_.push_back({kWidth - kPad - w - 34, ty, w + 50, 30, K_X, ACT_NONE});
         }
     }
     int top = home_top(), bottom = kHeight - kFooter;
-    if (rows_.empty()) {
-        Icon i = tab_ == T_TASKS ? Icon::Terminal : tab_ == T_CHEATS ? Icon::Play : tab_ == T_VALUES ? Icon::Frozen : Icon::Chat;
-        note_lines(c, top, i,
-                   tab_ == T_TASKS ? (agent() ? T("No tasks") : T("Tasks are the agent's, and none is running"))
-                   : tab_ == T_CHEATS ? (!cheats_err_.empty() ? cheats_err_.c_str() : T("No cheats for this game. Ask the agent to add some."))
-                   : tab_ == T_VALUES ? (!frozen_err_.empty() ? frozen_err_.c_str() : T("Nothing is frozen. Ask the agent to freeze a value it finds in the game's memory."))
-                                      : "");
-    }
+    if (rows_.empty()) note_lines(c, top, Icon::Chat, "");
     draw_list(c, list_, rows_, top, bottom);
     int kind = rows_.empty() || list_.sel >= (int)rows_.size() ? -1 : rows_[list_.sel].kind;
-    std::vector<Hint> h;
-    if (tab_ == T_AGENT) h = {{K_A, "A", kind == 3 ? T("Write") : kind == 12 ? T("Change") : T("Open")}, {K_Y, "Y", T("New")}};
-    else if (tab_ == T_TASKS) h = {{K_X, "X", T("Stop")}};
-    else if (tab_ == T_CHEATS && kind == 6) h = {{K_A, "A", T("On/off")}};
-    else if (tab_ == T_VALUES && kind == 7) h = {{K_A, "A", T("Let go")}};
-    else if (tab_ == T_MACROS) h = {{K_A, "A", kind == 9 ? T("Record") : T("Play")}, {K_Y, "Y", T("Record")}};
+    std::vector<Hint> h = {{K_A, "A", kind == 3 ? T("Write") : kind == 12 ? T("Change") : T("Open")}, {K_Y, "Y", T("New")}};
     h.push_back({K_MINUS, "\xE2\x88\x92", T("Hide")});
     h.push_back({K_B, "B", T("Close")});
     draw_footer(c, h);
