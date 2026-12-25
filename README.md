@@ -997,7 +997,9 @@ mods and overlays on the SD card. No API keys and no chats.
    (Development builds are in the
    [build workflow](https://github.com/miiazertyy/OpenCodeNX/actions/workflows/build.yml)'s
    artifacts. [OpenCodeNX Dev Installer](devinstaller/README.md), a small app of its
-   own, downloads the newest one onto the SD card and starts it.)
+   own, downloads the newest one onto the SD card and starts it. The first
+   time, it asks for a GitHub token from your phone, with a QR code, so builds
+   come straight from GitHub.)
 2. Put it in `/switch/OpenCodeNX/` on your SD card.
 3. Launch it from the Homebrew Menu. Title-override mode (hold **R** while
    starting a game) gives it the most memory; applet mode works too.

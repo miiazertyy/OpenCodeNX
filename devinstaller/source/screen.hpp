@@ -29,6 +29,16 @@ struct View {
     struct Note { Kind kind; std::string text; };
     std::vector<Note> notes;
     std::vector<std::pair<std::string, std::string>> keys;   // {"A", "Install"}
+    // Asking for a GitHub token: the steps, the page's address and its QR code.
+    struct Ask {
+        bool on = false;
+        std::string why;            // what led here ("" the first time)
+        std::string url;            // the page on the local network ("" without one)
+        int qr = 0;                 // the QR code's modules a side (0: none)
+        std::vector<uint8_t> mods;  // qr * qr, 1 for dark
+        std::string result;         // the last try's answer
+        bool ok = false;
+    } ask;
 };
 
 struct Fonts {

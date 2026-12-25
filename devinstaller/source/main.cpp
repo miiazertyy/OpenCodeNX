@@ -4,7 +4,9 @@
 // look (screen.hpp), drawn into libnx's framebuffer.
 #include <switch.h>
 
+#include <arpa/inet.h>
 #include <curl/curl.h>
+#include <netinet/in.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <zlib.h>
@@ -13,6 +15,7 @@
 #include <cstring>
 #include <string>
 
+#include "../../overlay/source/ovl.hpp"   // its QR code encoder (ovl_qr.cpp)
 #include "devinstaller.hpp"
 #include "jbm_bold_bin.h"
 #include "jbm_regular_bin.h"
@@ -22,6 +25,10 @@ namespace {
 
 const char* kDir = "sdmc:/switch/OpenCodeNX";
 const char* kTokenFile = "sdmc:/switch/OpenCodeNX/github-token.txt";
+// "Don't ask again" for a token.
+const char* kNoAsk = "sdmc:/switch/OpenCodeNX-DevInstaller/no-token-question.txt";
+// The token page's port: the app's WebUI and the sysmodule have 4096 and 4097.
+constexpr int kPagePort = 4100;
 // Where the Dev Installer was called the Dev Build.
 const char* kOldDir = "sdmc:/switch/OpenCodeNX-DevBuild";
 const char* kOldNro = "sdmc:/switch/OpenCodeNX-DevBuild/OpenCodeNX-DevBuild.nro";
@@ -38,6 +45,15 @@ bool g_updated = false;
 // Dev Installer's own update met it (the build would meet it too).
 bool g_again = false;
 std::string g_proxy_err;
+// Where builds come from (with the token, when there is one); the newest
+// build's artifact once listed, which a new token is checked against; and
+// whether to go without the token on the SD card this time (GitHub refused
+// it and none came instead).
+devinstaller::Source g_src;
+uint64_t g_artifact = 0;
+bool g_token_off = false;
+bool g_nifm = false;
+bool ask_token(devinstaller::Source& src, uint64_t artifact, const std::string& why);
 
 // The screen.
 Framebuffer g_fb;
@@ -144,10 +160,11 @@ void fail(const std::string& what, const std::string& why, bool retry = false) {
     g_view.task.clear();
     note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
     status("Stopped");
-    if (retry) keys({{"X", "Try again"}, {"B", "Leave"}});
+    if (retry) keys({{"X", "Try again"}, {"Y", "GitHub token"}, {"B", "Leave"}});
     else keys({{"B", "Leave"}});
-    u64 k = wait_for(HidNpadButton_B | (retry ? HidNpadButton_X : 0));
-    g_again = retry && (k & HidNpadButton_X);
+    u64 k = wait_for(HidNpadButton_B | (retry ? HidNpadButton_X | HidNpadButton_Y : 0));
+    if (retry && (k & HidNpadButton_Y)) ask_token(g_src, g_artifact, "");
+    g_again = retry && (k & (HidNpadButton_X | HidNpadButton_Y));
 }
 
 std::string mb(uint64_t n) {
@@ -183,6 +200,119 @@ bool launch(const std::string& target) {
     envSetNextLoad(target.c_str(), target.c_str());
     svcSleepThread(800000000ull);
     return true;
+}
+
+// ---- a GitHub token ----
+
+std::string console_ip() {
+    u32 ip = 0;
+    if (!g_nifm || R_FAILED(nifmGetCurrentIpAddress(&ip)) || ip == 0) return "";
+    struct in_addr a;
+    a.s_addr = ip;
+    return inet_ntoa(a);
+}
+
+// The secret in the page's address: 6 letters and digits that can't be
+// mistaken for each other.
+std::string random_code() {
+    const char* alphabet = "abcdefghjkmnpqrstuvwxyz23456789";
+    u8 b[6];
+    randomGet(b, sizeof b);
+    std::string s;
+    for (u8 x : b) s += alphabet[x % 31];
+    return s;
+}
+
+bool save_token(const std::string& t) {
+    mkdir(kDir, 0777);
+    FILE* f = fopen(kTokenFile, "wb");
+    if (!f) return false;
+    bool ok = fwrite(t.data(), 1, t.size(), f) == t.size() && fwrite("\n", 1, 1, f) == 1;
+    return fclose(f) == 0 && ok;
+}
+
+// The console's keyboard, for typing it.
+bool type_token(std::string& out) {
+    SwkbdConfig kbd;
+    if (R_FAILED(swkbdCreate(&kbd, 0))) return false;
+    swkbdConfigMakePresetDefault(&kbd);
+    swkbdConfigSetHeaderText(&kbd, "GitHub token");
+    swkbdConfigSetSubText(&kbd, "A classic token with no box ticked, from github.com/settings/tokens/new");
+    swkbdConfigSetGuideText(&kbd, "ghp_...");
+    swkbdConfigSetStringLenMax(&kbd, 255);
+    char buf[256] = {};
+    Result rc = swkbdShow(&kbd, buf, sizeof buf);
+    swkbdClose(&kbd);
+    show();
+    if (R_FAILED(rc) || !buf[0]) return false;
+    out = buf;
+    return true;
+}
+
+// Asks for a GitHub token: from a page on the local network (its address and
+// QR code on the screen) or typed. True when one is checked with GitHub and
+// saved; src then has it. why: what led here ("" the first time).
+bool ask_token(devinstaller::Source& src, uint64_t artifact, const std::string& why) {
+    devinstaller::View::Ask& a = g_view.ask;
+    const std::string before = g_view.status;
+    a = devinstaller::View::Ask();
+    a.on = true;
+    a.why = why;
+    devinstaller::TokenPage page;
+    std::string ip = console_ip(), err;
+    if (!ip.empty() && page.start(kPagePort, random_code(), err)) {
+        a.url = "http://" + ip + ":" + std::to_string(page.port()) + page.path();
+        a.mods = ovl::qr_modules(a.url, a.qr);
+    }
+    status("Asking for a GitHub token");
+    keys({{"A", "Type it"}, {"B", "Not now"}, {"Y", "Don't ask again"}});
+    std::string saved;
+    auto try_token = [&](const std::string& raw, std::string& message) {
+        std::string e, t = devinstaller::clean_token(raw, e);
+        if (t.empty()) message = e;
+        else {
+            status("Checking the token with GitHub...");
+            if (!devinstaller::check_token(src, t, artifact, e)) message = e;
+            else if (!save_token(t)) message = std::string("GitHub takes it, but the SD card didn't keep it (") + (kTokenFile + 5) + ").";
+            else {
+                saved = t;
+                message = "GitHub takes it, and it's saved on the console. The download goes on there.";
+            }
+            status("Asking for a GitHub token");
+        }
+        a.result = message;
+        a.ok = !saved.empty();
+        show();
+        return !saved.empty();
+    };
+    while (saved.empty()) {
+        if (page.running()) page.step(16, try_token);
+        else svcSleepThread(16000000ull);
+        u64 k = buttons();
+        if (k & HidNpadButton_A) {
+            std::string typed, message;
+            if (type_token(typed)) try_token(typed, message);
+        } else if (k & HidNpadButton_B) break;
+        else if (k & HidNpadButton_Y) {
+            mkdir(kOwnDir, 0777);
+            if (FILE* f = fopen(kNoAsk, "wb")) {
+                fputs("The Dev Installer doesn't ask for a GitHub token while this file is here.\n", f);
+                fclose(f);
+            }
+            break;
+        }
+    }
+    page.stop();
+    if (!saved.empty()) svcSleepThread(900000000ull);   // its answer on the screen a moment
+    a = devinstaller::View::Ask();
+    if (!saved.empty()) {
+        src.token = saved;
+        g_token_off = false;
+        note(devinstaller::View::Ok, "GitHub token saved: builds come straight from GitHub now.");
+    }
+    g_view.status = before;
+    keys({});
+    return !saved.empty();
 }
 
 // A newer Dev Installer: it takes this one's place and starts instead of it.
@@ -230,9 +360,10 @@ bool fall_back(const std::string& target, const std::string& what, const std::st
     g_view.task.clear();
     note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
     status("The OpenCodeNX on the SD card can start instead");
-    keys({{"A", "Start the one on the SD card"}, {"X", "Try again"}, {"B", "Leave"}});
-    u64 k = wait_for(HidNpadButton_A | HidNpadButton_X | HidNpadButton_B);
-    if (k & HidNpadButton_X) { g_again = true; return false; }
+    keys({{"A", "Start the one on the SD card"}, {"X", "Try again"}, {"Y", "GitHub token"}, {"B", "Leave"}});
+    u64 k = wait_for(HidNpadButton_A | HidNpadButton_X | HidNpadButton_Y | HidNpadButton_B);
+    if (k & HidNpadButton_Y) ask_token(g_src, g_artifact, "");
+    if (k & (HidNpadButton_X | HidNpadButton_Y)) { g_again = true; return false; }
     if (k & HidNpadButton_B) return false;
     return launch(target);
 }
@@ -258,8 +389,10 @@ void remove_old_name() {
 
 // Downloads and installs the newest build of main, then starts OpenCodeNX.
 bool run() {
-    devinstaller::Source src;
-    src.token = read_token();
+    devinstaller::Source& src = g_src;
+    src = devinstaller::Source();
+    src.token = g_token_off ? "" : read_token();
+    g_artifact = 0;
     std::string target = app_path();
     std::string have = devinstaller::nro_version(target);
     if (g_updated) note(devinstaller::View::Ok, "The Dev Installer updated itself to " + std::string(OCNX_BUILD) + ".");
@@ -270,7 +403,23 @@ bool run() {
     oc::Json list, run;
     std::string err;
     std::string path = std::string("/repos/") + devinstaller::kRepo + "/actions/artifacts?per_page=100";
-    if (!devinstaller::get_json(src, path, list, err)) return fall_back(target, "GitHub's list of builds didn't load.", err);
+    if (!devinstaller::get_json(src, path, list, err)) {
+        // The token on the SD card ran out or was taken back on GitHub.
+        if (!src.token.empty() && err.rfind("GitHub answered 401", 0) == 0) {
+            if (!ask_token(src, 0, "GitHub doesn't take the token on the SD card anymore (" + err + "). Make a new one:"))
+                g_token_off = true;
+            g_again = true;
+            return false;
+        }
+        return fall_back(target, "GitHub's list of builds didn't load.", err);
+    }
+    {
+        devinstaller::Build nb;
+        std::string e;
+        if (devinstaller::newest_build(list, nb, e)) g_artifact = nb.artifact;
+    }
+    // No token yet: ask, once a start (B), or never again (Y).
+    if (src.token.empty() && !g_token_off && !exists(kNoAsk)) ask_token(src, g_artifact, "");
     // The Dev Installer itself first.
     devinstaller::Build self;
     if (!g_updated && devinstaller::newest_self(list, self) && self.version != OCNX_BUILD && update_self(src, self)) return true;
@@ -380,6 +529,7 @@ int main(int argc, char** argv) {
     sc.sb_efficiency = 8;
     sc.num_bsd_sessions = 8;
     bool net = R_SUCCEEDED(socketInitialize(&sc)) || R_SUCCEEDED(socketInitializeDefault());
+    g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));   // the console's address, for the token page
     curl_global_init(CURL_GLOBAL_DEFAULT);
     if (!net) fail("The network didn't start.", "Check the console's internet connection and try again.");
     else
@@ -391,9 +541,11 @@ int main(int argc, char** argv) {
             g_view.rows.clear();
             g_view.build.clear();
             g_view.checks.clear();
+            g_view.ask = devinstaller::View::Ask();
             run();
         } while (g_again);
     curl_global_cleanup();
+    if (g_nifm) nifmExit();
     if (net) socketExit();
     if (g_fb_ok) framebufferClose(&g_fb);
     delete g_surface;

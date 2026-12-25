@@ -83,8 +83,76 @@ void draw(oc::img::Surface& s, Fonts& f, const View& v) {
 
     const int x0 = 180, cw = W - 2 * x0, pad = 24, bottom = H - 56;
 
+    // Asking for a GitHub token: one panel, the steps on the left and the
+    // page's QR code on the right.
+    if (v.ask.on) {
+        const View::Ask& a = v.ask;
+        const int top = y - 6, h = bottom - 22 - top, sl = f.regular.line(small);
+        s.fill(x0 - 60, top, cw + 120, h, kPanel);
+        s.fill(x0 - 60, top, 4, h, a.ok ? kSuccess : kPrimary);
+        int qs = 0, side = 0;
+        if (a.qr > 0) {
+            qs = std::max(3, std::min(7, 250 / (a.qr + 8)));
+            side = (a.qr + 8) * qs;
+        }
+        const int right = x0 + cw + 60 - pad, qx = right - side;
+        const int tx = x0 - 60 + pad + 4, tw = (side ? qx - 36 : right) - tx;
+        int ty = top + pad;
+        f.bold.draw(s, tx, ty, "Faster downloads with a GitHub token", px, kText);
+        ty += lh + 2;
+        std::string lead = a.why.empty() ? "Without a token, builds come through nightly.link, a free service that is "
+                                           "sometimes slow or down. With one, they come straight from GitHub."
+                                         : a.why;
+        for (const auto& l : f.regular.wrap(lead, small, tw)) {
+            f.regular.draw(s, tx, ty, l, small, a.why.empty() ? kMuted : kWarning);
+            ty += sl;
+        }
+        ty += 14;
+        std::vector<std::string> steps;
+        if (!a.url.empty()) {
+            steps = {"Scan the code with your phone, or open this address on a PC on the same network:",
+                     "On that page, tap Make a token on GitHub. Leave every box unticked and press Generate token.",
+                     "Copy the token, paste it in the page and press Send. The console checks it with GitHub."};
+        } else {
+            steps = {"On a phone or PC, make a classic token at github.com/settings/tokens/new, with no box ticked.",
+                     "Press A and type it here. The console checks it with GitHub."};
+        }
+        for (size_t i = 0; i < steps.size(); i++) {
+            s.fill(tx, ty + 1, 28, 28, kElement);
+            std::string n = std::to_string(i + 1);
+            f.bold.draw(s, tx + (28 - f.bold.width(n, small)) / 2, ty + 3, n, small, kPrimary);
+            for (const auto& l : f.regular.wrap(steps[i], small, tw - 44)) {
+                f.regular.draw(s, tx + 44, ty + 3, l, small, kText);
+                ty += sl;
+            }
+            if (i == 0 && !a.url.empty()) {
+                f.bold.draw(s, tx + 44, ty + 5, f.bold.fit(a.url, small, tw - 44), small, kPrimary);
+                ty += sl + 4;
+            }
+            ty += 12;
+        }
+        if (!a.url.empty()) f.regular.draw(s, tx + 44, ty, "Or press A to type it here.", small, kMuted);
+        if (!a.result.empty()) {
+            auto lines = f.regular.wrap(a.result, small, tw);
+            int ry = top + h - pad - (int)lines.size() * sl;
+            for (const auto& l : lines) {
+                f.regular.draw(s, tx, ry, l, small, a.ok ? kSuccess : kError);
+                ry += sl;
+            }
+        }
+        if (side) {
+            int qy = top + pad;
+            s.fill(qx, qy, side, side, 0xFFFFFFFF);
+            for (int yy = 0; yy < a.qr; yy++)
+                for (int xx = 0; xx < a.qr; xx++)
+                    if (a.mods[(size_t)(yy * a.qr + xx)]) s.fill(qx + (4 + xx) * qs, qy + (4 + yy) * qs, qs, qs, 0xFF000000);
+            std::string cap = "Scan with your phone";
+            f.regular.draw(s, qx + (side - f.regular.width(cap, small)) / 2, qy + side + 12, cap, small, kMuted);
+        }
+    }
+
     // The newest build: a panel with a bar on its left, like OpenCode's blocks.
-    if (!v.build.empty()) {
+    if (!v.build.empty() && !v.ask.on) {
         int h = pad * 2 + lh * (1 + (int)v.rows.size()) + 8;
         s.fill(x0, y, cw, h, kPanel);
         s.fill(x0, y, 4, h, kPrimary);
@@ -107,7 +175,7 @@ void draw(oc::img::Surface& s, Fonts& f, const View& v) {
     }
 
     // A download: what, how far, how fast.
-    if (!v.task.empty()) {
+    if (!v.task.empty() && !v.ask.on) {
         int pct = v.total ? (int)(v.done * 100 / v.total) : 0;
         std::string p = std::to_string(std::min(pct, 100)) + "%";
         f.bold.draw(s, x0, y, v.task, px, kText);
@@ -128,7 +196,7 @@ void draw(oc::img::Surface& s, Fonts& f, const View& v) {
 
     // What happened, newest last; as many as fit.
     std::vector<std::pair<uint32_t, std::string>> lines;   // marker colour (0: none), text
-    for (const auto& n : v.notes) {
+    for (const auto& n : v.ask.on ? std::vector<View::Note>() : v.notes) {
         uint32_t c = n.kind == View::Ok ? kSuccess : n.kind == View::Warn ? kWarning : n.kind == View::Error ? kError : kInfo;
         bool first = true;
         for (const auto& l : f.regular.wrap(n.text, px, cw - 28)) {

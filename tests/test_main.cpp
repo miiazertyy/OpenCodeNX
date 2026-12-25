@@ -15466,6 +15466,10 @@ TEST(dev_installer_nro) {
             return "HTTP/1.1 " + status + "\r\nContent-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n" + more + "\r\n" + body;
         };
         std::string line = req.substr(0, req.find("\r\n"));
+        if (contains(line, "/repos/") && contains(req, "Authorization: Bearer ghp_bad"))
+            return reply("401 Unauthorized", "{\"message\":\"Bad credentials\"}");
+        if (contains(line, "/artifacts/77/zip") && contains(req, "Authorization: Bearer github_pat_none"))
+            return reply("403 Forbidden", "{\"message\":\"Resource not accessible by personal access token\"}");
         if (mode == 1 && contains(line, "/repos/"))
             return reply("403 Forbidden", "{\"message\":\"API rate limit exceeded for 1.2.3.4.\"}");
         if (mode == 3 && contains(line, "/proxy/"))   // nightly.link down, as on December 25
@@ -15539,6 +15543,83 @@ TEST(dev_installer_nro) {
     mode = 2;
     CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
     CHECK(err == "the download answered 404 (the build may have expired; try again)");
+    // ---- a GitHub token ----
+    CHECK(starts_with(devinstaller::kTokenUrl, "https://github.com/settings/tokens/new?description=OpenCodeNX"));
+    std::string terr;
+    std::string good = "ghp_" + std::string(36, 'A');
+    CHECK_EQ(devinstaller::clean_token("  \"" + good + "\"\n", terr), good);
+    CHECK_EQ(devinstaller::clean_token("Bearer " + good, terr), good);
+    CHECK(devinstaller::clean_token("", terr).empty() && terr == "Paste the token first.");
+    CHECK(devinstaller::clean_token("ghp_abc", terr).empty() && contains(terr, "too short"));
+    CHECK(devinstaller::clean_token("ghp_" + std::string(30, 'a') + "-x", terr).empty() && contains(terr, "letters, digits and _"));
+    CHECK(devinstaller::clean_token(std::string(300, 'a'), terr).empty());
+    // Checked with GitHub: where the zip is, not the zip.
+    size_t before_check = gh.requests.size();
+    CHECK(devinstaller::check_token(pre, good, 77, terr));
+    {
+        std::lock_guard<std::mutex> g(gh.mu);
+        CHECK_EQ(gh.requests.size(), before_check + 1);   // the 302, not followed
+        CHECK(contains(gh.requests.back(), "/actions/artifacts/77/zip ") && contains(gh.requests.back(), "Bearer " + good));
+    }
+    CHECK(devinstaller::check_token(pre, good, 0, terr));
+    CHECK(!devinstaller::check_token(pre, "ghp_bad" + std::string(33, 'x'), 77, terr));
+    CHECK_EQ(terr, std::string("GitHub doesn't take this token (it says \"Bad credentials\"). Copy it again, or make a new one."));
+    CHECK(!devinstaller::check_token(pre, "github_pat_none" + std::string(30, 'x'), 77, terr));
+    CHECK(starts_with(terr, "GitHub takes the token but doesn't hand over the builds with it") && contains(terr, "classic token"));
+    {
+        // The page a phone pastes it into.
+        devinstaller::TokenPage page;
+        std::string perr;
+        CHECK(page.start(0, "k3m9p2", perr) && page.running() && page.port() > 0 && page.path() == "/k3m9p2");
+        std::vector<std::string> got_tokens;
+        std::atomic<bool> stop_page{false};
+        std::thread srv([&] {
+            while (!stop_page) page.step(20, [&](const std::string& t, std::string& msg) {
+                got_tokens.push_back(t);
+                if (t != good) { msg = "no"; return false; }
+                msg = "Saved.";
+                return true;
+            });
+        });
+        std::string base = "http://127.0.0.1:" + std::to_string(page.port());
+        auto call = [&](const std::string& method, const std::string& path, const std::string& body = "") {
+            http::Request r;
+            r.method = method;
+            r.url = base + path;
+            r.body = body;
+            r.timeout_sec = 10;
+            if (!body.empty()) r.headers.push_back({"Content-Type", "application/json"});
+            return http::perform(r);
+        };
+        http::Response pr = call("GET", "/k3m9p2");
+        CHECK_EQ(pr.status, 200L);
+        CHECK(contains(pr.header("Content-Type"), "text/html") && contains(pr.body, "Make a token on GitHub"));
+        CHECK(contains(pr.body, std::string("href=\"") + devinstaller::kTokenUrl + "\""));
+        CHECK(!contains(pr.body, "TOKEN_URL") && pr.header("Cache-Control") == "no-store");
+        CHECK_EQ(call("GET", "/k3m9p2/").status, 200L);
+        CHECK_EQ(call("GET", "/").status, 404L);
+        CHECK_EQ(call("GET", "/wrong1").status, 404L);
+        CHECK_EQ(call("POST", "/wrong1/token", "{\"token\":\"" + good + "\"}").status, 404L);
+        http::Response bad = call("POST", "/k3m9p2/token", "{\"token\":\"nope\"}");
+        Json bj = Json::parse_or(bad.body);
+        CHECK(bad.status == 200 && bj["ok"].boolean(true) == false && bj["message"].str() == "no");
+        http::Response odd = call("POST", "/k3m9p2/token", "not json");
+        CHECK(Json::parse_or(odd.body)["ok"].boolean(true) == false && contains(Json::parse_or(odd.body)["message"].str(), "send it from the page"));
+        http::Response ok = call("POST", "/k3m9p2/token", "{\"token\":\"" + good + "\"}");
+        Json oj = Json::parse_or(ok.body);
+        CHECK(oj["ok"].boolean(false) && oj["message"].str() == "Saved.");
+        stop_page = true;
+        srv.join();
+        CHECK_EQ(got_tokens.size(), (size_t)2);   // the wrong addresses and the odd body never reach it
+        page.stop();
+        CHECK(!page.running());
+        // The port taken: the next one.
+        devinstaller::TokenPage a1, a2;
+        CHECK(a1.start(0, "aaaaaa", perr));
+        int taken = a1.port();
+        CHECK(a2.start(taken, "bbbbbb", perr) && a2.port() > taken && a2.port() < taken + 10);
+    }
+
     // nightly.link down: it says so, and what to do. GitHub with a token still works.
     mode = 3;
     CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
@@ -15702,6 +15783,31 @@ TEST(dev_installer_screen) {
         devinstaller::draw(s, fonts, v);
         std::ofstream(keep, std::ios::binary) << img::png_encode(s.image());
     }
+
+    // Asking for a GitHub token: the steps, and the page's QR code on white.
+    v.ask.on = true;
+    v.ask.url = "http://192.168.1.96:4100/k3m9p2";
+    v.ask.mods = ovl::qr_modules(v.ask.url, v.ask.qr);
+    CHECK(v.ask.qr >= 21);
+    v.status = "Asking for a GitHub token";
+    v.keys = {{"A", "Type it"}, {"B", "Not now"}, {"Y", "Don't ask again"}};
+    devinstaller::draw(s, fonts, v);
+    CHECK(any(0xFFFFFF) && any(0x000000));                                    // the code
+    CHECK(!any(0xE06C75) && !any(0x5C9CF5));                                  // no notes, no error yet
+    v.ask.result = "GitHub doesn't take this token (it says \"Bad credentials\"). Copy it again, or make a new one.";
+    devinstaller::draw(s, fonts, v);
+    CHECK(any(0xE06C75));
+    if (const char* keep = getenv("OCNX_ASK_PNG")) std::ofstream(keep, std::ios::binary) << img::png_encode(s.image());
+    v.ask.result = "GitHub takes it, and it's saved on the console.";
+    v.ask.ok = true;
+    devinstaller::draw(s, fonts, v);
+    CHECK(any(0x7FD88F) && !any(0xE06C75));
+    // Without a network address: no code, typing only.
+    v.ask = devinstaller::View::Ask();
+    v.ask.on = true;
+    devinstaller::draw(s, fonts, v);
+    CHECK(!any(0xFFFFFF));
+    if (const char* keep = getenv("OCNX_ASK2_PNG")) std::ofstream(keep, std::ios::binary) << img::png_encode(s.image());
 }
 
 // The icons of homebrew .nro files are JPEGs.

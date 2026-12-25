@@ -35,6 +35,7 @@ file(GLOB CORE_SOURCES CONFIGURE_DEPENDS
   src/ui/qrcodegen.cpp            # for the tests: the overlay's QR codes are checked against it
   devinstaller/source/devinstaller.cpp
   devinstaller/source/screen.cpp
+  devinstaller/source/token_page.cpp
 )
 
 # The One True AWK, run inside the app (src/third_party/awk/nxawk.h).

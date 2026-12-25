@@ -331,6 +331,39 @@ bool get_json(const Source& src, const std::string& path, oc::Json& out, std::st
     return true;
 }
 
+bool check_token(const Source& from, const std::string& token, uint64_t artifact, std::string& err) {
+    Source src = from;
+    src.token = token;
+    std::string url = src.api + "/repos/" + kRepo + "/actions/artifacts?per_page=1";
+    if (artifact) {
+        Build b;
+        b.artifact = artifact;
+        url = zip_url(src, b);
+    }
+    Curl h;
+    if (!h.c) { err = "curl didn't start"; return false; }
+    std::string body;
+    setup(h, src, url, true);
+    curl_easy_setopt(h.c, CURLOPT_FOLLOWLOCATION, 0L);   // where the zip is is enough: it isn't downloaded
+    curl_easy_setopt(h.c, CURLOPT_TIMEOUT, 30L);
+    curl_easy_setopt(h.c, CURLOPT_WRITEFUNCTION, to_string);
+    curl_easy_setopt(h.c, CURLOPT_WRITEDATA, &body);
+    CURLcode rc = curl_easy_perform(h.c);
+    if (rc != CURLE_OK) { err = std::string("GitHub didn't answer: ") + curl_easy_strerror(rc); return false; }
+    long status = 0;
+    curl_easy_getinfo(h.c, CURLINFO_RESPONSE_CODE, &status);
+    if (status == 200 || (artifact && status >= 300 && status < 400)) return true;
+    oc::Json j;
+    std::string says;
+    if (oc::Json::parse(body, j, nullptr, false) && !j["message"].str().empty()) says = " (it says \"" + j["message"].str() + "\")";
+    if (status == 401) err = "GitHub doesn't take this token" + says + ". Copy it again, or make a new one.";
+    else if (status == 403 || status == 404)
+        err = "GitHub takes the token but doesn't hand over the builds with it" + says +
+              ". A classic token with no box ticked does: github.com/settings/tokens/new.";
+    else err = github_says(status, body);
+    return false;
+}
+
 bool download(const Source& src, const std::string& url, const std::string& path, uint64_t size,
               const std::string& sha256, const std::function<bool(uint64_t, uint64_t)>& progress, std::string& err) {
     std::string part = path + ".part";

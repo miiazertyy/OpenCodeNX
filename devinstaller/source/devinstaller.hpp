@@ -87,6 +87,47 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
                const std::string& out_path, const std::function<bool(uint64_t, uint64_t)>& progress,
                std::string& err, const Fetch& opt = Fetch());
 
+// ---- a GitHub token, from a page on the local network or the keyboard ----
+
+// Where GitHub makes one, filled in: a classic token with no box ticked,
+// which reads public repositories and nothing else.
+extern const char* kTokenUrl;
+// The token as pasted or typed: spaces, quotes and a "Bearer " before it
+// taken off. "" and err when it can't be one (GitHub's are letters, digits
+// and _).
+std::string clean_token(const std::string& in, std::string& err);
+// Whether GitHub hands over this repository's builds with it: the zip of
+// artifact (0: the list of builds). err says why not, for the person.
+bool check_token(const Source& src, const std::string& token, uint64_t artifact, std::string& err);
+
+// The page a phone or PC pastes the token into: GET /<code> is the page,
+// POST /<code>/token sends it (JSON {"token"}; the answer is {"ok",
+// "message"}). It answers one request at a time, from the caller's loop.
+class TokenPage {
+public:
+    // on_token(token, message): checks and keeps the token, true when it did;
+    // message is what the page shows.
+    using OnToken = std::function<bool(const std::string& token, std::string& message)>;
+    TokenPage() = default;
+    TokenPage(const TokenPage&) = delete;
+    TokenPage& operator=(const TokenPage&) = delete;
+    ~TokenPage();
+    // Listens on every address, on the first free port of port_from..+9 (0:
+    // any one). code is the secret in the page's address.
+    bool start(int port_from, const std::string& code, std::string& err);
+    void stop();
+    bool running() const { return fd_ >= 0; }
+    int port() const { return port_; }
+    std::string path() const { return "/" + code_; }
+    // Answers a request, if one comes within wait_ms.
+    void step(int wait_ms, const OnToken& on_token);
+
+private:
+    int fd_ = -1, port_ = 0;
+    std::string code_;
+};
+std::string token_page_html();
+
 // Unpacks OpenCodeNX.nro from the artifact's zip to out_path (through
 // out_path + ".part"), checking its CRC-32 and size, and that it's an NRO.
 bool unpack_nro(const std::string& zip_path, const std::string& out_path, std::string& err, const std::string& name = kNro);

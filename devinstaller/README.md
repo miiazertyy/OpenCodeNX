@@ -21,7 +21,8 @@ Homebrew Menu, and it:
 When the newest build is on the SD card already, it starts OpenCodeNX
 straight away. It asks first only when the build's checks failed on GitHub.
 **B** stops a download, and when GitHub can't be reached, **A** starts the
-copy already on the SD card and **X** tries again.
+copy already on the SD card, **X** tries again and **Y** asks for a GitHub
+token.
 
 Its screen looks like OpenCode: the OpenCode wordmark on OpenCode's dark
 theme, JetBrains Mono (the font the app uses), the newest build in a square
@@ -59,6 +60,28 @@ nightly.link is sometimes down for every repository at once: it then answers
 504 after a minute. The Dev Installer says so (it isn't the console) and
 doesn't ask it a second time for the same start: when its own update met it,
 it goes straight to **X** to try again or **A** for the copy on the SD card.
+
+### A GitHub token, from your phone
+
+When there's no token on the SD card, the Dev Installer asks for one before
+anything else: a screen with the steps and a QR code. The code opens a page
+the Dev Installer serves on the local network (port 4100, with a code of
+its own in the address), in OpenCode's look:
+
+1. **Make a token on GitHub** opens GitHub's form already filled in: a
+   classic token named "OpenCodeNX Dev Installer". Leave every box unticked
+   (it then reads public repositories and nothing else) and press
+   **Generate token**.
+2. Copy it and paste it in the page; **Send to the console**.
+3. The console checks it with GitHub (it asks where the newest build's zip
+   is, without downloading it) and keeps it in
+   `/switch/OpenCodeNX/github-token.txt`.
+
+**A** types it on the console's keyboard instead. **B** goes on without one
+this time (it asks again next time), **Y** never asks again (the file
+`/switch/OpenCodeNX-DevInstaller/no-token-question.txt`; delete it to be asked
+again). When GitHub stops taking the token (it ran out), the Dev Installer
+asks for a new one, and **Y** on a failure screen asks for one too.
 
 With a GitHub token in `/switch/OpenCodeNX/github-token.txt` (a fine-grained
 token with no permissions is enough for a public repository), the zip comes
