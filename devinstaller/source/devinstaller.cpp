@@ -91,6 +91,26 @@ std::string github_says(long status, const std::string& body) {
     return out;
 }
 
+// nightly.link down or overloaded: when GitHub is slow to it, it answers
+// 504 after a minute, for every repository.
+std::string proxy_says(long status, CURLcode rc) {
+    std::string what = status >= 500 ? "nightly.link answered " + std::to_string(status)
+                                     : std::string("nightly.link didn't answer (") + curl_easy_strerror(rc) + ")";
+    return what + ": that free service, which passes builds on without a GitHub sign-in, is down or overloaded; "
+                  "it isn't your console. Try again later, or put a GitHub token in /switch/OpenCodeNX/github-token.txt "
+                  "and the build comes straight from GitHub";
+}
+
+bool is_proxy(const Source& src, const std::string& url) {
+    return !src.proxy.empty() && url.compare(0, src.proxy.size(), src.proxy) == 0;
+}
+
+}  // namespace
+
+bool proxy_down(const std::string& err) { return err.compare(0, 12, "nightly.link") == 0; }
+
+namespace {
+
 struct Download {
     File* out;
     oc::Sha256 sha;
@@ -340,10 +360,12 @@ bool download(const Source& src, const std::string& url, const std::string& path
         bool closed = out.close();
         if (d.stopped) err = "stopped";
         else if (d.too_big) err = "the download is bigger than GitHub said (" + mb(size) + ")";
+        else if (status >= 500 && is_proxy(src, url)) err = proxy_says(status, rc);
         else if (status >= 400) {
             err = github ? github_says(status, d.error_body) : "the download answered " + std::to_string(status);
             if (!github && status == 404) err += " (the build may have expired; try again)";
-        } else if (rc != CURLE_OK) err = std::string("the download broke: ") + curl_easy_strerror(rc);
+        } else if (rc != CURLE_OK && status == 0 && is_proxy(src, url)) err = proxy_says(0, rc);
+        else if (rc != CURLE_OK) err = std::string("the download broke: ") + curl_easy_strerror(rc);
         else if (!closed) err = "the SD card didn't take all of " + part;
         else if (size && d.got != size)
             err = "the download stopped at " + mb(d.got) + " of " + mb(size);
@@ -740,6 +762,8 @@ bool fetch_nro(const Source& src, const std::string& url, uint64_t size, const s
         }
     }
     if (m.stop) m.fail("stopped");
+    else if (is_proxy(src, url) && (first.status >= 500 || (first.status == 0 && rc != CURLE_OK)))
+        m.fail(proxy_says(first.status, rc));
     else if (first.status >= 400) {
         std::string e = github ? github_says(first.status, first.error_body) : "the download answered " + std::to_string(first.status);
         if (!github && first.status == 404) e += " (the build may have expired; try again)";

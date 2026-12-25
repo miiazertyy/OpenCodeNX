@@ -56,6 +56,11 @@ std::string run_state(const oc::Json& run);
 // Where its zip comes from: GitHub with a token, else the proxy.
 std::string zip_url(const Source& src, const Build& b);
 
+// nightly.link itself failing (it answers 502-504, often after a minute, or
+// doesn't answer): the error then starts "nightly.link", says it's that
+// service and not the console, and what to do.
+bool proxy_down(const std::string& err);
+
 // GitHub's API: a JSON answer, or why not ("GitHub answered 403: API rate
 // limit exceeded ...").
 bool get_json(const Source& src, const std::string& path, oc::Json& out, std::string& err);

@@ -34,6 +34,10 @@ const char* kOwnNro = "sdmc:/switch/OpenCodeNX-DevInstaller/OpenCodeNX-DevInstal
 // started by an older copy of itself that just put it in place.
 std::string g_self = kOwnNro;
 bool g_updated = false;
+// X on a failure: run() once more. And nightly.link's failure, when the
+// Dev Installer's own update met it (the build would meet it too).
+bool g_again = false;
+std::string g_proxy_err;
 
 // The screen.
 Framebuffer g_fb;
@@ -136,12 +140,14 @@ u64 wait_for(u64 mask) {
     }
 }
 
-void fail(const std::string& what, const std::string& why) {
+void fail(const std::string& what, const std::string& why, bool retry = false) {
     g_view.task.clear();
     note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
     status("Stopped");
-    keys({{"B", "Leave"}});
-    wait_for(HidNpadButton_B);
+    if (retry) keys({{"X", "Try again"}, {"B", "Leave"}});
+    else keys({{"B", "Leave"}});
+    u64 k = wait_for(HidNpadButton_B | (retry ? HidNpadButton_X : 0));
+    g_again = retry && (k & HidNpadButton_X);
 }
 
 std::string mb(uint64_t n) {
@@ -196,7 +202,11 @@ bool update_self(const devinstaller::Source& src, const devinstaller::Build& b) 
     if (ok) ok = devinstaller::install(fresh, g_self, err);
     remove(fresh.c_str());
     if (!ok) {
-        note(devinstaller::View::Warn, "The Dev Installer didn't update (" + err + "). Going on with this one.");
+        if (devinstaller::proxy_down(err)) {
+            g_proxy_err = err;
+            note(devinstaller::View::Warn, "The Dev Installer didn't update: nightly.link isn't answering.");
+        } else
+            note(devinstaller::View::Warn, "The Dev Installer didn't update (" + err + "). Going on with this one.");
         return false;
     }
     if (!envHasNextLoad()) {
@@ -214,13 +224,16 @@ bool update_self(const devinstaller::Source& src, const devinstaller::Build& b) 
 
 // When the newest build can't be had: the copy on the SD card, if there is
 // one, or nothing.
+// X tries again.
 bool fall_back(const std::string& target, const std::string& what, const std::string& why) {
-    if (!exists(target)) { fail(what, why); return false; }
+    if (!exists(target)) { fail(what, why, true); return false; }
     g_view.task.clear();
     note(devinstaller::View::Error, what + (why.empty() ? "" : " " + why));
     status("The OpenCodeNX on the SD card can start instead");
-    keys({{"A", "Start the one on the SD card"}, {"B", "Leave"}});
-    if (wait_for(HidNpadButton_A | HidNpadButton_B) & HidNpadButton_B) return false;
+    keys({{"A", "Start the one on the SD card"}, {"X", "Try again"}, {"B", "Leave"}});
+    u64 k = wait_for(HidNpadButton_A | HidNpadButton_X | HidNpadButton_B);
+    if (k & HidNpadButton_X) { g_again = true; return false; }
+    if (k & HidNpadButton_B) return false;
     return launch(target);
 }
 
@@ -261,6 +274,9 @@ bool run() {
     // The Dev Installer itself first.
     devinstaller::Build self;
     if (!g_updated && devinstaller::newest_self(list, self) && self.version != OCNX_BUILD && update_self(src, self)) return true;
+    // nightly.link failed the Dev Installer's own zip: the build's would wait
+    // a minute for the same answer.
+    if (!g_proxy_err.empty()) return fall_back(target, "Nothing was downloaded.", g_proxy_err + ".");
     devinstaller::Build b;
     if (!devinstaller::newest_build(list, b, err)) return fall_back(target, "There's no build to install.", err);
     std::string state = "unknown";
@@ -366,7 +382,17 @@ int main(int argc, char** argv) {
     bool net = R_SUCCEEDED(socketInitialize(&sc)) || R_SUCCEEDED(socketInitializeDefault());
     curl_global_init(CURL_GLOBAL_DEFAULT);
     if (!net) fail("The network didn't start.", "Check the console's internet connection and try again.");
-    else run();
+    else
+        do {
+            // Again: a fresh screen, and nightly.link asked again.
+            g_again = false;
+            g_proxy_err.clear();
+            g_view.notes.clear();
+            g_view.rows.clear();
+            g_view.build.clear();
+            g_view.checks.clear();
+            run();
+        } while (g_again);
     curl_global_cleanup();
     if (net) socketExit();
     if (g_fb_ok) framebufferClose(&g_fb);

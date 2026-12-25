@@ -15468,6 +15468,8 @@ TEST(dev_installer_nro) {
         std::string line = req.substr(0, req.find("\r\n"));
         if (mode == 1 && contains(line, "/repos/"))
             return reply("403 Forbidden", "{\"message\":\"API rate limit exceeded for 1.2.3.4.\"}");
+        if (mode == 3 && contains(line, "/proxy/"))   // nightly.link down, as on December 25
+            return reply("504 Gateway Time-out", "<html><head><title>504 Gateway Time-out</title></head></html>");
         if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/artifacts?"))
             return reply("200 OK", listed_text);
         if (contains(line, "GET /repos/miiazertyy/OpenCodeNX/actions/runs/770 "))
@@ -15537,6 +15539,22 @@ TEST(dev_installer_nro) {
     mode = 2;
     CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
     CHECK(err == "the download answered 404 (the build may have expired; try again)");
+    // nightly.link down: it says so, and what to do. GitHub with a token still works.
+    mode = 3;
+    CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    CHECK(starts_with(err, "nightly.link answered 504: that free service") && contains(err, "github-token.txt"));
+    CHECK(devinstaller::proxy_down(err) && !devb_exists(dl + ".part"));
+    CHECK(!devinstaller::proxy_down("the download answered 404 (the build may have expired; try again)"));
+    pre.token = "ghp_pretend";
+    CHECK(devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, progress, err));
+    pre.token.clear();
+    {
+        // Not there at all: it didn't answer.
+        devinstaller::Source gone = pre;
+        gone.proxy = "http://127.0.0.1:1/proxy";
+        CHECK(!devinstaller::download(gone, devinstaller::zip_url(gone, nb), dl, nb.size, nb.sha256, progress, err));
+        CHECK(starts_with(err, "nightly.link didn't answer (") && devinstaller::proxy_down(err));
+    }
     mode = 0;
     CHECK(!devinstaller::download(pre, devinstaller::zip_url(pre, nb), dl, nb.size, nb.sha256, [](uint64_t, uint64_t) { return false; }, err) && err == "stopped");
     CHECK(!devb_exists(dl + ".part"));
@@ -15569,6 +15587,13 @@ TEST(dev_installer_nro) {
     CHECK(devinstaller::fetch_nro(pre, devinstaller::zip_url(pre, nb), nb.size, nb.sha256, out, progress, err, fo) && devb_read(out) == nro);
     CHECK_EQ(count(r0, "GET /proxy/"), 1);
     CHECK(count(r0, "GET /blob/77.zip") >= 2);
+    // nightly.link down, the fast way too.
+    mode = 3;
+    devb_write(out, "the copy before");
+    CHECK(!devinstaller::fetch_nro(pre, devinstaller::zip_url(pre, nb), nb.size, nb.sha256, out, progress, err, fo));
+    CHECK(starts_with(err, "nightly.link answered 504") && devinstaller::proxy_down(err));
+    CHECK(devb_read(out) == "the copy before" && !devb_exists(out + ".part"));
+    mode = 0;
     // Parts that break are asked for again from where they stopped.
     fo.chunk = 65536;
     cut_parts = true;

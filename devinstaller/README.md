@@ -21,7 +21,7 @@ Homebrew Menu, and it:
 When the newest build is on the SD card already, it starts OpenCodeNX
 straight away. It asks first only when the build's checks failed on GitHub.
 **B** stops a download, and when GitHub can't be reached, **A** starts the
-copy already on the SD card.
+copy already on the SD card and **X** tries again.
 
 Its screen looks like OpenCode: the OpenCode wordmark on OpenCode's dark
 theme, JetBrains Mono (the font the app uses), the newest build in a square
@@ -54,6 +54,11 @@ GitHub lists its builds to anyone, but gives an artifact's zip only to someone
 signed in. So the zip comes through [nightly.link](https://nightly.link), a
 free service that serves the artifacts of public repositories. The SHA-256
 check means the zip is the one GitHub made, whoever passes it on.
+
+nightly.link is sometimes down for every repository at once: it then answers
+504 after a minute. The Dev Installer says so (it isn't the console) and
+doesn't ask it a second time for the same start: when its own update met it,
+it goes straight to **X** to try again or **A** for the copy on the SD card.
 
 With a GitHub token in `/switch/OpenCodeNX/github-token.txt` (a fine-grained
 token with no permissions is enough for a public repository), the zip comes
