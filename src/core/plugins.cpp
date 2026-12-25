@@ -5,6 +5,7 @@
 // JSON-RPC: the engine reaches it through an mcp::Manager of its own. Its
 // tools join the agent's under their own names, and its hooks are asked for
 // by name (OpenCode's tool.execute.before, permission.ask, shell.env...).
+#include <algorithm>
 #include <set>
 
 #include "engine.hpp"
