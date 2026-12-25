@@ -247,6 +247,26 @@ void Engine::saver_loop() {
     saver_done_cv_.notify_all();
 }
 
+// One pass of saver_loop, from the owner's loop: what changed is written at
+// most twice a second, and automations that are due start every 10 s.
+void Engine::saver_tick() {
+    int64_t now = now_ms();
+    if (now - saver_last_ < 500) return;
+    saver_last_ = now;
+    bool pending = false;
+    {
+        Lock lk(mu_);
+        if (saver_stop_) return;
+        for (auto& kv : sessions_)
+            if (kv.second->save_pending) pending = true;
+    }
+    if (pending) write_pending(false);
+    if (now - automations_tick_ >= 10000 && !shut_down_ && automations_->clock_ticks) {
+        automations_tick_ = now;
+        automations_->tick(now);
+    }
+}
+
 static uint64_t fnv1a(const std::string& s) {
     uint64_t h = 1469598103934665603ull;
     for (unsigned char c : s) h = (h ^ c) * 1099511628211ull;
@@ -427,7 +447,7 @@ bool Engine::init(const std::string& data_dir, const std::string& project_dir, s
         }
     });
     automations_->load(data_dir_ + "/automations.json", now_ms());
-    if (!saver_started_) {
+    if (!saver_started_ && !inline_saver_) {
         saver_started_ = true;
         platform::spawn_thread([this] { saver_loop(); }, 256 * 1024);
     }

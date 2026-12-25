@@ -124,6 +124,12 @@ struct Env {
     // Called on each of the overlay's threads as it starts (disk: the one
     // that reads the SD card): main.cpp sets their priority.
     std::function<void(bool disk)> on_thread;
+    // What the overlay takes: its memory, and its threads' processor time
+    // with the clock in the same unit (main.cpp; none in tests).
+    std::function<bool(uint64_t& ram, uint64_t& cpu, uint64_t& clock)> usage;
+    // Console control runs on firmware 23.0.1 or later: older, the overlay
+    // only says so.
+    bool firmware_ok = true;
     int timeout_ms = 8000;           // a request without an answer by then failed
 };
 
@@ -248,6 +254,13 @@ private:
     int web_port_ = 0;     // console-control.json's WebUI port (when it's on)
     int chip_x_ = 0;       // where the chip starts, for taps
     bool qr_open_ = false;
+    // What OpenCodeNX takes of the console, shown at the top: the overlay's
+    // and the sysmodule's memory (and the chat agent's), and their share of
+    // the processor, updated with each status (4 s).
+    void update_usage();
+    std::string usage_text_;
+    uint64_t own_cpu_ = 0, own_clock_ = 0;
+    double own_share_ = -1;
     std::string qr_text_;  // the QR code drawn, and its modules
     std::vector<uint8_t> qr_mods_;
     int qr_n_ = 0;
@@ -388,6 +401,9 @@ private:
     List mlist_, mlist_main_;
     std::string msid_, mprovider_, mtitle_, merr_;
     bool mloading_ = false;
+    // Asked for with no agent answering: the chat agent is started, and the
+    // models load once it answers.
+    bool mwait_agent_ = false;
     Screen mback_ = S_HOME;
     // The open session's model and new sessions' ("name · provider"), and
     // when the latter was asked.
@@ -431,18 +447,15 @@ private:
 
 
     // Requests run on a worker thread; their results come back to tick().
-    struct Job { std::string method, url, body, bearer; std::function<void(Reply&)> done; };
+    // One thread does the requests and the SD card's reads, in turn: its
+    // threads come out of what every system program shares. A job with
+    // work reads the SD card; without, it's a request.
+    struct Job { std::string method, url, body, bearer; std::function<void(Reply&)> done; std::function<Reply()> work; };
     struct Worker;
     std::unique_ptr<Worker> worker_;
-    // Reading the SD card: a thread of its own, so a request that waits
-    // for an answer never holds it up.
-    struct DiskJob { std::function<Reply()> work; std::function<void(Reply&)> done; };
-    struct DiskWorker;
-    std::unique_ptr<DiskWorker> disk_;
     std::deque<std::pair<Reply, std::function<void(Reply&)>>> disk_done_;   // under done_mu_
     bool disk_busy_ = false;
     void disk_job(std::function<Reply()> work, std::function<void(Reply&)> done);
-    friend struct DiskWorker;
     std::mutex done_mu_;
     std::deque<std::pair<Reply, std::function<void(Reply&)>>> finished_;
     int in_flight_ = 0;

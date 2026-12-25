@@ -100,6 +100,10 @@ constexpr uint64_t kPlayerSelect = 0x0100000000001007ull;
 // OpenCodeNX's chat agent: a program of its own (agentd/), started while the
 // app is closed so the WebUI keeps working.
 constexpr uint64_t kChatAgent = 0x420000000000C0DFull;
+// Console control (this sysmodule, its chat agent and the overlay) runs on
+// this firmware or later only.
+constexpr int kMinFirmware[3] = {23, 0, 1};
+constexpr const char* kMinFirmwareText = "23.0.1";
 
 // The dot at the top right of the console's screen, as an iPhone shows one
 // while its camera or microphone is on: orange while something controls the
@@ -222,6 +226,15 @@ public:
     virtual bool system_limits(Limits& left) { (void)left; return false; }
     // How long the console has been on (on the Switch, its clock).
     virtual uint64_t uptime_ms() { return now_ms(); }
+    // The console's firmware is this one or later.
+    virtual bool firmware_at_least(int major, int minor, int micro) { (void)major; (void)minor; (void)micro; return true; }
+    // What this program takes of the console, for the overlay's readout: its
+    // memory, and the processor time of the threads track_thread() was
+    // called on, with the clock in the same unit.
+    virtual void track_thread() {}
+    virtual bool usage(uint64_t& ram, uint64_t& cpu_ticks, uint64_t& clock_ticks) { (void)ram; (void)cpu_ticks; (void)clock_ticks; return false; }
+    // Another program's memory (0: not running, or unknown).
+    virtual uint64_t program_memory(uint64_t program_id) { (void)program_id; return 0; }
 
 
     // The dot on the screen (Dot): shows it in that colour, or clears it
@@ -546,6 +559,12 @@ private:
     // 1: nothing answers on the Web UI's port (OpenCodeNX is closed); 0:
     // something does; -1: not known (off, or the app is opening).
     std::atomic<int> web_free_{-1};
+    // Its share of the processor, sampled when /v1/status is asked (at
+    // least a second apart); -1 until two samples.
+    std::mutex use_mu_;
+    uint64_t use_at_ = 0, use_cpu_ = 0, use_clock_ = 0;
+    double use_share_ = -1;
+    Json usage_json();
     std::atomic<uint64_t> web_held_until_{0};   // the app is opening until then
     std::atomic<uint64_t> web_checked_{0};
     // The control port, when it stopped working (src/core/accept_health.hpp):

@@ -7,6 +7,7 @@
 // itself, and while it's shown keeps the game and the system applets from
 // getting the controller.
 #include <switch.h>
+#include <atomic>
 
 #include <algorithm>
 #include <cstdio>
@@ -234,7 +235,29 @@ int main(int argc, char** argv) {
     // the overlay's get this one's, the SD card's just under it.
     s32 prio = 0x2C;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
-    env.on_thread = [prio](bool disk) { svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(disk ? std::min(prio + 1, 0x3B) : prio)); };
+    // Its threads (this one and the two it starts), for the processor time
+    // shown at the top.
+    static Handle threads[4];
+    static std::atomic<int> n_threads{0};
+    threads[n_threads++] = threadGetCurHandle();
+    env.on_thread = [prio](bool disk) {
+        svcSetThreadPriority(CUR_THREAD_HANDLE, (u32)(disk ? std::min(prio + 1, 0x3B) : prio));
+        int i = n_threads.fetch_add(1);
+        if (i < 4) threads[i] = threadGetCurHandle();
+    };
+    env.usage = [](uint64_t& ram, uint64_t& cpu, uint64_t& clock) {
+        u64 used = 0;
+        if (R_FAILED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) return false;
+        ram = used;
+        cpu = 0;
+        for (int i = 0; i < n_threads.load() && i < 4; i++) {
+            u64 t = 0;
+            if (R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCount, threads[i], ~0ull))) cpu += t;
+        }
+        clock = armGetSystemTick();
+        return true;
+    };
+    env.firmware_ok = hosversionAtLeast(23, 0, 1);
     u64 combo = combo_mask(env.combo);
     ovl::App app(env, font);
     if (R_FAILED(g_sock_rc)) {

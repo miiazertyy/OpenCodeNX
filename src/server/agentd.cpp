@@ -54,6 +54,9 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     // is read lean, and the files are only added to.
     eng.set_lean_loading(4096, o.chat_budget);
     eng.note = [log](const std::string& line) { log_line(log, line); };
+    // Its threads come out of what every system program shares: saving and
+    // telling the sysmodule where it is run on this one, below.
+    eng.set_inline_saver(true);
     bool up = eng.init(o.data_dir, o.root, &err);
     catalog::set_model_filter(nullptr);   // read once, at the start
     if (!up) {
@@ -85,9 +88,12 @@ int run(const Options& o, const std::atomic<bool>* stop) {
     int64_t started = now_ms();
     bool give_back = true;
     std::string why;
+    int threads_low = 0;   // seconds in a row
     for (int tick = 1;; tick++) {
         std::this_thread::sleep_for(std::chrono::milliseconds(250));
         if (stop && stop->load()) { why = "stopped"; break; }
+        eng.saver_tick();
+        srv.announce_tick();
         // The memory every sysmodule shares: at 0 the console crashes, so it
         // goes before that (the sysmodule stops it a little earlier still).
         if (tick % 4 == 0) {
@@ -102,11 +108,21 @@ int run(const Options& o, const std::atomic<bool>* stop) {
             }
             // Threads too: Atmosphere's fatal handler needs a few of the ones
             // every system program shares, or the console crashes.
+            // A game starting takes some for a moment: only a shortage
+            // that lasts ends the chat.
             int64_t threads = -1;
             if (platform::system_threads_left(threads) && threads < kThreadsQuitBelow) {
-                why = "the console was short of threads for its own services (" + std::to_string(threads) + " left)";
-                vfs::write_file(o.data_dir + "/agentd/error.txt", "stopped: " + why);
-                break;
+                if (++threads_low == 1)
+                    log_line(log, "the console is short of threads (" + std::to_string(threads) + " left): the chat ends if it lasts " +
+                                      std::to_string(kThreadsQuitAfter) + " s");
+                if (threads_low >= kThreadsQuitAfter) {
+                    why = "the console was short of threads for its own services (" + std::to_string(threads) + " left for " +
+                          std::to_string(kThreadsQuitAfter) + " s)";
+                    vfs::write_file(o.data_dir + "/agentd/error.txt", "stopped: " + why);
+                    break;
+                }
+            } else {
+                threads_low = 0;
             }
         }
         int q = srv.quit_requested();

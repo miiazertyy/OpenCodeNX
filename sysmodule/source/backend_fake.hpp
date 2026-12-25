@@ -114,6 +114,22 @@ public:
         return true;
     }
     uint64_t uptime_ms() override { return uptime.load() ? uptime.load() : now_ms(); }
+    // The console's firmware (0: any) and what this program takes (0 RAM:
+    // not known), for tests.
+    std::atomic<int> firmware{0};
+    bool firmware_at_least(int major, int minor, int micro) override {
+        return !firmware.load() || firmware.load() >= major * 10000 + minor * 100 + micro;
+    }
+    std::atomic<uint64_t> use_ram{0}, use_cpu{0};
+    bool usage(uint64_t& ram, uint64_t& cpu, uint64_t& clock) override {
+        if (!use_ram.load()) return false;
+        ram = use_ram.load();
+        cpu = use_cpu.load();
+        clock = now_ms();
+        return true;
+    }
+    std::atomic<uint64_t> chat_ram{0};
+    uint64_t program_memory(uint64_t program_id) override { return program_running(program_id) ? chat_ram.load() : 0; }
     // The shared limits left (threads -1: unknown), for the guard's tests.
     std::atomic<int64_t> threads_left{-1};
     bool system_limits(Limits& left) override {

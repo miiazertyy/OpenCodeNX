@@ -22,6 +22,19 @@ OpenCodeNX's agent use the console itself while a game runs:
   (`pm:shell`) loses what it hasn't saved and shows "an error occurred", so
   that takes an explicit `"force": true`.
 
+It runs on firmware 23.0.1 or later. On an older one it ends as it starts,
+writes why in `sysmodule/disabled.txt` and stops starting with the console;
+the app doesn't install it there (nor the chat agent or the overlay), takes
+away what was installed, and Console control says why.
+
+Its threads come out of what every system program shares (Atmosphère's
+error screen needs a few to show): it keeps three for requests besides its
+main one. The chat agent keeps to a few too (its port, three requests at
+once, a turn, a task; saving and telling the sysmodule where it is happen
+on its main thread), never takes the console's last 8, and ends only when
+the console stays under 6 for 5 seconds (a game starting takes some for a
+moment).
+
 OpenCodeNX installs it on its first start (with Atmosphère; Settings,
 Console control turns it off), writes `/switch/OpenCodeNX/console-control.json`
 with a random token, starts it, and updates it when the app carries a newer
@@ -167,7 +180,7 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | Route | What it does |
 | --- | --- |
 | `GET /v1/ping` | `{"name":"OpenCodeNX","version":...}`, no token needed |
-| `GET /v1/status` | firmware, Atmosphère, what works, the running app, the controller (`"controller"`, and `"controller_for"`: who uses it), the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
+| `GET /v1/status` | `"usage"`: its memory (`ram`), its share of the four cores (`cpu`, 0 to 1, from its threads' time a second apart or more) and the chat agent's memory (`chat_ram`) when it runs; firmware, Atmosphère, what works, the running app, the controller (`"controller"`, and `"controller_for"`: who uses it), the search, the dot (`"dot"`: `off`, `watched` or `controlled`; `"dot_error"` when it couldn't show) |
 | `GET /v1/report.zip` | the report for help (`src/core/report.hpp`): every log, the newest Atmosphère fatal and crash reports and `report.txt` (versions, memory, this status, the sysmodules, mods and overlays on the SD card), written to `/switch/OpenCodeNX/logs/report.zip` and sent from there (`/console/v1/report.zip` on the Web UI's port) |
 | `GET /v1/screen.jpg[?overlays=1]` | a screenshot |
 | `POST /v1/input` `{"steps":[...], "who"?, "keep_ms"?, "overlay"?: true}` | runs input steps (below) for `who`, whose virtual controller stays plugged in `keep_ms` more (above says how long otherwise); while the overlay's panel is open they go to the game behind it, or to the panel with `"overlay": true` |

@@ -604,6 +604,55 @@ public:
         return true;
     }
 
+    bool firmware_at_least(int major, int minor, int micro) override {
+        return hosversionAtLeast((u8)major, (u8)minor, (u8)micro);
+    }
+
+    // The threads it keeps (the main one and the workers), for their
+    // processor time.
+    void track_thread() override {
+        std::lock_guard<std::mutex> g(track_mu_);
+        if (tracked_n_ < (int)(sizeof tracked_ / sizeof tracked_[0])) tracked_[tracked_n_++] = threadGetCurHandle();
+    }
+
+    bool usage(uint64_t& ram, uint64_t& cpu, uint64_t& clock) override {
+        u64 used = 0;
+        if (R_FAILED(svcGetInfo(&used, InfoType_UsedMemorySize, CUR_PROCESS_HANDLE, 0))) return false;
+        ram = used;
+        cpu = 0;
+        std::lock_guard<std::mutex> g(track_mu_);
+        for (int i = 0; i < tracked_n_; i++) {
+            u64 t = 0;
+            if (R_SUCCEEDED(svcGetInfo(&t, InfoType_ThreadTickCount, tracked_[i], ~0ull))) cpu += t;
+        }
+        clock = armGetSystemTick();
+        return true;
+    }
+
+    uint64_t program_memory(uint64_t program_id) override {
+        std::lock_guard<std::mutex> g(pm_mu_);
+        if (!pm_) {
+            Result rc = pmdmntInitialize();
+            if (R_SUCCEEDED(rc)) rc = pminfoInitialize();
+            if (R_FAILED(rc)) return 0;
+            pm_ = true;
+        }
+        u64 pid = 0;
+        if (R_FAILED(pmdmntGetProcessId(&pid, program_id)) || !pid) return 0;
+        // Atmosphere's pm gives the process itself (as in processes()).
+        struct { NcmProgramLocation loc; u64 keys, flags; } info = {};
+        Handle h = INVALID_HANDLE;
+        Result rc = serviceDispatchInOut(pmdmntGetServiceSession(), 65000, pid, info,
+            .out_handle_attrs = { SfOutHandleAttr_HipcCopy },
+            .out_handles = &h,
+        );
+        if (R_FAILED(rc)) return 0;
+        u64 v = 0;
+        if (R_FAILED(svcGetInfo(&v, InfoType_UsedMemorySize, h, 0))) v = 0;
+        svcCloseHandle(h);
+        return v;
+    }
+
     bool program_running(uint64_t program_id) override {
         std::lock_guard<std::mutex> g(pm_mu_);
         if (!pm_) {
@@ -796,7 +845,9 @@ private:
         return true;
     }
 
-    std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_, acc_mu_;
+    std::mutex caps_mu_, hid_mu_, cht_mu_, ns_mu_, pm_mu_, acc_mu_, track_mu_;
+    Handle tracked_[8] = {};
+    int tracked_n_ = 0;
     bool caps_ = false, hiddbg_ = false, hdls_ = false, attached_ = false, hid_ = false;
     bool cht_ = false, ns_ = false, pm_ = false, pmshell_ = false, acc_ = false;
     HiddbgHdlsSessionId session_ = {};

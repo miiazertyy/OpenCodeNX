@@ -50,6 +50,51 @@ bool write_if_changed(const std::string& path, const std::string& data, bool& ch
     return true;
 }
 
+// A file another program loads while it may be read (the overlay, which
+// nx-ovlloader loads when the Tesla menu opens): written beside it, then put
+// in its place, so it's never read half written (error 2347-0004: the
+// loader read a short file). Only when it changed.
+bool install_whole(const std::string& path, const std::string& data) {
+    std::string old;
+    if (vfs::read_file(path, old) && old == data) return true;
+    vfs::mkdirs(vfs::dirname(path));
+    std::string tmp = path + ".new";
+    if (!vfs::write_file(tmp, data)) return false;
+    std::string back;
+    if (!vfs::read_file(tmp, back) || back != data) {   // the SD card was full
+        vfs::remove_file(tmp);
+        return false;
+    }
+    // Renamed over it on the card itself (vfs::rename would copy into it).
+    std::string err;
+    if (!vfs::is_file(path)) {
+        if (vfs::rename(tmp, path, &err)) return true;
+    } else {
+        std::string from = vfs::real(tmp), to = vfs::real(path);
+        if (!from.empty() && !to.empty() && vfs::rename_real(from, to) == 0) return true;
+    }
+    vfs::remove_file(tmp);
+    return false;
+}
+
+// Console control (the sysmodule, its chat agent, the overlay) runs on
+// firmware 23.0.1 or later. Older: none of it is installed, and what was is
+// taken away. "" when it may run, else why not.
+std::string firmware_refusal() {
+    std::string fw;
+    if (platform::firmware_at_least(23, 0, 1, &fw)) return "";
+    return "console control needs firmware 23.0.1 or later" + (fw.empty() ? std::string() : " (this console has " + fw + ")");
+}
+
+void take_away(Engine& e) {
+    vfs::remove_file(std::string(kProgramDir) + "/flags/boot2.flag");
+    vfs::remove_file(std::string(kOverlayDir) + "/opencodenx.ovl");
+    if (!platform::is_switch()) return;
+    if (platform::program_running(kAgentId)) platform::stop_program(kAgentId);
+    if (platform::program_running(kProgramId)) platform::stop_program(kProgramId);
+    (void)e;
+}
+
 // What went wrong the last time the app started the sysmodule ("" if it
 // started), for diagnose().
 std::mutex g_start_mu;
@@ -517,6 +562,16 @@ Json state(Engine& e) {
     Json s = Json::object();
     Json c = read_conf(e);
     s["here"] = platform::is_switch();
+    std::string old_fw = firmware_refusal();
+    if (!old_fw.empty()) {
+        s["firmware_ok"] = false;
+        s["problem"] = std::string(1, (char)toupper((unsigned char)old_fw[0])) + old_fw.substr(1) + ".";
+        s["enabled"] = false;
+        s["running"] = false;
+        s["app_build"] = APP_VERSION;
+        return s;
+    }
+    s["firmware_ok"] = true;
     s["installed"] = vfs::is_file(std::string(kProgramDir) + "/exefs.nsp");
     s["boot"] = vfs::is_file(std::string(kProgramDir) + "/flags/boot2.flag");
     // The overlay, and what loads it: nx-ovlloader and a menu for overlays.
@@ -580,6 +635,11 @@ void share_language(Engine& e) {
 }
 
 bool enable(Engine& e, bool lan, std::string& err) {
+    err = firmware_refusal();
+    if (!err.empty()) {
+        take_away(e);
+        return false;
+    }
     std::string dir = kProgramDir;
     bool updated = false;
     std::string nsp;
@@ -596,10 +656,7 @@ bool enable(Engine& e, bool lan, std::string& err) {
     // The in-game overlay, for nx-ovlloader (the Tesla menu or Ultrahand).
     std::string ovl;
     if (zip::read_bundled("romfs:/sysmodule/opencodenx.ovl", ovl, 8u << 20) && !ovl.empty()) {
-        bool ch;
-        vfs::mkdirs(kOverlayDir);
-        std::string e2;
-        write_if_changed(std::string(kOverlayDir) + "/opencodenx.ovl", ovl, ch, e2);
+        install_whole(std::string(kOverlayDir) + "/opencodenx.ovl", ovl);
     }
     // Turned on again (or restarted): what it wrote when it turned itself off
     // or ended goes.

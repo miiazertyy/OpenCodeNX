@@ -147,6 +147,14 @@ private:
     // moves to it.
     std::atomic<int> swap_fd_{-1};
     void announce_loop();
+public:
+    // The chat agent's main loop calls this a few times a second in place
+    // of the announcing thread (set_agentd: one thread fewer).
+    void announce_tick();
+private:
+    std::string announce_said_;
+    int64_t announce_next_ = 0, announce_reclaim_ = 0;
+    void announce_gone(const std::string& said);
 
     // Pending claude.ai logins started from the WebUI, one per provider.
     // The timestamp lets a stale one (user walked away) be replaced.

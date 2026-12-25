@@ -1583,8 +1583,9 @@ void App::open_console_control(bool refresh) {
     };
     bool on = st["enabled"].boolean() && st["boot"].boolean();
     bool running = st["running"].boolean();
+    bool fw_ok = st["firmware_ok"].boolean(true);
     std::string problem = st["problem"].str();
-    std::string state = console_busy_ ? T("working…") : !have ? T("checking…") : !on ? T("off") : running ? T("on") : problem.empty() ? T("starting") : T("not answering");
+    std::string state = console_busy_ ? T("working…") : !have ? T("checking…") : !fw_ok ? T("needs firmware 23.0.1") : !on ? T("off") : running ? T("on") : problem.empty() ? T("starting") : T("not answering");
     l.items.push_back(colored(item("on", T("Console control"), state), !have || console_busy_ ? th_->border : !on ? th_->border : running ? th_->success : th_->error));
     l.items.push_back(item("lan", T("Also from the local network"), st["lan"].boolean() ? T("on") : T("off")));
     if (on) {
@@ -1641,6 +1642,10 @@ void App::open_console_control(bool refresh) {
                 console_gen_++;
                 dirty_ = true;
             });
+            return;
+        }
+        if ((it.id == "on" || it.id == "lan") && !st["firmware_ok"].boolean(true)) {
+            toast(T("Console control needs firmware 23.0.1 or later: update the console to use it"), th_->error);
             return;
         }
         if ((it.id != "on" && it.id != "lan") || console_busy_) return;

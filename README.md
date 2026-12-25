@@ -851,8 +851,15 @@ With Atmosphère, the agent gets a `console` tool for the console itself,
 while a game runs. It's on from the first start (**Settings › Console
 control** turns it off): the app installs the OpenCodeNX sysmodule, a small
 background service of its own that starts with the console and keeps
-working when the app is closed, and updates it with the app.
+working when the app is closed, and updates it with the app. It needs
+firmware 23.0.1 or later: on an older one the app installs none of it (the
+sysmodule, its chat agent, the overlay) and **Console control** says so.
 
+* **Few threads:** the threads every system program shares are few, and
+  Atmosphère's error screen needs some to show. The sysmodule keeps four,
+  the overlay two, and the chat agent a handful at most; the chat agent
+  never takes the console's last 8, and ends only when the console stays
+  short of them for 5 seconds.
 * **Light in the background:** the sysmodule keeps no web page and no
   video of its own. The WebUI is the app's: it answers while OpenCodeNX
   is open (and while the chat agent below runs). The sysmodule only looks
@@ -961,7 +968,10 @@ working when the app is closed, and updates it with the app.
   sessions (ask it something from its keyboard, answer its permission
   prompts and questions). It keeps to that, so it costs the game little:
   the agent's tasks, the game's cheats, frozen values and macros are in
-  the app and the WebUI's Console tab. B closes it, − hides it. While it's hidden, a banner says
+  the app and the WebUI's Console tab. At the top it shows what
+  OpenCodeNX takes of the console (the memory of the overlay, the
+  sysmodule and the chat agent, and their share of the processor). B
+  closes it, − hides it. While it's hidden, a banner says
   when the agent asks something. When no agent answers (the app closed,
   or paused behind the HOME menu after starting from the album), the
   overlay reads the sessions and their last messages straight from the SD

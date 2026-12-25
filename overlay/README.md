@@ -26,6 +26,21 @@ doing every 5 s while hidden (1.5 s while a message waits), 2.5 s while
 shown (0.5 s while a message waits, 1 s while the agent works), and the
 sysmodule's status every 4 s.
 
+Beside "OpenCodeNX" at the top, what OpenCodeNX takes of the console:
+the memory of the overlay, the sysmodule and the chat agent (when it runs),
+and their share of the processor's four cores (the overlay's from its two
+threads' time, the sysmodule's from its `/v1/status`, `"usage"`), updated
+with each status.
+
+The model list (+ in a chat) comes from an agent. With none answering, the
+overlay starts the chat agent and shows the list once it answers.
+
+Its two threads (the screen, and one for its requests and the SD card's
+reads in turn) come out of what every system program shares.
+
+On firmware older than 23.0.1 it only says that console control needs
+23.0.1 or later, and makes no requests (the app doesn't install it there).
+
 The WebUI's address is at the top right (the app's port when OpenCodeNX
 runs on the console, or the PC's address for OpenCodeNX on a PC): a tap on it, or ZR on the home
 screen, shows it as a QR code (`ovl_qr.cpp`, a small encoder of its own: the

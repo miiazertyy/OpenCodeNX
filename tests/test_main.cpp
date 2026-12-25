@@ -13722,6 +13722,162 @@ TEST(overlay_webui_address) {
     vfs::remove_tree("/ovwa");
 }
 
+// What OpenCodeNX takes of the console: the sysmodule's memory and share
+// of the processor (and the chat agent's memory) in its status, added to
+// the overlay's own at the top of the overlay. And on firmware older than
+// 23.0.1, the sysmodule ends at once, the overlay only says so, and the app
+// installs none of it.
+TEST(ocnxd_usage_and_firmware) {
+    using namespace ocnxd;
+    vfs::mkdirs("/ocuse/sd/switch/OpenCodeNX");
+    FakeBackend be;
+    be.use_ram = 3u << 20;
+    std::atomic<bool> chat{false};
+    be.is_running = [&](uint64_t id) { return id == kChatAgent && chat.load(); };
+    be.chat_ram = 9u << 20;
+    {
+        ocnxd::Server srv(be, vfs::real("/ocuse/sd/switch/OpenCodeNX"), vfs::real("/ocuse/sd"));
+        ocnxd::Config cfg;
+        cfg.token = "0123456789abcdef0123";
+        cfg.port = 0;
+        std::string err;
+        CHECK(srv.listen(cfg, err));
+        int port = srv.port();
+        std::thread th([&] { srv.serve(); });
+        auto status = [&] {
+            int st = 0;
+            return Json::parse_or(http_call(port, "GET", "/v1/status", "", cfg.token, &st));
+        };
+        Json u = status()["usage"];
+        CHECK_EQ(u["ram"].integer(), (int64_t)(3u << 20));
+        CHECK(!u["cpu"].is_number());        // one sample: no share yet
+        CHECK(!u["chat_ram"].is_number());   // no chat agent
+        // 200 ms of its threads' time in 1 s, on 4 cores: 5 %.
+        be.use_cpu = 200;
+        be.sleep_ms(1000);
+        chat = true;
+        u = status()["usage"];
+        CHECK(u["cpu"].number() > 0.049 && u["cpu"].number() < 0.051);
+        CHECK_EQ(u["chat_ram"].integer(), (int64_t)(9u << 20));
+
+        // The overlay adds its own: 2 MB, and 100 ms of its time a second.
+        Json conf = Json::object();
+        conf["token"] = cfg.token;
+        conf["port"] = port;
+        vfs::write_file("/ocuse/sd/switch/OpenCodeNX/console-control.json", conf.dump());
+        std::string ttf;
+        CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+        ovl::Font font;
+        CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+        uint64_t own_cpu = 0, own_clock = 0;
+        ovl::Env env;
+        env.sd = vfs::real("/ocuse/sd");
+        env.sync = true;
+        env.timeout_ms = 2000;
+        env.usage = [&](uint64_t& ram, uint64_t& cpu, uint64_t& clock) {
+            ram = 2u << 20;
+            cpu = own_cpu;
+            clock = own_clock;
+            return true;
+        };
+        ovl::App app(env, font);
+        ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+        uint64_t now = 1000;
+        auto tick = [&] {
+            app.tick(ovl::Input(), now);
+            app.draw(c);
+            now += 4100;   // past the next status
+        };
+        tick();
+        // 14 MB in all (2 + 3 + 9); the overlay's share needs two samples.
+        CHECK(contains(app.describe(), "USAGE 14.0 MB \xC2\xB7 CPU 5.0%\n"));
+        own_cpu = 400;
+        own_clock = 1000;   // 400 of 1000 on 4 cores: 10 %
+        tick();
+        own_cpu = 800;
+        own_clock = 2000;
+        tick();
+        CHECK(contains(app.describe(), "USAGE 14.0 MB \xC2\xB7 CPU 15.0%\n"));
+        const char* png_dir = getenv("OCNX_OVERLAY_PNG");
+        if (png_dir) {
+            std::string png = c.png();
+            if (FILE* f = fopen((std::string(png_dir) + "/usage.png").c_str(), "wb")) {
+                fwrite(png.data(), 1, png.size(), f);
+                fclose(f);
+            }
+        }
+        srv.stop();
+        th.join();
+    }
+
+    // Firmware 22.1.0: the overlay only says it needs 23.0.1, and B closes it.
+    {
+        std::string ttf;
+        CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
+        ovl::Font font;
+        CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
+        ovl::Env env;
+        env.sd = vfs::real("/ocuse/sd");
+        env.sync = true;
+        env.timeout_ms = 300;
+        env.firmware_ok = false;
+        ovl::App app(env, font);
+        ovl::Canvas c(ovl::kWidth, ovl::kHeight);
+        app.tick(ovl::Input(), 1000);
+        app.draw(c);
+        CHECK_EQ(app.describe(), std::string("FIRMWARE console control needs firmware 23.0.1 or later\n"));
+        ovl::Input b;
+        b.down = ovl::K_B;
+        app.tick(b, 1100);
+        CHECK(app.wants_exit());
+    }
+    // The sysmodule ends, says why, and no longer starts with the console.
+    {
+        FakeBackend old;
+        old.firmware = 220100;
+        vfs::mkdirs("/ocuse/sd/atmosphere/contents/420000000000C0DE/flags");
+        vfs::write_file("/ocuse/sd/atmosphere/contents/420000000000C0DE/flags/boot2.flag", "");
+        ocnxd::Server srv(old, vfs::real("/ocuse/sd/switch/OpenCodeNX"), vfs::real("/ocuse/sd"));
+        srv.run(vfs::real("/ocuse/sd/switch/OpenCodeNX/console-control.json"));   // returns at once
+        std::string why;
+        CHECK(vfs::read_file("/ocuse/sd/switch/OpenCodeNX/sysmodule/disabled.txt", why) && contains(why, "firmware 23.0.1"));
+        CHECK(!vfs::is_file("/ocuse/sd/atmosphere/contents/420000000000C0DE/flags/boot2.flag"));
+    }
+    // The chat agent saves on its main loop (saver_tick) instead of a
+    // thread of its own: a new chat reaches the SD card that way.
+    {
+        vfs::mkdirs("/ocuse/agent");
+        Engine e;
+        e.set_inline_saver(true);
+        e.init("/ocuse/agent", "/ocuse");
+        std::string sid = e.create_session("", "Saved on the main loop");
+        bool saved = false;
+        for (int i = 0; i < 40 && !saved; i++) {
+            e.saver_tick();
+            saved = vfs::is_file("/ocuse/agent/sessions/" + sid + ".json");
+            if (!saved) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(saved);
+        e.shutdown();
+    }
+    // The app: Console control says so, and turning it on is refused.
+    {
+        setenv("OCNX_TEST_FIRMWARE", "22.1.0", 1);
+        vfs::mkdirs("/ocuse/data");
+        Engine e;
+        e.init("/ocuse/data", "/ocuse");
+        Json st = console::state(e);
+        CHECK(!st["firmware_ok"].boolean(true));
+        CHECK(contains(st["problem"].str(), "needs firmware 23.0.1 or later (this console has 22.1.0)"));
+        std::string err;
+        CHECK(!console::enable(e, false, err) && contains(err, "23.0.1"));
+        unsetenv("OCNX_TEST_FIRMWARE");
+        CHECK(console::state(e)["firmware_ok"].boolean(false));
+        e.shutdown();
+    }
+    vfs::remove_tree("/ocuse");
+}
+
 // An OpenCodeNX that holds its port and answers nothing: the overlay says
 // it's paused (started from the album), offers to close it (A twice), and
 // the sysmodule ends its process. The chat agent isn't called paused, and

@@ -129,6 +129,11 @@ void shutdown() {
 }
 
 bool is_switch() { return true; }
+
+bool firmware_at_least(int major, int minor, int micro, std::string* version) {
+    if (version) *version = firmware_version();
+    return hosversionAtLeast((u8)major, (u8)minor, (u8)micro);
+}
 std::string system_language() {
     std::string out;
     if (R_FAILED(setInitialize())) return out;
@@ -886,7 +891,11 @@ void thread_entry(void* arg) {
 // error screen and crash reports need a few to start): past that, a thread
 // isn't made, and the work waits or runs where it was asked for.
 constexpr int64_t kThreadReserve = 8;
+// And it keeps to a few of its own (its port, three requests, a turn and a
+// task); past that, work waits for one to end, or runs where it was asked.
+constexpr int kOwnThreads = 7;
 bool system_threads_left_ok() {
+    if (g_live.load() > kOwnThreads) return false;   // counts the one being made
     u64 h = 0;
     if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, INVALID_HANDLE, 0)) || !h) return true;
     s64 lim = 0, cur = 0;

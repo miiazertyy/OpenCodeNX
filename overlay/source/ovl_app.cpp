@@ -86,37 +86,17 @@ struct App::Worker {
                 j = std::move(w->q.front());
                 w->q.pop_front();
             }
+            if (j.work) {   // the SD card
+                Reply r = j.work();
+                std::lock_guard<std::mutex> g(w->app->done_mu_);
+                w->app->disk_done_.emplace_back(std::move(r), std::move(j.done));
+                continue;
+            }
             int timeout = j.url.find("/v1/input") != std::string::npos ? 130000 : w->app->env_.timeout_ms;
             Reply r = http(j.method, j.url, j.body, j.bearer, timeout);
             w->app->log_reply(j.method, j.url, r);
             std::lock_guard<std::mutex> g(w->app->done_mu_);
             w->app->finished_.emplace_back(std::move(r), std::move(j.done));
-        }
-    }
-};
-
-struct App::DiskWorker {
-    App* app;
-    pthread_t th{};
-    std::mutex mu;
-    std::condition_variable cv;
-    std::deque<DiskJob> q;
-    bool stop = false;
-    static void* run(void* p) {
-        DiskWorker* w = (DiskWorker*)p;
-        if (w->app->env_.on_thread) w->app->env_.on_thread(true);
-        for (;;) {
-            DiskJob j;
-            {
-                std::unique_lock<std::mutex> lk(w->mu);
-                w->cv.wait(lk, [&] { return w->stop || !w->q.empty(); });
-                if (w->stop) return nullptr;
-                j = std::move(w->q.front());
-                w->q.pop_front();
-            }
-            Reply r = j.work();
-            std::lock_guard<std::mutex> g(w->app->done_mu_);
-            w->app->disk_done_.emplace_back(std::move(r), std::move(j.done));
         }
     }
 };
@@ -135,29 +115,25 @@ App::App(Env env, Font& font) : env_(std::move(env)), font_(font) {
     load_language();
     log(std::string("started, build ") + OCNX_BUILD + "; the sysmodule at " + env_.ocnxd +
         (env_.ocnxd_token.empty() ? ", without its token (console-control.json has none)" : ""));
+    if (!env_.firmware_ok) {
+        log("console control needs firmware 23.0.1 or later: the overlay only says so");
+        return;   // no threads, no requests
+    }
     if (!env_.sync) {
         worker_.reset(new Worker());
         worker_->app = this;
         pthread_attr_t at;
         pthread_attr_init(&at);
         pthread_attr_setstacksize(&at, 256 * 1024);
-        pthread_create(&worker_->th, &at, Worker::run, worker_.get());
-        disk_.reset(new DiskWorker());
-        disk_->app = this;
-        pthread_create(&disk_->th, &at, DiskWorker::run, disk_.get());
+        if (pthread_create(&worker_->th, &at, Worker::run, worker_.get()) != 0) {
+            worker_.reset();   // no thread to spare: the overlay works without one
+            log("no thread for its requests (the console is short of threads): they wait for the screen");
+        }
         pthread_attr_destroy(&at);
     }
 }
 
 App::~App() {
-    if (disk_) {
-        {
-            std::lock_guard<std::mutex> g(disk_->mu);
-            disk_->stop = true;
-        }
-        disk_->cv.notify_all();
-        pthread_join(disk_->th, nullptr);
-    }
     if (worker_) {
         {
             std::lock_guard<std::mutex> g(worker_->mu);
@@ -282,23 +258,26 @@ void App::request(const std::string& method, const std::string& url, const std::
     in_flight_++;
     {
         std::lock_guard<std::mutex> g(worker_->mu);
-        worker_->q.push_back(Job{method, url, body, bearer, std::move(done)});
+        worker_->q.push_back(Job{method, url, body, bearer, std::move(done), nullptr});
     }
     worker_->cv.notify_one();
 }
 
 void App::disk_job(std::function<Reply()> work, std::function<void(Reply&)> done) {
-    if (env_.sync || !disk_) {
+    if (env_.sync || !worker_) {
         Reply r = work();
         done(r);
         return;
     }
     disk_busy_ = true;
     {
-        std::lock_guard<std::mutex> g(disk_->mu);
-        disk_->q.push_back(DiskJob{std::move(work), std::move(done)});
+        std::lock_guard<std::mutex> g(worker_->mu);
+        Job j;
+        j.work = std::move(work);
+        j.done = std::move(done);
+        worker_->q.push_back(std::move(j));
     }
-    disk_->cv.notify_one();
+    worker_->cv.notify_one();
 }
 
 void App::settle(int timeout_ms) {
@@ -447,6 +426,14 @@ void App::refresh(uint64_t now) {
         bool had = agent() != nullptr;
         agents_ = list;
         if (agent_ix_ >= (int)agents_.size()) agent_ix_ = 0;
+        // The model list waited for an agent: it loads now; or the chat
+        // agent can't start, and the list says why.
+        if (mwait_agent_ && screen_ == S_MODELS) {
+            if (agent()) open_models(msid_, mprovider_);
+            else if (r.ok() && chat_ != "stopped" && chat_ != "starting" && chat_ != "running" && !chat_.empty())
+                merr_ = chat_ == "off" ? T("The chat agent is off in OpenCodeNX's settings: open OpenCodeNX to pick the model") : chat_;
+            else if (r.ok() && chat_ == "stopped") start_chat();
+        }
         if (agent()) refresh_agent_lists();
         else if (had) { perms_ = Json(); questions_ = Json(); sessions_ = Json(); }
     });
@@ -456,6 +443,7 @@ void App::refresh(uint64_t now) {
         request("GET", env_.ocnxd + "/v1/status", "", env_.ocnxd_token, [this](Reply& r) {
             if (r.ok()) {
                 status_ = r.json;
+                update_usage();
                 sys_off_.clear();
                 status_fails_ = 0;
                 if (!logged_status_) {
@@ -471,6 +459,7 @@ void App::refresh(uint64_t now) {
             // why on the SD card.
             if (++status_fails_ < 3) return;
             status_ = Json();
+            update_usage();
             std::string dir = env_.sd + "/switch/OpenCodeNX/sysmodule/";
             sys_off_ = read_file(dir + "disabled.txt");
             if (sys_off_.empty()) sys_off_ = read_file(dir + "stopped.txt");
@@ -480,6 +469,40 @@ void App::refresh(uint64_t now) {
             logged_status_ = false;
         });
     }
+}
+
+// The overlay's own share comes from its threads' time between two statuses;
+// the sysmodule sends its own (and the chat agent's memory). The share is of
+// the console's four processor cores.
+void App::update_usage() {
+    uint64_t ram = 0, cpu = 0, clock = 0;
+    double total = 0, share = -1;
+    if (env_.usage && env_.usage(ram, cpu, clock)) {
+        if (own_clock_ && clock > own_clock_ && cpu >= own_cpu_) own_share_ = (double)(cpu - own_cpu_) / (double)(clock - own_clock_) / 4.0;
+        own_cpu_ = cpu;
+        own_clock_ = clock;
+        total = (double)ram;
+        share = own_share_;
+    }
+    const Json& u = status_["usage"];
+    if (u.is_object()) {
+        total += u["ram"].number() + u["chat_ram"].number();
+        if (u["cpu"].is_number()) share = (share < 0 ? 0 : share) + u["cpu"].number();
+    }
+    std::string t;
+    if (total > 0) {
+        char b[48];
+        snprintf(b, sizeof b, "%.1f MB", total / (1024.0 * 1024.0));
+        t = b;
+        if (share >= 0) {
+            double pct = share * 100;
+            if (pct < 0.1) snprintf(b, sizeof b, " \xC2\xB7 CPU <0.1%%");
+            else snprintf(b, sizeof b, " \xC2\xB7 CPU %.1f%%", pct);
+            t += b;
+        }
+    }
+    if (t != usage_text_) dirty_ = true;
+    usage_text_ = t;
 }
 
 void App::refresh_agent_lists() {
@@ -631,6 +654,10 @@ void App::tick(const Input& in, uint64_t now_ms) {
 
 void App::run(const Input& in, uint64_t now_ms) {
     now_ = now_ms;
+    if (!env_.firmware_ok) {   // only its note, and B to close it
+        if (shown_ && (in.down & K_B)) exit_ = true;
+        return;
+    }
     // Results of requests that finished.
     std::deque<std::pair<Reply, std::function<void(Reply&)>>> done, disk_done;
     {
@@ -1200,6 +1227,7 @@ void App::answer_question(const std::string& answer) {
 std::string App::describe() {
     std::string out;
     if (!shown_) return "hidden" + (banner().empty() ? std::string() : ": " + banner());
+    if (!env_.firmware_ok) return "FIRMWARE console control needs firmware 23.0.1 or later\n";
     if (screen_ == S_HOME) {
         out = "home agent\n";
         for (size_t i = 0; i < rows_.size(); i++)
@@ -1224,6 +1252,7 @@ std::string App::describe() {
         else if (waits_for_y()) out += "WAITS Y sends it again\n";
     } else if (screen_ == S_MODELS) {
         out = "models " + mtitle_ + (msid_.empty() ? " (new sessions)" : " (" + msid_ + ")") + "\n";
+        if (mwait_agent_) out += "waiting for an agent\n";
         if (mloading_) out += "loading\n";
         if (!merr_.empty()) out += "error: " + merr_ + "\n";
         for (size_t i = 0; i < mrows_.size(); i++) {
@@ -1243,6 +1272,7 @@ std::string App::describe() {
     if (!toast_.empty() && now_ < toast_until_) out += "toast: " + toast_ + "\n";
     if (through_) out += "THROUGH the agent plays the game\n";
     if (!webui_url().empty()) out += "WEBUI " + webui_url() + (qr_open_ ? " (QR)" : "") + "\n";
+    if (!usage_text_.empty()) out += "USAGE " + usage_text_ + "\n";
     return out;
 }
 
@@ -1279,7 +1309,24 @@ void App::refresh_model(const std::string& sid) {
 
 void App::open_models(const std::string& sid, const std::string& provider) {
     const Agent* a = agent();
-    if (!a) { toast(T("The models come from the agent, and none answers now")); return; }
+    if (!a) {
+        // The models come from an agent: the chat agent is started for them.
+        if (chat_ == "off") { toast(T("The models come from an agent: open OpenCodeNX, or turn the chat agent on in its settings")); return; }
+        if (screen_ != S_MODELS) mback_ = screen_;
+        msid_ = sid;
+        mtitle_ = T("Model");
+        mprovider_ = provider;
+        mrows_.clear();
+        mlist_ = List();
+        merr_.clear();
+        mloading_ = false;
+        mwait_agent_ = true;
+        screen_ = S_MODELS;
+        start_chat();
+        next_poll_ = 0;
+        return;
+    }
+    mwait_agent_ = false;
     if (provider.empty()) {
         if (screen_ != S_MODELS) mback_ = screen_;
         msid_ = sid;

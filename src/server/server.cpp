@@ -884,12 +884,27 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     running_ = true;
     accepting_ = true;
     int lfd = listen_fd_;
-    platform::spawn_thread([this, lfd] { accept_loop(lfd); }, 128 * 1024);
+    // Never run inline (it would never return): without a thread for the
+    // port, the server doesn't start.
+    if (!platform::try_spawn_thread([this, lfd] { accept_loop(lfd); }, 128 * 1024)) {
+        running_ = false;
+        accepting_ = false;
+        close(listen_fd_);
+        listen_fd_ = -1;
+        if (udp_fd_ >= 0) {
+            close(udp_fd_);
+            udp_fd_ = -1;
+        }
+        if (err) *err = "no thread for the port (the console is short of threads)";
+        return false;
+    }
     overlay_token_ = platform::random_hex(24);
     // OpenCode plugins' client reaches the server here, with that token.
     engine_.set_local_server("http://127.0.0.1:" + std::to_string(port_), overlay_token_);
-    announcing_ = true;
-    platform::spawn_thread([this] { announce_loop(); }, 128 * 1024);
+    if (!agentd_) {
+        announcing_ = true;
+        platform::spawn_thread([this] { announce_loop(); }, 128 * 1024);
+    }
     return true;
 }
 
@@ -897,57 +912,61 @@ bool Server::start(int port, const std::string& password, std::string* err) {
 // with which token, so the in-game overlay can chat with this agent; and
 // that it's gone when the server stops.
 void Server::announce_loop() {
-    std::string said;   // the ocnxd it last told
-    int64_t next = 0;
-    int64_t reclaim = now_ms() + 5000;
     while (running_) {
-        // On another port because the usual one was taken (by an older
-        // sysmodule that held it, or another program): tried again, and the
-        // server moves back to the usual port when it's free.
-        if (now_ms() >= reclaim && port_ != wanted_port_ && swap_fd_.load() < 0) {
-            reclaim = now_ms() + 15000;
-            int fd = listen_on(wanted_port_);
-            if (fd < 0 && console::release_web(engine_, agentd_))
-                for (int i = 0; i < 30 && fd < 0 && running_; i++) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                    fd = listen_on(wanted_port_);
-                }
-            if (fd >= 0) {
-                swap_fd_ = fd;
-                next = now_ms() + 500;   // tell the sysmodule the new address
-            }
-        }
-        if (now_ms() >= next) {
-            next = now_ms() + 60 * 1000;
-            console::Target t;
-            std::string err;
-            if (console::target(engine_, t, err)) {
-                Json b = Json::object();
-                b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
-                b["token"] = overlay_token_;
-                b["name"] = platform::name();
-                // Which one it is, its process (the overlay can have the
-                // sysmodule close it when it's paused and holds the port),
-                // and whether it pauses behind the HOME menu.
-                b["kind"] = agentd_ ? "chat" : "app";
-                if (uint64_t pid = platform::process_id()) b["pid"] = (double)pid;
-                if (platform::pauses_in_background()) b["pauses"] = true;
-                if (console::call(t, "POST", "/v1/agent", b.dump(), 3).ok()) said = t.base;
-            }
-        }
+        announce_tick();
         for (int i = 0; i < 10 && running_; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (!said.empty()) {
-        console::Target t;
-        std::string err;
-        if (console::target(engine_, t, err) && t.base == said) {
-            Json b = Json::object();
-            b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
-            b["gone"] = true;
-            console::call(t, "POST", "/v1/agent", b.dump(), 2);
+    announce_gone(announce_said_);
+    announcing_ = false;
+}
+
+void Server::announce_tick() {
+    if (!running_) return;
+    if (!announce_reclaim_) announce_reclaim_ = now_ms() + 5000;
+    // On another port because the usual one was taken (by an older
+    // sysmodule that held it, or another program): tried again, and the
+    // server moves back to the usual port when it's free.
+    if (now_ms() >= announce_reclaim_ && port_ != wanted_port_ && swap_fd_.load() < 0) {
+        announce_reclaim_ = now_ms() + 15000;
+        int fd = listen_on(wanted_port_);
+        if (fd < 0 && console::release_web(engine_, agentd_))
+            for (int i = 0; i < 30 && fd < 0 && running_; i++) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                fd = listen_on(wanted_port_);
+            }
+        if (fd >= 0) {
+            swap_fd_ = fd;
+            announce_next_ = now_ms() + 500;   // tell the sysmodule the new address
         }
     }
-    announcing_ = false;
+    if (now_ms() < announce_next_) return;
+    announce_next_ = now_ms() + 60 * 1000;
+    console::Target t;
+    std::string err;
+    if (!console::target(engine_, t, err)) return;
+    Json b = Json::object();
+    b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
+    b["token"] = overlay_token_;
+    b["name"] = platform::name();
+    // Which one it is, its process (the overlay can have the sysmodule
+    // close it when it's paused and holds the port), and whether it pauses
+    // behind the HOME menu.
+    b["kind"] = agentd_ ? "chat" : "app";
+    if (uint64_t pid = platform::process_id()) b["pid"] = (double)pid;
+    if (platform::pauses_in_background()) b["pauses"] = true;
+    if (console::call(t, "POST", "/v1/agent", b.dump(), 3).ok()) announce_said_ = t.base;
+}
+
+void Server::announce_gone(const std::string& said) {
+    if (said.empty()) return;
+    console::Target t;
+    std::string err;
+    if (console::target(engine_, t, err) && t.base == said) {
+        Json b = Json::object();
+        b["url"] = t.local ? "http://127.0.0.1:" + std::to_string(port_) + "/" : url();
+        b["gone"] = true;
+        console::call(t, "POST", "/v1/agent", b.dump(), 2);
+    }
 }
 
 // Waits for the accept thread and the connections: on the console, a thread
@@ -966,6 +985,7 @@ void Server::stop(bool give_back) {
         close(udp_fd_);
         udp_fd_ = -1;
     }
+    if (agentd_) announce_gone(announce_said_);   // its main loop told it
     if (give_back) console::return_web(engine_);   // the sysmodule answers on the port from now
     runner::hub().drop();
     for (int i = 0; i < 150 && connections_.load() > 0; i++) std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -982,7 +1002,9 @@ void Server::accept_loop(int lfd) {
         bool ready;   // its request has started
     };
     std::vector<Waiting> waiting;
-    const int limit = agentd_ ? 8 : 12;   // threads answering requests
+    // Threads answering requests. The chat agent's come out of what every
+    // system program shares: a few, and the rest wait their turn here.
+    const int limit = agentd_ ? 3 : 12;
     std::vector<pollfd> p;
     // The port stops working when the console's network goes down or comes
     // back (accept_health.hpp): then it is opened again, at reopen_at.

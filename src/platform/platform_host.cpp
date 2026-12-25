@@ -29,6 +29,15 @@ static std::atomic<bool> g_exit{false};
 void init() {}
 void shutdown() {}
 bool is_switch() { return false; }
+
+bool firmware_at_least(int major, int minor, int micro, std::string* version) {
+    const char* t = getenv("OCNX_TEST_FIRMWARE");
+    if (version) *version = t ? t : "";
+    if (!t || !*t) return true;
+    int a = 0, b = 0, c = 0;
+    sscanf(t, "%d.%d.%d", &a, &b, &c);
+    return a * 10000 + b * 100 + c >= major * 10000 + minor * 100 + micro;
+}
 std::string name() { return "Linux host (simulated SD card)"; }
 std::string system_language() {
     const char* l = getenv("OC_LANGUAGE");   // for trying one

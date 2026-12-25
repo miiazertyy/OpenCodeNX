@@ -17,6 +17,9 @@ void shutdown();
 
 bool is_switch();
 std::string name();                    // "Nintendo Switch" / "Linux (host)"
+// Whether the console's firmware is that one or later, and which it is
+// ("23.0.1"). Off a console: yes, unless OCNX_TEST_FIRMWARE says another.
+bool firmware_at_least(int major, int minor, int micro, std::string* version = nullptr);
 
 // Facts for the system prompt and the `sysinfo` tool.
 Json system_info();

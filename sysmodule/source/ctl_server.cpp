@@ -36,7 +36,7 @@ constexpr size_t kMaxHeld = 16;
 constexpr uint64_t kIdleMs = 15000;     // a connection that sends nothing is closed
 constexpr uint64_t kDrainMs = 3000;     // the most an answered one is read after
 constexpr int kCtlLogFirst = 12;         // the control port's first requests are logged (then only failures)
-constexpr int kWorkers = 4;   // threads answering requests
+constexpr int kWorkers = 3;   // threads answering requests (from what every system program shares)
 // The virtual controller is unplugged after this long unused.
 constexpr size_t kMaxRead = 64 * 1024;
 
@@ -460,6 +460,7 @@ void Server::start_workers() {
 
 void Server::worker() {
     be_.prompt_thread(true);
+    be_.track_thread();
     for (;;) {
         int fd;
         {
@@ -1035,6 +1036,15 @@ void Server::run(const std::string& config_path) {
     config_path_ = config_path;
     note(std::string("started, version ") + kVersion + ", build " + kBuild);
     if (!start_note_.empty()) note(start_note_);
+    be_.track_thread();
+    if (!be_.firmware_at_least(kMinFirmware[0], kMinFirmware[1], kMinFirmware[2])) {
+        // Turned off for good on this console: it doesn't start with it again.
+        std::string why = std::string("console control needs firmware ") + kMinFirmwareText + " or later";
+        note(why + ": the sysmodule ends");
+        reason_file("disabled.txt", why);
+        remove((sd_root_ + "/atmosphere/contents/420000000000C0DE/flags/boot2.flag").c_str());
+        return;
+    }
     if (!boot_guard() || !memory_step()) return;   // its memory goes back to the system
     reason_file("stopped.txt", "");
     while (!stop_) {
@@ -1233,9 +1243,35 @@ Json Server::status_json() {
     if (!users.empty()) res["controller_for"] = users;
     res["search"] = search_.state();
     res["dot"] = dot_name((Dot)dot_.load());
+    Json use = usage_json();
+    if (!use.empty()) res["usage"] = use;
     std::lock_guard<std::mutex> g(dot_mu_);
     if (!dot_err_.empty()) res["dot_error"] = dot_err_;
     return res;
+}
+
+// What this sysmodule and its chat agent take of the console, for the
+// overlay's readout: memory in bytes, and the share of the console's four
+// processor cores this sysmodule's threads used since the last sample.
+Json Server::usage_json() {
+    Json use = Json::object();
+    uint64_t ram = 0, cpu = 0, clock = 0;
+    if (be_.usage(ram, cpu, clock)) {
+        use["ram"] = (double)ram;
+        std::lock_guard<std::mutex> g(use_mu_);
+        uint64_t now = be_.now_ms();
+        if (!use_at_ || now - use_at_ >= 1000) {
+            if (use_at_ && clock > use_clock_ && cpu >= use_cpu_)
+                use_share_ = (double)(cpu - use_cpu_) / (double)(clock - use_clock_) / 4.0;
+            use_at_ = now;
+            use_cpu_ = cpu;
+            use_clock_ = clock;
+        }
+        if (use_share_ >= 0) use["cpu"] = use_share_;
+    }
+    uint64_t chat = be_.program_memory(kChatAgent);
+    if (chat) use["chat_ram"] = (double)chat;
+    return use;
 }
 
 std::string Server::report_info() {

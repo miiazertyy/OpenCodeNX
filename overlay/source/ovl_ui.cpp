@@ -93,9 +93,21 @@ void App::draw(Canvas& c) {
         c.fill(0, 0, kWidth - 1, 3, C_ACCENT);
         game = T("The agent is playing");
     }
+    if (!env_.firmware_ok) {
+        font_.draw(c, tx, 16, "OpenCodeNX", 18, C_TEXT);
+        c.fill(0, kHeader - 1, kWidth, 1, C_LINE);
+        note_lines(c, kHeader, Icon::Chat, T("OpenCodeNX's console control needs firmware 23.0.1 or later. Update the console to use it."));
+        draw_footer(c, {{K_B, "B", T("Close")}});
+        return;
+    }
     font_.draw(c, tx, game.empty() ? 16 : 7, "OpenCodeNX", 18, C_TEXT);
     draw_webui_chip(c);
     int right = chip_x_ ? chip_x_ - 10 : kWidth - kPad;
+    // What OpenCodeNX takes of the console, beside its name.
+    if (!usage_text_.empty()) {
+        int ux = tx + font_.width("OpenCodeNX", 18) + 10, room = right - ux;
+        if (room > 40) font_.draw(c, ux, game.empty() ? 21 : 12, font_.fit(usage_text_, 12, room), 12, C_DIM);
+    }
     font_.draw(c, tx, 31, font_.fit(game, 13, right - tx), 13, through_ ? C_ACCENT : C_DIM);
     c.fill(0, kHeader - 1, kWidth, 1, C_LINE);
     toast_above_ = kHeight - kFooter;
@@ -473,6 +485,7 @@ void App::models_input(const Input& in) {
             mloading_ = false;
         } else {
             screen_ = mback_;
+            mwait_agent_ = false;
             std::vector<Row>().swap(mrows_);
             std::vector<Row>().swap(mrows_main_);
         }
@@ -505,7 +518,10 @@ void App::draw_models(Canvas& c) {
     font_.draw(c, 42, top + 27, font_.fit(sub, 13, kWidth - 42 - kPad), 13, C_DIM);
     top += kBar;
     c.fill(0, top - 1, kWidth, 1, C_LINE);
-    if (mloading_) {
+    if (mwait_agent_ && merr_.empty()) {
+        note_lines(c, top, Icon::Model, T("Starting the chat agent: the models come from it"));
+        draw_working(c, kWidth / 2 - 10, top + 150, C_ACCENT);
+    } else if (mloading_) {
         note_lines(c, top, Icon::Model, T("Loading the models"));
         draw_working(c, kWidth / 2 - 10, top + 150, C_ACCENT);
     } else if (!merr_.empty()) {
@@ -893,8 +909,7 @@ void App::session_input(const Input& in) {
     }
     if (in.down & K_A) { open_keyboard("ask"); return; }
     if (in.down & K_PLUS) {
-        if (agent()) open_models(draft(sid_) ? "" : sid_);
-        else toast(T("The models come from the agent, and none answers now"));
+        open_models(draft(sid_) ? "" : sid_);
         return;
     }
     // A message kept for an OpenCodeNX that doesn't answer (paused behind

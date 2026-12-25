@@ -29,8 +29,11 @@ struct Options {
     std::function<void()> on_quit;
 };
 constexpr uint64_t kMemoryQuitBelow = 5ull << 20;
-// Under this many of the system's shared threads left, it quits too.
-constexpr int64_t kThreadsQuitBelow = 12;
+// Under this many of the system's shared threads left for kThreadsQuitAfter,
+// it quits too (its own threads stop short of kThreadReserve: the console's
+// services keep those, Atmosphère's error screen among them).
+constexpr int64_t kThreadsQuitBelow = 6;
+constexpr int kThreadsQuitAfter = 5;   // seconds in a row
 
 // Runs until idle, told to quit, or *stop is set. 0 when it ran.
 int run(const Options& o, const std::atomic<bool>* stop = nullptr);

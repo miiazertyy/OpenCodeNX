@@ -111,6 +111,11 @@ public:
     // data_dir: virtual app folder (/switch/OpenCodeNX). project_dir: where
     // project config and AGENTS.md are looked up ("/" on the console).
     bool init(const std::string& data_dir, const std::string& project_dir, std::string* err = nullptr);
+    // Before init: no saver thread; whoever owns the engine calls
+    // saver_tick() a few times a second instead (the chat agent's main
+    // loop, which has every thread it doesn't make to spare).
+    void set_inline_saver(bool on) { inline_saver_ = on; }
+    void saver_tick();
     void reload();   // config, agents, commands, skills
     // Reads the config files' "mcp" again and starts, restarts or stops
     // servers to match.
@@ -487,7 +492,8 @@ private:
     bool write_pending(bool all = false);
     std::condition_variable_any save_cv_;
     std::mutex io_mu_;   // held while writing or removing session files
-    bool saver_started_ = false, saver_stop_ = false;
+    bool saver_started_ = false, saver_stop_ = false, inline_saver_ = false;
+    int64_t saver_last_ = 0;
     std::mutex saver_mu_;
     std::condition_variable saver_done_cv_;
     bool saver_done_ = false;
