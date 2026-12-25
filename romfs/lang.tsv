@@ -268,7 +268,6 @@ a	one-handed, right	une main, droite	una mano, derecha	einhändig, rechts	одн
 a	Opacity	Opacité	Opacidad	Deckkraft	Непрозрачность	不透明度	不透明度
 a	open	ouvert	abierto	offen	открыто	已打开	起動
 a	Open as the workspace	Ouvrir comme espace de travail	Abrir como espacio de trabajo	Als Arbeitsordner öffnen	Открыть как рабочую папку	作为工作区打开	ワークスペースとして開く
-a	Open file	Ouvrir un fichier	Abrir archivo	Datei öffnen	Открыть файл	打开文件	ファイルを開く
 a	open file	ouvrir un fichier	abrir archivo	Datei öffnen	открыть файл	打开文件	ファイルを開く
 a	Open for	Ouvert depuis	Abierto desde hace	Offen seit	Открыто уже	已打开	起動時間
 a	Open in the editor	Ouvrir dans l'éditeur	Abrir en el editor	Im Editor öffnen	Открыть в редакторе	在编辑器中打开	エディターで開く
@@ -621,6 +620,7 @@ aw	No variants available: the current model does not support any variants.	Aucun
 aw	not on the console yet	pas encore sur la console	aún no está en la consola	noch nicht auf der Konsole	пока нет на консоли	主机上还没有	まだ本体にありません
 aw	Now	Actuel	Actual	Jetzt	Сейчас	现在	現在
 aw	Online games can get the console banned	Les jeux en ligne peuvent faire bannir la console	Los juegos en línea pueden hacer que baneen la consola	Online-Spiele können zur Sperre der Konsole führen	Из-за сетевых игр консоль могут забанить	联机游戏可能导致主机被封禁	オンラインゲームでは本体が BAN されることがあります
+aw	Open file	Ouvrir un fichier	Abrir archivo	Datei öffnen	Открыть файл	打开文件	ファイルを開く
 aw	Open folder	Ouvrir un dossier	Abrir carpeta	Ordner öffnen	Открыть папку	打开文件夹	フォルダーを開く
 aw	Open folder…	Ouvrir un dossier…	Abrir carpeta…	Ordner öffnen…	Открыть папку…	打开文件夹…	フォルダーを開く…
 aw	Other {0} model…	Autre modèle {0}…	Otro modelo de {0}…	Anderes {0}-Modell…	Другая модель {0}…	其他 {0} 模型…	他の {0} モデル…
@@ -1077,6 +1077,7 @@ w	Once the agent answers, what it reads each turn shows up here.	Dès que l'agen
 w	Open a folder	Ouvrir un dossier	Abrir una carpeta	Einen Ordner öffnen	Открыть папку	打开文件夹	フォルダーを開く
 w	Open another folder	Ouvrir un autre dossier	Abrir otra carpeta	Anderen Ordner öffnen	Открыть другую папку	打开另一个文件夹	別のフォルダーを開く
 w	Open diffs and command output in the timeline.	Ouvre les différences et la sortie des commandes dans la discussion.	Abre las diferencias y la salida de los comandos en la conversación.	Diffs und Befehlsausgaben im Verlauf aufklappen.	Разворачивать различия и вывод команд в ленте.	在对话中展开差异和命令输出。	タイムラインで差分とコマンド出力を開いておきます。
+w	Open in the side panel	Ouvrir dans le panneau latéral	Abrir en el panel lateral	In der Seitenleiste öffnen	Открыть на боковой панели	在侧边栏中打开	サイドパネルで開く
 w	Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console.	Ouvrez-la sur un téléphone ou un PC du même réseau, ou scannez le QR code dans Paramètres › Téléphone et PC sur la console.	Ábrela en un teléfono o PC de la misma red, o escanea el código QR en Ajustes › Teléfono y PC en la consola.	Öffne sie auf einem Handy oder PC im selben Netz, oder scanne den QR-Code unter Einstellungen › Handy & PC auf der Konsole.	Откройте его на телефоне или ПК в той же сети или отсканируйте QR-код в Настройки › Телефон и ПК на консоли.	在同一网络的手机或电脑上打开它，或扫描主机上“设置 › 手机和电脑”中的二维码。	同じネットワークのスマホか PC で開くか、本体の「設定 › スマホと PC」の QR コードを読み取ってください。
 w	Open its session	Ouvrir sa session	Abrir su sesión	Ihre Sitzung öffnen	Открыть её сеанс	打开它的会话	そのセッションを開く
 w	Open sessions	Sessions ouvertes	Sesiones abiertas	Offene Sitzungen	Открытые сеансы	打开的会话	開いているセッション
@@ -1122,6 +1123,7 @@ w	Rename the session	Renommer la session	Cambiar el nombre de la sesión	Die Sit
 w	Reorder queued prompt	Réorganiser le message en attente	Reordenar instrucción en cola	Prompt in der Warteschlange neu anordnen	Изменить порядок запроса в очереди	重新排列已排队的提示词	キュー内のプロンプトを並べ替え
 w	Resume	Reprendre	Reanudar	Fortsetzen	Возобновить	继续	再開
 w	retry {0}: {1}	tentative {0} : {1}	reintento {0}: {1}	Versuch {0}: {1}	попытка {0}: {1}	重试 {0}：{1}	再試行 {0}：{1}
+w	Review	Revue	Revisión	Überprüfung	Проверка	审查	レビュー
 w	Run it in nxsh, the console's shell (on the console it always is)	L'exécuter dans nxsh, le shell de la console (toujours le cas sur la console)	Ejecutarlo en nxsh, el shell de la consola (en la consola siempre es así)	In nxsh ausführen, der Shell der Konsole (auf der Konsole immer so)	Запускать в nxsh, оболочке консоли (на консоли так всегда)	在主机的 shell nxsh 中运行（在主机上始终如此）	本体のシェル nxsh で実行（本体では常にそうなります）
 w	Run now	Exécuter	Ejecutar ahora	Jetzt ausführen	Запустить	立即运行	今すぐ実行
 w	Running	En cours	En ejecución	Läuft	Выполняется	运行中	実行中
@@ -1134,6 +1136,7 @@ w	Saving keeps a copy of the old file in backups/.	L'enregistrement garde une co
 w	Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC).	Scannez le QR code sur la console, ou tapez le code affiché dessous (Paramètres › Téléphone et PC).	Escanea el código QR de la consola, o escribe el código que hay debajo (Ajustes › Teléfono y PC).	Scanne den QR-Code auf der Konsole oder tippe den Code darunter ein (Einstellungen › Handy & PC).	Отсканируйте QR-код на консоли или введите код под ним (Настройки › Телефон и ПК).	扫描主机上的二维码，或输入其下方的代码（设置 › 手机和电脑）。	本体の QR コードを読み取るか、その下のコードを入力してください（設定 › スマホと PC）。
 w	Scan the QR code on the console, or type the code shown under it (Settings › Phone & PC). The password works too.	Scannez le QR code sur la console, ou tapez le code affiché dessous (Paramètres › Téléphone et PC). Le mot de passe marche aussi.	Escanea el código QR de la consola, o escribe el código que hay debajo (Ajustes › Teléfono y PC). La contraseña también sirve.	Scanne den QR-Code auf der Konsole oder tippe den Code darunter ein (Einstellungen › Handy & PC). Das Passwort geht auch.	Отсканируйте QR-код на консоли или введите код под ним (Настройки › Телефон и ПК). Пароль тоже подходит.	扫描主机上的二维码，或输入其下方的代码（设置 › 手机和电脑）。也可以用密码。	本体の QR コードを読み取るか、その下のコードを入力してください（設定 › スマホと PC）。パスワードも使えます。
 w	Search (Ctrl+K)	Rechercher (Ctrl+K)	Buscar (Ctrl+K)	Suchen (Strg+K)	Поиск (Ctrl+K)	搜索（Ctrl+K）	検索（Ctrl+K）
+w	Search files by name	Chercher des fichiers par nom	Buscar archivos por nombre	Dateien nach Namen suchen	Искать файлы по имени	按名称搜索文件	名前でファイルを検索
 w	Search models	Rechercher des modèles	Buscar modelos	Modelle durchsuchen	Поиск моделей	搜索模型	モデルを検索
 w	Search providers	Rechercher des fournisseurs	Buscar proveedores	Anbieter durchsuchen	Поиск провайдеров	搜索提供商	プロバイダーを検索
 w	Search sessions	Rechercher des sessions	Buscar sesiones	Sitzungen durchsuchen	Поиск сеансов	搜索会话	セッションを検索

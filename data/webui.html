@@ -945,6 +945,7 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <button class="rtab" data-rt="tasks" role="tab">Tasks<span class="c" id="rc-tasks"></span></button>
           <button class="rtab" data-rt="console" role="tab">Console</button>
         </div>
+        <button class="ib" id="rplus" title="Open" aria-label="Open in the side panel"></button>
         <span class="sp"></span>
         <button class="ib" id="rclose" title="Close" aria-label="Close the side panel"></button>
       </header>
@@ -3955,6 +3956,7 @@ $("#anew").innerHTML = icon("plus") + tr("New automation");
 $("#asicon").outerHTML = icon("magnifying-glass");
 $("#newtab").innerHTML = icon("plus");
 $("#rclose").innerHTML = icon("close");
+$("#rplus").innerHTML = icon("plus");
 $("#morebtn").innerHTML = icon("outline-dots");
 $("#extbtn").innerHTML = icon("cube");
 $("#attach").innerHTML = icon("plus");
@@ -3996,6 +3998,14 @@ $("#nhelp").onclick = () => { closeSide(); window.open(HELP_URL, "_blank", "noop
 $("#morebtn").onclick = e => sessionMenu(e.currentTarget);
 $("#extbtn").onclick = e => extMenu(e.currentTarget);
 $("#ctxbtn").onclick = () => setPanel(!(R.open && R.tab === "context"), "context");
+// The side panel's +, as OpenCode's: the review, a terminal or a file.
+const openReview = () => { if (S.view !== "session") setView("session"); setPanel(true, "changes"); };
+const openTermPanel = () => $("#termbtn").click();
+$("#rplus").onclick = e => openMenu(e.currentTarget, [
+  { label: tr("Review"), icon: "review", keys: [MOD, "Alt", "R"], act: openReview },
+  { label: tr("Terminal"), icon: "terminal", keys: [MOD, "Alt", "T"], act: openTermPanel },
+  { label: tr("Open file"), icon: "open-file", keys: [MOD, "Alt", "P"], act: openFileFinder },
+], true);
 $("#reviewbtn").onclick = () => { if (S.view !== "session") setView("session"); setPanel(!panelShown()); };
 $("#rclose").onclick = () => setPanel(false);
 document.querySelector(".rtabs").onclick = e => { const b = e.target.closest("[data-rt]"); if (b) setPanel(true, b.dataset.rt); };
@@ -4152,6 +4162,10 @@ document.addEventListener("keydown", e => {
   if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "u" || e.key === "U") && S.view === "session") { e.preventDefault(); $("#file").click(); return; }
   if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); $("#modal").classList.contains("on") ? closeModal() : openSearch(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) { e.preventDefault(); $("#reviewbtn").click(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.altKey && /^Key[RTP]$/.test(e.code)) {
+    e.preventDefault();
+    return e.code === "KeyR" ? openReview() : e.code === "KeyT" ? openTermPanel() : openFileFinder();
+  }
   if (e.ctrlKey && e.key === "`") { e.preventDefault(); $("#termbtn").click(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "b" || e.key === "B")) { e.preventDefault(); toggleSide(); return; }
   if (e.key === "Escape") {
@@ -4353,6 +4367,40 @@ function openSearch() {
   };
   q.oninput = () => { sel = 0; draw(); };
   draw();
+  q.focus();
+}
+
+// Open file: the session's folder searched by name, as OpenCode's file finder.
+function openFileFinder() {
+  openModal(null, `<div class="pin">${icon("magnifying-glass")}<input id="pq" placeholder="${tr("Search files by name")}" autocomplete="off"></div><div id="pres"></div>`, null, "palette");
+  const q = $("#pq"), res = $("#pres"), root = ((cur() && cur().cwd) || S.workspace || "/");
+  let files = [], sel = 0, seq = 0, timer = 0;
+  const draw = () => {
+    sel = Math.min(sel, Math.max(0, files.length - 1));
+    res.innerHTML = files.map((f, k) => {
+      const i = f.lastIndexOf("/");
+      return `<div class="li${k === sel ? " on" : ""}" data-k="${k}">${icon("file-document")}<span class="t">${esc(f.slice(i + 1))}</span><span class="ld">${esc(disp(f.slice(0, i + 1)))}</span></div>`;
+    }).join("") || `<div class="hempty">${tr("Nothing found.")}</div>`;
+    const on = res.querySelector(".li.on");
+    if (on) on.scrollIntoView({ block: "nearest" });
+  };
+  const open = k => { const f = files[k]; if (f) { closeModal(); viewFile(f); } };
+  const load = async () => {
+    const my = ++seq;
+    try {
+      const list = await api("GET", `/find/file?type=file&path=${encodeURIComponent(root)}&query=${encodeURIComponent(q.value.trim())}`);
+      if (my !== seq) return;
+      files = list || [];
+      draw();
+    } catch (e) { if (my === seq) { files = []; draw(); } }
+  };
+  res.onclick = e => { const li = e.target.closest("[data-k]"); if (li) open(+li.dataset.k); };
+  q.onkeydown = e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = (sel + (e.key === "ArrowDown" ? 1 : -1) + files.length) % Math.max(1, files.length); draw(); }
+    else if (e.key === "Enter") { e.preventDefault(); open(sel); }
+  };
+  q.oninput = () => { sel = 0; clearTimeout(timer); timer = setTimeout(load, 120); };
+  load();
   q.focus();
 }
 

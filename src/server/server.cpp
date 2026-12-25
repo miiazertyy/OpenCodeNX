@@ -2277,7 +2277,9 @@ void Server::handle(int fd) {
         vfs::WalkOptions wo;
         wo.max_depth = 8;
         wo.skip_dirs = {"Nintendo", "emuMMC", ".git"};
-        vfs::walk(req.param("path").empty() ? "/" : vfs::normalize("/", req.param("path")), wo, [&](const std::string& vp, const vfs::Entry&) {
+        bool files_only = req.param("type") == "file";
+        vfs::walk(req.param("path").empty() ? "/" : vfs::normalize("/", req.param("path")), wo, [&](const std::string& vp, const vfs::Entry& en) {
+            if (files_only && en.is_dir) return true;
             if (q.empty() || to_lower(vp).find(q) != std::string::npos) arr.push_back(vp);
             return arr.size() < 50;
         });
