@@ -29,26 +29,29 @@ one. Its API listens on `127.0.0.1:4097` only, unless the user turns on
 local-network access; even then it answers private addresses only, and every
 request needs the token (`Authorization: Bearer <token>`, or `?token=`).
 
-While the app is closed, it also answers on the WebUI's port (4096, the
-`"web"` part of `console-control.json`), so a browser keeps one address: `/`
-is a page to see and drive the console, `/console/v1/...` is the API for the
-browsers the app signed in (their tokens' SHA-256 are in `devices.json`), and
-the app's routes answer `503 {"closed": true}` until it is back. The app asks
-for the port when it opens (`POST /v1/web/release`) and gives it back when it
-closes (`POST /v1/web/take`).
+It keeps no web page and no video of its own, to stay light in the
+background. The WebUI's port (4096, the `"web"` part of
+`console-control.json`) is the app's: the sysmodule looks every 3 s
+whether something answers there (a connection, closed at once), to know
+when the app closed (to start the chat agent for a task it was doing, or
+to stop a chat agent left behind). The app says so at once when it opens
+(`POST /v1/agent` with that address) and closes; `POST /v1/web/release`
+stops the chat agent so the app can have the port, and `POST
+/v1/web/take` looks again soon.
 
 Four threads, started once, serve the connections: a thread per connection
 leaked on the console (libnx frees a thread only when it is joined), and the
 system's thread limit, shared by every system module, ran out. The serving
 loop keeps each connection until its request starts, so the spare
-connections browsers open ahead hold no thread, and reads what a browser
-still sends after the answer until it closes (closing with unread data
-resets the connection, and the browser drops the answer).
+connections opened ahead hold no thread, and reads what a client still
+sends after the answer until it closes (closing with unread data resets the
+connection, and the client drops the answer).
 
 `/switch/OpenCodeNX/logs/sysmodule.log` (with every other log of
 OpenCodeNX in `logs/`; an older sysmodule's `sysmodule/web.log` moves there)
-says what happened on the WebUI's port: when the sysmodule took it or gave it to the app, why it couldn't
-take it, the page loads and every answer other than 200.
+says when the app opened and closed ("port 4096: nothing answers,
+OpenCodeNX is closed"), the chat agent, memory, and every answer other
+than 200.
 
 When the console's network goes down or comes back (sleep, Wi-Fi
 reconnecting, at boot), a port can stop working: every connection to it
@@ -130,11 +133,10 @@ turns it on again.
 
 ### The chat agent (OpenCodeNX-chat)
 
-While the app is closed, the app's routes (`/app`, `/session`...) answer
-`503 {"closed": true, "agent": "stopped"}`, and the console page offers
-**Start the chat**. That button (`POST /console/chat`, for an allowed
-browser) or A in the overlay (`POST /v1/agent/start`, with the control
-token) makes the sysmodule start a second program, OpenCodeNX-chat
+While the app is closed, a message written in the overlay (or A there:
+`POST /v1/agent/start`, with the control token; `"chat"` in its answer and
+in `GET /v1/agent` says how it goes) makes the sysmodule start a second
+program, OpenCodeNX-chat
 (`0x420000000000C0DF`, built from `../agentd`), with `pm:shell`; nothing
 starts it by itself, since a page left open used to keep it running and
 its memory then kept games from starting. It is the app's engine and
@@ -172,7 +174,6 @@ All bodies are JSON; replies are `{"ok": true, ...}` or
 | `POST /v1/input/release` | lets go of everything and unplugs the virtual controller, whoever uses it |
 | `POST /v1/input/controller` `{"who", "state"}` | the virtual controller itself: `on` plugs it in and keeps it for `who` between turns (`keep_ms`, 10 minutes), `idle` when `who` does something else, `done` when its turn is over (its steps stop and what it held is let go), `off` unplugs it even if it asked for it to stay; `{"controller": bool}` says whether it's still plugged in |
 | `GET /v1/live` (WebSocket) | the live controller: buttons, sticks, touch and keys held for as long as the browser holds them (below) |
-| `GET /v1/live/video[?video=h264&fps=N&overlays=1]` (WebSocket) | the live picture: JPEG pictures, or the game's video (below) |
 | `POST /v1/input/record` `{"seconds":5}` | records the player's controller as steps |
 | `GET /v1/process/info` | the game's program id, build id and memory areas |
 | `POST /v1/process/pause`, `/resume` | pauses or resumes the game |
@@ -210,22 +211,23 @@ Buttons: `A B X Y L R ZL ZR PLUS MINUS UP DOWN LEFT RIGHT LSTICK RSTICK HOME CAP
 While something controls the console (a browser holding `/v1/live`, input
 steps from `/v1/input`, the user picker's presses) the sysmodule shows an
 orange dot at the top right of the screen, and a green one while
-something only watches it (`/v1/live/video`, `/v1/screen.jpg`), as an
+something only watches it (`/v1/screen.jpg`), as an
 iPhone does for its camera and microphone. It shows at once and goes 3
 seconds after the last of it. It is a 24x24 layer of its own (a managed vi
 layer, as the overlay's panel is) over everything, only on the TV's and
-the handheld screen's layer stacks, so it isn't in screenshots, the
-console's videos or the game video; its memory goes back after a minute
+the handheld screen's layer stacks, so it isn't in screenshots or the
+console's videos; its memory goes back after a minute
 off. When it can't show, `/v1/status` says why in `"dot_error"`, the log
 has the same line, and it's tried again 10 seconds later.
 
 ### Live control
 
-`/v1/live` and `/v1/live/video` are WebSockets (the token as `?token=` or
-a Bearer header), for one browser each: a second one takes over, and the
-first is closed with code 4000. On the WebUI's port, while the app is
-closed, they are `/console/v1/live` and `/console/v1/live/video`; the app
-passes the same paths through to the sysmodule while it's open.
+`/v1/live` is a WebSocket (the token as `?token=` or a Bearer header),
+for one browser: a second one takes over, and the first is closed with
+code 4000. The app passes `/console/v1/live` and `/console/v1/...`
+through to the sysmodule. There is no live video: the WebUI's Console tab
+takes a picture (`/v1/screen.jpg`) when it opens, on **New picture**, and
+a moment after each input.
 
 `/v1/live` answers `{"ok":true}` and takes text messages as things change:
 `{"pad": [buttons, lx, ly, rx, ry]}` (button bits: A 1, B 2, X 4, Y 8,
@@ -239,27 +241,6 @@ input steps stop when the browser takes the controller. The browser hears
 when the virtual controller is plugged in and unplugged (`{"controller":
 true, "by": "the browser, the agent"}`, `{"controller": false}`), and
 `{"unplug": true}` from it unplugs it.
-
-`/v1/live/video` sends binary messages whose first byte says what follows:
-1, a JPEG picture; 2, the time in microseconds (8 bytes, little-endian)
-and then one H.264 picture in Annex B form (SPS and PPS before each key
-frame); 3, a byte of channels and 4 of rate (little-endian), then the
-game's sound as 16-bit little-endian PCM, interleaved (48 kHz stereo,
-about 16 ms a message). A text message comes first and whenever that
-changes: `{"video": "jpeg" | "h264", "fps": N, "why": "...", "source":
-"...", "sound": true}` (`sound` when there is sound to have).
-`fps` (1-30, 15 by default) paces the pictures. With `video=h264` it sends
-the running game's video: from
-[Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap) when it
-runs (program `0100000000000C20`, its Connection set to Network: the
-sysmodule is its viewer, on `127.0.0.1:9950`, or `"frame_tap": "IP:PORT"`
-in `console-control.json`), up to 1080p60; else the console's recorder
-(grc:d), 720p30. While there is none (the HOME menu) it sends pictures,
-and `why` says why. Sound comes from Switch Frame Tap, with `sound=1` or `{"sound": true}`.
-The browser may send `{"fps": N}`, `{"overlays": true}`, `{"sound": bool}`
-and `{"key": true}` (a key frame now, after its player started over). The
-recorder is never begun while SysDVR or Switch Frame Tap runs: a second
-user makes it stop the console.
 
 ## Building
 

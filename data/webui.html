@@ -2207,11 +2207,9 @@ function connect() {
   es.onerror = () => {
     $("#conn").classList.remove("ok"); $("#conntext").textContent = tr("Reconnecting…");
     // A refused stream (not signed in) looks like an error: check and sign in.
-    // The app closed on the console: its sysmodule answers here now, with a
-    // page of its own to drive the console until the app is back.
+    // Nothing answers while OpenCodeNX is closed: the page waits for it.
     if (!signingIn) fetch("/app", { headers: PW ? { Authorization: "Bearer " + PW } : {} }).then(r => {
       if (r.status === 401) signIn().then(connect, () => {});
-      else if (r.status === 503) r.json().then(d => { if (d && d.closed) location.reload(); }, () => {});
     }).catch(() => {});
   };
 }

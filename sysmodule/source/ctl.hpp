@@ -28,7 +28,6 @@
 
 #include "../../src/core/accept_health.hpp"
 #include "../../src/core/json.hpp"
-#include "frame_tap.hpp"
 
 namespace ocnxd {
 
@@ -224,21 +223,6 @@ public:
     // How long the console has been on (on the Switch, its clock).
     virtual uint64_t uptime_ms() { return now_ms(); }
 
-    // The running game's video as the console records it (grc:d): H.264 in
-    // Annex B form. video_open starts the stream; begun_path is where to
-    // remember having started it (the system allows that once per boot).
-    // video_read waits for the next piece, without end while no game
-    // records video, so only the video thread calls it.
-    virtual bool video_open(const std::string& begun_path, std::string& err) {
-        (void)begun_path;
-        err = "this console has no game video stream";
-        return false;
-    }
-    virtual bool video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, std::string& err) {
-        (void)buf; (void)cap; (void)size; (void)ts;
-        err = "this console has no game video stream";
-        return false;
-    }
 
     // The dot on the screen (Dot): shows it in that colour, or clears it
     // (off). dot_close lets go of what showing it took (its layer and memory).
@@ -262,10 +246,6 @@ public:
 // other stack of layers, with or without the overlays.
 bool take_picture(Backend& be, char* buf, size_t cap, size_t& n, bool overlays, bool look, std::string& err);
 bool jpeg_is_flat(const char* p, size_t n);
-
-// The NAL units of H.264 in Annex B form: each(type, start, end), the unit
-// without its start code.
-void nal_units(const char* p, size_t n, const std::function<void(int, size_t, size_t)>& each);
 
 // The system memory the sysmodule leaves (Server::memory_step): under
 // kChatStopBelow free, the chat agent is stopped. The sysmodule doesn't
@@ -446,12 +426,11 @@ struct Config {
     std::string token;
     int port = kDefaultPort;
     bool lan = false;
-    // The app's Web UI port: while the app is closed the sysmodule answers
-    // there (ctl_web.cpp), so a browser keeps one address. 0: off.
+    // The app's Web UI port: OpenCodeNX answers there while it runs, and the
+    // chat agent the sysmodule starts while it is closed (for the overlay).
+    // The sysmodule only looks whether something answers. 0: off.
     int web_port = 0;
-    bool web_open = false;   // the app signs no one in (no password, no pairing)
-    bool web_agent = true;   // the chat agent answers there while the app is closed
-    std::string frame_tap = kFrameTapAddress;   // Switch Frame Tap's stream (frame_tap.hpp)
+    bool web_agent = true;   // the chat agent may run while the app is closed
 };
 bool config_load(const std::string& path, Config& out);
 
@@ -478,35 +457,27 @@ public:
     bool authorized(const std::string& auth_header, const std::string& query);
     void set_token(const std::string& t) { std::lock_guard<std::mutex> g(cfg_mu_); cfg_.token = t; }
 
-    // The Web UI's port, when the sysmodule holds it (tests).
-    bool web_listening() const { return web_fd_ >= 0; }
+    // Whether nothing answers on the Web UI's port, as last looked (tests):
+    // OpenCodeNX is closed.
+    bool app_closed() const { return web_free_ == 1; }
 
 private:
-    void connection(int fd, bool web);
-    // The live controller and picture (ctl_live.cpp): a WebSocket each,
-    // /v1/live (buttons, sticks, touches and keys as they change) and
-    // /v1/live/video (the screen as it changes). One of each at a time: a
-    // new one takes over and the old one is closed.
-    void live(int fd, const std::string& ws_key, bool video, const std::string& query);
+    void connection(int fd);
+    // The live controller (ctl_live.cpp): a WebSocket, /v1/live (buttons,
+    // sticks, touches and keys as they change). One at a time: a new one
+    // takes over and the old one is closed.
+    void live(int fd, const std::string& ws_key);
     // The report for help (src/core/report.hpp): written to
     // <data>/logs/report.zip and sent from there a piece at a time, never
-    // whole in memory (GET /v1/report.zip, /console/v1/report.zip on the Web
-    // UI's port).
+    // whole in memory (GET /v1/report.zip).
     void send_report(int fd);
     void send_screen(int fd, const std::string& query);   // GET /v1/screen.jpg
-    bool web_taken(int port, uint64_t now);
     std::string report_info();
     std::mutex report_mu_;
     void live_input(int fd);
-    void live_video(int fd, const std::string& query);
-    struct LiveOut;   // what live_video sends (ctl_live.cpp)
-    struct Open;      // a live session, for the dot (ctl_live.cpp)
-    void video_from_recorder(LiveOut& o, uint32_t gen, bool h264);
-    void video_from_tap(LiveOut& o, uint32_t gen);
-    std::atomic<uint32_t> live_gen_{0}, video_gen_{0};
-    // The dot on the console's screen (Dot): what holds it on now (live
-    // sessions open), and until when what happened last keeps it on.
-    std::atomic<int> live_video_open_{0};
+    std::atomic<uint32_t> live_gen_{0};
+    // The dot on the console's screen (Dot): until when what happened last
+    // keeps it on.
     std::atomic<uint64_t> ctl_until_{0}, look_until_{0};
     std::atomic<int> dot_{0};
     uint64_t dot_off_since_ = 0, dot_retry_ = 0;
@@ -522,28 +493,12 @@ private:
     std::string dot_err_;
     void controlled() { ctl_until_ = be_.now_ms() + kDotInputMs; }
     void looked() { look_until_ = be_.now_ms() + kDotHoldMs; }
-    // The game's video (grc:d), read by a thread of its own while someone
-    // watches it: frames wait in vid_q_ for the live picture to send them.
-    struct VFrame { std::string data; uint64_t ts = 0; bool key = false, params = false; };
-    void video_reader();
-    bool video_watch(bool on);   // false: the thread couldn't start
-    std::mutex vid_mu_;
-    std::condition_variable vid_cv_;
-    pthread_t vid_thread_{};
-    bool vid_started_ = false, vid_quit_ = false, vid_live_ = false, vid_need_key_ = true;
-    std::atomic<bool> vid_exited_{false};
-    int vid_watchers_ = 0;
-    std::deque<VFrame> vid_q_;
-    size_t vid_q_bytes_ = 0;
-    uint64_t vid_last_ms_ = 0;
-    std::string vid_err_, vid_params_;   // the last error; SPS and PPS, in Annex B form
     void note_heap(bool start);   // logs the heap's high-water mark when it rises
     std::atomic<size_t> heap_logged_{0};
-    // A request on the Web UI's port, while the app is closed.
-    void web(const std::string& method, const std::string& path, const std::string& query, std::string_view body,
-             const std::string& auth, int& status, std::string& type, std::string& out);
-    bool device_allowed(const std::string& token);
-    void web_step();   // binds, keeps or lets go of the Web UI's port
+    // Looks every 3 s whether OpenCodeNX still answers on the Web UI's port
+    // (a connection closed at once); once it doesn't, carries on its task
+    // with the chat agent.
+    void app_step();
     // After the app starts a game for the agent, the app itself is gone, so
     // the user picker the game opens would wait for someone. Armed by POST
     // /v1/apps/pick_user, this picks the user with the virtual controller.
@@ -588,24 +543,20 @@ private:
     };
     std::mutex pick_mu_;
     Pick pick_;
-    std::atomic<int> web_fd_{-1};
-    int web_bound_port_ = 0;
-    std::atomic<bool> web_release_{false};
-    std::atomic<uint64_t> web_held_until_{0};
-    std::atomic<uint64_t> web_tried_{0};
-    // Listening sockets that stopped working (src/core/accept_health.hpp):
-    // [0] the control port, [1] the Web UI's. One closed after accept()
-    // kept failing is opened again at *_reopen_at_ (real_ms()).
-    oc::AcceptHealth accept_health_[2];
-    uint64_t ctl_reopen_at_ = 0, web_reopen_at_ = 0;
+    // 1: nothing answers on the Web UI's port (OpenCodeNX is closed); 0:
+    // something does; -1: not known (off, or the app is opening).
+    std::atomic<int> web_free_{-1};
+    std::atomic<uint64_t> web_held_until_{0};   // the app is opening until then
+    std::atomic<uint64_t> web_checked_{0};
+    // The control port, when it stopped working (src/core/accept_health.hpp):
+    // closed after accept() kept failing, and opened again at ctl_reopen_at_
+    // (real_ms()).
+    oc::AcceptHealth accept_health_;
+    uint64_t ctl_reopen_at_ = 0;
     int ctl_reopen_errno_ = 0;
-    bool web_reopening_ = false;
     // A listening socket on the port (on every address, or 127.0.0.1 only),
     // or -1 with err.
     static int open_listener(int port, bool any, int backlog, std::string& err);
-    std::mutex dev_mu_;
-    int64_t dev_mtime_ = -3;
-    std::vector<std::string> dev_hashes_;
     // A fixed set of threads serves the connections. A thread per connection
     // leaked on the console (libnx frees a thread only when it is joined), and
     // each leaked thread counted against the system's thread limit, which
@@ -618,7 +569,7 @@ private:
     // thread; and after the answer it reads what the browser still sends
     // until it closes, since closing a socket with unread data resets the
     // connection and the browser drops the answer ("connection reset").
-    struct Held { int fd; bool web, closing; uint64_t since; };
+    struct Held { int fd; bool closing; uint64_t since; };
     std::vector<Held> held_;           // the serving loop's own
     std::mutex closing_mu_;
     std::vector<int> closing_in_;      // answered by a worker, to be drained
@@ -629,15 +580,13 @@ private:
     std::mutex note_mu_;
     std::string note_last_;
     int note_repeats_ = 0;
-    int web_bind_errno_ = -1;
-    // After it takes the port: whether whoever had it was ended without a
-    // word in the middle of a task (resume-live.json), looked at every 2 s
-    // for a minute.
+    // Once the app is closed: whether it was ended without a word in the
+    // middle of a task (resume-live.json), looked at every 2 s for a minute.
     bool take_live_note();
     uint64_t live_until_ = 0, live_checked_ = 0;
     std::mutex q_mu_;
     std::condition_variable q_cv_;
-    std::deque<std::pair<int, bool>> queue_;   // fd, on the Web UI's port
+    std::deque<int> queue_;   // connections for the workers
     std::vector<pthread_t> workers_;
     bool quit_ = false;
     bool proc(ProcInfo& p, std::string& err);
@@ -658,7 +607,7 @@ private:
     // stops behind the HOME menu (OpenCodeNX started from the album).
     struct Agent { std::string url, token, name, kind; uint64_t seen = 0, pid = 0; bool pauses = false; };
     // Set when /v1/agent/close ended OpenCodeNX: the chat agent starts once
-    // the sysmodule has the WebUI's port again (web_step).
+    // nothing answers on the WebUI's port any more (app_step).
     std::atomic<bool> wake_after_close_{false};
     std::mutex agents_mu_;
     std::vector<Agent> agents_;
@@ -666,15 +615,16 @@ private:
     // UI's, because that one was taken: its port, or 0. Checked by
     // connecting, at most every 2 s.
     int moved_port();
-    // The chat agent: started when a browser asks for the WebUI while the
-    // app is closed, stopped when the app opens (it has the port then).
+    // The chat agent: started when the overlay asks for it while the app is
+    // closed, or to carry on a task the app was running; stopped when the
+    // app opens (it takes the port then).
     void wake_agent();
     bool stop_agent();                 // true: it isn't running (any more)
     std::string agent_state();         // "", "starting", or why it didn't start
     Json status_json();                // GET /v1/status
     std::mutex agent_mu_;
     uint64_t agent_started_ = 0, agent_retry_ = 0;
-    uint64_t agent_orphan_since_ = 0;   // the agent alive with the port back here: since when
+    uint64_t agent_orphan_since_ = 0;   // the agent alive, nothing answering on its port: since when
     std::string agent_error_;
     std::mutex moved_mu_;
     uint64_t moved_at_ = 0;
@@ -702,14 +652,10 @@ private:
     uint64_t started_ = 0;
 };
 
-// ctl_web.cpp
-std::string sha256_hex(const std::string& s);
 // ctl_live.cpp: a WebSocket's Sec-WebSocket-Accept for its key (RFC 6455).
 std::string ws_accept(const std::string& key);
 // ctl_server.cpp: a query string's value for key ("" when it has none).
 std::string query_param(const std::string& query, const std::string& key);
-const char* web_page();
-std::string moved_page(int port);   // sends the browser to OpenCodeNX on that port
 
 // The fake console for host tests (backend_fake.cpp).
 Backend* fake_backend();

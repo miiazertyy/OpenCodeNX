@@ -10235,7 +10235,7 @@ TEST(nxsh_ssh_agent) {
 TEST(web_pages_unique_functions) {
     namespace fs = std::filesystem;
     const fs::path root = OC_SOURCE_DIR;
-    for (const fs::path& f : {root / "data" / "webui.html", root / "sysmodule" / "source" / "ctl_web.cpp"}) {
+    for (const fs::path& f : {root / "data" / "webui.html"}) {
         std::ifstream in(f, std::ios::binary);
         std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         CHECK(!text.empty());
@@ -11491,13 +11491,12 @@ TEST(ocnxd_config) {
     vfs::remove_tree("/ocy");
 }
 
-// While the app is closed, the sysmodule answers on the Web UI's port, for
-// the browsers the app allowed; the app takes the port back when it opens.
+// The sysmodule never holds the Web UI's port: it only looks, every few
+// seconds, whether OpenCodeNX answers there, to know when the app closed
+// (and then carries a task on with the chat agent). Nothing answers there
+// while the app is closed: the WebUI is the app's.
 TEST(ocnxd_web) {
     using namespace ocnxd;
-    CHECK_EQ(ocnxd::sha256_hex("abc"), std::string("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    std::string tok = platform::random_hex(24);
-    CHECK_EQ(ocnxd::sha256_hex(tok), oc::sha256_hex(tok));
     vfs::mkdirs("/ocw/switch/OpenCodeNX");
     std::string root = vfs::real("/ocw");
     std::string conf = root + "/switch/OpenCodeNX/console-control.json";
@@ -11520,82 +11519,19 @@ TEST(ocnxd_web) {
     vfs::write_file("/ocw/switch/OpenCodeNX/console-control.json",
                     "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": true, \"port\": " + std::to_string(webp) + "}}");
     ocnxd::Config c;
-    CHECK(config_load(conf, c) && c.web_port == webp && !c.web_open);
-    vfs::write_file("/ocw/switch/OpenCodeNX/devices.json", "[{\"id\":\"dev_1\",\"name\":\"Phone\",\"token_sha256\":\"" + oc::sha256_hex(tok) + "\"}]");
+    CHECK(config_load(conf, c) && c.web_port == webp);
     FakeBackend be;
     ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
     std::thread th([&] { srv.run(conf); });
+    for (int i = 0; i < 100 && !srv.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(srv.app_closed());
     int st = 0;
-    std::string page;
-    for (int i = 0; i < 100 && st != 200; i++) {
-        page = http_call(webp, "GET", "/", "", "", &st);
-        if (st != 200) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    }
-    CHECK(st == 200 && page.find("OpenCodeNX is closed on the console") != std::string::npos);
-    // A browser's spare connections, opened ahead and never used, hold no
-    // thread: more of them than there are workers, and the page still loads.
-    {
-        auto dial = [&](int port) {
-            int fd = socket(AF_INET, SOCK_STREAM, 0);
-            sockaddr_in a{};
-            a.sin_family = AF_INET;
-            a.sin_port = htons((uint16_t)port);
-            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-            if (connect(fd, (sockaddr*)&a, sizeof a) != 0) { close(fd); return -1; }
-            return fd;
-        };
-        std::vector<int> spare;
-        for (int i = 0; i < 8; i++) spare.push_back(dial(webp));
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        auto t0 = std::chrono::steady_clock::now();
-        page = http_call(webp, "GET", "/", "", "", &st);
-        long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-        CHECK(st == 200 && ms < 1500);
-        // A request with bytes the server never reads (a body with no
-        // Content-Length): the answer still arrives whole, not reset.
-        int fd = dial(webp);
-        std::string rq = "GET / HTTP/1.1\r\nHost: x\r\n\r\n" + std::string(3000, 'x');
-        CHECK(send(fd, rq.data(), rq.size(), 0) == (ssize_t)rq.size());
-        std::string got;
-        char b[4096];
-        for (;;) {
-            pollfd pf{fd, POLLIN, 0};
-            if (poll(&pf, 1, 3000) <= 0) break;
-            ssize_t n = recv(fd, b, sizeof b, 0);
-            if (n <= 0) break;
-            got.append(b, (size_t)n);
-        }
-        close(fd);
-        CHECK(got.compare(0, 15, "HTTP/1.1 200 OK") == 0 && got.find("</html>") != std::string::npos);
-        for (int s : spare) if (s >= 0) close(s);
-        std::string log;
-        vfs::read_file("/ocw/switch/OpenCodeNX/logs/sysmodule.log", log);
-        CHECK(log.find("answering while OpenCodeNX is closed") != std::string::npos && log.find("GET /: 200") != std::string::npos);
-    }
-    // The app's routes say it is closed: the Web UI reloads into this page.
-    Json r = Json::parse_or(http_call(webp, "GET", "/app", "", tok, &st));
-    CHECK(st == 503 && r["closed"].boolean(false));
-    CHECK(Json::parse_or(http_call(webp, "GET", "/pair", "", "", &st))["required"].boolean(false));
-    http_call(webp, "POST", "/pair/ask", "{}", "", &st);
-    CHECK_EQ(st, 503);
-    // The console's routes, for allowed browsers only.
-    http_call(webp, "GET", "/console/v1/status", "", "", &st);
-    CHECK_EQ(st, 401);
-    http_call(webp, "GET", "/console/v1/status", "", key, &st);
-    CHECK_EQ(st, 401);   // the sysmodule's own key isn't a browser's
-    r = Json::parse_or(http_call(webp, "GET", "/console/v1/status", "", tok, &st));
-    CHECK(st == 200 && r["app"]["name"].str() == "Demo Quest");
-    http_call(webp, "POST", "/console/v1/input", R"({"steps":[{"press":"A"}]})", tok, &st);
-    CHECK_EQ(st, 200);
-    http_call(webp, "GET", "/console/v1/report.zip", "", "", &st);
-    CHECK_EQ(st, 401);
-    CHECK(http_call(webp, "GET", "/console/v1/report.zip", "", tok, &st).compare(0, 2, "PK") == 0 && st == 200);
-    http_call(webp, "POST", "/console/v1/web/release", "", tok, &st);
-    CHECK_EQ(st, 404);
-    // The app opens: it asks for the port, and gets it.
-    r = Json::parse_or(http_call(api, "POST", "/v1/web/release", "", key, &st));
+    http_call(webp, "GET", "/", "", "", &st);
+    CHECK_EQ(st, 0);   // nothing listens there: the sysmodule only looked
+    // The app opens: it asks for the port (nothing to give back), and takes it.
+    Json r = Json::parse_or(http_call(api, "POST", "/v1/web/release", "", key, &st));
     CHECK(st == 200 && r["released"].boolean(false));
-    CHECK(!srv.web_listening());
+    CHECK(!srv.app_closed());
     int app_fd = socket(AF_INET, SOCK_STREAM, 0);
     int one = 1;
     setsockopt(app_fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
@@ -11604,22 +11540,23 @@ TEST(ocnxd_web) {
     a.sin_port = htons((uint16_t)webp);
     a.sin_addr.s_addr = htonl(INADDR_ANY);
     CHECK(bind(app_fd, (sockaddr*)&a, sizeof a) == 0 && listen(app_fd, 4) == 0);
-    // The app closes: the sysmodule answers there again.
+    // It says it's closing while it still answers: the app is still there.
     http_call(api, "POST", "/v1/web/take", "", key, &st);
-    std::this_thread::sleep_for(std::chrono::milliseconds(400));
-    CHECK(!srv.web_listening());   // still the app's
+    CHECK_EQ(st, 200);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    CHECK(!srv.app_closed());
+    // Gone: the sysmodule notices within a few seconds.
     close(app_fd);
-    http_call(api, "POST", "/v1/web/take", "", key, &st);
-    CHECK_EQ(st, 200);
-    for (int i = 0; i < 60 && !srv.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(srv.web_listening());
-    http_call(webp, "GET", "/console/v1/status", "", tok, &st);
-    CHECK_EQ(st, 200);
-    // Off in the settings: the port is let go.
+    for (int i = 0; i < 80 && !srv.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(srv.app_closed());
+    std::string log;
+    vfs::read_file("/ocw/switch/OpenCodeNX/logs/sysmodule.log", log);
+    CHECK(log.find("nothing answers, OpenCodeNX is closed") != std::string::npos);
+    // Off in the settings: nothing is looked at.
     vfs::write_file("/ocw/switch/OpenCodeNX/console-control.json",
                     "{\"token\": \"" + key + "\", \"port\": " + std::to_string(api) + ", \"web\": {\"on\": false, \"port\": " + std::to_string(webp) + "}}");
-    for (int i = 0; i < 60 && srv.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(!srv.web_listening());
+    for (int i = 0; i < 60 && srv.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!srv.app_closed());
     srv.stop();
     th.join();
     vfs::remove_tree("/ocw");
@@ -11686,7 +11623,6 @@ TEST(ocnxd_dead_port) {
         return false;
     };
     CHECK(status_until(api, "/v1/status", key, 200, 100));
-    CHECK(status_until(webp, "/", "", 200, 100));
     auto read_log = [&] {
         std::string t;
         std::ifstream in(log_path, std::ios::binary);
@@ -11700,13 +11636,11 @@ TEST(ocnxd_dead_port) {
     };
     size_t lines_before = count(read_log(), "\n");
 
-    // Every accept() fails, on both ports: each is closed and opened again,
-    // and a connection waiting is let go of (not left hanging).
+    // Every accept() fails: the port is closed and opened again, and a
+    // connection waiting is let go of (not left hanging).
     be.fail_accepts = -1;
     auto t0 = std::chrono::steady_clock::now();
     http_call(api, "GET", "/v1/status", "", key, &st);
-    CHECK_EQ(st, 0);
-    http_call(webp, "GET", "/", "", "", &st);
     CHECK_EQ(st, 0);
     long ms = (long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
     CHECK(ms < 3000);
@@ -11716,20 +11650,16 @@ TEST(ocnxd_dead_port) {
     std::this_thread::sleep_for(std::chrono::milliseconds(800));
     int failed = be.accepts_failed.load();
     CHECK(failed >= 10);
-    // The network is back: both ports answer again by themselves.
+    // The network is back: the port answers again by itself.
     be.fail_accepts = 0;
     CHECK(status_until(api, "/v1/status", key, 200, 60));
-    CHECK(status_until(webp, "/", "", 200, 60));
     std::string log = read_log();
     CHECK(count(log, "control port: every connection fails (Software caused connection abort, 5 in a row") >= 2);
-    CHECK(count(log, "web port: every connection fails (Software caused connection abort, 5 in a row") >= 1);
     CHECK(count(log, "so it is opened again in 1 s") >= 1);
     CHECK(count(log, "control port: open again") >= 2);
-    CHECK(count(log, "web port: open again") >= 1);
     CHECK(count(log, "control port: connections come in again (") == 1);
-    CHECK(count(log, "web port: connections come in again (") == 1);
     CHECK(count(log, "couldn't accept a connection") == 0);
-    CHECK(count(log, "answering while OpenCodeNX is closed") == 1);   // the web port's first opening only
+    CHECK(count(log, "nothing answers, OpenCodeNX is closed") == 1);   // said once
     size_t lines = count(log, "\n") - lines_before;
     CHECK(lines < 20);
     if (lines >= 20) printf("%s\n", log.c_str());
@@ -11746,8 +11676,8 @@ TEST(ocnxd_dead_port) {
     CHECK(count(log, "control port: connections come in again (25 had failed)") == 1);
     CHECK(count(log, "control port: open again") == 2 || count(log, "control port: open again") == 3);
 
-    // OpenCodeNX has the port and says so every minute: the sysmodule
-    // doesn't try to open it meanwhile, and has it soon after it closed.
+    // OpenCodeNX has the port: the sysmodule sees it there, and sees it
+    // gone soon after it closed (it never holds the port itself).
     std::string mine = "http://127.0.0.1:" + std::to_string(webp) + "/";
     be.sys_free = 100 << 20;
     std::this_thread::sleep_for(std::chrono::milliseconds(1300));   // it has seen which app is on the screen
@@ -11765,14 +11695,14 @@ TEST(ocnxd_dead_port) {
     }
     http_call(api, "POST", "/v1/agent", "{\"url\":\"" + mine + "\",\"name\":\"n\",\"pid\":85}", key, &st);
     CHECK_EQ(st, 200);
-    http_call(api, "POST", "/v1/web/take", "{}", key, &st);   // it may try at once
+    http_call(api, "POST", "/v1/web/take", "{}", key, &st);   // it looks at once
     std::this_thread::sleep_for(std::chrono::milliseconds(3500));
-    CHECK(count(read_log(), "not free yet") == 0);
+    CHECK(!srv.app_closed() && count(read_log(), "OpenCodeNX (or its chat agent) answers there") == 1);
     std::string err;
     be.app_kill(err);
     close(app);
-    CHECK(status_until(webp, "/", "", 200, 60));
-    CHECK(count(read_log(), "not free yet") == 0);
+    for (int i = 0; i < 60 && !srv.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(srv.app_closed() && count(read_log(), "nothing answers, OpenCodeNX is closed") == 2);
     srv.stop();
     th.join();
     vfs::remove_tree("/ocdp");
@@ -11783,8 +11713,8 @@ TEST(ocnxd_dead_port) {
 // only while it still doesn't answer, and never the chat agent.
 // A chat agent that said it quit but whose process stayed (a thread
 // waiting in a socket call kept it from ending, with its memory and
-// threads; the console froze when a game started next): once the port has
-// been the sysmodule's again for 30 s, the sysmodule stops it.
+// threads; the console froze when a game started next): once nothing has
+// answered on its port for 30 s, the sysmodule stops it.
 TEST(ocnxd_stops_agent_left_behind) {
     using namespace ocnxd;
     vfs::remove_tree("/ocor");
@@ -11820,20 +11750,16 @@ TEST(ocnxd_stops_agent_left_behind) {
     };
     ocnxd::Server srv(be, root + "/switch/OpenCodeNX", root);
     std::thread th([&] { srv.run(conf); });
-    // The sysmodule answers on the WebUI's port: the agent has let go of it.
-    int st = 0;
-    for (int i = 0; i < 100 && st == 0; i++) {
-        http_call(webp, "GET", "/", "", "", &st);
-        if (st == 0) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
-    CHECK(st != 0);
+    // Nothing answers on the WebUI's port: the agent has let go of it.
+    for (int i = 0; i < 100 && !srv.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(srv.app_closed());
     std::this_thread::sleep_for(std::chrono::seconds(20));
     CHECK(alive.load() && stops == 0);   // not before 30 s
     for (int i = 0; i < 200 && alive.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(!alive.load() && stops == 1);
     std::string log;
     vfs::read_file("/ocor/switch/OpenCodeNX/logs/sysmodule.log", log);
-    CHECK(contains(log, "chat agent: still here 30 s after it gave the port back, so it was stopped"));
+    CHECK(contains(log, "chat agent: still here 30 s after it stopped answering, so it was stopped"));
     srv.stop();
     th.join();
     vfs::remove_tree("/ocor");
@@ -11973,8 +11899,8 @@ TEST(ocnxd_agent_close) {
     vfs::remove_tree("/ocac");
 }
 
-// Console control is on by default, and the app and the sysmodule take turns
-// on the Web UI's port.
+// Console control is on by default; the sysmodule sees the app take the Web
+// UI's port and let go of it, and never holds it.
 TEST(console_shares_web_port) {
     using namespace ocnxd;
     vfs::mkdirs("/ocs/data");
@@ -12004,14 +11930,7 @@ TEST(console_shares_web_port) {
     console::startup(e);
     Json c = Json::parse_or(conf_text());
     CHECK(c["enabled"].boolean(false) && c["token"].str().size() == 32 && !c["lan"].boolean(true));
-    CHECK(c["web"]["on"].boolean(false) && c["web"]["port"].integer() == webp && !c["web"]["open"].boolean(true));
-    // The Web UI open to everyone: the sysmodule's page is too.
-    e.config().server_pairing = false;
-    console::sync_web(e);
-    CHECK(Json::parse_or(conf_text())["web"]["open"].boolean(false));
-    e.config().server_pairing = true;
-    console::sync_web(e);
-    c = Json::parse_or(conf_text());
+    CHECK(c["web"]["on"].boolean(false) && c["web"]["port"].integer() == webp && c["web"]["open"].is_null());
     c["port"] = api;
     vfs::write_file("/ocs/data/console-control.json", c.dump(2));
     // Turned off, it stays off.
@@ -12022,74 +11941,61 @@ TEST(console_shares_web_port) {
     c["enabled"] = true;
     vfs::write_file("/ocs/data/console-control.json", c.dump(2));
 
-    // The sysmodule holds the port while the app is closed...
+    // Nothing answers on the port while the app is closed...
     FakeBackend be;
     ocnxd::Server sys(be, vfs::real("/ocs/data"), vfs::real("/ocs"));
     std::thread th([&] { sys.run(vfs::real("/ocs/data/console-control.json")); });
-    for (int i = 0; i < 100 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(sys.web_listening());
+    for (int i = 0; i < 100 && !sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(sys.app_closed());
     int st = 0;
     http_call(webp, "GET", "/app", "", "", &st);
-    CHECK_EQ(st, 503);
+    CHECK_EQ(st, 0);
     {
-        // ...the app opens and gets it...
+        // ...the app opens on it at once...
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
-        CHECK(!sys.web_listening());
+        CHECK_EQ(app.port(), webp);
+        for (int i = 0; i < 40 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        CHECK(!sys.app_closed());   // it said so at once
         http_call(webp, "GET", "/app", "", "", &st);
         CHECK_EQ(st, 401);   // the app's own Web UI: sign in
         app.stop();
     }
-    // ...and gives it back when it closes.
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(sys.web_listening());
-    http_call(webp, "GET", "/app", "", "", &st);
-    CHECK_EQ(st, 503);
+    // ...and the sysmodule sees it gone soon after it closes.
+    for (int i = 0; i < 60 && !sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(sys.app_closed());
     {
-        // The sysmodule doesn't let go (here: the app can't reach it): the
-        // app takes the next free port, and the sysmodule's page sends
-        // browsers there once the app says where it is.
-        setenv("OCNXD_URL", "http://127.0.0.1:1", 1);
+        // Another program holds the port: the app takes the next free one,
+        // and moves back once the usual one is free.
+        int other = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(other, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)webp);
+        a.sin_addr.s_addr = htonl(INADDR_ANY);
+        CHECK(bind(other, (sockaddr*)&a, sizeof a) == 0 && listen(other, 4) == 0);
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
-        unsetenv("OCNXD_URL");
-        CHECK(sys.web_listening());
         CHECK(app.port() != webp && app.port() > webp && app.wanted_port() == webp && app.port() != console::kPort);
         http_call(app.port(), "GET", "/app", "", "", &st);
         CHECK_EQ(st, 401);
-        Json say = Json::object();
-        say["url"] = "http://127.0.0.1:" + std::to_string(app.port()) + "/";
-        say["token"] = "t";
-        http_call(api, "POST", "/v1/agent", say.dump(), c["token"].str(), &st);
-        CHECK_EQ(st, 200);
-        std::string page = http_call(webp, "GET", "/", "", "", &st);
-        CHECK_EQ(st, 200);
-        CHECK(page.find("open on port " + std::to_string(app.port())) != std::string::npos &&
-              page.find("location.replace") != std::string::npos);
-        std::string moved = http_call(webp, "GET", "/app", "", "", &st);
-        CHECK_EQ(st, 200);
-        CHECK_EQ(Json::parse_or(moved)["moved"].integer(), (int64_t)app.port());
-        // Once the sysmodule can be asked, the app takes the usual port back.
+        close(other);
         for (int i = 0; i < 100 && app.port() != webp; i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         CHECK_EQ(app.port(), webp);
-        CHECK(!sys.web_listening());
         http_call(webp, "GET", "/app", "", "", &st);
         CHECK_EQ(st, 401);
         app.stop();
     }
-    // The app closed: after a moment the sysmodule answers for itself again.
-    std::this_thread::sleep_for(std::chrono::milliseconds(2100));
-    http_call(webp, "GET", "/app", "", "", &st);
-    CHECK_EQ(st, 503);
     sys.stop();
     th.join();
     vfs::remove_tree("/ocs");
     vfs::remove_tree("/atmosphere");
 }
 
-// Chat with the app closed: a browser wakes the chat agent through the
+// Chat with the app closed: the overlay wakes the chat agent through the
 // sysmodule, the agent takes the WebUI's port, the app opening stops it, and
-// it goes by itself when no browser uses it.
+// it goes by itself when nothing uses it.
 TEST(chat_agent_handover) {
     using namespace ocnxd;
     vfs::mkdirs("/och/data");
@@ -12112,11 +12018,12 @@ TEST(chat_agent_handover) {
     };
     int api = free_port(48211), webp = free_port(48261);
     e.config().server_port = webp;
-    e.config().server_pairing = false;   // the sysmodule's page lets every browser in
+    e.config().server_pairing = false;
     console::startup(e);
     Json c = Json::parse_or([] { std::string t; vfs::read_file("/och/data/console-control.json", t); return t; }());
-    CHECK(c["web"]["agent"].boolean(false) && c["web"]["open"].boolean(false));
+    CHECK(c["web"]["agent"].boolean(false));
     c["port"] = api;
+    const std::string key = c["token"].str();
     vfs::write_file("/och/data/console-control.json", c.dump(2));
 
     // The pretend console runs the agent in a thread of this process.
@@ -12147,29 +12054,38 @@ TEST(chat_agent_handover) {
     be.is_running = [&](uint64_t id) { return id == kChatAgent && agent_on.load(); };
     ocnxd::Server sys(be, vfs::real("/och/data"), vfs::real("/och"));
     std::thread th([&] { sys.run(vfs::real("/och/data/console-control.json")); });
-    for (int i = 0; i < 100 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    CHECK(sys.web_listening());
+    for (int i = 0; i < 100 && !sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(sys.app_closed());
+    auto closed_again = [&] {
+        for (int i = 0; i < 80 && !sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        return sys.app_closed();
+    };
+    auto start_chat = [&] {
+        int s2 = 0;
+        return Json::parse_or(http_call(api, "POST", "/v1/agent/start", "{}", key, &s2))["chat"].str();
+    };
 
-    // A browser asks: the chat agent doesn't start by itself (it takes
-    // memory games need), only from the console page's button...
+    // The chat agent doesn't start by itself (it takes memory games need),
+    // only when the overlay asks...
     int st = 0;
-    std::string body = http_call(webp, "GET", "/app", "", "", &st);
-    CHECK_EQ(st, 503);
-    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("stopped"));
-    http_call(webp, "GET", "/session", "", "", &st);
-    CHECK_EQ(starts.load(), 0);
-    body = http_call(webp, "POST", "/console/chat", "", "", &st);
+    std::string body = http_call(api, "GET", "/v1/agent", "", key, &st);
     CHECK_EQ(st, 200);
-    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("starting"));
+    CHECK_EQ(Json::parse_or(body)["chat"].str(), std::string("stopped"));
+    CHECK_EQ(starts.load(), 0);
+    CHECK_EQ(start_chat(), std::string("starting"));
     CHECK_EQ(starts.load(), 1);
     // ...and a moment later the agent answers there (the WebUI's own sign-in).
     for (int i = 0; i < 100; i++) {
         http_call(webp, "GET", "/app", "", "", &st);
-        if (st == 401) break;   // 503 from the sysmodule, nothing while the port changes hands
+        if (st == 401) break;   // nothing while it starts
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
     CHECK_EQ(st, 401);
-    CHECK(!sys.web_listening());
+    for (int i = 0; i < 80 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(!sys.app_closed());
+    std::string again = start_chat();   // asked again: nothing more
+    CHECK(again == "starting" || again == "running");
+    CHECK_EQ(starts.load(), 1);
     std::string log;
     vfs::read_file("/och/data/logs/agentd.log", log);
     CHECK(log.find("chat on port " + std::to_string(webp)) != std::string::npos);
@@ -12189,14 +12105,13 @@ TEST(chat_agent_handover) {
     vfs::read_file("/och/data/logs/sysmodule.log", wlog);
     CHECK(wlog.find("chat agent: stopped, OpenCodeNX is opening") != std::string::npos);
 
-    // The app closed: the sysmodule has the port again; pages polling it
-    // don't wake the agent, the button does, and with nothing sent to it
+    // The app closed: nothing answers on the port; the overlay's polls
+    // don't wake the agent, its ask does, and with nothing sent to it
     // (reading doesn't count) it gives the port back.
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(sys.web_listening());
-    for (int i = 0; i < 5; i++) http_call(webp, "GET", "/app", "", "", &st);
+    CHECK(closed_again());
+    for (int i = 0; i < 5; i++) http_call(api, "GET", "/v1/agent", "", key, &st);
     CHECK_EQ(starts.load(), 1);
-    http_call(webp, "POST", "/console/chat", "", "", &st);
+    start_chat();
     for (int i = 0; i < 100; i++) {
         http_call(webp, "GET", "/app", "", "", &st);
         if (st == 401) break;
@@ -12211,12 +12126,11 @@ TEST(chat_agent_handover) {
     CHECK(!agent_on.load());
     vfs::read_file("/och/data/logs/agentd.log", log);
     CHECK(log.find("quit: unused for 1 s") != std::string::npos);
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(sys.web_listening());
+    CHECK(closed_again());
 
-    // The app closes in the middle of a task (it wrote resume.json): once the
-    // sysmodule has the port back, it starts the chat agent to carry it on,
-    // and the agent takes the note.
+    // The app closes in the middle of a task (it wrote resume.json): once
+    // nothing answers on the port, the sysmodule starts the chat agent to
+    // carry it on, and the agent takes the note.
     {
         std::string err;
         oc::Server app(e);
@@ -12233,8 +12147,7 @@ TEST(chat_agent_handover) {
     CHECK(contains(wlog, "a task was running when OpenCodeNX closed: starting the chat agent to carry it on"));
     for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     CHECK(!agent_on.load());   // nothing it could carry on: it goes when unused
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(sys.web_listening());
+    CHECK(closed_again());
 
     // Killed in the middle of a task: the note it kept as it ran does the
     // same, once its process is gone.
@@ -12247,8 +12160,7 @@ TEST(chat_agent_handover) {
                                                           ", \"up\": 0, \"pid\": 77, \"sessions\": [\"ses_gone\"], \"tries\": {}}");
         app.stop();
     }
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(sys.web_listening());
+    CHECK(closed_again());
     std::this_thread::sleep_for(std::chrono::milliseconds(2500));
     CHECK_EQ(starts.load(), 3);   // still running
     CHECK(vfs::exists("/och/data/resume-live.json"));
@@ -12261,28 +12173,27 @@ TEST(chat_agent_handover) {
     vfs::read_file("/och/data/logs/sysmodule.log", wlog);
     CHECK(contains(wlog, "OpenCodeNX was ended in the middle of a task: starting the chat agent to carry it on"));
     for (int i = 0; i < 80 && agent_on.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    for (int i = 0; i < 60 && !sys.web_listening(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    CHECK(!agent_on.load() && sys.web_listening());
+    CHECK(!agent_on.load() && closed_again());
 
-    // Without 20 MB of system memory free, the button doesn't start it (the
-    // console would load 3.5 MB of it before it could check for itself).
+    // Without 20 MB of system memory free, the overlay's ask doesn't start
+    // it (the console would load 3.5 MB of it before it could check for
+    // itself).
     be.sys_free = 15 << 20;
-    body = http_call(webp, "POST", "/console/chat", "", "", &st);
-    CHECK(contains(Json::parse_or(body)["agent"].str(), "not enough system memory for the chat: 15 MB free, and it needs 20 MB"));
+    CHECK(contains(start_chat(), "not enough system memory for the chat: 15 MB free, and it needs 20 MB"));
     CHECK_EQ(starts.load(), 4);
     be.sys_free = -1;
 
-    // Turned off in the app: the console page stays, nothing starts.
+    // Turned off in the app: nothing starts.
     e.config().chat_when_closed = false;
     console::sync_web(e);
+    std::string state;
     for (int i = 0; i < 40; i++) {
-        body = http_call(webp, "GET", "/app", "", "", &st);
-        if (Json::parse_or(body)["agent"].str() == "off") break;
+        state = Json::parse_or(http_call(api, "GET", "/v1/agent", "", key, &st))["chat"].str();
+        if (state == "off") break;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
-    body = http_call(webp, "POST", "/console/chat", "", "", &st);
-    CHECK_EQ(Json::parse_or(body)["agent"].str(), std::string("off"));
+    CHECK_EQ(state, std::string("off"));
+    CHECK_EQ(start_chat(), std::string("off"));
     CHECK_EQ(starts.load(), 4);
 
     agent_stop = true;
@@ -12618,56 +12529,8 @@ struct WsClient {
     ~WsClient() { hang_up(); }
 };
 
-// A pretend Switch Frame Tap: its stream port on 127.0.0.1, one viewer at a
-// time, the packets a test gives it, and what the viewer sent it.
-struct FakeTap {
-    int ls = -1, c = -1, port = 0;
-    std::string got;
-    FakeTap() {
-        ls = socket(AF_INET, SOCK_STREAM, 0);
-        sockaddr_in a{};
-        a.sin_family = AF_INET;
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        socklen_t al = sizeof a;
-        if (bind(ls, (sockaddr*)&a, sizeof a) == 0 && listen(ls, 1) == 0 && getsockname(ls, (sockaddr*)&a, &al) == 0)
-            port = ntohs(a.sin_port);
-    }
-    ~FakeTap() { drop(); if (ls >= 0) close(ls); }
-    bool viewer(int ms = 5000) {
-        drop();
-        pollfd p{ls, POLLIN, 0};
-        if (poll(&p, 1, ms) != 1) return false;
-        c = accept(ls, nullptr, nullptr);
-        got.clear();
-        return c >= 0;
-    }
-    // Waits until the viewer has sent `what` (times over all), then forgets it.
-    bool heard(const std::string& what, int times = 1, int ms = 5000) {
-        auto count = [&] { size_t n = 0; for (size_t at = got.find(what); at != std::string::npos; at = got.find(what, at + 1)) n++; return n; };
-        for (auto t0 = std::chrono::steady_clock::now(); count() < (size_t)times;) {
-            if (std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(ms)) return false;
-            pollfd p{c, POLLIN, 0};
-            if (poll(&p, 1, 50) == 1) {
-                char tmp[256];
-                ssize_t n = recv(c, tmp, sizeof tmp, 0);
-                if (n <= 0) return false;
-                got.append(tmp, (size_t)n);
-            }
-        }
-        got.clear();
-        return true;
-    }
-    bool packet(uint16_t flags, uint32_t w, uint32_t h, const std::string& payload, uint32_t number = 0) {
-        uint32_t v[8] = {0x52544653, (uint32_t)(2 | flags << 16), w, h, 1500, (uint32_t)payload.size(), 0, number};
-        std::string d((const char*)v, sizeof v);   // little-endian, as on the console
-        d += payload;
-        return send(c, d.data(), d.size(), MSG_NOSIGNAL) == (ssize_t)d.size();
-    }
-    void drop() { if (c >= 0) close(c); c = -1; }
-};
-
-// The live controller and picture: WebSockets to the sysmodule, held
-// buttons until they are let go, and the app's tunnel to them.
+// The live controller: a WebSocket to the sysmodule, held buttons until
+// they are let go, and the app's tunnel to it; pictures on demand.
 TEST(console_live) {
     using namespace ocnxd;
     CHECK_EQ(ocnxd::ws_accept("dGhlIHNhbXBsZSBub25jZQ=="), std::string("s3pPLMBiTxaQ9kYGzzhZRbK+xOo="));   // RFC 6455's example
@@ -12677,9 +12540,6 @@ TEST(console_live) {
     ocnxd::Config cfg;
     cfg.token = "0123456789abcdef0123";
     cfg.port = 0;
-    FakeTap tap;
-    CHECK(tap.port > 0);
-    cfg.frame_tap = "127.0.0.1:" + std::to_string(tap.port);
     std::string err;
     CHECK(srv.listen(cfg, err));
     int port = srv.port();
@@ -12771,155 +12631,22 @@ TEST(console_live) {
         CHECK(close_msg.find("another browser took the live controller") != std::string::npos);
     }
     {
-        // The live picture: the screen as JPEG pictures, one after another.
+        // No live video any more: the route is gone, and pictures come one
+        // at a time (GET /v1/screen.jpg), as many as an agent takes.
         WsClient v;
-        CHECK(v.dial(port, "/v1/live/video?fps=30&token=" + cfg.token));
-        int op = 0;
-        CHECK(v.next(op).find("\"video\":\"jpeg\"") != std::string::npos && op == 1);
+        CHECK(!v.dial(port, "/v1/live/video?fps=30&token=" + cfg.token));
         std::string shot(ocnxd::PictureBuffer::kSize, '\0');
         size_t shot_n = 0;
         CHECK(be.screen_jpeg(&shot[0], shot.size(), shot_n, false, err));
         shot.resize(shot_n);
-        for (int i = 0; i < 3; i++) {
-            std::string f = v.next(op);
-            CHECK(op == 2 && f.size() == shot.size() + 1 && f[0] == 1 && f.substr(1) == shot);
-        }
-        // Screenshots while it plays, as many as an agent takes.
         int st = 0, good = 0;
         for (int i = 0; i < 20; i++) good += http_call(port, "GET", "/v1/screen.jpg", "", cfg.token, &st) == shot && st == 200;
         CHECK_EQ(good, 20);
-        {   // one is being sent somewhere slow: the live view carries on after it
+        {   // the buffer is one: a second picture waits for the first
             ocnxd::PictureBuffer held(false, 1000);
             CHECK((bool)held && !ocnxd::PictureBuffer(true, 10) && !ocnxd::PictureBuffer(false, 10));
         }
-        std::string f = v.next(op);
-        CHECK(op == 2 && f.substr(1) == shot);
-    }
-    {
-        // The game's video (?video=h264): H.264 as the console records it,
-        // SPS and PPS added to key frames that come without them, and JPEG
-        // pictures while there is no video.
-        const std::string sc("\0\0\0\1", 4);
-        std::string sps = sc + "\x67\x64\x00\x1f\xac", pps = sc + "\x68\xee\x3c\xb0";
-        std::string idr = sc + "\x65\x88\x84\x00", p1 = sc + "\x41\x9a\x02";
-        be.set_video({sps + pps + idr, p1, idr, p1}, 20);
-        WsClient v;
-        CHECK(v.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
-        int op = 0;
-        std::string first = v.next(op);
-        CHECK(first.find("\"video\":\"h264\"") != std::string::npos && first.find("sound") == std::string::npos);
-        std::vector<std::string> got;
-        for (int i = 0; i < 4; i++) {
-            std::string f = v.next(op);
-            CHECK(op == 2 && f.size() > 9 && f[0] == 2);
-            got.push_back(f.substr(9));
-        }
-        CHECK(got.size() == 4 && got[0] == sps + pps + idr && got[1] == p1 && got[2] == sps + pps + idr && got[3] == p1);
-        std::string params;
-        vfs::read_file("/oclive/data/sysmodule/video-params.bin", params);
-        CHECK_EQ(params, sps + pps);
-        // The game stops recording (the HOME menu): pictures instead.
-        be.set_video({}, 20);
-        std::string m;
-        for (int i = 0; i < 200 && m.find("\"video\":\"jpeg\"") == std::string::npos; i++) m = v.next(op);
-        CHECK(m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("no game is recording video") != std::string::npos);
-        std::string f = v.next(op);
-        CHECK(op == 2 && f.size() > 3 && f[0] == 1 && (unsigned char)f[1] == 0xff);
-        // And back to the video, from a key frame.
-        be.set_video({idr, p1}, 20);
-        for (int i = 0; i < 400 && m.find("\"video\":\"h264\"") == std::string::npos; i++) m = v.next(op);
-        CHECK(m.find("\"video\":\"h264\"") != std::string::npos);
-        f = v.next(op);
-        CHECK(op == 2 && f[0] == 2 && f.substr(9) == sps + pps + idr);
-        // A stream cut into pictures (console-sim's OCNXD video file).
-        auto aus = FakeBackend::split_access_units(sps + pps + idr + p1 + sc + "\x06\x05\x01" + idr);
-        CHECK(aus.size() == 3 && aus[0] == sps + pps + idr && aus[1] == p1 && aus[2] == sc + "\x06\x05\x01" + idr);
-        be.set_video({}, 20);
-    }
-    {
-        // Switch Frame Tap's stream, when it runs: its pictures as they come
-        // (from a key frame), its sound dropped, its status as the reason
-        // for JPEG pictures, and the console's recorder left alone.
-        TapPacket pk;
-        unsigned char raw[32] = {'S', 'F', 'T', 'R', 2, 0, 6, 0, 0x80, 7, 0, 0, 0x38, 4, 0, 0, 0, 0, 0, 0, 10, 0, 0, 0};
-        CHECK(tap_header(raw, pk) && pk.video() && pk.key() && pk.width == 1920 && pk.height == 1080 && pk.length == 10);
-        raw[0] = 'X';
-        CHECK(!tap_header(raw, pk));
-        std::string st(8 + 64 + 120, '\0');
-        CHECK_EQ(tap_status(st), std::string(""));
-        st[4] = 1;
-        st.replace(8, 7, "No game");
-        st.replace(72, 9, "the HOME\nmenu");
-        CHECK_EQ(tap_status(st), std::string("No game: the HOME menu"));
-
-        const std::string sc("\0\0\0\1", 4);
-        std::string key = sc + "\x67\x64\x00\x2a\xac" + sc + "\x68\xee\x3c\xb0" + sc + "\x65\x88" + std::string(100000, 'k');
-        std::string p1 = sc + "\x41\x9a" + std::string(3000, 'p'), p2 = sc + "\x41\x9b";
-        be.set_video({key}, 20);
-        int opens = be.video_opens;
-        be.is_running = [](uint64_t id) { return id == kFrameTapProgram; };
-        WsClient v;
-        CHECK(v.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
-        CHECK(tap.viewer());
-        CHECK(tap.heard("SFTK"));
-        CHECK(tap.packet(2, 1920, 1080, p2));                       // before the key frame: dropped
-        CHECK(tap.packet(8, 48000, 2, std::string(3200, 's')));     // its sound: dropped
-        CHECK(tap.packet(2 | 4, 1920, 1080, key, 1));
-        CHECK(tap.packet(2, 1920, 1080, p1, 2));
-        int op = 0;
-        std::string m = v.next(op);
-        CHECK(op == 1 && m.find("\"video\":\"h264\"") != std::string::npos && m.find("\"source\":\"Switch Frame Tap\"") != std::string::npos &&
-              m.find("\"sound\":true") != std::string::npos);
-        std::string f = v.next(op);
-        CHECK(op == 2 && f.size() == 9 + key.size() && f[0] == 2 && f.substr(9) == key);
-        uint64_t ts = 0;
-        for (int i = 0; i < 8; i++) ts |= (uint64_t)(unsigned char)f[1 + i] << (8 * i);
-        f = v.next(op);
-        CHECK(op == 2 && f[0] == 2 && f.substr(9) == p1);
-        uint64_t ts2 = 0;
-        for (int i = 0; i < 8; i++) ts2 |= (uint64_t)(unsigned char)f[1 + i] << (8 * i);
-        CHECK(ts > 0 && ts2 >= ts);
-        // The browser's player starts over: a key frame now, P frames dropped till then.
-        v.text("{\"key\":true}");
-        CHECK(tap.heard("SFTK"));
-        CHECK(tap.packet(2, 1920, 1080, p2, 3));
-        CHECK(tap.packet(2 | 4, 1920, 1080, key, 4));
-        f = v.next(op);
-        CHECK(op == 2 && f.substr(9) == key);
-        // No game on the screen: its reason, and pictures meanwhile.
-        CHECK(tap.packet(8 | 16, 0, 0, st));
-        m = v.next(op, 4000);
-        CHECK(op == 1 && m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("Switch Frame Tap: No game: the HOME menu") != std::string::npos);
-        f = v.next(op);
-        CHECK(op == 2 && f[0] == 1 && (unsigned char)f[1] == 0xff);
-        // It goes away: the stream is opened again.
-        tap.drop();
-        CHECK(tap.viewer());
-        CHECK(tap.heard("SFTK"));
-        CHECK(tap.packet(2 | 4, 1280, 720, key, 1));
-        for (int i = 0; i < 40 && !(op == 2 && f[0] == 2); i++) f = v.next(op);
-        CHECK(op == 2 && f[0] == 2 && f.substr(9) == key);
-        // Its sound once the browser asks: [3][channels][rate][PCM]. A report isn't sound.
-        v.text("{\"sound\":true}");
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        std::string pcm(3200, '\x01');
-        CHECK(tap.packet(8 | 256, 0, 0, "a report"));
-        CHECK(tap.packet(8, 48000, 2, pcm));
-        for (int i = 0; i < 40 && !(op == 2 && f[0] == 3); i++) f = v.next(op);
-        CHECK(op == 2 && f.size() == 6 + pcm.size() && f[0] == 3 && f[1] == 2 && f.substr(2, 4) == std::string("\x80\xbb\0\0", 4) && f.substr(6) == pcm);
-        v.hang_up();
-        tap.drop();
-        CHECK_EQ(be.video_opens.load(), opens);   // grc:d never begun beside it
-        // Installed, but its Connection isn't Network: the way to turn it on.
-        close(tap.ls);
-        tap.ls = -1;
-        WsClient v2;
-        CHECK(v2.dial(port, "/v1/live/video?video=h264&fps=5&token=" + cfg.token));
-        m = v2.next(op, 4000);
-        CHECK(op == 1 && m.find("\"video\":\"jpeg\"") != std::string::npos && m.find("set its Connection to Network") != std::string::npos);
-        v2.hang_up();
-        be.is_running = nullptr;
-        be.set_video({}, 20);
+        CHECK(http_call(port, "GET", "/v1/screen.jpg", "", cfg.token, &st) == shot && st == 200);
     }
     {
         // Through the app: /console/v1/live goes through to the sysmodule.
@@ -12944,13 +12671,13 @@ TEST(console_live) {
         be.clear_events();
         ws.text("{\"pad\":[8192,0,0,0,0]}");
         CHECK(has_event("pad UP 0 0 0 0"));
+        // A picture through the app, as the Console tab takes them.
+        int st = 0;
+        std::string pic = http_call(ap, "GET", "/console/v1/screen.jpg", "", "", &st);
+        CHECK(st == 200 && pic.size() > 3 && (unsigned char)pic[0] == 0xff && (unsigned char)pic[1] == 0xd8);
         WsClient v;
-        CHECK(v.dial(ap, "/console/v1/live/video"));
-        CHECK(v.next(op).find("\"video\":\"jpeg\"") != std::string::npos);
-        std::string f = v.next(op);
-        CHECK(op == 2 && f.size() > 3 && f[0] == 1 && (unsigned char)f[1] == 0xff && (unsigned char)f[2] == 0xd8);
+        CHECK(!v.dial(ap, "/console/v1/live/video"));
         ws.hang_up();
-        v.hang_up();
         app.stop();
     }
     srv.stop();
@@ -13073,13 +12800,13 @@ TEST(ocnxd_dot) {
         CHECK(status()["dot"].str() == "controlled");   // 10 s after it ends
         be.sleep_ms(10500);
         CHECK(dot_is("off"));
-        // The live picture: green while it's open.
+        // A picture of the screen: green for a moment.
         {
-            WsClient ws;
-            CHECK(ws.dial(port, "/v1/live/video?token=" + cfg.token + "&fps=5"));
+            int st = 0;
+            http_call(port, "GET", "/v1/screen.jpg", "", cfg.token, &st);
+            CHECK_EQ(st, 200);
             CHECK(dot_is("watched"));
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));   // the server sees it closed
         be.sleep_ms(3500);
         CHECK(dot_is("off"));
         // It can't show: off, the reason in /v1/status, tried again 10 s later.

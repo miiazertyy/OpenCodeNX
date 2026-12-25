@@ -619,23 +619,6 @@ int main(int argc, char** argv) {
         ocnxd::Config file;
         if (ocnxd::config_load(vfs::real(data + "/console-control.json"), file)) {
             cfg.web_port = file.web_port;
-            cfg.web_open = file.web_open;
-        }
-        // OCNX_FAKE_H264=FILE.h264: the game's video (the live picture's video=h264).
-        if (const char* h = getenv("OCNX_FAKE_H264")) {
-            std::string v;
-            if (FILE* f = fopen(h, "rb")) {
-                char tmp[65536];
-                for (size_t n; (n = fread(tmp, 1, sizeof tmp, f)) > 0;) v.append(tmp, n);
-                fclose(f);
-            }
-            if (!v.empty()) be.set_video(ocnxd::FakeBackend::split_access_units(v));
-            else fprintf(stderr, "console-sim: can't read %s\n", h);
-        }
-        // OCNX_FAKE_FRAMETAP=HOST:PORT: Switch Frame Tap "runs", its stream there.
-        if (const char* t = getenv("OCNX_FAKE_FRAMETAP")) {
-            cfg.frame_tap = t;
-            be.is_running = [](uint64_t id) { return id == ocnxd::kFrameTapProgram; };
         }
         std::string err;
         if (!srv.listen(cfg, err)) { fprintf(stderr, "console-sim: %s\n", err.c_str()); return 1; }

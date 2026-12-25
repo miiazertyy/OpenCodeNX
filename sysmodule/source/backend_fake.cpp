@@ -158,56 +158,6 @@ bool FakeBackend::keys_set(uint64_t mods, const std::vector<uint8_t>& keys, std:
     return true;
 }
 
-void FakeBackend::set_video(std::vector<std::string> pieces, int ms) {
-    std::lock_guard<std::mutex> g(mu_);
-    video_ = std::move(pieces);
-    video_at_ = 0;
-    video_ms_ = ms;
-}
-
-std::vector<std::string> FakeBackend::split_access_units(const std::string& s) {
-    std::vector<std::string> out;
-    std::string cur;
-    bool vcl = false;
-    nal_units(s.data(), s.size(), [&](int type, size_t a, size_t b) {
-        bool slice = type == 1 || type == 5;
-        bool first_slice = slice && b > a + 1 && ((unsigned char)s[a + 1] & 0x80);
-        if (vcl && (type == 9 || type == 6 || type == 7 || type == 8 || first_slice)) {
-            out.push_back(cur);
-            cur.clear();
-            vcl = false;
-        }
-        cur += std::string("\0\0\0\1", 4) + s.substr(a, b - a);
-        if (slice) vcl = true;
-    });
-    if (!cur.empty()) out.push_back(cur);
-    return out;
-}
-
-bool FakeBackend::video_open(const std::string&, std::string& err) {
-    std::lock_guard<std::mutex> g(mu_);
-    if (video_.empty()) { err = "no game is recording video"; return false; }
-    video_opens++;
-    return true;
-}
-
-bool FakeBackend::video_read(char* buf, size_t cap, size_t& size, uint64_t& ts, std::string& err) {
-    std::string piece;
-    int ms;
-    {
-        std::lock_guard<std::mutex> g(mu_);
-        if (video_.empty()) { err = "no game is recording video"; return false; }
-        piece = video_[video_at_++ % video_.size()];
-        ms = video_ms_;
-        ts = (video_ts_ += 33333);
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(ms));   // as the game makes them
-    if (piece.size() > cap) { err = "a piece of video over the buffer"; return false; }
-    memcpy(buf, piece.data(), piece.size());
-    size = piece.size();
-    return true;
-}
-
 void FakeBackend::sleep_ms(int ms) {
     if (int r = real_per_ms.load()) std::this_thread::sleep_for(std::chrono::milliseconds(std::max(1, ms / r)));
     std::lock_guard<std::mutex> g(mu_);

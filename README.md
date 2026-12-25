@@ -94,7 +94,7 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/webui-terminal.png" alt="The WebUI's terminal panel under a chat: nxsh greps Atmosphère's settings, then git, lua and node print their versions"></td>
-<td width="50%"><img src="assets/screenshots/webui-console.png" alt="The WebUI's Console tab beside a chat: the console's screen as a live picture, and the controller's buttons and sticks below it"></td>
+<td width="50%"><img src="assets/screenshots/webui-console.png" alt="The WebUI's Console tab beside a chat: a picture of the console's screen, and the controller's buttons and sticks below it"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
@@ -853,29 +853,25 @@ control** turns it off): the app installs the OpenCodeNX sysmodule, a small
 background service of its own that starts with the console and keeps
 working when the app is closed, and updates it with the app.
 
-* **One address:** while the app is closed, the sysmodule answers at the
-  WebUI's address with a page to see and drive the console (the screen,
-  the buttons, typing, closing the running game), for the browsers you
-  allowed. Open the app and the same tab turns back into the WebUI. If
-  the address doesn't answer while the app is closed, send
-  `/switch/OpenCodeNX/logs/sysmodule.log` with the report.
+* **Light in the background:** the sysmodule keeps no web page and no
+  video of its own. The WebUI is the app's: it answers while OpenCodeNX
+  is open (and while the chat agent below runs). The sysmodule only looks
+  every few seconds whether the app still answers, to know when it closed.
 * **When it doesn't answer:** **Settings › Console control** says why:
   not installed, the console wouldn't start it, it stopped with an error
   (with the name of Atmosphère's crash report), or it runs without
   answering (with the last line of its log). **Restart the sysmodule** is
   in the same menu, and the app also restarts it once by itself when it
   starts. The `console` tool's errors give the same reason.
-* **When the port is taken:** if the app can't get the WebUI's port
-  (4096), it takes the next free one and says which. The address you
-  already use still works: the sysmodule's page there sends the browser
-  to the new port.
-* **Chat with the app closed:** a browser you allowed can keep chatting
-  at the same address while the app is closed. Press **Start the chat**
-  on the console page (or A in the overlay): the sysmodule starts a
-  second, smaller service, OpenCodeNX-chat, which runs the agent and the
-  WebUI on its own; the page says "Starting the chat…" for a few seconds.
-  It stops 5 minutes after its last message once the agent is done, and
-  as soon as the app opens (the WebUI then carries on in the app). When
+* **When the port is taken:** if another program has the WebUI's port
+  (4096), the app takes the next free one, says which, and moves back to
+  4096 once it's free.
+* **Chat with the app closed:** the overlay keeps chatting while the app
+  is closed. Write to the agent there (or press A): the sysmodule starts
+  a second, smaller service, OpenCodeNX-chat, which runs the agent (and,
+  while it runs, the WebUI at the usual address) on its own. It stops 5
+  minutes after its last message once the agent is done, and as soon as
+  the app opens. When
   it stops, its process ends for sure: if something in it hangs, it ends
   itself 20 seconds later, and the sysmodule stops one still there, so
   the next game or homebrew starts normally. It reads your sessions,
@@ -885,7 +881,7 @@ working when the app is closed, and updates it with the app.
   `python3`, `lua`, `tcc` and `ssh` run in the app. It takes 6 to 16 MB
   of the console's system memory, which other sysmodules share, and
   starts only when 10 MB more stay free for games: when there isn't
-  enough, the page says so (the reason is in
+  enough, the overlay says so (the reason is in
   `/switch/OpenCodeNX/agentd/error.txt`, and its log in `logs/agentd.log`,
   with each turn and model call: the request's size and how long it took
   to send, when the first word came, and the memory left). A long chat
@@ -916,35 +912,24 @@ working when the app is closed, and updates it with the app.
   **+ › Console control › Restart the sysmodule** turns it back on.
 
 * **Screen:** the agent sees what the console shows, and the WebUI's
-  **Console** tab shows it live: a tap, a long press or a drag on the
-  picture touches the screen there, and the buttons below it press the
-  controller's. Buttons and sticks stay down for as long as you hold them,
+  **Console** tab shows a picture of it, taken when the tab opens, on
+  **New picture**, and a moment after each button, key or touch (no live
+  video: it cost the console too much in the background). A tap, a long
+  press or a drag on the picture touches the screen there, and the
+  buttons below it press the controller's. Buttons and sticks stay down for as long as you hold them,
   with the mouse, a finger or the keyboard (WASD and TFGH for the sticks,
   the arrows for the D-pad, the rest as the tab lists), and a controller
   plugged into the computer plays as one more. **Keys type on the
   console** sends what you type as a USB keyboard instead, for text
   fields. If the browser goes quiet for 3 seconds while it holds something
   (a dropped connection), everything is let go.
-* **Game video (beta):** ticked in the **Console** tab, the picture is
-  the game's own video instead of screenshots. With
-  [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap)
-  installed and its **Connection** set to **Network** (in its app, then
-  restart the console), it comes from there: up to 1080p at 60 frames a
-  second, as smooth as the game, and **Game sound** plays the game's sound
-  in the browser (with Frame Tap's Game audio on; sound starts after a
-  click or a key on the page). Without it, it's the console's recorder:
-  720p at 30, in games that allow recording. The HOME menu, and anything
-  else with no game video, stays as pictures, and the tab says why.
-  Switch Frame Tap has one viewer at a time, so its PC viewer and the
-  WebUI take turns. The console's recorder takes one program per boot: while
-  SysDVR or Switch Frame Tap runs, OpenCodeNX leaves it to them.
 * **The dot:** as an iPhone does for its camera and microphone, a dot at
   the top right of the console's screen says it's being used from
   elsewhere: orange while it's controlled (the virtual controller is
   plugged in, or something touches the screen or types), green while it's
-  only watched (the live picture, or the agent's screenshots). It goes 10
-  seconds after the last press and 3 after the last look, and isn't in
-  screenshots or the game video.
+  only watched (the Console tab's pictures, or the agent's screenshots).
+  It goes 10 seconds after the last press and 3 after the last look, and
+  isn't in screenshots.
 * **Controller:** buttons, sticks, touch, swipes and typing on a virtual
   controller, in sequences with holds and waits. A sequence played on the
   real controller and the touch screen can be recorded and played back
@@ -974,8 +959,9 @@ working when the app is closed, and updates it with the app.
 * **In a game:** with nx-ovlloader and the Tesla menu or Ultrahand, the
   overlay menu has OpenCodeNX: a panel over the game with the agent's
   sessions (ask it something from its keyboard, answer its permission
-  prompts and questions), its tasks, the game's cheats (on or off), frozen
-  values, and macros to record and play. While it's hidden, a banner says
+  prompts and questions). It keeps to that, so it costs the game little:
+  the agent's tasks, the game's cheats, frozen values and macros are in
+  the app and the WebUI's Console tab. B closes it, − hides it. While it's hidden, a banner says
   when the agent asks something. When no agent answers (the app closed,
   or paused behind the HOME menu after starting from the album), the
   overlay reads the sessions and their last messages straight from the SD
@@ -1050,8 +1036,7 @@ working when the app is closed, and updates it with the app.
 When something goes wrong, **+ › Report for help** puts what's needed to
 find out why in one zip, `/switch/OpenCodeNX/logs/report.zip`, and shows
 a QR code that downloads it on a phone. The WebUI has it too (**Settings ›
-About › Report for help**), and so does the console page while the app is
-closed (**Report for help**, made by the sysmodule). In it: every
+About › Report for help**). In it: every
 OpenCodeNX log, the console's newest Atmosphère fatal and crash reports,
 and `report.txt` with the versions, the memory, and the sysmodules, game
 mods and overlays on the SD card. No API keys and no chats.
@@ -1111,7 +1096,7 @@ made ahead of use go while empty).
 | `automations.json` | The prompts you set to run on a schedule |
 | `devices.json` | The phones and browsers signed in, with the QR code or allowed on the console (only a hash of each token) |
 | `runners.json` | The paired PCs, each with the key it connects with |
-| `console-control.json` | The sysmodule's settings: its port, its token, the WebUI's port while the app is closed |
+| `console-control.json` | The sysmodule's settings: its port, its token, the WebUI's port (where it looks whether the app is open) |
 | `console/sequences/` | Button sequences and macros recorded for console control |
 | `.ssh/`, `.gitconfig`, `.config/` | `ssh`'s keys and known hosts, and git's settings: this folder is the home folder (`~`) of the shell |
 
@@ -1140,7 +1125,7 @@ made ahead of use go while empty).
 | `python/` | CPython, unpacked the first time `python3` runs |
 | `tcc/` | TinyCC's headers and libraries, from the app |
 | `agentd/` | The chat agent's copy of the WebUI's files (`romfs/`), and why it last stopped (`error.txt`) |
-| `sysmodule/` | The sysmodule's state: whether it started at boot (`boot-guard`), why it stopped (`stopped.txt`, `disabled.txt`), the game video's settings, a memory search's results |
+| `sysmodule/` | The sysmodule's state: whether it started at boot (`boot-guard`), why it stopped (`stopped.txt`, `disabled.txt`), a memory search's results |
 | `.cache/` | Programs' caches (scp's temporary files) |
 
 **Logs**
@@ -1155,7 +1140,7 @@ holds a key or a token). Each keeps its last 64 KB; the older part goes to
 | `logs/server.log` | The app's WebUI port: when it stopped working and was opened again |
 | `logs/console-control.log` | Why console control wasn't answering, as **+ › Console control** said it |
 | `logs/agentd.log` | The chat agent (the app closed): when it started and stopped, and why; each turn and model call |
-| `logs/sysmodule.log` | The sysmodule: its ports, the WebUI's port while the app is closed, the chat agent, memory |
+| `logs/sysmodule.log` | The sysmodule: its port, when the app opened and closed, the chat agent, memory |
 | `logs/overlay.log` | The in-game overlay: what it asked and how each request failed |
 
 ```json
@@ -1248,7 +1233,6 @@ screenshot) in DIR.
 
 | | |
 |---|---|
-| [Switch Frame Tap](https://github.com/TomasUribe/switch-frame-tap) | When it's installed, the Console tab's game video comes from its stream (1080p60, by Tomas Uribe). OpenCodeNX reads that stream and includes none of its code (GPL-2.0) |
 | [OpenCode](https://opencode.ai) | The design, tools, agents and look this port follows. The WebUI uses its web app's colours, sizes, wording and icons (MIT License, see `romfs/web/opencode-license.txt`) |
 | [TomoToolNX](https://github.com/miiazertyy/TomoToolNX) | The app structure, the embedded server and WebUI approach, Phone & PC and the updater |
 | [JetBrains Mono](https://github.com/JetBrains/JetBrainsMono) | The console font (SIL Open Font License 1.1, see `romfs/fonts/OFL.txt`) |

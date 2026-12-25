@@ -901,8 +901,8 @@ void Server::announce_loop() {
     int64_t next = 0;
     int64_t reclaim = now_ms() + 5000;
     while (running_) {
-        // On another port because the sysmodule held the usual one (it
-        // couldn't be asked, or it was being updated): asked again, and the
+        // On another port because the usual one was taken (by an older
+        // sysmodule that held it, or another program): tried again, and the
         // server moves back to the usual port when it's free.
         if (now_ms() >= reclaim && port_ != wanted_port_ && swap_fd_.load() < 0) {
             reclaim = now_ms() + 15000;
@@ -1498,14 +1498,14 @@ void Server::handle(int fd) {
         return;
     }
     if (parts.size() >= 3 && parts[0] == "console" && parts[1] == "v1") {
-        // The live view and the page's controller go through here, so the
-        // page never holds ocnxd's token.
+        // The page's controller and pictures go through here, so the page
+        // never holds ocnxd's token.
         console::Target t;
         std::string err;
         if (!console::target(e, t, err)) { error(fd, 409, err); return; }
-        if (m == "GET" && (req.path == "/console/v1/live" || req.path == "/console/v1/live/video") &&
+        if (m == "GET" && req.path == "/console/v1/live" &&
             to_lower(req.header("Upgrade")) == "websocket" && !req.header("Sec-WebSocket-Key").empty()) {
-            // The live controller and picture: the browser's WebSocket goes
+            // The live controller: the browser's WebSocket goes
             // through to ocnxd as it is (its answer included), both ways,
             // until either side closes.
             std::string q;

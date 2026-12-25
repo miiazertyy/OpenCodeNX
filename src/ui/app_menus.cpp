@@ -1511,8 +1511,8 @@ void App::open_phone() {
         } else if (it.id == "chat-closed") {
             c.chat_when_closed = !c.chat_when_closed;
             save_state();
-            toast(c.chat_when_closed ? T("The WebUI keeps chatting while OpenCodeNX is closed")
-                                     : T("With OpenCodeNX closed, the WebUI shows the console page"), th_->success);
+            toast(c.chat_when_closed ? T("The overlay keeps chatting while OpenCodeNX is closed")
+                                     : T("With OpenCodeNX closed, the overlay can't chat"), th_->success);
         } else if (starts_with(it.id, "dev:")) {
             std::string id = it.id.substr(4);
             confirm(T("Remove {0}?", {it.label}), T("That browser will have to scan the QR code again."), [this, id] {

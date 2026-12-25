@@ -82,13 +82,13 @@ std::string last_log_line(Engine& e) {
     return trim(nl == std::string::npos ? text : text.substr(nl + 1));
 }
 
-// The Web UI's settings, for the sysmodule's turn on its port.
+// The Web UI's settings: the sysmodule looks there whether the app is
+// open, and its chat agent answers there while the app is closed.
 void put_web(Engine& e, Json& c) {
     const Config& cfg = e.config();
     Json w = Json::object();
     w["on"] = cfg.server_enabled;
     w["port"] = (double)cfg.server_port;
-    w["open"] = cfg.server_password.empty() && !cfg.server_pairing;
     w["agent"] = cfg.chat_when_closed;
     c["web"] = w;
 }
