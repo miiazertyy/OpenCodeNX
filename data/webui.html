@@ -436,7 +436,7 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 #shead .sp { flex: 1; }
 #auto { color: var(--warn); font-size: 12px; white-space: nowrap; }
 #chat { flex: 1; overflow-y: auto; min-height: 0; }
-#msgs, #older, #wk { max-width: 800px; margin: 0 auto; padding: 0 24px; }
+#msgs, #older, #wk { max-width: var(--tlw, 800px); margin: 0 auto; padding: 0 24px; }
 #msgs { padding-top: 24px; }
 #older { padding-top: 16px; text-align: center; }
 .msg { margin: 0 0 4px; content-visibility: auto; contain-intrinsic-size: auto 240px; }
@@ -450,6 +450,10 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 .umsg { display: flex; flex-direction: column; align-items: flex-end; }
 .ubody { max-width: min(82%, 64ch); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
 .utext { background: var(--l2); padding: 8px 12px; border-radius: 10px; white-space: pre-wrap; word-break: break-word; unicode-bidi: plaintext; }
+body.fold .utext.long:not(.open) { max-height: calc(1.5em * 5 + 16px); overflow: hidden; cursor: pointer; -webkit-mask-image: linear-gradient(#000 55%, transparent); mask-image: linear-gradient(#000 55%, transparent); }
+body.wrapcode .md pre { white-space: pre-wrap; word-break: break-word; }
+body.noagent #agent { display: none; }
+body.rm *, body.rm *::before, body.rm *::after { animation-duration: 1ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
 .uatts { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .uatt { border-radius: 6px; overflow: hidden; background: var(--l2); box-shadow: 0 0 0 0.5px var(--bd); font-size: 12px; color: var(--muted); padding: 6px 8px; display: flex; gap: 6px; align-items: center; }
 .uatt img { display: block; max-height: 120px; max-width: 200px; margin: -6px -8px; }
@@ -585,7 +589,7 @@ pre.diff .c { color: var(--muted); }
 @keyframes shim { from { background-position: 100% 0 } to { background-position: -100% 0 } }
 
 /* New session */
-#empty { max-width: 800px; margin: 0 auto; padding: 0 24px 24px; text-align: center; }
+#empty { max-width: var(--tlw, 800px); margin: 0 auto; padding: 0 24px 24px; text-align: center; }
 #empty .wm { width: min(400px, 84%); height: auto; display: block; margin: 0 auto; }
 #empty .sub { color: var(--faint); margin: 16px 0 0; font-size: 13px; }
 #empty .warn { display: inline-block; margin: 16px 0 0; padding: 8px 12px; border-radius: 6px; background: var(--warn-bg); box-shadow: 0 0 0 0.5px var(--warn-bd); color: var(--warn); font-size: 13px; }
@@ -598,7 +602,7 @@ pre.diff .c { color: var(--muted); }
 svg.i.only-m { display: none; }
 
 /* Requests (permission, question) */
-#dock { max-width: 800px; width: 100%; margin: 0 auto; padding: 0 24px; }
+#dock { max-width: var(--tlw, 800px); width: 100%; margin: 0 auto; padding: 0 24px; }
 #dock:empty { display: none; }
 .req { background: var(--base); border-radius: 10px; box-shadow: var(--e-float); padding: 12px 14px; margin: 0 0 10px; }
 .req .rh { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: var(--w-medium); color: var(--warn); margin-bottom: 8px; }
@@ -620,7 +624,7 @@ svg.i.only-m { display: none; }
 .qin input { flex: 1; }
 
 /* Composer */
-#composer { max-width: 800px; width: 100%; margin: 0 auto; padding: 0 24px 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); position: relative; flex: none; }
+#composer { max-width: var(--tlw, 800px); width: 100%; margin: 0 auto; padding: 0 24px 16px; padding-bottom: max(16px, env(safe-area-inset-bottom)); position: relative; flex: none; }
 /* Prompts queued behind the running turn: a panel the prompt box overlaps (OpenCode's queue panel) */
 #queue { position: relative; z-index: 0; margin-bottom: -12px; padding: 6px 6px 18px; border-radius: 10px; background: var(--base); box-shadow: inset 0 0 0 0.5px var(--bd); }
 #queue[hidden] { display: none; }
@@ -758,21 +762,46 @@ svg.i.only-m { display: none; }
 .toast.success svg { color: var(--ok); } .toast.error svg { color: var(--bad); } .toast.warning svg { color: var(--warn); } .toast.info svg { color: var(--info); }
 
 /* Settings window */
-.dlg.settings { width: min(900px, 100%); height: min(640px, 84vh); max-height: none; }
-.dlg.settings .db { padding: 0; flex: 1; display: flex; }
-.set { flex: 1; display: flex; min-width: 0; min-height: 0; position: relative; }
-.snav { width: 200px; flex: none; background: var(--deep); padding: 12px 8px; overflow-y: auto; border-right: 1px solid var(--bm); }
-.snh { padding: 4px 8px 10px; font-weight: var(--w-medium); }
+#modal:has(> .dlg.settings) { padding: 8px; background: var(--deep); align-items: stretch; }
+.dlg.settings { width: 100%; height: 100%; max-height: none; box-shadow: var(--e-raised); }
+#modal.on:has(> .dlg.settings) .dlg { animation: fade-in .15s ease-out; }
+.dlg.settings .db { padding: 0; flex: 1; display: flex; overflow-y: auto; scrollbar-width: none; }
+.set { flex: 1; display: flex; align-items: flex-start; width: 100%; max-width: 1056px; margin: 0 auto; padding: 0 24px; }
+.ssb { position: sticky; top: 0; width: 256px; flex: none; height: calc(100vh - 16px); padding: 50px 12px 48px 0; display: flex; flex-direction: column; gap: 16px; }
+.snh { display: flex; align-items: center; margin-bottom: 12px; }
+.sback { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 6px; border-radius: 6px; color: var(--muted); font-size: 13px; }
+.sback:hover { background: var(--hover); color: var(--text); }
+.ssrch { display: flex; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 6px; background: var(--l1); box-shadow: var(--e-input); color: var(--icon-muted); }
+.ssrch input { flex: 1; min-width: 0; height: 100%; padding: 0; background: none; border: 0; box-shadow: none; outline: 0; color: var(--text); font: inherit; font-size: 13px; }
+.snav { display: flex; flex-direction: column; gap: 16px; overflow-y: auto; min-height: 0; scrollbar-width: none; }
+.sng { display: flex; flex-direction: column; gap: 4px; }
+.snav .nav { width: 100%; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 6px; border-radius: 6px; color: var(--muted); font-size: 13px; transition: background-color .12s, color .12s; }
+.snav .nav svg { color: var(--icon-muted); }
+.snav .nav:hover { background: var(--hover); color: var(--text); }
 .snav .nav.on { background: var(--pressed); color: var(--text); }
 .snav .nav.on svg { color: var(--icon); }
-.spage { flex: 1; min-width: 0; overflow-y: auto; padding: 24px 32px 32px; }
-.spage h2 { font-size: 16px; font-weight: var(--w-medium); margin: 0 0 16px; }
-.spage h3 { font-size: 13px; font-weight: var(--w-medium); color: var(--muted); margin: 24px 0 4px; }
-.sclose { position: absolute; top: 10px; right: 10px; }
-.srow { display: flex; align-items: center; gap: 16px; padding: 12px 0; border-bottom: 1px solid var(--bm); }
+.spage { flex: 1; min-width: 0; max-width: 728px; margin-left: 28px; padding: 0 4px 80px; }
+.sth { position: sticky; top: 0; z-index: 2; padding: 48px 0 0; background: var(--base); }
+.sth::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 24px; background: linear-gradient(var(--base), transparent); pointer-events: none; }
+.sth h2 { font-size: 15px; font-weight: 640; line-height: 1.5; margin: 0; padding-right: 160px; }
+.sth .sdesc { font-size: 11px; color: var(--muted); margin-top: 4px; }
+.sth .sact { position: absolute; right: 0; top: 48px; display: flex; gap: 8px; }
+.sth + * { margin-top: 32px; }
+.spage h3 { font-size: 13px; font-weight: var(--w-medium); color: var(--text); margin: 32px 0 16px; }
+.sth + h3 { margin-top: 32px; }
+.slist { border-radius: 8px; background: var(--l1); padding: 0 20px; box-shadow: inset 0 0 0 0.5px var(--bm); }
+.slist + .slist, .slist + .btns { margin-top: 16px; }
+.srow { display: flex; align-items: center; gap: 16px; padding: 20px 0; border-bottom: 0.5px solid var(--bd); }
 .srow:last-child { border-bottom: 0; }
-.srow .sl { flex: 1; min-width: 0; }
-.srow .sd { color: var(--faint); font-size: 13px; margin-top: 2px; word-break: break-word; }
+.srow .sl { flex: 1; min-width: 0; font-size: 13px; }
+.srow .sl > div:first-child { font-weight: var(--w-medium); }
+.srow .sd { color: var(--muted); font-size: 13px; line-height: 20px; margin-top: 4px; word-break: break-word; }
+.srow.hl { animation: srow-hl 1.6s ease-out; }
+@keyframes srow-hl { from { background: color-mix(in srgb, var(--accent-bg) 22%, transparent); } }
+.sres { display: flex; flex-direction: column; gap: 2px; }
+.sres button { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 8px; border-radius: 6px; font-size: 13px; text-align: left; }
+.sres button:hover { background: var(--hover); }
+.sres button span { margin-left: auto; color: var(--faint); }
 .srow .sc { flex: none; display: flex; align-items: center; gap: 8px; }
 .mst { font-size: 12px; font-weight: var(--w-medium); color: var(--faint); margin-left: 6px; }
 .mst.ok { color: var(--ok); }
@@ -781,7 +810,7 @@ svg.i.only-m { display: none; }
 .mcpform { margin-top: 16px; padding: 0; }
 .mcpform input[type=text] { width: 100%; }
 .spage .li { font-size: 13px; }
-.keys .srow { padding: 8px 0; }
+.keys .srow { padding: 12px 0; }
 .keys kbd { font-size: 12px; padding: 2px 6px; }
 
 @media (max-width: 760px) {
@@ -808,12 +837,23 @@ svg.i.only-m { display: none; }
   #modal { padding: 0; align-items: stretch; }
   #modal .dlg { max-height: 100%; border-radius: 0; width: 100%; }
   #modal .dlg:not(.settings):not(.palette) { margin-top: auto; border-radius: 10px 10px 0 0; max-height: 86vh; }
-  .set { flex-direction: column; }
-  .snav { width: auto; display: flex; gap: 2px; overflow-x: auto; padding: 8px 48px 8px 8px; border-right: 0; border-bottom: 1px solid var(--bm); }
+  #modal:has(> .dlg.settings) { padding: 0; }
+  .dlg.settings { border-radius: 0; }
+  .set { flex-direction: column; align-items: stretch; padding: 0; }
+  .ssb { position: sticky; z-index: 3; width: auto; height: auto; padding: 8px 12px; gap: 8px; background: var(--base); border-bottom: 0.5px solid var(--bm); }
+  .snh { margin: 0; gap: 8px; }
+  .snh .ssrch { flex: 1; }
+  .snav, .sng { flex-direction: row; gap: 2px; }
+  .snav { overflow-x: auto; }
   .snav .nav { width: auto; flex: none; }
-  .snh { display: none; }
-  .spage { padding: 16px; }
-  .sclose { top: 1px; right: 0; width: 44px; height: 42px; border-radius: 0; background: var(--deep); }
+  .spage { margin: 0; padding: 0 16px 48px; max-width: none; }
+  .sth { position: static; padding-top: 20px; }
+  .sth::after { display: none; }
+  .sth h2 { padding-right: 0; }
+  .sth .sact { position: static; margin-top: 12px; }
+  .srow { flex-wrap: wrap; }
+  .srow .sl { min-width: 55%; }
+  .srow .sc { margin-left: auto; }
   #toasts { bottom: 90px; }
   #review { inset: 0; width: auto; border-radius: 0; }
   .dlg.viewer { height: 100%; }
@@ -1026,6 +1066,8 @@ if (LANG.code !== "en") {
 }
 // ─── Icons (OpenCode's icon set) ────────────────────────────────────────────
 const ICONS = {
+  "arrow-left": ["0 0 16 16", "<g transform=\"rotate(270 8 8)\"><path d=\"M8 12.5V3.5M11.5 7L8 3.5L4.5 7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/></g>"],
+  "sliders": ["0 0 16 16", "<path d=\"M7.5 11.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0ZM12.5 4.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0Z\" stroke=\"currentColor\"/><path d=\"M1.5 4.5H8.5M12.5 4.5H14.5M1.5 11.5H3.5M7.5 11.5H14.5\" stroke=\"currentColor\" stroke-linecap=\"round\"/>"],
   "mcp": ["0 0 20 20", "<g><path d=\"M0.972656 9.37176L9.5214 1.60019C10.7018 0.527151 12.6155 0.527151 13.7957 1.60019C14.9761 2.67321 14.9761 4.41295 13.7957 5.48599L7.3397 11.3552\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M7.42871 11.2747L13.7957 5.48643C14.9761 4.41338 16.8898 4.41338 18.0702 5.48643L18.1147 5.52688C19.2951 6.59993 19.2951 8.33966 18.1147 9.4127L10.3831 16.4414C9.98966 16.7991 9.98966 17.379 10.3831 17.7366L11.9707 19.1799\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M11.6587 3.54346L5.33619 9.29119C4.15584 10.3642 4.15584 12.1039 5.33619 13.177C6.51649 14.25 8.43019 14.25 9.61054 13.177L15.9331 7.42923\" stroke=\"currentColor\" stroke-linecap=\"round\"/></g>"],
   "puzzle": ["0 0 16 16", "<path d=\"M1.5 4.5H4.5V3.5a2 2 0 0 1 4 0V4.5H11.5V7.5H12.5a2 2 0 0 1 0 4H11.5V14.5H8.5V13.5a2 2 0 0 0-4 0V14.5H1.5V11.5H2.5a2 2 0 0 0 0-4H1.5Z\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
   "pin": ["0 0 16 16", "<path d=\"M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
@@ -1746,7 +1788,7 @@ function msgHTML(m, idx) {
     const text = vis.filter(p => p.type === "text").map(p => p.text).join("\n");
     const files = vis.filter(p => p.type === "file").map(p =>
       `<div class="uatt">${p.data && (p.mime || "").startsWith("image/") ? `<img src="data:${esc(p.mime)};base64,${p.data}" alt="${esc(p.path || "image")}">` : icon("file-document") + esc(p.path || p.filename || "attachment")}</div>`).join("");
-    return `<div class="umsg"><div class="ubody">${files ? `<div class="uatts">${files}</div>` : ""}${text.trim() ? `<div class="utext">${esc(text)}</div>` : ""}</div></div>`;
+    return `<div class="umsg"><div class="ubody">${files ? `<div class="uatts">${files}</div>` : ""}${text.trim() ? `<div class="utext${text.split("\n").length > 6 || text.length > 500 ? " long" : ""}">${esc(text)}</div>` : ""}</div></div>`;
   }
   if (info.summary) {
     return `<div class="divider">${tr("Session compacted")}</div>` + (S.config.show_details !== false ? `<div class="asst md" style="color:var(--muted)">${md(parts.map(p => p.text || "").join("\n"))}</div>` : "");
@@ -1776,7 +1818,7 @@ function msgHTML(m, idx) {
     let start = info.time.created;
     for (let j = idx - 1; j >= 0; j--) if (S.msgs[j].info.role === "user") { start = S.msgs[j].info.time.created; break; }
     const mi = modelInfo(info.model);
-    if (S.config.show_changed_files !== false) h += turnFilesHTML(idx);
+    if (PREF.files) h += turnFilesHTML(idx);
     h += `<div class="mfoot"><span style="color:${agentColor(info.agent)}">${esc(cap(info.agent))}</span>` +
       (mi ? `<span>·</span><span>${esc(mi.name)}</span>` : "") + (info.variant ? `<span>·</span><span>${esc(info.variant)}</span>` : "") + (info.time.completed > start ? `<span>·</span><span>${fmtDur(info.time.completed - start)}</span>` : "") +
       (info.finish === "aborted" || info.error === "Aborted" ? `<span>·</span><span style="color:var(--warn)">${tr("interrupted")}</span>` : "") +
@@ -2279,6 +2321,7 @@ function onEvent(e) {
       break;
     case "session.error":
       toast(p.error || "error", "error");
+      notify("err", tr("The agent hit an error"), p.error || "");
       break;
     case "session.activity":
       S.activity[p.sessionID] = p.activity || "";
@@ -2322,7 +2365,7 @@ function onEvent(e) {
       loadRequests();
       if (e.type === "permission.asked" || e.type === "question.asked") {
         const root = rootOf(reqSession(p));
-        notify("ask", e.type === "question.asked" ? tr("The agent has a question") : tr("The agent asks for permission"), sessionTitle(root));
+        notify(e.type === "question.asked" ? "q" : "perm", e.type === "question.asked" ? tr("The agent has a question") : tr("The agent asks for permission"), sessionTitle(root));
         // Asked in another session: it waits there, marked in the sidebar.
         if (root && root !== rootOf(S.sid) && !document.hidden) toast(tr("“{0}” is waiting for you", sessionTitle(root)), "warning");
       }
@@ -4051,6 +4094,33 @@ async function autoAction(e) {
 
 // ─── Notifications: while this tab is in the background ─────────────────────
 const NOTE = Object.assign({ done: true, ask: true, sound: false, system: false }, JSON.parse(localStorage.getItem("oc.notify") || "{}"));
+if (NOTE.perm === undefined) NOTE.perm = NOTE.q = NOTE.ask;
+if (NOTE.err === undefined) NOTE.err = false;
+// The WebUI's own preferences (Settings › Preferences and Appearance), kept in this browser.
+const PREF = Object.assign({ agent: true, spell: true, files: true, fold: true, width: "comfortable", wrap: false, zoom: 100, motion: "system", hidden: [] },
+  JSON.parse(localStorage.getItem("oc.prefs") || "{}"));
+function applyPrefs() {
+  const b = document.body, rm = PREF.motion === "on" || (PREF.motion === "system" && matchMedia("(prefers-reduced-motion: reduce)").matches);
+  b.classList.toggle("noagent", !PREF.agent);
+  b.classList.toggle("wrapcode", PREF.wrap);
+  b.classList.toggle("fold", PREF.fold);
+  b.classList.toggle("rm", rm);
+  b.style.setProperty("--tlw", { focused: "680px", comfortable: "800px", wide: "1040px" }[PREF.width] || "800px");
+  document.documentElement.style.zoom = PREF.zoom === 100 ? "" : PREF.zoom / 100;
+  const inp = $("#input");
+  if (inp) inp.spellcheck = PREF.spell;
+}
+// A long message of yours opens and folds again with a click (Collapse long messages).
+$("#msgs").addEventListener("click", e => {
+  const u = e.target.closest(".utext.long");
+  if (u && PREF.fold && !String(getSelection())) u.classList.toggle("open");
+});
+function setPref(p) {
+  Object.assign(PREF, p);
+  localStorage.setItem("oc.prefs", JSON.stringify(PREF));
+  applyPrefs();
+}
+applyPrefs();
 const saveNote = () => localStorage.setItem("oc.notify", JSON.stringify(NOTE));
 // Browsers only offer system notifications on https and localhost pages.
 const canSystem = () => "Notification" in window && window.isSecureContext;
@@ -4069,7 +4139,7 @@ function notify(kind, title, body) {
   unseen++;
   renderStatus();
   if (NOTE.sound) beep();
-  if (kind === "ask" && navigator.vibrate) navigator.vibrate(200);
+  if ((kind === "perm" || kind === "q") && navigator.vibrate) navigator.vibrate(200);
   if (NOTE.system && canSystem() && Notification.permission === "granted") {
     try { const n = new Notification(title, { body, tag: "oc-" + kind }); n.onclick = () => { window.focus(); n.close(); }; } catch (e) { /* not allowed here */ }
   }
@@ -4657,14 +4727,14 @@ function bindModelList(list, search) {
   search.focus();
 }
 function modelListHTML() {
-  const current = currentModel();
+  const current = currentModel(), vis = r => r === current || !PREF.hidden.includes(r);
   const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
   let h = "";
-  if (recent.length) h += `<div class="lh">${tr("Recent")}</div>` + recent.map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
+  if (recent.length) h += `<div class="lh">${tr("Recent")}</div>` + recent.filter(vis).map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
   // Free models first, as OpenCode shows them: no key needed.
   for (const p of S.providers) {
     if (!p.keyless || !p.models) continue;
-    const free = Object.values(p.models).filter(m => m.free && m.supported !== false);
+    const free = Object.values(p.models).filter(m => m.free && m.supported !== false && vis(p.id + "/" + m.id));
     if (!free.length) continue;
     h += `<div class="lh">${tr("Free")} · ${esc(p.name)}${p.connected ? "" : " · " + tr("no account needed")}</div>`;
     h += free.map(m => modelRow(p.id + "/" + m.id, m, modelDetail(m), false, current)).join("");
@@ -4673,7 +4743,7 @@ function modelListHTML() {
     if (!p.models || p.supported === false || !(p.connected && (p.needs_key || p.id === "ollama" || p.id === "lmstudio"))) continue;
     h += `<div class="lh">${esc(p.name)}</div>`;
     for (const m of Object.values(p.models)) {
-      if (p.keyless && m.free) continue;
+      if ((p.keyless && m.free) || !vis(p.id + "/" + m.id)) continue;
       h += modelRow(p.id + "/" + m.id, m, modelDetail(m), m.supported === false, current);
     }
     h += `<div class="li" data-custom="${esc(p.id)}"><span class="ck"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
@@ -4842,16 +4912,71 @@ function openConnect(pid) {
 }
 
 // ─── Settings window (OpenCode's pages, kept to what means something on the console) ─
-const PAGES = [["general", tr("General"), "settings-gear"], ["folders", tr("Folders"), "folder"], ["appearance", tr("Appearance"), "appearance"], ["notifications", tr("Notifications"), "notifications"], ["models", tr("Models"), "models"], ["providers", tr("Providers"), "providers"],
-  ["extensions", tr("Extensions"), "server"], ["devices", tr("Phone & PC"), "monitor"], ["shortcuts", tr("Shortcuts"), "keyboard"], ["about", tr("About"), "info"]];
+// The settings' pages in OpenCode's groups: [id, label, icon, group, description].
+const PAGES = [["general", tr("Preferences"), "sliders", 0, tr("Customize preferences and default behavior")],
+  ["appearance", tr("Appearance"), "appearance", 0, tr("Customize theme and fonts")],
+  ["notifications", tr("Notifications"), "notifications", 0, tr("Choose when to receive notifications and hear sounds")],
+  ["shortcuts", tr("Shortcuts"), "keyboard", 0, tr("Keyboard shortcuts for common actions")],
+  ["providers", tr("Providers"), "providers", 1, tr("Connect and manage model providers")],
+  ["models", tr("Models"), "models", 1, tr("Choose which models appear in model picker")],
+  ["extensions", tr("Extensions"), "server", 1, tr("Manage extensions available on the console")],
+  ["folders", tr("Projects"), "folder", 1, tr("Where sessions start, and the console's folders")],
+  ["devices", tr("Phone & PC"), "monitor", 1, tr("Pair phones, browsers and PCs with the console")],
+  ["experimental", tr("Experimental"), "flask", 2, tr("Try experimental features")],
+  ["about", tr("About"), "info", 2, tr("OpenCodeNX, OpenCode for the Nintendo Switch")]];
+// What the settings' search finds: each page's rows, by their English titles.
+const SFIND = { general: ["Language", "Language the agent answers in", "Agent", "Show agent", "Follow-up behavior", "Auto-approve permissions", "Spellcheck",
+    "Show thinking", "Show tool details", "Changed files", "Collapse long messages", "Timeline width", "Wrap code blocks"],
+  appearance: ["Color scheme", "Theme", "Zoom", "Reduce motion", "Interface font", "Code font", "Side panel", "Session tabs"],
+  notifications: ["Agent", "Permissions", "Questions", "Errors", "System notifications", "Sound"],
+  folders: ["Default folder"], devices: ["The console's address", "OpenCode's phone app", "Signed-in browsers", "Paired PCs"],
+  extensions: ["MCP servers"], experimental: ["Expert mode"], about: ["Updates", "Report for help", "Data folder", "Credits"] };
 function openSettings(page) {
   page = page || S.setPage || "general";
-  openModal(null, `<div class="set"><nav class="snav"><div class="snh">${tr("Settings")}</div>` +
-    PAGES.map(p => `<button class="nav" data-page="${p[0]}">${icon(p[2])}${p[1]}</button>`).join("") +
-    `</nav><div class="spage" id="spage"></div><button class="ib sclose" id="sclose" aria-label="${tr("Close")}">${icon("close")}</button></div>`, null, "settings");
+  const groups = [0, 1, 2].map(g => `<div class="sng">` + PAGES.filter(p => p[3] === g).map(p => `<button class="nav" data-page="${p[0]}">${icon(p[2])}${p[1]}</button>`).join("") + `</div>`).join("");
+  openModal(null, `<div class="set"><aside class="ssb"><div class="snh"><button class="sback" id="sclose">${icon("arrow-left")}<span>${tr("Back to app")}</span></button></div>` +
+    `<label class="ssrch">${icon("magnifying-glass")}<input type="text" id="ssq" placeholder="${tr("Search")}" autocomplete="off" aria-label="${tr("Search")}"></label>` +
+    `<nav class="snav">${groups}</nav></aside><main class="spage" id="spage"></main></div>`, null, "settings");
   $("#sclose").onclick = closeModal;
-  $("#modal").querySelector(".snav").onclick = e => { const b = e.target.closest("[data-page]"); if (b) settingsPage(b.dataset.page); };
+  $("#modal").querySelector(".snav").onclick = e => { const b = e.target.closest("[data-page]"); if (b) { $("#ssq").value = ""; settingsPage(b.dataset.page); } };
+  $("#ssq").oninput = e => settingsSearch(e.target.value.trim());
+  $("#ssq").onkeydown = e => { if (e.key === "Enter") { const b = $("#spage").querySelector(".sres button"); if (b) b.click(); } };
+  // Rows a page adds later (lists it loads) go into the same cards.
+  new MutationObserver(() => cardify($("#spage"))).observe($("#spage"), { childList: true, subtree: true });
   settingsPage(page);
+}
+// Consecutive rows go into one card, as OpenCode's settings lists.
+function cardify(el) {
+  if (!el) return;
+  el.querySelectorAll(".srow").forEach(r => {
+    if (r.parentElement.classList.contains("slist") || r.parentElement.closest(".srow")) return;
+    const box = document.createElement("div");
+    box.className = "slist";
+    r.before(box);
+    let n = r;
+    while (n && n.classList && n.classList.contains("srow")) { const nx = n.nextElementSibling; box.appendChild(n); n = nx; }
+  });
+}
+const shead = (page, act) => { const p = PAGES.find(x => x[0] === page) || []; return `<div class="sth"><h2>${p[1] || ""}</h2>${p[4] ? `<div class="sdesc">${p[4]}</div>` : ""}${act ? `<div class="sact">${act}</div>` : ""}</div>`; };
+function settingsSearch(q) {
+  if (!q) return settingsPage(S.setPage || "general");
+  const lq = q.toLowerCase(), hits = [];
+  for (const p of PAGES) {
+    if (p[1].toLowerCase().includes(lq)) hits.push([p[0], p[1], ""]);
+    for (const t of SFIND[p[0]] || []) if (tr(t).toLowerCase().includes(lq) || t.toLowerCase().includes(lq)) hits.push([p[0], tr(t), p[1]]);
+  }
+  $("#modal").querySelectorAll(".snav .nav").forEach(b => b.classList.remove("on"));
+  const el = $("#spage");
+  el.innerHTML = `<div class="sth"><h2>${tr("Settings results")}</h2></div>` + (hits.length ? `<div class="sres">` +
+    hits.slice(0, 40).map(([pg, t, where]) => `<button data-go="${pg}" data-row="${esc(where ? t : "")}">${esc(t)}<span>${esc(where || tr("Pages"))}</span></button>`).join("") + `</div>` :
+    `<p style="color:var(--faint);font-size:13px">${tr("No results for {0}", esc(q))}</p>`);
+  el.querySelectorAll("[data-go]").forEach(b => b.onclick = async () => {
+    $("#ssq").value = "";
+    await settingsPage(b.dataset.go);
+    const want = b.dataset.row;
+    const row = want && [...$("#spage").querySelectorAll(".srow")].find(r => (r.querySelector(".sl > div") || {}).textContent === want);
+    if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("hl"); }
+  });
 }
 // The languages the agent can be asked to answer in: the English name goes in its instructions.
 const LANGS = [["", tr("Auto")], ["English", "English"], ["French", "Français"], ["German", "Deutsch"], ["Spanish", "Español"], ["Italian", "Italiano"],
@@ -4863,29 +4988,42 @@ const srow = (label, desc, control) => `<div class="srow"><div class="sl"><div>$
 const tog = (id, on) => `<label class="tog"><input type="checkbox" id="${id}"${on ? " checked" : ""}><span></span></label>`;
 async function settingsPage(page) {
   S.setPage = page;
-  $("#modal").querySelectorAll(".snav .nav").forEach(b => { if (b.classList.toggle("on", b.dataset.page === page)) b.scrollIntoView({ block: "nearest", inline: "center" }); });
+  $("#modal").querySelectorAll(".snav .nav").forEach(b => { if (b.classList.toggle("on", b.dataset.page === page) && innerWidth <= 760) b.scrollIntoView({ block: "nearest", inline: "center" }); });
   const el = $("#spage"), c = S.config;
-  const title = (PAGES.find(p => p[0] === page) || [])[1] || "";
-  el.scrollTop = 0;
+  const title = shead(page);
+  const db = $("#modal .db");
+  if (db) db.scrollTop = 0;
   switch (page) {
     case "general":
-      el.innerHTML = `<h2>${title}</h2>` +
-        srow(tr("Auto-approve permissions"), tr("The agent doesn't ask before running tools. Power and loops still ask."), tog("sauto", c.auto_approve)) +
-        srow(tr("Expert mode"), tr("Auto-approve also covers system data (backed up first)."), tog("sexpert", c.expert_mode)) +
-        srow(tr("Show thinking"), tr("Show the model's reasoning, folded, above its answer."), tog("sthink", c.show_thinking !== false)) +
-        srow(tr("Show tool details"), tr("Open diffs and command output in the timeline."), tog("sdetail", c.show_details !== false)) +
-        srow(tr("Agent"), tr("For this session and new ones. Tab switches it."), `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`) +
-        srow(tr("Follow-up messages"), tr("What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course."),
-          `<select class="sel" id="sfollow">${[["queue", tr("Queue")], ["steer", tr("Steer")]].map(([v, l]) => `<option value="${v}"${v === (c.followup || "queue") ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+      el.innerHTML = `${title}<h3>${tr("General")}</h3>` +
         srow(tr("Language"), tr("The menus' language, here, in the app and in the overlay."),
           `<select class="sel" id="smenus"><option value="">${tr("The console's language")}</option>${(c.menu_languages || []).map(([v, l]) => `<option value="${v}"${v === c.menu_language ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
         srow(tr("Language the agent answers in"), tr("On the console too. Auto: the one you write in."),
-          `<select class="sel" id="slang">${LANGS.map(([v, l]) => `<option value="${esc(v)}"${v === (c.language || "") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`);
+          `<select class="sel" id="slang">${LANGS.map(([v, l]) => `<option value="${esc(v)}"${v === (c.language || "") ? " selected" : ""}>${esc(l)}</option>`).join("")}</select>`) +
+        srow(tr("Agent"), tr("For this session and new ones. Tab switches it."), `<button class="btn" id="sagent">${esc(cap(S.agent))}</button>`) +
+        srow(tr("Show agent"), tr("Switch between agents in the composer. When hidden, defaults to Build agent."), tog("sshowag", PREF.agent)) +
+        srow(tr("Follow-up behavior"), tr("What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course."),
+          `<select class="sel" id="sfollow">${[["queue", tr("Queue")], ["steer", tr("Steer")]].map(([v, l]) => `<option value="${v}"${v === (c.followup || "queue") ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Auto-approve permissions"), tr("The agent doesn't ask before running tools. Power and loops still ask."), tog("sauto", c.auto_approve)) +
+        srow(tr("Spellcheck"), tr("Underline misspelled words while typing"), tog("sspell", PREF.spell)) +
+        `<h3>${tr("Timeline")}</h3>` +
+        srow(tr("Show thinking"), tr("Show the model's reasoning, folded, above its answer."), tog("sthink", c.show_thinking !== false)) +
+        srow(tr("Show tool details"), tr("Open diffs and command output in the timeline."), tog("sdetail", c.show_details !== false)) +
+        srow(tr("Changed files"), tr("List the files each turn changed when it finishes"), tog("sfiles", PREF.files)) +
+        srow(tr("Collapse long messages"), tr("Show the first few lines. Expand to read your full message."), tog("sfold", PREF.fold)) +
+        srow(tr("Timeline width"), tr("Narrower lines are easier to scan. Wider lines show more at once"),
+          `<select class="sel" id="swidth">${[["focused", tr("Focused")], ["comfortable", tr("Comfortable")], ["wide", tr("Wide")]].map(([v, l]) => `<option value="${v}"${v === PREF.width ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Wrap code blocks"), tr("Wrap long lines in code blocks instead of scrolling"), tog("swrap", PREF.wrap));
+      $("#sshowag").onchange = e => setPref({ agent: e.target.checked });
+      $("#sspell").onchange = e => setPref({ spell: e.target.checked });
+      $("#sfiles").onchange = e => { setPref({ files: e.target.checked }); queueRender(); };
+      $("#sfold").onchange = e => setPref({ fold: e.target.checked });
+      $("#swidth").onchange = e => setPref({ width: e.target.value });
+      $("#swrap").onchange = e => setPref({ wrap: e.target.checked });
       $("#sfollow").onchange = e => setConfig({ followup: e.target.value });
       $("#smenus").onchange = async e => { await setConfig({ menu_language: e.target.value }); location.reload(); };
       $("#slang").onchange = e => setConfig({ language: e.target.value });
       $("#sauto").onchange = e => setConfig({ auto_approve: e.target.checked });
-      $("#sexpert").onchange = e => setConfig({ expert_mode: e.target.checked });
       $("#sthink").onchange = e => setConfig({ show_thinking: e.target.checked });
       $("#sdetail").onchange = e => setConfig({ show_details: e.target.checked });
       $("#sagent").onclick = e => openMenu(e.currentTarget, S.agents.filter(a => a.mode !== "subagent").map(a => ({ label: cap(a.name), sq: agentColor(a.name), on: a.name === S.agent,
@@ -4897,7 +5035,7 @@ async function settingsPage(page) {
       const ws = info.workspace || "/";
       const frow = p => srow(esc(p === "/" ? tr("SD card") : placeName(p) || projectName(p)), esc(disp(p)), `<button class="btn ghost sm" data-open="${esc(p)}">${tr("Open")}</button>`);
       const places = info.places || [];
-      el.innerHTML = `<h2>${title}</h2>` +
+      el.innerHTML = shead(page, `<button class="btn ghost sm" id="saddp">${icon("plus")}${tr("Add project")}</button>`) +
         srow(tr("Default folder"), tr("Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it."),
           `<button class="btn" id="sfolder">${icon("folder")}${esc(ws === "/" ? tr("SD card") : placeName(ws) || projectName(ws))}</button>`) +
         (info.recent && info.recent.length ? `<div class="sgh">${tr("Recent")}</div>` + info.recent.map(frow).join("") : "") +
@@ -4906,6 +5044,7 @@ async function settingsPage(page) {
           `<div class="pwarn">${icon("warning")}<span>${esc(info.warning || "")}</span></div>` +
           places.map(x => srow(esc(x.name), esc(x.path) + " · " + esc(x.what), `<button class="btn ghost sm" data-open="${esc(x.path)}">${tr("Open")}</button>`)).join("") : "");
       $("#sfolder").onclick = () => openFolders();
+      $("#saddp").onclick = () => openFolders();
       el.querySelectorAll("[data-open]").forEach(b2 => b2.onclick = async () => {
         await setFolder(b2.dataset.open);
         if (S.setPage === "folders" && $("#spage")) settingsPage("folders");
@@ -4914,9 +5053,13 @@ async function settingsPage(page) {
     }
     case "appearance": {
       const sch = schemePref();
-      el.innerHTML = `<h2>${title}</h2>` +
-        srow(tr("Colour scheme"), tr("For the OpenCode theme, in this browser."), `<select class="sel" id="sscheme">${[["system", tr("System")], ["light", tr("Light")], ["dark", tr("Dark")]].map(([v, l]) => `<option value="${v}"${v === sch ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
-        srow(tr("Theme"), tr("Shared with the console."), `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`);
+      el.innerHTML = `${title}` +
+        srow(tr("Color scheme"), tr("For the OpenCode theme, in this browser."), `<select class="sel" id="sscheme">${[["system", tr("System")], ["light", tr("Light")], ["dark", tr("Dark")]].map(([v, l]) => `<option value="${v}"${v === sch ? " selected" : ""}>${l}</option>`).join("")}</select>`) +
+        srow(tr("Theme"), tr("Shared with the console."), `<select class="sel" id="stheme">${Object.keys(THEMES).map(t => `<option value="${t}"${t === S.theme ? " selected" : ""}>${THEME_LABELS[t] || t}</option>`).join("")}</select>`) +
+        srow(tr("Zoom"), tr("Make text and controls larger across the app"), `<select class="sel" id="szoom">${[80, 90, 100, 110, 125, 150].map(z => `<option value="${z}"${z === PREF.zoom ? " selected" : ""}>${z} %</option>`).join("")}</select>`) +
+        srow(tr("Reduce motion"), tr("Reduce animations or match your system"), `<select class="sel" id="smotion">${[["system", tr("System")], ["on", tr("On")], ["off", tr("Off")]].map(([v, l]) => `<option value="${v}"${v === PREF.motion ? " selected" : ""}>${l}</option>`).join("")}</select>`);
+      $("#szoom").onchange = e => setPref({ zoom: +e.target.value });
+      $("#smotion").onchange = e => setPref({ motion: e.target.value });
       $("#sscheme").onchange = e => { localStorage.setItem("oc.scheme", e.target.value); applyTheme(S.theme); };
       $("#stheme").onchange = e => setConfig({ theme: e.target.value });
       el.insertAdjacentHTML("beforeend", srow(tr("Side panel"), tr("Show the session's changes, files and to-dos next to the chat (Ctrl Shift R)."), tog("spanel", R.open)) +
@@ -4932,15 +5075,18 @@ async function settingsPage(page) {
     }
     case "notifications": {
       const sys = canSystem();
-      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">${tr("While this tab is in the background, the tab's title counts what happened.")}</p>` +
-        srow(tr("When the agent finishes"), tr("A turn ends, in any session."), tog("nfdone", NOTE.done)) +
-        srow(tr("When the agent needs you"), tr("It asks for permission or asks a question."), tog("nfask", NOTE.ask)) +
-        srow(tr("Sound"), tr("A short chime."), `<button class="btn ghost" id="nftest">${tr("Play")}</button>` + tog("nfsound", NOTE.sound)) +
+      el.innerHTML = `${title}<h3>${tr("Notifications")}</h3>` +
+        srow(tr("Agent"), tr("When the agent is complete, in any session"), tog("nfdone", NOTE.done)) +
+        srow(tr("Permissions"), tr("When a permission is required"), tog("nfperm", NOTE.perm)) +
+        srow(tr("Questions"), tr("When the agent asks a question"), tog("nfq", NOTE.q)) +
+        srow(tr("Errors"), tr("When an error occurs"), tog("nferr", NOTE.err)) +
         srow(tr("System notifications"), sys ? tr("Also show a notification from your browser.") :
           tr("Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work."),
-          sys ? tog("nfsys", NOTE.system && Notification.permission === "granted") : "");
-      $("#nfdone").onchange = e => { NOTE.done = e.target.checked; saveNote(); };
-      $("#nfask").onchange = e => { NOTE.ask = e.target.checked; saveNote(); };
+          sys ? tog("nfsys", NOTE.system && Notification.permission === "granted") : "") +
+        `<p style="color:var(--faint);font-size:13px;margin:12px 0 0">${tr("While this tab is in the background, the tab's title counts what happened.")}</p>` +
+        `<h3>${tr("Sound effects")}</h3>` +
+        srow(tr("Sound"), tr("A short chime with each notification."), `<button class="btn ghost" id="nftest">${tr("Play")}</button>` + tog("nfsound", NOTE.sound));
+      for (const [id, k] of [["nfdone", "done"], ["nfperm", "perm"], ["nfq", "q"], ["nferr", "err"]]) $("#" + id).onchange = e => { NOTE[k] = e.target.checked; saveNote(); };
       $("#nfsound").onchange = e => { NOTE.sound = e.target.checked; saveNote(); if (NOTE.sound) beep(); };
       $("#nftest").onclick = beep;
       if (sys) $("#nfsys").onchange = async e => {
@@ -4950,18 +5096,40 @@ async function settingsPage(page) {
       };
       break;
     }
-    case "models":
-      el.innerHTML = `<h2>${title}</h2><div class="search" style="padding:0 0 8px"><input type="text" id="msearch" placeholder="${tr("Search models")}"></div><div id="mlist">${modelListHTML()}</div>`;
-      bindModelList($("#mlist"), $("#msearch"));
+    case "models": {
+      const mine = S.providers.filter(p => p.models && p.supported !== false && (p.keyless || (p.connected && (p.needs_key || p.id === "ollama" || p.id === "lmstudio"))));
+      el.innerHTML = shead(page, `<button class="btn ghost sm" id="mall">${tr("Enable all models")}</button>`) +
+        `<label class="ssrch" style="margin-bottom:8px">${icon("magnifying-glass")}<input type="text" id="msearch" placeholder="${tr("Search models")}" autocomplete="off"></label>` +
+        mine.map(p => `<h3>${esc(p.name)}</h3>` + Object.values(p.models).filter(m => m.supported !== false && (!p.keyless || m.free || p.connected)).map(m => {
+          const ref = p.id + "/" + m.id;
+          return srow(esc(m.name || m.id) + (m.free ? ` <span class="badge">${tr("Free")}</span>` : ""), esc(modelDetail(m)), tog("", !PREF.hidden.includes(ref)).replace("<input", `<input data-ref="${esc(ref)}"`));
+        }).join("")).join("") +
+        (mine.length ? "" : `<p style="color:var(--faint);font-size:13px">${tr("Connect a provider to choose its models.")}</p>`);
+      el.querySelectorAll("input[data-ref]").forEach(t => t.onchange = () => {
+        const h = new Set(PREF.hidden);
+        if (t.checked) h.delete(t.dataset.ref); else h.add(t.dataset.ref);
+        setPref({ hidden: [...h] });
+      });
+      $("#mall").onclick = () => { setPref({ hidden: [] }); el.querySelectorAll("input[data-ref]").forEach(t => t.checked = true); };
+      $("#msearch").oninput = e => {
+        const q = e.target.value.toLowerCase();
+        el.querySelectorAll(".slist").forEach(l => {
+          let any = false;
+          l.querySelectorAll(".srow").forEach(r => { const on = !q || r.textContent.toLowerCase().includes(q) || r.querySelector("[data-ref]").dataset.ref.includes(q); r.style.display = on ? "" : "none"; any = any || on; });
+          l.style.display = any ? "" : "none";
+          if (l.previousElementSibling && l.previousElementSibling.tagName === "H3") l.previousElementSibling.style.display = any ? "" : "none";
+        });
+      };
       break;
+    }
     case "providers":
-      el.innerHTML = `<h2>${title}</h2><p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">${tr("Keys are saved on the console, in auth.json on the SD card. Free OpenCode models work without one.")}</p>` +
+      el.innerHTML = `${title}<p class="sd" style="margin:-8px 0 12px;color:var(--faint);font-size:13px">${tr("Keys are saved on the console, in auth.json on the SD card. Free OpenCode models work without one.")}</p>` +
         `<div class="search" style="padding:0 0 8px"><input type="text" id="psearch" placeholder="${tr("Search providers")}"></div><div id="plist">${connectListHTML()}</div>`;
       bindConnectList($("#plist"), $("#psearch"));
       $("#psearch").focus();
       break;
     case "extensions": {
-      el.innerHTML = `<h2>${title}</h2><h3>${tr("MCP servers")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("Their tools join the agent's, named {0}. They are saved in opencodenx.json, in the “mcp” section as in OpenCode.", `<code style="font-family:var(--mono)">server_tool</code>`)}</p>` +
+      el.innerHTML = `${title}<h3>${tr("MCP servers")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("Their tools join the agent's, named {0}. They are saved in opencodenx.json, in the “mcp” section as in OpenCode.", `<code style="font-family:var(--mono)">server_tool</code>`)}</p>` +
         `<div class="devs" id="mcpl"><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p></div><div id="mcpf"></div>` +
         `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">${tr("Add a server")}</button></div>`;
       $("#mcpadd").onclick = () => mcpForm();
@@ -4969,12 +5137,12 @@ async function settingsPage(page) {
       break;
     }
     case "devices": {
-      el.innerHTML = `<h2>${title}</h2><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p>`;
+      el.innerHTML = `${title}<p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p>`;
       let devs = [], pcs = [];
-      try { [devs, pcs] = await Promise.all([api("GET", "/pair/devices"), api("GET", "/runner")]); } catch (e) { el.innerHTML = `<h2>${title}</h2>`; return fail(e); }
+      try { [devs, pcs] = await Promise.all([api("GET", "/pair/devices"), api("GET", "/runner")]); } catch (e) { el.innerHTML = `${title}`; return fail(e); }
       if (S.setPage !== "devices") return;
       const ago = t => { const s = Math.max(0, (now() - t) / 1000); return s < 60 ? tr("just now") : s < 3600 ? tr("{0} min ago", Math.floor(s / 60)) : s < 86400 ? tr("{0} h ago", Math.floor(s / 3600)) : tr("{0} days ago", Math.floor(s / 86400)); };
-      el.innerHTML = `<h2>${title}</h2>` +
+      el.innerHTML = `${title}` +
         srow(tr("The console's address"), tr("Open it on a phone or PC on the same network, or scan the QR code in Settings › Phone & PC on the console."), `<code style="font-family:var(--mono);font-size:12px;color:var(--muted)">${esc(S.app.url || location.origin)}</code>`) +
         `<h3>${tr("OpenCode's phone app")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("In OpenCode's app for iPhone, add a server and scan this code: the app then works with the console's sessions. The phone must be on the same network as the console, or on a VPN such as Tailscale that reaches it. A code works once and for 10 minutes.")}</p>` +
         `<div class="appqr"><img id="appqr" alt="" width="168" height="168"><button class="btn ghost" id="appqrnew">${tr("Refresh")}</button></div>` +
@@ -4992,13 +5160,29 @@ async function settingsPage(page) {
       break;
     }
     case "shortcuts": {
-      const keys = [[tr("Send"), "Enter"], [tr("New line"), "Shift Enter"], [tr("Switch agent"), "Tab"], [tr("Stop the agent"), "Esc"], [tr("Search sessions, commands and settings"), "Ctrl K"], [tr("Changes, files and to-dos"), "Ctrl Shift R"], [tr("Sidebar"), "Ctrl Shift B"],
-        [tr("Last message again"), "↑"], [tr("Attach a file from the SD card"), "@"], [tr("Commands"), "/"], [tr("Run a shell command on the console"), "!"], [tr("Close a tab"), tr("Middle click")]];
-      el.innerHTML = `<h2>${title}</h2><div class="keys">` + keys.map(([l, k]) => srow(l, "", k.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join(" "))).join("") + `</div>`;
+      const keys = [[tr("General"), [[tr("Search sessions, commands and settings"), "Ctrl K"], [tr("Sidebar"), "Ctrl Shift B"], [tr("Changes, files and to-dos"), "Ctrl Shift R"]]],
+        [tr("Prompt"), [[tr("Send"), "Enter"], [tr("New line"), "Shift Enter"], [tr("Last message again"), "↑"], [tr("Attach a file from the SD card"), "@"], [tr("Commands"), "/"], [tr("Run a shell command on the console"), "!"]]],
+        [tr("Model and agent"), [[tr("Switch agent"), "Tab"]]],
+        [tr("Session"), [[tr("Stop the agent"), "Esc"], [tr("Close a tab"), tr("Middle click")]]]];
+      el.innerHTML = `${title}<label class="ssrch">${icon("magnifying-glass")}<input type="text" id="ksearch" placeholder="${tr("Search shortcuts")}" autocomplete="off"></label><div class="keys">` +
+        keys.map(([g, ks]) => `<h3>${g}</h3>` + ks.map(([l, k]) => srow(l, "", k.split(" ").map(x => `<kbd>${esc(x)}</kbd>`).join(" "))).join("")).join("") + `</div>`;
+      $("#ksearch").oninput = e => {
+        const q = e.target.value.toLowerCase();
+        el.querySelectorAll(".keys .slist").forEach(l => {
+          let any = false;
+          l.querySelectorAll(".srow").forEach(r => { const on = !q || r.textContent.toLowerCase().includes(q); r.style.display = on ? "" : "none"; any = any || on; });
+          l.style.display = l.previousElementSibling.style.display = any ? "" : "none";
+        });
+      };
       break;
     }
+    case "experimental":
+      el.innerHTML = `${title}` +
+        srow(tr("Expert mode"), tr("Auto-approve also covers system data (backed up first)."), tog("sexpert", c.expert_mode));
+      $("#sexpert").onchange = e => setConfig({ expert_mode: e.target.checked });
+      break;
     case "about":
-      el.innerHTML = `<h2>${title}</h2>` +
+      el.innerHTML = `${title}` +
         srow(esc(S.app.name || "OpenCodeNX") + " " + esc(S.app.version || ""), tr("An OpenCode-style coding agent for the Nintendo Switch, running on {0}.", esc(S.app.platform || tr("the console"))), "") +
         srow(tr("Data folder"), esc(S.app.data_dir || ""), "") +
         srow(tr("Updates"), `<span id="supd"></span><div id="supdtest" class="muted"></div>`, `<button class="btn" id="supdbtn">${tr("Check")}</button> <button class="btn" id="supdtbtn" title="${tr("Downloads the latest release and checks it; installs nothing")}">${tr("Test")}</button>`) +

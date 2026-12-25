@@ -151,6 +151,7 @@ a	Firmware	Firmware	Firmware	Firmware	Прошивка	固件	ファームウェ
 a	First	En premier	Primera	Als erstes	Первой	设为首个	先頭に
 a	Fix a TODO in the codebase	Corrige un TODO dans le code	Arregla un TODO del código	Erledige ein TODO im Code	Исправь какой-нибудь TODO в коде	修复代码中的一个 TODO	コードの TODO を一つ直して
 a	floating (drag its bar, or ZL + right stick)	flottant (faites glisser sa barre, ou ZL + stick droit)	flotante (arrastra su barra, o ZL + stick derecho)	schwebend (an der Leiste ziehen, oder ZL + rechter Stick)	плавающая (тяните за полоску или ZL + правый стик)	浮动（拖动顶栏，或 ZL + 右摇杆）	フローティング（バーをドラッグ、または ZL + 右スティック）
+a	Follow-up messages	Messages de relance	Mensajes siguientes	Weitere Nachrichten	Следующие сообщения	后续消息	追加のメッセージ
 a	Free models work without a key; the rest need one (X to connect).	Les modèles gratuits marchent sans clé ; les autres en demandent une (X pour connecter).	Los modelos gratis funcionan sin clave; el resto necesita una (X para conectar).	Kostenlose Modelle gehen ohne Schlüssel; der Rest braucht einen (X verbindet).	Бесплатные модели работают без ключа; остальным он нужен (X — подключить).	免费模型无需密钥；其余需要密钥（X 连接）。	無料モデルはキー不要です。他はキーが必要です（X で接続）。
 a	Free · 	Gratuit · 	Gratis · 	Kostenlos · 	Бесплатно · 	免费 · 	無料 · 
 a	FTP password (empty: none)	Mot de passe FTP (vide : aucun)	Contraseña FTP (vacía: ninguna)	FTP-Passwort (leer: keins)	Пароль FTP (пусто: без пароля)	FTP 密码（留空：无）	FTP パスワード（空欄：なし）
@@ -601,7 +602,6 @@ aw	Fast read-only subagent for finding files, searching contents and answering q
 aw	Files	Fichiers	Archivos	Dateien	Файлы	文件	ファイル
 aw	Finished	Terminé	Terminado	Abgeschlossen	Завершено	已完成	完了
 aw	Folder	Dossier	Carpeta	Ordner	Папка	文件夹	フォルダー
-aw	Follow-up messages	Messages de relance	Mensajes siguientes	Weitere Nachrichten	Следующие сообщения	后续消息	追加のメッセージ
 aw	free models work now; add a key for the rest	les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	los modelos gratis ya funcionan; añade una clave para el resto	kostenlose Modelle gehen schon; für den Rest einen Schlüssel hinzufügen	бесплатные модели уже работают; для остальных добавьте ключ	免费模型已可用；添加密钥可使用其余模型	無料モデルはすぐ使えます。他はキーを追加してください
 aw	General-purpose subagent for multi-step research and tasks. It works on its own from your prompt and reports back.	Sous-agent généraliste pour les recherches et tâches en plusieurs étapes. Il travaille seul à partir de votre message et fait son rapport.	Subagente general para investigaciones y tareas de varios pasos. Trabaja solo a partir de tu mensaje y presenta un informe.	Vielseitiger Subagent für Recherchen und Aufgaben in mehreren Schritten. Er arbeitet nach deiner Nachricht allein und berichtet dann.	Универсальный субагент для исследований и задач из нескольких шагов. Работает сам по вашему сообщению и присылает отчёт.	通用子代理，用于多步骤的研究和任务。它按你的消息独立工作，然后汇报。	複数の手順の調査や作業向けの汎用サブエージェント。メッセージをもとに独自に作業して報告します。
 aw	Help	Aide	Ayuda	Hilfe	Помощь	帮助	ヘルプ
@@ -848,8 +848,7 @@ w	A binary file or a folder: no diff to show.	Fichier binaire ou dossier : pas d
 w	A binary file: download it to open it.	Fichier binaire : téléchargez-le pour l'ouvrir.	Un archivo binario: descárgalo para abrirlo.	Eine Binärdatei: zum Öffnen herunterladen.	Двоичный файл: скачайте его, чтобы открыть.	二进制文件：下载后才能打开。	バイナリファイルです。開くにはダウンロードしてください。
 w	A game's own video: from Switch Frame Tap when it's installed (up to 1080p, 60 pictures a second), else the console's recorder (720p, 30). The HOME menu stays as pictures	La vidéo du jeu lui-même : celle de Switch Frame Tap s'il est installé (jusqu'à 1080p, 60 images par seconde), sinon celle de l'enregistreur de la console (720p, 30). Le menu HOME reste en images	El vídeo del propio juego: el de Switch Frame Tap si está instalado (hasta 1080p, 60 imágenes por segundo); si no, el de la grabadora de la consola (720p, 30). El menú HOME sigue en imágenes	Das Video des Spiels selbst: von Switch Frame Tap, wenn es installiert ist (bis 1080p, 60 Bilder pro Sekunde), sonst vom Rekorder der Konsole (720p, 30). Das HOME-Menü bleibt bei Einzelbildern	Видео самой игры: из Switch Frame Tap, если он установлен (до 1080p, 60 кадров в секунду), иначе из записи консоли (720p, 30). Меню HOME остаётся картинками	游戏本身的画面：装有 Switch Frame Tap 时由它提供（最高 1080p，每秒 60 帧），否则来自主机的录像功能（720p，30 帧）。HOME 菜单仍为图片	ゲーム自体の映像です。Switch Frame Tap があればそこから（最大 1080p、毎秒 60 コマ）、なければ本体の録画機能から（720p、30 コマ）。HOME メニューは静止画のままです
 w	a new session each run	une nouvelle session à chaque exécution	una sesión nueva en cada ejecución	jedes Mal eine neue Sitzung	новый сеанс при каждом запуске	每次运行新建一个会话	実行のたびに新しいセッション
-w	A short chime.	Un court carillon.	Un tono corto.	Ein kurzer Ton.	Короткий сигнал.	一声短提示音。	短いチャイム。
-w	A turn ends, in any session.	Un tour se termine, dans n'importe quelle session.	Termina un turno, en cualquier sesión.	Ein Zug endet, in irgendeiner Sitzung.	Завершился ход в любом сеансе.	任意会话中的一轮结束时。	どのセッションでも、ターンが終わったとき。
+w	A short chime with each notification.	Un court carillon à chaque notification.	Un breve sonido con cada notificación.	Ein kurzer Ton bei jeder Benachrichtigung.	Короткий сигнал при каждом уведомлении.	每条通知都会响一声。	通知ごとに短いチャイムを鳴らします。
 w	About	À propos	Acerca de	Über	О программе	关于	情報
 w	Active	Active	Activa	Aktiv	Активна	已启用	有効
 w	Add	Ajouter	Añadir	Hinzufügen	Добавить	添加	追加
@@ -857,6 +856,7 @@ w	Add a server	Ajouter un serveur	Añadir un servidor	Server hinzufügen	Доб�
 w	Add a server with OpenCodeNX	Ajouter un serveur avec OpenCodeNX	Añadir un servidor con OpenCodeNX	Server mit OpenCodeNX hinzufügen	Добавить сервер с помощью OpenCodeNX	使用 OpenCodeNX 添加服务器	OpenCodeNX でサーバーを追加
 w	Add an MCP server to my OpenCodeNX settings: 	Ajoute un serveur MCP à mes réglages OpenCodeNX : 	Añade un servidor MCP a mi configuración de OpenCodeNX: 	Füge meinen OpenCodeNX-Einstellungen einen MCP-Server hinzu: 	Добавь MCP-сервер в мои настройки OpenCodeNX: 	在我的 OpenCodeNX 设置中添加一个 MCP 服务器： 	OpenCodeNX の設定に MCP サーバーを追加して： 
 w	Add images and files	Ajouter des images et des fichiers	Añadir imágenes y archivos	Bilder und Dateien hinzufügen	Добавить изображения и файлы	添加图片和文件	画像やファイルを追加
+w	Add project	Ajouter un projet	Añadir proyecto	Projekt hinzufügen	Добавить проект	添加项目	プロジェクトを追加
 w	Add the console's address and token to opencodenx.json as {0}.	Ajoutez l'adresse et le jeton de la console à opencodenx.json, comme ceci : {0}.	Añade la dirección y el token de la consola a opencodenx.json así: {0}.	Trage Adresse und Token der Konsole so in opencodenx.json ein: {0}.	Добавьте адрес и токен консоли в opencodenx.json вот так: {0}.	把主机的地址和令牌写入 opencodenx.json，格式为 {0}。	本体のアドレスとトークンを opencodenx.json に {0} の形で追加してください。
 w	Added over time	Ajouts au fil du temps	Añadido con el tiempo	Im Lauf der Zeit hinzugefügt	Добавлено со временем	随时间增加	時間ごとの追加
 w	All done	Tout est fait	Todo hecho	Alles erledigt	Всё готово	全部完成	すべて完了
@@ -878,6 +878,7 @@ w	Auto-approve also covers system data (backed up first).	L'auto-approbation cou
 w	Automation created	Automatisation créée	Automatización creada	Automatisierung erstellt	Автоматизация создана	自动化已创建	オートメーションを作成しました
 w	Automation saved	Automatisation enregistrée	Automatización guardada	Automatisierung gespeichert	Автоматизация сохранена	自动化已保存	オートメーションを保存しました
 w	Automations	Automatisations	Automatizaciones	Automatisierungen	Автоматизации	自动化	オートメーション
+w	Back to app	Retour à l’application	Volver a la aplicación	Zurück zur App	Назад в приложение	返回应用	アプリに戻る
 w	Background task {0}: {1}	Tâche en arrière-plan {0} : {1}	Tarea en segundo plano {0}: {1}	Hintergrundaufgabe {0}: {1}	Фоновая задача {0}: {1}	后台任务 {0}：{1}	バックグラウンドタスク {0}：{1}
 w	Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work.	Les navigateurs ne les autorisent que sur les pages https et localhost, et la console sert du http simple sur votre réseau. Le titre et le son fonctionnent quand même.	Los navegadores solo las permiten en páginas https y localhost, y la consola sirve http simple en tu red. El título y el sonido siguen funcionando.	Browser erlauben sie nur auf https- und localhost-Seiten, und die Konsole liefert in deinem Netz einfaches http. Titel und Ton funktionieren trotzdem.	Браузеры разрешают их только на страницах https и localhost, а консоль отдаёт обычный http в вашей сети. Заголовок и звук всё равно работают.	浏览器只允许在 https 和 localhost 页面使用，而主机在你的网络上提供的是普通 http。标题和声音仍然有效。	ブラウザは https と localhost のページでのみ許可します。本体はネットワーク内で通常の http を使います。タイトルと音は使えます。
 w	Build	Build	Build	Build	Build	Build	Build
@@ -885,6 +886,7 @@ w	Cache hit {0}%	Cache réutilisé {0} %	Aciertos de caché {0} %	Cache-Treffer 
 w	Cache read	Lu depuis le cache	Leído de caché	Aus dem Cache gelesen	Прочитано из кэша	缓存读取	キャッシュ読み取り
 w	Cache write	Écrit dans le cache	Escrito en caché	In den Cache geschrieben	Записано в кэш	缓存写入	キャッシュ書き込み
 w	Change the theme	Changer de thème	Cambiar el tema	Design wechseln	Сменить тему	更换主题	テーマを変更
+w	Changed files	Fichiers modifiés	Archivos modificados	Geänderte Dateien	Изменённые файлы	已更改的文件	変更されたファイル
 w	Changed on the console while you were editing.	Modifié sur la console pendant votre édition.	Cambió en la consola mientras editabas.	Während du bearbeitet hast, auf der Konsole geändert.	Файл изменился на консоли, пока вы его правили.	编辑期间，主机上的文件已更改。	編集中に本体側で変更されました。
 w	Changes, files and to-dos	Modifications, fichiers et tâches à faire	Cambios, archivos y pendientes	Änderungen, Dateien und Aufgaben	Изменения, файлы и дела	更改、文件和待办	変更、ファイル、ToDo
 w	Changes, files and to-dos (Ctrl+Shift+R)	Modifications, fichiers et tâches à faire (Ctrl+Maj+R)	Cambios, archivos y pendientes (Ctrl+Mayús+R)	Änderungen, Dateien und Aufgaben (Strg+Umschalt+R)	Изменения, файлы и дела (Ctrl+Shift+R)	更改、文件和待办（Ctrl+Shift+R）	変更、ファイル、ToDo（Ctrl+Shift+R）
@@ -892,6 +894,8 @@ w	Check	Vérifier	Comprobar	Prüfen	Проверить	检查	確認
 w	Check how much space is left on the SD card and tell me if it’s under 2 GB	Vérifie l'espace libre sur la carte SD et dis-moi s'il reste moins de 2 Go	Mira cuánto espacio queda en la tarjeta SD y avísame si es menos de 2 GB	Prüfe, wie viel Platz auf der SD-Karte frei ist, und sag mir Bescheid, wenn es unter 2 GB sind	Проверь, сколько места осталось на SD-карте, и скажи, если меньше 2 ГБ	查看 SD 卡还剩多少空间，低于 2 GB 就告诉我	SD カードの空き容量を調べて、2 GB 未満なら教えて
 w	Checking…	Vérification…	Comprobando…	Prüfen…	Проверка…	检查中…	確認中…
 w	Choose agent (Tab)	Choisir un agent (Tab)	Elegir agente (Tab)	Agent wählen (Tab)	Выбрать агента (Tab)	选择代理 (Tab)	エージェントを選択 (Tab)
+w	Choose when to receive notifications and hear sounds	Choisissez quand recevoir des notifications et entendre des sons	Elige cuándo recibir notificaciones y escuchar sonidos	Wählen Sie aus, wann Sie Benachrichtigungen erhalten und Töne hören möchten	Выберите, когда получать уведомления и слышать звуки	选择接收通知和播放声音的时机	通知を受け取り、サウンドを鳴らすタイミングを選択します
+w	Choose which models appear in model picker	Les paramètres des modèles seront configurables ici.	La configuración de modelos estará disponible aquí.	Modelleinstellungen können hier konfiguriert werden.	Настройки моделей будут доступны здесь.	可在此处配置模型设置。	モデル設定は今後ここで構成できるようになります。
 w	claude.ai login failed	Échec de la connexion à claude.ai	Falló el inicio de sesión de claude.ai	claude.ai-Anmeldung fehlgeschlagen	Не удалось войти через claude.ai	claude.ai 登录失败	claude.ai へのログインに失敗しました
 w	Close a tab	Fermer un onglet	Cerrar una pestaña	Einen Tab schließen	Закрыть вкладку	关闭标签页	タブを閉じる
 w	Close the side panel	Fermer le panneau latéral	Cerrar el panel lateral	Seitenleiste rechts schließen	Закрыть боковую панель	关闭侧面板	サイドパネルを閉じる
@@ -900,12 +904,16 @@ w	Code font, by Anomaly, built on Iosevka (SIL OFL 1.1).	Police du code, par Ano
 w	Code from OpenRouter	Code d'OpenRouter	Código de OpenRouter	Code von OpenRouter	Код от OpenRouter	OpenRouter 的代码	OpenRouter のコード
 w	code or address	code ou adresse	código o dirección	Code oder Adresse	код или адрес	代码或地址	コードかアドレス
 w	Collapse all	Tout réduire	Contraer todo	Alle einklappen	Свернуть всё	全部收起	すべて折りたたむ
-w	Colour scheme	Mode de couleur	Esquema de color	Farbschema	Цветовая схема	配色方案	配色
+w	Collapse long messages	Replier les longs messages	Plegar mensajes largos	Lange Nachrichten einklappen	Сворачивать длинные сообщения	折叠长消息	長いメッセージを折りたたむ
+w	Color scheme	Schéma de couleurs	Esquema de color	Farbschema	Цветовая схема	配色方案	配色
+w	Comfortable	Confortable	Cómodo	Komfortabel	Средняя	舒适	標準
 w	Command	Commande	Comando	Befehl	Команда	命令	コマンド
 w	Compact	Compacter	Compactar	Komprimieren	Сжать	压缩	圧縮
 w	Completed	Terminée	Completada	Abgeschlossen	Завершена	已完成	完了
 w	Configuration file	Fichier de configuration	Archivo de configuración	Konfigurationsdatei	Файл конфигурации	配置文件	設定ファイル
 w	Connect a provider	Connecter un fournisseur	Conectar un proveedor	Anbieter verbinden	Подключить провайдера	连接提供商	プロバイダーを接続
+w	Connect a provider to choose its models.	Connectez un fournisseur pour choisir ses modèles.	Conecta un proveedor para elegir sus modelos.	Verbinde einen Anbieter, um seine Modelle auszuwählen.	Подключите провайдера, чтобы выбрать его модели.	连接提供商后即可选择其模型。	プロバイダーに接続すると、そのモデルを選べます。
+w	Connect and manage model providers	Les paramètres des fournisseurs seront configurables ici.	La configuración de proveedores estará disponible aquí.	Anbietereinstellungen können hier konfiguriert werden.	Настройки провайдеров будут доступны здесь.	可在此处配置提供商设置。	プロバイダー設定は今後ここで構成できるようになります。
 w	Connected to the console	Connecté à la console	Conectado a la consola	Mit der Konsole verbunden	Подключено к консоли	已连接到主机	本体に接続しました
 w	Connecting	Connexion	Conectando	Verbinde	Подключение	连接中	接続中
 w	Connecting…	Connexion…	Conectando…	Verbindung wird hergestellt…	Подключение…	正在连接…	接続中…
@@ -925,6 +933,8 @@ w	Couldn’t load automations.	Impossible de charger les automatisations.	No se 
 w	Create	Créer	Crear	Erstellen	Создать	创建	作成
 w	Create an automation	Créer une automatisation	Crear una automatización	Automatisierung erstellen	Создать автоматизацию	创建自动化	オートメーションを作成
 w	Credits	Crédits	Créditos	Mitwirkende	Авторы	致谢	クレジット
+w	Customize preferences and default behavior	Personnalisez les préférences et le comportement par défaut	Personaliza las preferencias y el comportamiento predeterminado	Einstellungen und Standardverhalten anpassen	Настройка параметров и поведения по умолчанию	自定义偏好设置和默认行为	設定とデフォルトの動作をカスタマイズ
+w	Customize theme and fonts	Personnaliser le thème et les polices	Personaliza el tema y las fuentes	Passen Sie Design und Schriftarten an	Настройте тему и шрифты	自定义主题和字体	テーマとフォントをカスタマイズします
 w	Dark	Sombre	Oscuro	Dunkel	Тёмная	深色	ダーク
 w	Date	Date	Fecha	Datum	Дата	日期	日付
 w	Default folder	Dossier par défaut	Carpeta predeterminada	Standardordner	Папка по умолчанию	默认文件夹	既定のフォルダー
@@ -945,7 +955,9 @@ w	Edit automation	Modifier l'automatisation	Editar la automatización	Automatisi
 w	Edit {0}	Modifier {0}	Editar {0}	{0} bearbeiten	Изменить {0}	编辑 {0}	{0} を編集
 w	Edited	Modifié	Editó	Bearbeitet	Изменено	已编辑	編集
 w	Empty folder	Dossier vide	Carpeta vacía	Leerer Ordner	Пустая папка	空文件夹	空のフォルダー
+w	Enable all models	Activer tous les modèles	Activar todos los modelos	Alle Modelle aktivieren	Включить все модели	启用所有模型	すべてのモデルを有効にする
 w	Environment	Environnement	Entorno	Umgebung	Окружение	环境变量	環境変数
+w	Errors	Erreurs	Errores	Fehler	Ошибки	错误	エラー
 w	Every	Toutes les	Cada	Alle	Каждые	每隔	間隔
 w	Every day	Tous les jours	Todos los días	Jeden Tag	Каждый день	每天	毎日
 w	Every day at {0}	Tous les jours à {0}	Todos los días a las {0}	Jeden Tag um {0}	Каждый день в {0}	每天 {0}	毎日 {0}
@@ -957,6 +969,7 @@ w	Every {0} days	Tous les {0} jours	Cada {0} días	Alle {0} Tage	Каждые {0
 w	Every {0} hours	Toutes les {0} heures	Cada {0} horas	Alle {0} Stunden	Каждые {0} ч	每 {0} 小时	{0} 時間ごと
 w	Every {0} minutes	Toutes les {0} minutes	Cada {0} minutos	Alle {0} Minuten	Каждые {0} мин	每 {0} 分钟	{0} 分ごと
 w	Expand all	Tout développer	Expandir todo	Alle ausklappen	Развернуть всё	全部展开	すべて展開
+w	Experimental	Expérimental	Experimental	Experimentell	Экспериментальный	实验	実験的
 w	Expert mode	Mode expert	Modo experto	Expertenmodus	Режим эксперта	专家模式	エキスパートモード
 w	Explored	Exploré	Exploró	Erkundet	Изучено	已探索	探索
 w	Exploring	Exploration	Explorando	Wird erkundet	Исследование	正在探索	探索中
@@ -965,7 +978,8 @@ w	Export as Markdown	Exporter en Markdown	Exportar como Markdown	Als Markdown ex
 w	Extensions	Extensions	Extensiones	Erweiterungen	Расширения	扩展	拡張機能
 w	Files this session creates, edits or deletes show up here, with what changed.	Les fichiers que cette session crée, modifie ou supprime s'affichent ici, avec ce qui a changé.	Los archivos que esta sesión crea, edita o elimina aparecen aquí, con lo que cambió.	Dateien, die diese Sitzung erstellt, bearbeitet oder löscht, erscheinen hier mit ihren Änderungen.	Здесь появляются файлы, которые этот сеанс создаёт, меняет или удаляет, и что в них изменилось.	此会话创建、编辑或删除的文件会显示在这里，并列出更改内容。	このセッションが作成、編集、削除したファイルと変更内容がここに表示されます。
 w	Finish	Terminer	Terminar	Abschließen	Завершить	完成	完了
-w	Folders	Dossiers	Carpetas	Ordner	Папки	文件夹	フォルダー
+w	Focused	Étroite	Enfocado	Fokussiert	Узкая	专注	集中
+w	Follow-up behavior	Comportement des relances	Comportamiento de los seguimientos	Verhalten bei Folgenachrichten	Поведение последующих сообщений	后续消息行为	フォローアップの動作
 w	For code, diffs and the terminal, in this browser. A font other than OpenMono and System has to be installed on this device.	Pour le code, les différences et le terminal, dans ce navigateur. Une police autre qu'OpenMono et Système doit être installée sur cet appareil.	Para el código, las diferencias y la terminal, en este navegador. Una fuente que no sea OpenMono o Sistema tiene que estar instalada en este dispositivo.	Für Code, Diffs und das Terminal, in diesem Browser. Eine andere Schrift als OpenMono und System muss auf diesem Gerät installiert sein.	Для кода, различий и терминала, в этом браузере. Шрифт, кроме OpenMono и системного, должен быть установлен на этом устройстве.	用于此浏览器中的代码、差异和终端。除 OpenMono 和系统字体外，其他字体需要已安装在此设备上。	このブラウザのコード、差分、ターミナル用。OpenMono とシステム以外のフォントは、この端末に入っている必要があります。
 w	For the OpenCode theme, in this browser.	Pour le thème OpenCode, dans ce navigateur.	Para el tema OpenCode, en este navegador.	Für das OpenCode-Design, in diesem Browser.	Для темы OpenCode, в этом браузере.	用于此浏览器中的 OpenCode 主题。	このブラウザでの OpenCode テーマ用。
 w	For this session and new ones. Tab switches it.	Pour cette session et les nouvelles. Tab permet d'en changer.	Para esta sesión y las nuevas. Tab lo cambia.	Für diese Sitzung und neue. Tab wechselt ihn.	Для этого сеанса и новых. Tab переключает его.	用于此会话和新会话，按 Tab 切换。	このセッションと新しいセッション用。Tab で切り替えます。
@@ -1008,11 +1022,11 @@ w	Input	Entrée	Entrada	Eingabe	Ввод	输入	入力
 w	Interface font	Police de l'interface	Fuente de la interfaz	Schrift der Oberfläche	Шрифт интерфейса	界面字体	画面のフォント
 w	Interface font, by The Inter Project Authors (SIL OFL 1.1).	Police de l'interface, par The Inter Project Authors (SIL OFL 1.1).	Fuente de la interfaz, de The Inter Project Authors (SIL OFL 1.1).	Schrift der Oberfläche, von The Inter Project Authors (SIL OFL 1.1).	Шрифт интерфейса от The Inter Project Authors (SIL OFL 1.1).	界面字体，由 The Inter Project Authors 制作（SIL OFL 1.1）。	画面のフォント。The Inter Project Authors 作（SIL OFL 1.1）。
 w	interrupted	interrompu	interrumpido	unterbrochen	прервано	已中断	中断
-w	It asks for permission or asks a question.	Il demande une autorisation ou pose une question.	Pide permiso o hace una pregunta.	Er bittet um Erlaubnis oder stellt eine Frage.	Он просит разрешение или задаёт вопрос.	它请求权限或提出问题时。	許可を求めたとき、または質問したとき。
 w	It starts with the console once it's on.	Il démarre avec la console une fois activé.	Arranca con la consola una vez activado.	Es startet mit der Konsole, sobald es an ist.	Включённый, он запускается вместе с консолью.	开启后会随主机启动。	オンにすると本体と一緒に起動します。
 w	It will be removed from the SD card with its history.	Elle sera retirée de la carte SD avec son historique.	Se quitará de la tarjeta SD con su historial.	Sie wird mit ihrem Verlauf von der SD-Karte entfernt.	Он будет удалён с SD-карты вместе с историей.	它和它的历史记录会从 SD 卡中移除。	履歴ごと SD カードから削除されます。
 w	Keep mine	Garder la mienne	Conservar la mía	Meine behalten	Оставить мою	保留我的	自分の版を残す
 w	Keep the sessions you open as tabs at the top. Off: switch from the sidebar's list, and only the open session shows there.	Garde les sessions ouvertes en onglets en haut. Désactivé : changez de session depuis la liste latérale, et seule la session ouverte s'affiche là.	Mantiene las sesiones que abres como pestañas arriba. Desactivado: cambia desde la lista lateral, y allí solo aparece la sesión abierta.	Geöffnete Sitzungen bleiben oben als Tabs. Aus: Wechsle über die Liste der Seitenleiste; oben steht dann nur die offene Sitzung.	Открытые сеансы остаются вкладками вверху. Выключено: переключайтесь через список сбоку, а вверху будет только открытый сеанс.	把打开的会话作为标签页留在顶部。关闭时：从侧栏列表切换，顶部只显示当前会话。	開いたセッションを上のタブに残します。オフ：サイドバーの一覧で切り替え、上には開いているセッションだけを表示します。
+w	Keyboard shortcuts for common actions	Raccourcis clavier des actions courantes	Atajos de teclado para acciones comunes	Tastenkürzel für häufige Aktionen	Сочетания клавиш для частых действий	常用操作的键盘快捷键	よく使う操作のキーボードショートカット
 w	Keys	Touches	Teclas	Tasten	Клавиши	按键	キー
 w	Keys are saved on the console, in auth.json on the SD card. Free OpenCode models work without one.	Les clés sont enregistrées sur la console, dans auth.json sur la carte SD. Les modèles gratuits d'OpenCode marchent sans clé.	Las claves se guardan en la consola, en auth.json de la tarjeta SD. Los modelos gratuitos de OpenCode funcionan sin clave.	Schlüssel werden auf der Konsole gespeichert, in auth.json auf der SD-Karte. Kostenlose OpenCode-Modelle funktionieren ohne.	Ключи хранятся на консоли, в auth.json на SD-карте. Бесплатные модели OpenCode работают без ключа.	密钥保存在主机上，即 SD 卡的 auth.json 中。OpenCode 的免费模型无需密钥。	キーは本体（SD カードの auth.json）に保存されます。OpenCode の無料モデルはキーなしで使えます。
 w	Keys go to the console as a USB keyboard, for text fields	Les touches vont à la console comme un clavier USB, pour les champs de texte	Las teclas van a la consola como un teclado USB, para los campos de texto	Tasten gehen als USB-Tastatur an die Konsole, für Textfelder	Клавиши передаются консоли как с USB-клавиатуры, для текстовых полей	按键会以 USB 键盘的形式发送到主机，用于文本框	キー入力を USB キーボードとして本体に送ります（入力欄用）
@@ -1023,22 +1037,27 @@ w	Last run	Dernière exécution	Última ejecución	Letzter Lauf	Последни
 w	Last run failed	La dernière exécution a échoué	La última ejecución falló	Letzter Lauf fehlgeschlagen	Последний запуск не удался	上次运行失败	前回の実行に失敗しました
 w	Licence	Licence	Licencia	Lizenz	Лицензия	许可证	ライセンス
 w	Light	Clair	Claro	Hell	Светлая	浅色	ライト
+w	List the files each turn changed when it finishes	Lister les fichiers modifiés par chaque tour une fois celui-ci terminé	Listar los archivos que cambió cada turno al terminar	Die in einer Runde geänderten Dateien nach deren Abschluss auflisten	Показывать файлы, изменённые за ход, после его завершения	每轮结束时列出该轮更改的文件	各ターンの完了時に、そのターンで変更されたファイルを一覧表示します
 w	Live	En direct	En vivo	Live	Прямой эфир	实时	ライブ
 w	Live connection	Connexion en direct	Conexión en vivo	Live-Verbindung	Соединение с консолью	实时连接	ライブ接続
 w	Local network	Réseau local	Red local	Lokales Netzwerk	Локальная сеть	本地网络	ローカルネットワーク
 w	Local: a command the console runs	Local : une commande que la console exécute	Local: un comando que ejecuta la consola	Lokal: ein Befehl, den die Konsole ausführt	Локальный: команда, которую запускает консоль	本地：由主机运行的命令	ローカル：本体が実行するコマンド
 w	Log in	Se connecter	Iniciar sesión	Anmelden	Войти	登录	ログイン
 w	log in with claude.ai or add a key	se connecter avec claude.ai ou ajouter une clé	inicia sesión con claude.ai o añade una clave	mit claude.ai anmelden oder einen Schlüssel hinzufügen	войти через claude.ai или добавить ключ	用 claude.ai 登录或添加密钥	claude.ai でログインするかキーを追加
+w	Make text and controls larger across the app	Agrandir le texte et les commandes dans toute l’application	Agranda el texto y los controles en toda la aplicación	Text und Bedienelemente in der gesamten App vergrößern	Увеличить текст и элементы управления во всём приложении	放大整个应用中的文字和控件	アプリ全体のテキストとコントロールを大きくします
 w	Making edits	Application des modifications	Realizando ediciones	Änderungen werden vorgenommen	Внесение изменений	正在修改	編集を実行中
 w	Making it…	Création…	Creando…	Wird erstellt…	Создаётся…	正在生成…	作成中…
+w	Manage extensions available on the console	Gérez les extensions disponibles sur la console	Gestiona las extensiones disponibles en la consola	Erweiterungen auf der Konsole verwalten	Управление расширениями на консоли	管理主机上可用的扩展	本体で使える拡張機能を管理
 w	Messages	Messages	Mensajes	Nachrichten	Сообщения	消息	メッセージ
 w	Middle click	Clic du milieu	Clic central	Mittelklick	Щелчок средней кнопкой	中键点击	中クリック
 w	minutes	minutes	minutos	Minuten	мин	分钟	分
+w	Model and agent	Modèle et agent	Modelo y agente	Modell und Agent	Модель и агент	模型与智能体	モデルとエージェント
 w	Model id	Identifiant du modèle	Identificador del modelo	Modell-ID	Идентификатор модели	模型 ID	モデル ID
 w	Model variant (ctrl+t)	Variante du modèle (Ctrl+T)	Variante del modelo (Ctrl+T)	Modellvariante (Strg+T)	Вариант модели (Ctrl+T)	模型变体（Ctrl+T）	モデルのバリアント（Ctrl+T）
 w	Mon	Lun	Lun	Mo	Пн	周一	月
 w	Morning check	Vérification du matin	Revisión matutina	Morgendliche Prüfung	Утренняя проверка	早间检查	朝のチェック
 w	Name	Nom	Nombre	Name	Имя	名称	名前
+w	Narrower lines are easier to scan. Wider lines show more at once	Des lignes plus étroites se parcourent plus facilement. Des lignes plus larges en montrent davantage à la fois	Las líneas estrechas se leen más rápido. Las anchas muestran más a la vez	Schmalere Zeilen lassen sich leichter überfliegen. Breitere Zeilen zeigen mehr auf einmal	Узкие строки легче просматривать. Широкие показывают больше за раз	较窄的行更易于浏览，较宽的行一次可显示更多内容	狭いほど読みやすく、広いほど一度に多くを表示できます
 w	Needs you	Attend votre réponse	Te necesita	Braucht dich	Ждёт вас	需要你处理	対応が必要です
 w	New automation	Nouvelle automatisation	Nueva automatización	Neue Automatisierung	Новая автоматизация	新建自动化	新しいオートメーション
 w	New file	Nouveau fichier	Archivo nuevo	Neue Datei	Новый файл	新建文件	新しいファイル
@@ -1060,6 +1079,7 @@ w	No diff to show.	Pas de différences à afficher.	No hay diferencias que mostr
 w	No folders here	Aucun dossier ici	No hay carpetas aquí	Keine Ordner hier	Папок здесь нет	这里没有文件夹	ここにフォルダーはありません
 w	No MCP servers configured	Aucun serveur MCP configuré	No hay servidores MCP configurados	Keine MCP-Server konfiguriert	MCP-серверы не настроены	未配置 MCP 服务器	MCP サーバーは設定されていません
 w	No plugins configured	Aucun plugin configuré	No hay plugins configurados	Keine Plugins konfiguriert	Плагины не настроены	未配置插件	プラグインは設定されていません
+w	No results for {0}	Aucun résultat pour {0}	No hay resultados para {0}	Keine Ergebnisse für {0}	Нет результатов для {0}	没有与 {0} 相关的结果	{0} の結果はありません
 w	No sessions match.	Aucune session ne correspond.	Ninguna sesión coincide.	Keine Sitzung passt.	Подходящих сеансов нет.	没有匹配的会话。	一致するセッションはありません。
 w	No sessions yet.	Aucune session.	Aún no hay sesiones.	Noch keine Sitzungen.	Сеансов пока нет.	还没有会话。	セッションはまだありません。
 w	No sessions yet. Start one with “New session”.	Aucune session. Commencez avec « Nouvelle session ».	Aún no hay sesiones. Empieza una con «Nueva sesión».	Noch keine Sitzungen. Starte eine mit „Neue Sitzung“.	Сеансов пока нет. Начните с «Новый сеанс».	还没有会话。点“新会话”开始。	セッションはまだありません。「新しいセッション」から始めてください。
@@ -1095,10 +1115,13 @@ w	Open the session	Ouvrir la session	Abrir la sesión	Sitzung öffnen	Откры
 w	Open the whole output	Ouvrir toute la sortie	Abrir toda la salida	Ganze Ausgabe öffnen	Открыть весь вывод	打开完整输出	出力全体を開く
 w	Open {0}	Ouvrir {0}	Abrir {0}	{0} öffnen	Открыть {0}	打开 {0}	{0} を開く
 w	Open {0}'s key page	Ouvrez la page des clés de {0}	Abre la página de claves de {0}	Öffne die Schlüsselseite von {0}	Откройте страницу ключей {0}	打开 {0} 的密钥页面	{0} のキーのページを開き
+w	OpenCodeNX, OpenCode for the Nintendo Switch	OpenCodeNX, OpenCode pour la Nintendo Switch	OpenCodeNX, OpenCode para Nintendo Switch	OpenCodeNX, OpenCode für die Nintendo Switch	OpenCodeNX — OpenCode для Nintendo Switch	OpenCodeNX：适用于 Nintendo Switch 的 OpenCode	OpenCodeNX：Nintendo Switch 向けの OpenCode
 w	OpenRouter is connected on the console	OpenRouter est connecté sur la console	OpenRouter está conectado en la consola	OpenRouter ist auf der Konsole verbunden	OpenRouter подключён на консоли	OpenRouter 已在主机上连接	本体で OpenRouter に接続しました
 w	Or type your own answer	Ou tapez votre propre réponse	O escribe tu propia respuesta	Oder tippe eine eigene Antwort	Или введите свой ответ	或输入你自己的回答	または自分の答えを入力
 w	Other sessions	Autres sessions	Otras sesiones	Andere Sitzungen	Другие сеансы	其他会话	他のセッション
 w	Output	Sortie	Salida	Ausgabe	Вывод	输出	出力
+w	Pages	Pages	paginas	Seiten	Страницы	页面	ページ
+w	Pair phones, browsers and PCs with the console	Associez téléphones, navigateurs et PC à la console	Vincula teléfonos, navegadores y PC con la consola	Telefone, Browser und PCs mit der Konsole koppeln	Сопряжение телефонов, браузеров и ПК с консолью	将手机、浏览器和电脑与主机配对	スマホ、ブラウザー、PC を本体とペアリング
 w	pairing failed	échec de l'association	falló la vinculación	Koppeln fehlgeschlagen	не удалось связать	配对失败	ペアリングに失敗しました
 w	Paste it here and press Save. It goes straight to the console (auth.json on the SD card).	Collez-la ici et appuyez sur Enregistrer. Elle va directement sur la console (auth.json sur la carte SD).	Pégala aquí y pulsa Guardar. Va directa a la consola (auth.json en la tarjeta SD).	Füge ihn hier ein und drücke Speichern. Er geht direkt an die Konsole (auth.json auf der SD-Karte).	Вставьте его сюда и нажмите «Сохранить». Он сразу попадёт на консоль (auth.json на SD-карте).	粘贴到这里并按“保存”。它会直接发送到主机（SD 卡上的 auth.json）。	ここに貼り付けて「保存」を押します。本体（SD カードの auth.json）に直接送られます。
 w	Paste the API key. It is saved in auth.json on the SD card.	Collez la clé API. Elle est enregistrée dans auth.json sur la carte SD.	Pega la clave API. Se guarda en auth.json en la tarjeta SD.	Füge den API-Schlüssel ein. Er wird in auth.json auf der SD-Karte gespeichert.	Вставьте ключ API. Он хранится в auth.json на SD-карте.	粘贴 API 密钥。它保存在 SD 卡的 auth.json 中。	API キーを貼り付けてください。SD カードの auth.json に保存されます。
@@ -1106,24 +1129,30 @@ w	Path	Chemin	Ruta	Pfad	Путь	路径	パス
 w	Pause	Mettre en pause	Pausar	Pausieren	Приостановить	暂停	一時停止
 w	Paused	En pause	En pausa	Pausiert	Приостановлена	已暂停	一時停止中
 w	Permission required	Permission requise	Permiso requerido	Berechtigung erforderlich	Требуется разрешение	需要权限	権限が必要です
+w	Permissions	Permissions	Permisos	Berechtigungen	Разрешения	权限	権限
 w	Pick a model	Choisir un modèle	Elige un modelo	Modell wählen	Выберите модель	选择模型	モデルを選択
 w	Picture	Image	Imagen	Bild	Картинка	图片	画像
 w	Pin	Épingler	Fijar	Anheften	Закрепить	置顶	ピン留め
 w	Pinned	Épinglées	Fijadas	Angeheftet	Закреплённые	已置顶	ピン留め済み
 w	Places	Emplacements	Lugares	Orte	Места	位置	場所
 w	Plugins	Plugins	Plugins	Plugins	Плагины	插件	プラグイン
+w	Preferences	Préférences	Preferencias	Präferenzen	Предпочтения	偏好设置	環境設定
 w	Press {0}	Appuyer sur {0}	Pulsar {0}	{0} drücken	Нажать {0}	按下 {0}	{0} を押す
 w	Press {0} to search sessions, commands and settings	Appuyez sur {0} pour chercher des sessions, des commandes et des paramètres	Pulsa {0} para buscar sesiones, comandos y ajustes	Drücke {0}, um Sitzungen, Befehle und Einstellungen zu suchen	Нажмите {0}, чтобы искать сеансы, команды и настройки	按 {0} 搜索会话、命令和设置	{0} でセッション、コマンド、設定を検索
 w	Press {0} to switch agent (Build ⇄ Plan)	Appuyez sur {0} pour changer d'agent (Build ⇄ Plan)	Pulsa {0} para cambiar de agente (Build ⇄ Plan)	Drücke {0}, um den Agenten zu wechseln (Build ⇄ Plan)	Нажмите {0}, чтобы сменить агента (Build ⇄ Plan)	按 {0} 切换代理（Build ⇄ Plan）	{0} でエージェントを切り替え（Build ⇄ Plan）
 w	Previous 7 days	7 derniers jours	Últimos 7 días	Letzte 7 Tage	Последние 7 дней	过去 7 天	過去 7 日間
 w	Projects	Projets	Proyectos	Projekte	Проекты	项目	プロジェクト
+w	Prompt	Invite	Prompt	Prompt	Промпт	Prompt	プロンプト
 w	Providers	Fournisseurs	Proveedores	Anbieter	Провайдеры	提供商	プロバイダー
+w	Questions	Questions	Preguntas	Fragen	Вопросы	问题	質問
 w	Queue	Mettre en attente	Poner en cola	In Warteschlange stellen	Поставить в очередь	加入队列	キューに追加
 w	Ran	Exécuté	Ejecutó	Ausgeführt	Выполнено	已运行	実行
 w	Read-only: {0}	Lecture seule : {0}	Solo lectura: {0}	Nur lesen: {0}	Только чтение: {0}	只读：{0}	読み取り専用：{0}
 w	Reasoning	Raisonnement	Razonamiento	Reasoning	Рассуждение	推理	推論
 w	reasoning	réflexion	razonamiento	Denken	размышления	推理	推論
 w	Reconnecting…	Reconnexion…	Reconectando…	Verbinde neu…	Переподключение…	正在重新连接…	再接続中…
+w	Reduce animations or match your system	Réduire les animations ou suivre le réglage du système	Reduce las animaciones o sigue la configuración del sistema	Animationen reduzieren oder an das System anpassen	Сократить анимации или следовать настройкам системы	减弱动画效果，或跟随系统设置	アニメーションを減らすか、システム設定に合わせます
+w	Reduce motion	Réduire les animations	Reducir movimiento	Bewegung reduzieren	Уменьшить движение	减弱动态效果	モーションを減らす
 w	Refresh	Actualiser	Actualizar	Aktualisieren	Обновить	刷新	更新
 w	Reject with a message…	Refuser avec un message…	Rechazar con un mensaje…	Mit Nachricht ablehnen…	Отклонить с сообщением…	拒绝并附上消息…	メッセージを付けて拒否…
 w	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
@@ -1153,6 +1182,7 @@ w	Search models	Rechercher des modèles	Buscar modelos	Modelle durchsuchen	По�
 w	Search providers	Rechercher des fournisseurs	Buscar proveedores	Anbieter durchsuchen	Поиск провайдеров	搜索提供商	プロバイダーを検索
 w	Search sessions	Rechercher des sessions	Buscar sesiones	Sitzungen durchsuchen	Поиск сеансов	搜索会话	セッションを検索
 w	Search sessions, commands and settings	Rechercher des sessions, commandes et paramètres	Buscar sesiones, comandos y ajustes	Sitzungen, Befehle und Einstellungen suchen	Поиск сеансов, команд и настроек	搜索会话、命令和设置	セッション、コマンド、設定を検索
+w	Search shortcuts	Rechercher des raccourcis	Buscar atajos	Tastenkürzel suchen	Поиск горячих клавиш	搜索快捷键	ショートカットを検索
 w	Search {0} models	Rechercher un modèle {0}	Buscar modelos de {0}	{0}-Modelle suchen	Поиск моделей {0}	搜索 {0} 模型	{0} のモデルを検索
 w	Seen {0}	Vu {0}	Visto {0}	Gesehen {0}	Был {0}	上次在线：{0}	最終：{0}
 w	Send (Enter)	Envoyer (Entrée)	Enviar (Intro)	Senden (Enter)	Отправить (Enter)	发送（Enter）	送信（Enter）
@@ -1163,6 +1193,7 @@ w	Server saved	Serveur enregistré	Servidor guardado	Server gespeichert	Серв
 w	Session actions	Actions de la session	Acciones de la sesión	Aktionen der Sitzung	Действия с сеансом	会话操作	セッションの操作
 w	Session tabs	Onglets des sessions	Pestañas de sesiones	Sitzungs-Tabs	Вкладки сеансов	会话标签页	セッションのタブ
 w	Set in {0}	Défini dans {0}	Definido en {0}	Festgelegt in {0}	Задан в {0}	在 {0} 中设置	{0} で設定
+w	Settings results	Résultats des paramètres	Resultados de la configuración	Einstellungsergebnisse	Результаты настроек	设置结果	設定の結果
 w	Settings: {0}	Paramètres : {0}	Ajustes: {0}	Einstellungen: {0}	Настройки: {0}	设置：{0}	設定：{0}
 w	Setup and rules	Configuration et règles	Configuración y reglas	Einrichtung und Regeln	Настройка и правила	设置与规则	セットアップとルール
 w	Shared with the console.	Partagé avec la console.	Compartido con la consola.	Mit der Konsole geteilt.	Общая с консолью.	与主机共用。	本体と共通です。
@@ -1170,7 +1201,9 @@ w	Shell	Shell	Shell	Shell	Оболочка	Shell	シェル
 w	Shell command	Commande shell	Comando de shell	Shell-Befehl	Команда оболочки	Shell 命令	シェルコマンド
 w	Shortcuts	Raccourcis	Atajos	Tastenkombinationen	Горячие клавиши	快捷键	ショートカット
 w	Show	Afficher	Mostrar	Anzeigen	Показать	显示	表示
+w	Show agent	Agents personnalisés	Mostrar agente	Agent anzeigen	Выбор агента	显示智能体	エージェントを表示
 w	Show sessions	Afficher les sessions	Mostrar las sesiones	Sitzungen anzeigen	Показать сеансы	显示会话	セッションを表示
+w	Show the first few lines. Expand to read your full message.	Replier vos messages au-delà de 12 lignes derrière un bouton Lire la suite	Pliega tus mensajes de más de 12 líneas tras un botón Leer más	Ihre Nachrichten ab 12 Zeilen hinter einer Schaltfläche „Mehr lesen“ einklappen	Сворачивать ваши сообщения длиннее 12 строк под кнопку «Читать далее»	将你超过 12 行的消息折叠到“展开阅读”按钮后	12行を超えるメッセージを「続きを読む」ボタンで折りたたみます
 w	Show the model's reasoning, folded, above its answer.	Affiche la réflexion du modèle, repliée, au-dessus de sa réponse.	Muestra el razonamiento del modelo, plegado, encima de su respuesta.	Zeigt das Denken des Modells eingeklappt über seiner Antwort.	Показывать размышления модели в свёрнутом виде над её ответом.	在回答上方折叠显示模型的思考过程。	モデルの思考を折りたたんで回答の上に表示します。
 w	Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).	Affiche les modifications, fichiers et tâches à faire de la session à côté de la discussion (Ctrl Maj R).	Muestra los cambios, archivos y pendientes de la sesión junto al chat (Ctrl Mayús R).	Zeigt Änderungen, Dateien und Aufgaben der Sitzung neben dem Chat (Strg Umschalt R).	Показывать изменения, файлы и дела сеанса рядом с чатом (Ctrl Shift R).	在聊天旁显示会话的更改、文件和待办（Ctrl Shift R）。	セッションの変更、ファイル、ToDo をチャットの横に表示します（Ctrl Shift R）。
 w	Show tool details	Afficher les détails des outils	Mostrar los detalles de las herramientas	Werkzeugdetails anzeigen	Показывать подробности инструментов	显示工具详情	ツールの詳細を表示
@@ -1185,6 +1218,8 @@ w	Signed-in browsers	Navigateurs connectés	Navegadores con sesión iniciada	Ang
 w	simulated	simulée	simulada	simuliert	симуляция	模拟	シミュレーション
 w	Skills	Compétences	Habilidades	Fähigkeiten	Навыки	技能	スキル
 w	Sound	Son	Sonido	Ton	Звук	声音	音
+w	Sound effects	Effets sonores	Efectos de sonido	Soundeffekte	Звуковые эффекты	音效	効果音
+w	Spellcheck	Vérification orthographique	Revisión ortográfica	Rechtschreibprüfung	Проверка орфографии	拼写检查	スペルチェック
 w	Start a new session	Commencer une nouvelle session	Empezar una sesión nueva	Eine neue Sitzung starten	Начать новый сеанс	开始新会话	新しいセッションを始める
 w	Start it	Le démarrer	Iniciarlo	Starten	Запустить	启动	起動
 w	Start with {0} to run a shell command on the console	Commencez par {0} pour lancer une commande shell sur la console	Empieza con {0} para ejecutar un comando de shell en la consola	Beginne mit {0}, um einen Shell-Befehl auf der Konsole auszuführen	Начните с {0}, чтобы выполнить команду оболочки на консоли	以 {0} 开头可在主机上运行 shell 命令	{0} で始めると本体でシェルコマンドを実行
@@ -1196,6 +1231,7 @@ w	Stop Task	Arrêter la tâche	Detener tarea	Aufgabe stoppen	Остановит�
 w	Stop the agent	Arrêter l'agent	Detener al agente	Den Agenten stoppen	Остановить агента	停止代理	エージェントを停止
 w	Summarize to free context	Résumer pour libérer du contexte	Resumir para liberar contexto	Zusammenfassen, um Kontext freizugeben	Кратко пересказать, чтобы освободить контекст	总结以释放上下文	要約してコンテキストを空ける
 w	Sun	Dim	Dom	So	Вс	周日	日
+w	Switch between agents in the composer. When hidden, defaults to Build agent.	Afficher le sélecteur d'agent dans la zone de saisie	Cambiar de agente en el editor. Si se oculta, se usa el agente Build de forma predeterminada.	Im Eingabebereich zwischen Agenten wechseln. Ist die Auswahl ausgeblendet, wird standardmäßig der Build-Agent verwendet.	Показывать переключатель агентов в редакторе запросов. Если он скрыт, по умолчанию используется агент Build.	在输入框中切换智能体。隐藏时默认使用 Build 智能体。	コンポーザーでエージェントを切り替えます。非表示の場合は、デフォルトでBuildエージェントが使用されます。
 w	Switch model variant (show/hide: thinking text)	Changer la variante du modèle (show/hide : texte de réflexion)	Cambiar la variante del modelo (show/hide: texto del razonamiento)	Modellvariante wechseln (show/hide: Denktext)	Сменить вариант модели (show/hide: текст размышлений)	切换模型变体（show/hide：思考文本）	モデルのバリアントを切り替え（show/hide：思考の表示）
 w	System and tools	Système et outils	Sistema y herramientas	System und Werkzeuge	Система и инструменты	系统与工具	システムとツール
 w	System data · backed up first	Données système · sauvegardées d'abord	Datos del sistema · con copia previa	Systemdaten · vorher gesichert	Системные данные · сначала копия	系统数据 · 先备份	システムデータ · 先にバックアップ
@@ -1213,6 +1249,7 @@ w	The agent asks for permission	L'agent demande une autorisation	El agente pide 
 w	The agent doesn't ask before running tools. Power and loops still ask.	L'agent ne demande pas avant de lancer des outils. L'alimentation et les boucles demandent toujours.	El agente no pregunta antes de usar herramientas. La energía y los bucles siguen preguntando.	Der Agent fragt nicht, bevor er Werkzeuge benutzt. Energie und Schleifen fragen weiterhin.	Агент не спрашивает перед запуском инструментов. Питание и циклы всё равно спрашивают.	代理运行工具前不再询问。电源和循环仍会询问。	エージェントは確認なしでツールを実行します。電源とループは引き続き確認します。
 w	The agent finished	L'agent a terminé	El agente terminó	Der Agent ist fertig	Агент закончил	代理已完成	エージェントが完了しました
 w	The agent has a question	L'agent a une question	El agente tiene una pregunta	Der Agent hat eine Frage	У агента вопрос	代理有一个问题	エージェントから質問があります
+w	The agent hit an error	L'agent a rencontré une erreur	El agente encontró un error	Beim Agenten ist ein Fehler aufgetreten	Агент столкнулся с ошибкой	智能体遇到了错误	エージェントでエラーが発生しました
 w	The agent sees the screen, presses buttons and reads game memory. Needs Atmosphère.	L'agent voit l'écran, appuie sur les boutons et lit la mémoire du jeu. Nécessite Atmosphère.	El agente ve la pantalla, pulsa botones y lee la memoria del juego. Necesita Atmosphère.	Der Agent sieht den Bildschirm, drückt Tasten und liest den Spielspeicher. Braucht Atmosphère.	Агент видит экран, нажимает кнопки и читает память игры. Нужна Atmosphère.	代理可以查看屏幕、按按钮并读取游戏内存。需要 Atmosphère。	エージェントが画面を見て、ボタンを押し、ゲームのメモリを読みます。Atmosphère が必要です。
 w	The agent’s model	Le modèle de l'agent	El modelo del agente	Das Modell des Agenten	Модель агента	代理的模型	エージェントのモデル
 w	The code was rejected (wrong, used, or expired). Codes expire within about a minute. Start over?	Le code a été refusé (faux, déjà utilisé ou expiré). Les codes expirent au bout d'une minute environ. Recommencer ?	El código fue rechazado (incorrecto, usado o caducado). Los códigos caducan en un minuto más o menos. ¿Empezar de nuevo?	Der Code wurde abgelehnt (falsch, benutzt oder abgelaufen). Codes laufen nach etwa einer Minute ab. Neu beginnen?	Код отклонён (неверный, уже использован или истёк). Коды действуют около минуты. Начать заново?	代码被拒绝（错误、已使用或已过期）。代码约一分钟后过期。重新开始？	コードが拒否されました（間違い、使用済み、期限切れ）。コードは約 1 分で期限切れになります。やり直しますか？
@@ -1248,6 +1285,8 @@ w	This session works there from now on, and new sessions start there.	Cette sess
 w	Thoughts	Pensées	Pensamientos	Gedanken	Мысли	思考	思考
 w	Thu	Jeu	Jue	Do	Чт	周四	木
 w	Time	Heure	Hora	Uhrzeit	Время	时间	時刻
+w	Timeline	Chronologie	Cronología	Timeline	Хронология	时间表	タイムライン
+w	Timeline width	Largeur de la chronologie	Ancho de la cronología	Timeline-Breite	Ширина хронологии	时间线宽度	タイムラインの幅
 w	To-dos	À faire	Pendientes	Aufgaben	Дела	待办	ToDo
 w	Today	Aujourd'hui	Hoy	Heute	Сегодня	今天	今日
 w	Toggle sidebar	Afficher ou masquer la barre latérale	Mostrar u ocultar barra lateral	Seitenleiste umschalten	Переключить боковую панель	切换侧边栏	サイドバーの切り替え
@@ -1255,6 +1294,7 @@ w	Toggle tool details	Afficher ou masquer les détails des outils	Mostrar u ocul
 w	Too big to edit here: showing the first {0}.	Trop gros pour être modifié ici : voici les premiers {0}.	Demasiado grande para editarlo aquí: se muestran los primeros {0}.	Zu groß, um es hier zu bearbeiten: die ersten {0} werden gezeigt.	Слишком большой, чтобы править здесь: показано начало, {0}.	文件太大，无法在此编辑：仅显示前 {0}。	大きすぎてここでは編集できません。先頭の {0} を表示しています。
 w	Too big to show here.	Trop gros pour être affiché ici.	Demasiado grande para mostrarlo aquí.	Zu groß, um es hier anzuzeigen.	Слишком большой, чтобы показать здесь.	太大，无法在此显示。	大きすぎてここでは表示できません。
 w	Tool calls	Appels d'outils	Llamadas a herramientas	Werkzeugaufrufe	Вызовы инструментов	工具调用	ツール呼び出し
+w	Try experimental features	Essayer les fonctionnalités expérimentales	Prueba funciones experimentales	Experimentelle Funktionen ausprobieren	Попробуйте экспериментальные функции	尝试实验性功能	実験的な機能を試す
 w	Tue	Mar	Mar	Di	Вт	周二	火
 w	Turn off	Désactiver	Desactivar	Ausschalten	Выключить	关闭	オフにする
 w	Turn on	Activer	Activar	Einschalten	Включить	开启	オンにする
@@ -1262,6 +1302,7 @@ w	Type a code instead	Taper plutôt un code	Escribir un código	Stattdessen eine
 w	Type on the console	Écrire sur la console	Escribir en la consola	Auf der Konsole tippen	Печатать на консоли	在主机上输入	本体に文字を入力
 w	Type {0} for commands: /new, /undo, /models, /compact, /init…	Tapez {0} pour les commandes : /new, /undo, /models, /compact, /init…	Escribe {0} para los comandos: /new, /undo, /models, /compact, /init…	Tippe {0} für Befehle: /new, /undo, /models, /compact, /init…	Введите {0}, чтобы открыть команды: /new, /undo, /models, /compact, /init…	输入 {0} 使用命令：/new、/undo、/models、/compact、/init…	{0} でコマンド：/new、/undo、/models、/compact、/init…
 w	Type {0} to attach a file from the SD card	Tapez {0} pour joindre un fichier de la carte SD	Escribe {0} para adjuntar un archivo de la tarjeta SD	Tippe {0}, um eine Datei von der SD-Karte anzuhängen	Введите {0}, чтобы прикрепить файл с SD-карты	输入 {0} 附加 SD 卡上的文件	{0} で SD カードのファイルを添付
+w	Underline misspelled words while typing	Souligner les mots mal orthographiés pendant la saisie	Subrayar las palabras mal escritas al escribir	Falsch geschriebene Wörter beim Tippen unterstreichen	Подчёркивать слова с ошибками при вводе	输入时为拼写错误的单词添加下划线	入力中にスペルミスに下線を引きます
 w	Undo the last message and its file changes	Annuler le dernier message et ses changements de fichiers	Deshacer el último mensaje y sus cambios en los archivos	Die letzte Nachricht und ihre Dateiänderungen rückgängig machen	Отменить последнее сообщение и его изменения в файлах	撤销上一条消息及其文件更改	最後のメッセージとファイルの変更を元に戻す
 w	Undo this file's changes	Annuler les changements de ce fichier	Deshacer los cambios de este archivo	Änderungen dieser Datei rückgängig machen	Отменить изменения этого файла	撤销此文件的更改	このファイルの変更を元に戻す
 w	Unpin	Désépingler	Desfijar	Lösen	Открепить	取消置顶	ピン留めを外す
@@ -1284,19 +1325,26 @@ w	Weekdays	En semaine	Entre semana	Werktags	По будням	工作日	平日
 w	Weekdays at {0}	En semaine à {0}	Entre semana a las {0}	Werktags um {0}	По будням в {0}	工作日 {0}	平日 {0}
 w	What a message sent while the agent works does. Queue: it waits until the agent is done. Steer: the agent reads it between two steps and changes course.	Ce que fait un message envoyé pendant que l'agent travaille. Mettre en attente : il attend que l'agent ait fini. Orienter : l'agent le lit entre deux étapes et change de cap.	Qué hace un mensaje enviado mientras el agente trabaja. Poner en cola: espera a que el agente termine. Orientar: el agente lo lee entre dos pasos y cambia de rumbo.	Was mit einer Nachricht passiert, während der Agent arbeitet. In Warteschlange stellen: Sie wartet, bis er fertig ist. Steuern: Der Agent liest sie zwischen zwei Schritten und ändert den Kurs.	Что делает сообщение, отправленное во время работы агента. Поставить в очередь: ждёт, пока он закончит. Направить: агент читает его между двумя шагами и меняет курс.	代理工作时发送的消息如何处理。加入队列：等代理完成。引导：代理在两步之间读取并调整方向。	エージェントの作業中に送ったメッセージの扱い。キューに追加：終わるまで待ちます。方向を指示：ステップの間に読んで方針を変えます。
 w	When	Quand	Cuándo	Wann	Когда	时间	日時
-w	When the agent finishes	Quand l'agent a terminé	Cuando el agente termina	Wenn der Agent fertig ist	Когда агент закончил	代理完成时	エージェントが完了したとき
-w	When the agent needs you	Quand l'agent a besoin de vous	Cuando el agente te necesita	Wenn der Agent dich braucht	Когда вы нужны агенту	代理需要你时	エージェントが確認を求めたとき
+w	When a permission is required	Quand une autorisation est requise	Cuando se requiere un permiso	Wenn eine Berechtigung nötig ist	Когда требуется разрешение	需要权限时	権限が必要なとき
+w	When an error occurs	Quand une erreur se produit	Cuando ocurre un error	Wenn ein Fehler auftritt	Когда возникает ошибка	发生错误时	エラーが発生したとき
+w	When the agent asks a question	Quand l'agent pose une question	Cuando el agente hace una pregunta	Wenn der Agent eine Frage stellt	Когда агент задаёт вопрос	当智能体提问时	エージェントが質問したとき
+w	When the agent is complete, in any session	Quand l'agent a terminé, dans n'importe quelle session	Cuando el agente termina, en cualquier sesión	Wenn der Agent fertig ist, in jeder Sitzung	Когда агент закончил, в любом сеансе	当智能体完成时（任意会话）	エージェントが完了したとき（どのセッションでも）
 w	When the agent plans a longer job, its to-do list shows up here and updates as it works.	Quand l'agent planifie un travail plus long, sa liste de tâches s'affiche ici et se met à jour au fil du travail.	Cuando el agente planifica un trabajo más largo, su lista de pendientes aparece aquí y se actualiza sobre la marcha.	Plant der Agent eine längere Arbeit, erscheint seine Aufgabenliste hier und aktualisiert sich dabei.	Когда агент планирует долгую работу, его список дел появляется здесь и обновляется по ходу.	代理规划较长的工作时，待办列表会显示在这里并随进度更新。	エージェントが長い作業を計画すると、ToDo リストがここに表示され、作業に合わせて更新されます。
 w	When the agent starts a subagent or a long command in the background, it shows up here while it runs, with its result when it ends.	Quand l'agent lance un sous-agent ou une longue commande en arrière-plan, elle s'affiche ici pendant son exécution, puis avec son résultat.	Cuando el agente inicia un subagente o un comando largo en segundo plano, aparece aquí mientras se ejecuta, y con su resultado al terminar.	Startet der Agent einen Unteragenten oder einen langen Befehl im Hintergrund, erscheint er hier, solange er läuft, und am Ende mit seinem Ergebnis.	Когда агент запускает в фоне субагента или долгую команду, они видны здесь во время работы, а в конце с результатом.	代理在后台启动子代理或耗时命令时，会在运行期间显示在这里，结束时附上结果。	エージェントがサブエージェントや長いコマンドをバックグラウンドで始めると、実行中はここに表示され、終わると結果も表示されます。
 w	Where new sessions start, like a project in OpenCode. The agent's relative paths, AGENTS.md and the project's config come from it.	Où démarrent les nouvelles sessions, comme un projet dans OpenCode. Les chemins relatifs de l'agent, AGENTS.md et la configuration du projet en viennent.	Dónde empiezan las sesiones nuevas, como un proyecto en OpenCode. De ahí salen las rutas relativas del agente, AGENTS.md y la configuración del proyecto.	Wo neue Sitzungen starten, wie ein Projekt in OpenCode. Die relativen Pfade des Agenten, AGENTS.md und die Projektkonfiguration kommen von dort.	Где начинаются новые сеансы, как проект в OpenCode. Отсюда берутся относительные пути агента, AGENTS.md и настройки проекта.	新会话的起始位置，类似 OpenCode 的项目。代理的相对路径、AGENTS.md 和项目配置都来自这里。	新しいセッションの開始場所。OpenCode のプロジェクトのようなものです。エージェントの相対パス、AGENTS.md、プロジェクトの設定はここが基準です。
+w	Where sessions start, and the console's folders	Où démarrent les sessions, et les dossiers de la console	Dónde empiezan las sesiones y las carpetas de la consola	Wo Sitzungen starten, und die Ordner der Konsole	Где начинаются сеансы и папки консоли	会话的起始位置，以及主机上的文件夹	セッションの開始場所と本体のフォルダー
 w	While this tab is in the background, the tab's title counts what happened.	Quand cet onglet est en arrière-plan, son titre compte ce qui s'est passé.	Mientras esta pestaña está en segundo plano, su título cuenta lo que pasó.	Ist dieser Tab im Hintergrund, zählt sein Titel, was passiert ist.	Пока эта вкладка в фоне, её заголовок считает, что произошло.	此标签页在后台时，标题会统计发生的事件。	このタブが背面にある間、起きたことの数をタイトルに表示します。
+w	Wide	Large	Ancho	Breit	Широкая	宽	ワイド
 w	Work in this folder	Travailler dans ce dossier	Trabajar en esta carpeta	In diesem Ordner arbeiten	Работать в этой папке	在此文件夹中工作	このフォルダーで作業
 w	Working in {0}	Travail dans {0}	Trabajando en {0}	Arbeitet in {0}	Рабочая папка: {0}	工作文件夹：{0}	作業フォルダー：{0}
 w	Working: {0}	En cours : {0}	Trabajando: {0}	Arbeitet: {0}	Работает: {0}	工作中：{0}	作業中：{0}
 w	Working…	En cours…	Trabajando…	Arbeitet…	Работает…	工作中…	作業中…
+w	Wrap code blocks	Retour à la ligne dans les blocs de code	Ajustar bloques de código	Codeblöcke umbrechen	Переносить строки в блоках кода	代码块自动换行	コードブロックを折り返す
+w	Wrap long lines in code blocks instead of scrolling	Revenir à la ligne dans les blocs de code au lieu de défiler	Ajustar las líneas largas en los bloques de código en lugar de desplazarse	Lange Zeilen in Codeblöcken umbrechen statt zu scrollen	Переносить длинные строки в блоках кода вместо прокрутки	代码块中的长行自动换行，而不是横向滚动	コードブロックの長い行をスクロールせずに折り返す
 w	Write a new skill for OpenCodeNX that 	Écris une nouvelle compétence pour OpenCodeNX qui 	Escribe una nueva habilidad para OpenCodeNX que 	Schreibe eine neue Fähigkeit für OpenCodeNX, die 	Напиши новый навык для OpenCodeNX, который 	为 OpenCodeNX 写一个新技能，用于 	OpenCodeNX 用の新しいスキルを書いて： 
 w	Yesterday	Hier	Ayer	Gestern	Вчера	昨天	昨日
 w	Your messages	Vos messages	Tus mensajes	Deine Nachrichten	Ваши сообщения	你的消息	あなたのメッセージ
+w	Zoom	Zoom	Zoom	Zoom	Масштаб	缩放	ズーム
 w	{0} and create a key.	{0} et créez une clé.	{0} y crea una clave.	{0} und erstelle einen Schlüssel.	{0} и создайте ключ.	{0}并创建密钥。	{0}、キーを作成します。
 w	{0} and everything in it will be deleted.	{0} et tout son contenu seront supprimés.	{0} y todo su contenido se eliminarán.	{0} wird mit dem gesamten Inhalt gelöscht.	{0} и всё содержимое будут удалены.	{0} 及其全部内容将被删除。	{0} とその中身がすべて削除されます。
 w	{0} at {1}	{0} à {1}	{0} a las {1}	{0} um {1}	{0} в {1}	{0} {1}	{0} {1}
