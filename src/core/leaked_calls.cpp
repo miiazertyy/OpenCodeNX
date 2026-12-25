@@ -28,6 +28,31 @@ size_t skip_bars(const std::string& s, size_t i, bool* any = nullptr) {
     }
 }
 
+// Skips what may stand between '<' and "DSML" and between "DSML" and the tag's
+// name: DeepSeek's ｜ (one or two, spaced or not) and whatever symbol a model
+// writes in its place (|, │, ∣...). Letters, digits and the markup's own
+// characters end it; any is set when a symbol was skipped (spaces alone
+// don't count). At most 24 bytes.
+size_t skip_seps(const std::string& s, size_t i, bool* any = nullptr) {
+    size_t start = i;
+    while (i < s.size() && i - start < 24) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == ' ' || c == '\t') {
+            i++;
+        } else if (c >= 0x80) {
+            // Any non-ASCII character (a cut one too, while it streams).
+            if (any) *any = true;
+            i++;
+        } else if (std::isalnum(c) || c == '<' || c == '>' || c == '/' || c == '"' || c == '\'' || c == '=' || c == '\n' || c == '\r') {
+            break;
+        } else {
+            if (any) *any = true;
+            i++;
+        }
+    }
+    return i;
+}
+
 bool word_at(const std::string& s, size_t i, const char* w) {
     for (size_t k = 0; w[k]; k++)
         if (i + k >= s.size() || std::tolower((unsigned char)s[i + k]) != w[k]) return false;
@@ -58,8 +83,10 @@ bool dsml_start(const std::string& s, size_t i, size_t* after = nullptr) {
     size_t j = i + 1;
     while (j < s.size() && (s[j] == ' ' || s[j] == '/')) j++;
     bool bars = false;
-    j = skip_bars(s, j, &bars);
+    j = skip_seps(s, j, &bars);
     if (!bars || !word_at(s, j, "dsml")) return false;
+    // DSML followed by more letters is a word, not the markup.
+    if (j + 4 < s.size() && std::isalnum((unsigned char)s[j + 4])) return false;
     if (after) *after = j + 4;
     return true;
 }
@@ -73,10 +100,11 @@ bool dsml_tag(const std::string& s, size_t i, Tag& t) {
         t.close = true;
         j++;
     }
+    while (j < s.size() && s[j] == ' ') j++;
     bool bars = false;
-    j = skip_bars(s, j, &bars);
+    j = skip_seps(s, j, &bars);
     if (!bars || !word_at(s, j, "dsml")) return false;
-    j = skip_bars(s, j + 4);
+    j = skip_seps(s, j + 4);
     while (j < s.size() && (std::isalnum((unsigned char)s[j]) || s[j] == '_')) t.name += (char)std::tolower((unsigned char)s[j++]);
     if (t.name.empty()) return false;
     for (;;) {
@@ -221,7 +249,7 @@ bool parse_dsml(const std::string& s, size_t start, std::vector<ToolCall>& calls
                 any = true;
             }
             end = t.end;
-        } else if (t.close && (t.name == "function_calls" || t.name == "tool_calls")) {
+        } else if (t.close && t.name != "invoke" && t.name != "parameter") {   // function_calls, tool_calls, calls
             end = t.end;
             // Another block may follow.
             size_t next = leaked_markup_start(s.substr(end));
@@ -322,10 +350,15 @@ bool may_become_markup(const std::string& tail) {
     bool bars = false;
     size_t j = 1;
     while (j < tail.size() && (tail[j] == ' ' || tail[j] == '/')) j++;
+    size_t k = skip_seps(tail, j, &bars);
+    if (k >= tail.size()) return true;   // "<", "<｜", "</ ｜", a ｜ cut in its bytes
+    if (bars) {
+        std::string w;
+        for (size_t x = k; x < tail.size(); x++) w += (char)std::tolower((unsigned char)tail[x]);
+        if (std::string("dsml").compare(0, w.size(), w) == 0) return true;
+    }
     j = skip_bars(tail, j, &bars);
-    if (j >= tail.size()) return true;   // "<", "<｜", "</ ｜"
-    // A ｜ cut in the middle of its bytes.
-    if (tail.size() - j < kBar.size() && kBar.compare(0, tail.size() - j, tail, j, std::string::npos) == 0) return true;
+    if (j >= tail.size()) return true;
     if (!bars) return false;
     std::string w;
     for (; j < tail.size(); j++) {

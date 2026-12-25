@@ -39,6 +39,9 @@ struct Engine::SessionRt {
     // The model says the chat is longer than it reads: how many times what
     // it's sent was halved since (Engine::history_plan), until a summary.
     int trim = 0;
+    // Times this turn the model wrote a tool call as text we couldn't read
+    // and was asked to call the tool properly.
+    int leak_nudges = 0;
 };
 
 struct Engine::TaskRt {

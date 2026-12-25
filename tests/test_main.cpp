@@ -4268,6 +4268,30 @@ TEST(leaked_tool_calls) {
     CHECK(text.empty());
     CHECK(calls.size() == 2 && Json::parse(calls[0].arguments, a) && a["command"].is_string() && a["command"].str() == "42");
     CHECK(calls.size() == 2 && calls[1].name == "read" && Json::parse(calls[1].arguments, a) && a["limit"].integer() == 5);
+    // DeepSeek V4's form, as in a later screenshot: two bars on each side
+    // (any symbol, spaced or not), "calls", and string="true" on every
+    // parameter; and bars that are other symbols (│, ∣, ︱).
+    for (const std::string& bar : std::vector<std::string>{B + B, "| |", " " + B + " " + B + " ", std::string("\xE2\x94\x82"), std::string("\xE2\x88\xA3\xE2\x88\xA3"),
+                                   std::string("\xEF\xB8\xB1")}) {
+        auto tg = [&](const std::string& name) { return "<" + bar + "DSML" + bar + name; };
+        auto cl = [&](const std::string& name) { return "</" + bar + "DSML" + bar + name + ">"; };
+        std::string v4 = tg("calls>") + "\n" + tg("invoke name=\"shell\">") + "\n" + tg("parameter name=\"command\" string=\"true\">") +
+                         "cd /tmp && curl -s \"https://x/am_types.h\" -o a.h; grep -n -A45 \"enum class AppletId\" a.h | head -60" + cl("parameter") + "\n" +
+                         tg("parameter name=\"description\" string=\"true\">") + "Read the mapping" + cl("parameter") + "\n" + cl("invoke") + "\n" + cl("calls");
+        text = v4;
+        calls.clear();
+        CHECK(llm::extract_leaked_calls(text, calls, tools));
+        CHECK(text.empty());
+        CHECK(calls.size() == 1 && Json::parse(calls[0].arguments, a) && a["description"].str() == "Read the mapping");
+        CHECK(calls.size() == 1 && a["command"].str().find("| head -60") != std::string::npos);
+        for (size_t step : {1u, 2u, 5u}) {
+            llm::LeakFilter f;
+            std::string shown;
+            for (size_t i = 0; i < v4.size(); i += step) shown += f.feed(v4.substr(i, step));
+            CHECK_EQ(shown, std::string());
+            CHECK(f.saw_markup());
+        }
+    }
     // DeepSeek's older tokens, both shapes.
     const std::string L = "\xE2\x96\x81";   // ▁
     auto tok = [&](const std::string& w) {
@@ -4381,6 +4405,46 @@ TEST(engine_runs_leaked_tool_calls) {
     CHECK(!contains(deltas, "DSML"));
     CHECK(srv.bodies.size() == 2 && contains(srv.bodies[1], "hello") && contains(srv.bodies[1], "tool_calls"));
     vfs::remove_tree("/lkc");
+}
+
+// Markup the parser can't read (here cut off before its end): the turn
+// goes on with a note asking the model to call the tool properly, instead
+// of ending on the markup.
+TEST(engine_nudges_unreadable_tool_markup) {
+    auto reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":" + Json(t).dump() + "}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    const std::string V = "\xE2\x94\x82";   // │
+    ScriptedLlm srv;
+    srv.replies = {reply("<" + V + "DSML" + V + "calls>\n<" + V + "DSML" + V + "invoke name=\"shell\">\n<" + V + "DSML" + V +
+                         "parameter name=\"command\" string=\"true\">ls"),
+                   reply("Done.")};
+    CHECK(srv.start());
+    vfs::mkdirs("/lkn/data");
+    vfs::write_file("/lkn/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/lkn/data", "/lkn");
+    e.config().auto_approve = true;
+    e.config().auto_compact = false;
+    std::string sid = e.create_session();
+    e.set_session_cwd(sid, "/lkn");
+    CHECK(e.set_session_model(sid, "fake/m"));
+    PromptInput in;
+    in.session_id = sid;
+    in.text = "list the files";
+    std::string err;
+    CHECK(e.prompt(in, &err));
+    e.wait_idle(sid);
+    CHECK_EQ(srv.bodies.size(), (size_t)2);
+    CHECK(srv.bodies.size() == 2 && contains(srv.bodies[1], "tool-calling interface"));
+    SessionInfo si;
+    e.session_copy(sid, si);
+    CHECK(!si.messages.empty() && si.messages.back().role == "assistant");
+    CHECK(!si.messages.empty() && !si.messages.back().parts.empty() && si.messages.back().parts.back().text == "Done.");
+    vfs::remove_tree("/lkn");
 }
 
 // The queue behind a running turn, as the WebUI and the console show it:

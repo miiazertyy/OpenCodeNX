@@ -1773,6 +1773,10 @@ bool Engine::push_user_message(const std::string& id, const PromptInput& in, boo
 
 bool Engine::run_loop(const std::string& id, std::string* err) {
     bool compacted_for_overflow = false;
+    {
+        Lock lk(mu_);
+        if (SessionRt* r = rt(id)) r->leak_nudges = 0;
+    }
     for (int step_no = 1;; step_no++) {
         const ProviderInfo* provider = nullptr;
         ModelInfo model;
@@ -2191,7 +2195,16 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
                 emit_part(s, m, *p);
             });
         } else if (!held.empty()) {
-            append(text_part, "text", held);   // it wasn't a call after all
+            // Markup that isn't a call we can read: hidden when the model is
+            // about to be asked to call the tool again (below); otherwise it
+            // wasn't a call after all.
+            bool nudge = false;
+            if (!aborted && res.ok() && res.tool_calls.empty() && !req.tools.empty() && leak.saw_markup()) {
+                Lock lk(mu_);
+                SessionRt* r = rt(id);
+                nudge = r && r->leak_nudges < 2;
+            }
+            if (!nudge) append(text_part, "text", held);
         }
     }
     std::vector<std::string> run_parts;
@@ -2333,6 +2346,34 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
     keep_going = !run_parts.empty() && !halt && !abort_flag->load();
     // A tool call with broken JSON also deserves another round.
     if (!keep_going && !halt && !abort_flag->load() && !res.tool_calls.empty()) keep_going = true;
+    // Tool-call markup in the answer that couldn't be read as a call (a new
+    // form of it, or cut off): rather than end the turn on it, tell the model
+    // and let it call the tool again, twice at most in a turn.
+    if (!keep_going && !abort_flag->load() && res.tool_calls.empty() && !req.tools.empty() &&
+        llm::leaked_markup_start(res.text) != std::string::npos) {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (r && r->leak_nudges < 2) {
+            r->leak_nudges++;
+            MessageInfo c;
+            c.id = new_id("msg");
+            c.role = "user";
+            c.agent = r->info.agent;
+            c.model = r->info.model;
+            c.synthetic = true;
+            c.created = c.completed = now_ms();
+            Part tp;
+            tp.id = new_id("prt");
+            tp.type = "text";
+            tp.synthetic = true;
+            tp.text = "Your last reply wrote a tool call as text (markup in the answer), so it did not run. Make the call again "
+                      "through the tool-calling interface, not as text, and carry on with the task.";
+            c.parts.push_back(tp);
+            r->info.messages.push_back(c);
+            touch(*r);
+            keep_going = true;
+        }
+    }
     return true;
 }
 
