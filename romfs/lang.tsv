@@ -708,6 +708,7 @@ o	Allow {0}?	Autoriser {0} ?	¿Permitir {0}?	{0} erlauben?	Разрешить {0
 o	Allow? {0}	Autoriser ? {0}	¿Permitir? {0}	Erlauben? {0}	Разрешить? {0}	允许？{0}	許可しますか？ {0}
 o	Always	Toujours	Siempre	Immer	Всегда	始终	常に
 o	Answer	Répondre	Responder	Antworten	Ответить	回答	回答
+o	Ask anything…	Demandez ce que vous voulez…	Pregunta lo que quieras…	Frag irgendwas…	Спросите что угодно…	随便问…	何でも聞いてください…
 o	Ask the agent anything	Demandez ce que vous voulez à l'agent	Pregúntale lo que quieras al agente	Frag den Agenten irgendwas	Спросите агента о чём угодно	随便问代理	エージェントに何でも聞いてください
 o	Back	Retour	Atrás	Zurück	Назад	返回	戻る
 o	Can't save {0}	Impossible d'enregistrer {0}	No se puede guardar {0}	{0} lässt sich nicht speichern	Не удаётся сохранить {0}	无法保存 {0}	{0} を保存できません
@@ -823,7 +824,6 @@ o	{0} min	{0} min	{0} min	{0} Min.	{0} мин	{0} 分钟	{0} 分
 o	{0} more	{0} de plus	{0} más	{0} weitere	ещё {0}	还有 {0} 个	ほか {0} 件
 o	{0}: off	{0} : désactivé	{0}: desactivado	{0}: aus	{0}: выкл	{0}：关	{0}：オフ
 o	{0}: on	{0} : activé	{0}: activado	{0}: an	{0}: вкл	{0}：开	{0}：オン
-ow	Ask anything…	Demandez ce que vous voulez…	Pregunta lo que quieras…	Frag irgendwas…	Спросите что угодно…	随便问…	何でも聞いてください…
 ow	Close	Fermer	Cerrar	Schließen	Закрыть	关闭	閉じる
 ow	Hide	Masquer	Ocultar	Ausblenden	Скрыть	隐藏	非表示
 ow	HOME menu	Menu HOME	Menú HOME	HOME-Menü	Меню HOME	HOME 菜单	HOME メニュー
@@ -851,8 +851,8 @@ w	About	À propos	Acerca de	Über	О программе	关于	情報
 w	Active	Active	Activa	Aktiv	Активна	已启用	有効
 w	Add	Ajouter	Añadir	Hinzufügen	Добавить	添加	追加
 w	Add a server	Ajouter un serveur	Añadir un servidor	Server hinzufügen	Добавить сервер	添加服务器	サーバーを追加
+w	Add images and files	Ajouter des images et des fichiers	Añadir imágenes y archivos	Bilder und Dateien hinzufügen	Добавить изображения и файлы	添加图片和文件	画像やファイルを追加
 w	Add the console's address and token to opencodenx.json as {0}.	Ajoutez l'adresse et le jeton de la console à opencodenx.json, comme ceci : {0}.	Añade la dirección y el token de la consola a opencodenx.json así: {0}.	Trage Adresse und Token der Konsole so in opencodenx.json ein: {0}.	Добавьте адрес и токен консоли в opencodenx.json вот так: {0}.	把主机的地址和令牌写入 opencodenx.json，格式为 {0}。	本体のアドレスとトークンを opencodenx.json に {0} の形で追加してください。
-w	Agent (Tab)	Agent (Tab)	Agente (Tab)	Agent (Tab)	Агент (Tab)	代理（Tab）	エージェント（Tab）
 w	All done	Tout est fait	Todo hecho	Alles erledigt	Всё готово	全部完成	すべて完了
 w	All sessions	Toutes les sessions	Todas las sesiones	Alle Sitzungen	Все сеансы	所有会话	すべてのセッション
 w	Also show a notification from your browser.	Affiche aussi une notification de votre navigateur.	Muestra también una notificación de tu navegador.	Zusätzlich eine Benachrichtigung deines Browsers anzeigen.	Показывать ещё и уведомление браузера.	同时显示浏览器通知。	ブラウザの通知も表示します。
@@ -864,9 +864,9 @@ w	API key	Clé API	Clave API	API-Schlüssel	Ключ API	API 密钥	APIキー
 w	App Store	App Store	App Store	App Store	App Store	App Store	App Store
 w	Appearance	Apparence	Apariencia	Erscheinungsbild	Внешний вид	外观	外観
 w	As the provider's API names it.	Tel que l'API du fournisseur le nomme.	Tal como lo llama la API del proveedor.	So, wie die API des Anbieters es nennt.	Так, как его называет API провайдера.	按提供商 API 中的名称填写。	プロバイダーの API での名前。
+w	Ask anything, / for commands, @ for context…	Demandez n'importe quoi, / pour les commandes, @ pour le contexte…	Pregunta lo que quieras, / para comandos, @ para contexto…	Beliebige Frage stellen, / für Befehle, @ für Kontext…	Спросите что угодно, / — команды, @ — контекст…	随便问点什么， / 可查看命令， @ 可添加上下文…	何でも質問できます。 / でコマンド、 @ でコンテキストを追加…
 w	At minute	À la minute	En el minuto	Zur Minute	В минуту	在第几分钟	何分に
 w	Attach a file from the SD card	Joindre un fichier de la carte SD	Adjuntar un archivo de la tarjeta SD	Eine Datei von der SD-Karte anhängen	Прикрепить файл с SD-карты	附加 SD 卡上的文件	SD カードのファイルを添付
-w	Attach an image, or upload a file to the SD card	Joindre une image, ou envoyer un fichier sur la carte SD	Adjuntar una imagen o subir un archivo a la tarjeta SD	Ein Bild anhängen oder eine Datei auf die SD-Karte hochladen	Прикрепить картинку или загрузить файл на SD-карту	附加图片，或把文件上传到 SD 卡	画像を添付、またはファイルを SD カードにアップロード
 w	Auto-approve also covers system data (backed up first).	L'auto-approbation couvre aussi les données système (sauvegardées d'abord).	La autoaprobación incluye también los datos del sistema (con copia previa).	Das automatische Erlauben gilt auch für Systemdaten (vorher gesichert).	Авторазрешение действует и для системных данных (сначала делается копия).	自动批准也包括系统数据（会先备份）。	自動承認にシステムデータも含めます（先にバックアップします）。
 w	Automation created	Automatisation créée	Automatización creada	Automatisierung erstellt	Автоматизация создана	自动化已创建	オートメーションを作成しました
 w	Automation saved	Automatisation enregistrée	Automatización guardada	Automatisierung gespeichert	Автоматизация сохранена	自动化已保存	オートメーションを保存しました
@@ -881,6 +881,7 @@ w	Changes, files and to-dos (Ctrl+Shift+R)	Modifications, fichiers et tâches à
 w	Check	Vérifier	Comprobar	Prüfen	Проверить	检查	確認
 w	Check how much space is left on the SD card and tell me if it’s under 2 GB	Vérifie l'espace libre sur la carte SD et dis-moi s'il reste moins de 2 Go	Mira cuánto espacio queda en la tarjeta SD y avísame si es menos de 2 GB	Prüfe, wie viel Platz auf der SD-Karte frei ist, und sag mir Bescheid, wenn es unter 2 GB sind	Проверь, сколько места осталось на SD-карте, и скажи, если меньше 2 ГБ	查看 SD 卡还剩多少空间，低于 2 GB 就告诉我	SD カードの空き容量を調べて、2 GB 未満なら教えて
 w	Checking…	Vérification…	Comprobando…	Prüfen…	Проверка…	检查中…	確認中…
+w	Choose agent (Tab)	Choisir un agent (Tab)	Elegir agente (Tab)	Agent wählen (Tab)	Выбрать агента (Tab)	选择代理 (Tab)	エージェントを選択 (Tab)
 w	claude.ai login failed	Échec de la connexion à claude.ai	Falló el inicio de sesión de claude.ai	claude.ai-Anmeldung fehlgeschlagen	Не удалось войти через claude.ai	claude.ai 登录失败	claude.ai へのログインに失敗しました
 w	Close a tab	Fermer un onglet	Cerrar una pestaña	Einen Tab schließen	Закрыть вкладку	关闭标签页	タブを閉じる
 w	Close the side panel	Fermer le panneau latéral	Cerrar el panel lateral	Seitenleiste rechts schließen	Закрыть боковую панель	关闭侧面板	サイドパネルを閉じる
@@ -898,6 +899,7 @@ w	Connected to the console	Connecté à la console	Conectado a la consola	Mit de
 w	Connecting	Connexion	Conectando	Verbinde	Подключение	连接中	接続中
 w	Connecting…	Connexion…	Conectando…	Verbindung wird hergestellt…	Подключение…	正在连接…	接続中…
 w	connecting…	connexion…	conectando…	verbinde…	подключение…	正在连接…	接続中…
+w	Context	Contexte	Contexto	Kontext	Контекст	上下文	コンテキスト
 w	Context used	Contexte utilisé	Contexto usado	Belegter Kontext	Занято контекста	已用上下文	使用中のコンテキスト
 w	Continue to OpenRouter	Continuer vers OpenRouter	Continuar a OpenRouter	Weiter zu OpenRouter	Перейти в OpenRouter	前往 OpenRouter	OpenRouter へ進む
 w	Copied	Copié	Copiado	Kopiert	Скопировано	已复制	コピーしました
@@ -975,6 +977,7 @@ w	How do you want to connect {0}?	Comment voulez-vous connecter {0} ?	¿Cómo qu
 w	How much the model reasons	À quel point le modèle réfléchit	Cuánto razona el modelo	Wie viel das Modell nachdenkt	Насколько подробно модель размышляет	模型思考的程度	モデルがどれだけ考えるか
 w	If OpenRouter does not come back to this page, open {0} instead. It shows a code: paste it here.	Si OpenRouter ne revient pas à cette page, ouvrez {0} à la place. Il affiche un code : collez-le ici.	Si OpenRouter no vuelve a esta página, abre {0}. Muestra un código: pégalo aquí.	Falls OpenRouter nicht zu dieser Seite zurückkehrt, öffne stattdessen {0}. Er zeigt einen Code: füge ihn hier ein.	Если OpenRouter не вернулся на эту страницу, откройте {0}. Там будет код: вставьте его сюда.	如果 OpenRouter 没有返回此页面，请改为打开{0}。它会显示一个代码，粘贴到这里。	OpenRouter からこのページに戻らない場合は、代わりに{0}を開いてください。表示されたコードをここに貼り付けます。
 w	Ignored by git	Ignoré par git	Ignorado por git	Von git ignoriert	Игнорируется git	被 git 忽略	git の無視対象
+w	Images and files	Images et fichiers	Imágenes y archivos	Bilder und Dateien	Изображения и файлы	图片和文件	画像とファイル
 w	in a minute	dans une minute	en un minuto	in einer Minute	через минуту	一分钟内	1 分以内
 w	in the background	en arrière-plan	en segundo plano	im Hintergrund	в фоне	在后台	バックグラウンド
 w	In this browser.	Dans ce navigateur.	En este navegador.	In diesem Browser.	В этом браузере.	用于此浏览器。	このブラウザ用。
@@ -1112,7 +1115,6 @@ w	Search sessions	Rechercher des sessions	Buscar sesiones	Sitzungen durchsuchen	
 w	Search sessions, commands and settings	Rechercher des sessions, commandes et paramètres	Buscar sesiones, comandos y ajustes	Sitzungen, Befehle und Einstellungen suchen	Поиск сеансов, команд и настроек	搜索会话、命令和设置	セッション、コマンド、設定を検索
 w	Search {0} models	Rechercher un modèle {0}	Buscar modelos de {0}	{0}-Modelle suchen	Поиск моделей {0}	搜索 {0} 模型	{0} のモデルを検索
 w	Seen {0}	Vu {0}	Visto {0}	Gesehen {0}	Был {0}	上次在线：{0}	最終：{0}
-w	Select model	Sélectionner un modèle	Seleccionar modelo	Modell auswählen	Выбрать модель	选择模型	モデルを選択
 w	Send (Enter)	Envoyer (Entrée)	Enviar (Intro)	Senden (Enter)	Отправить (Enter)	发送（Enter）	送信（Enter）
 w	Send without interrupting	Envoyer sans interrompre	Enviar sin interrumpir	Senden, ohne zu unterbrechen	Отправить без прерывания	发送但不中断	中断せずに送信
 w	Sends a prompt to {0}, with the {1} agent	Envoie un message à {0}, avec l'agent {1}	Envía un mensaje a {0}, con el agente {1}	Sendet eine Nachricht an {0}, mit dem Agenten {1}	Отправляет сообщение в {0}, агент {1}	向{0}发送消息，使用 {1} 代理	{0}にメッセージを送信（{1} エージェント）
@@ -1124,6 +1126,7 @@ w	Set in {0}	Défini dans {0}	Definido en {0}	Festgelegt in {0}	Задан в {0
 w	Settings: {0}	Paramètres : {0}	Ajustes: {0}	Einstellungen: {0}	Настройки: {0}	设置：{0}	設定：{0}
 w	Shared with the console.	Partagé avec la console.	Compartido con la consola.	Mit der Konsole geteilt.	Общая с консолью.	与主机共用。	本体と共通です。
 w	Shell	Shell	Shell	Shell	Оболочка	Shell	シェル
+w	Shell command	Commande shell	Comando de shell	Shell-Befehl	Команда оболочки	Shell 命令	シェルコマンド
 w	Shortcuts	Raccourcis	Atajos	Tastenkombinationen	Горячие клавиши	快捷键	ショートカット
 w	Show	Afficher	Mostrar	Anzeigen	Показать	显示	表示
 w	Show sessions	Afficher les sessions	Mostrar las sesiones	Sitzungen anzeigen	Показать сеансы	显示会话	セッションを表示
@@ -1221,6 +1224,7 @@ w	Uploaded to {0}	Envoyé vers {0}	Subido a {0}	Hochgeladen nach {0}	Загру�
 w	Use one session for every run	Utiliser une seule session pour toutes les exécutions	Usar una sola sesión para todas las ejecuciones	Eine Sitzung für alle Läufe verwenden	Один сеанс для всех запусков	每次运行都用同一个会话	毎回同じセッションを使う
 w	Use {0} to attach an image or upload a file to the SD card	Utilisez {0} pour joindre une image ou envoyer un fichier sur la carte SD	Usa {0} para adjuntar una imagen o subir un archivo a la tarjeta SD	Mit {0} ein Bild anhängen oder eine Datei auf die SD-Karte hochladen	Нажмите {0}, чтобы прикрепить картинку или загрузить файл на SD-карту	用 {0} 附加图片或把文件上传到 SD 卡	{0} で画像を添付、またはファイルを SD カードにアップロード
 w	Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.	Utilise votre abonnement Claude Pro/Max. La connexion est enregistrée dans auth.json sur la carte SD.	Usa tu suscripción Claude Pro/Max. El inicio de sesión se guarda en auth.json en la tarjeta SD.	Nutzt dein Claude-Pro/Max-Abo. Die Anmeldung wird in auth.json auf der SD-Karte gespeichert.	Используется ваша подписка Claude Pro/Max. Вход хранится в auth.json на SD-карте.	使用你的 Claude Pro/Max 订阅。登录信息保存在 SD 卡的 auth.json 中。	Claude Pro/Max のサブスクリプションを使います。ログイン情報は SD カードの auth.json に保存されます。
+w	Variant	Variante	Variante	Variante	Вариант	变体	バリアント
 w	vision	vision	visión	Bilder	картинки	视觉	画像入力
 w	Waiting	En attente	Esperando	Wartet	Ожидание	等待中	待機中
 w	Waiting for the console…	En attente de la console…	Esperando a la consola…	Warte auf die Konsole…	Ожидание консоли…	正在等待主机…	本体の応答を待っています…

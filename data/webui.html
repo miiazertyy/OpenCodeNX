@@ -559,23 +559,27 @@ svg.i.only-m { display: none; }
 @media (hover: none) { .qa { opacity: 1; } }
 .qa .btn.sm { padding: 0 6px 0 4px; gap: 2px; }
 #box { position: relative; z-index: 1; }
-#box { background: var(--base); border-radius: 10px; box-shadow: var(--e-float); padding: 10px 10px 8px; display: flex; flex-direction: column; gap: 6px; }
-#box:focus-within { box-shadow: var(--e-float), 0 0 0 1px var(--bs); }
-#input { resize: none; border: 0; outline: none; background: transparent; max-height: 40vh; min-height: 44px; line-height: 1.5; padding: 2px 4px; font-size: 14px; }
-.ctl { display: flex; align-items: center; gap: 4px; min-width: 0; }
-.chip { height: 28px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; font-size: 13px; font-weight: var(--w-medium); color: var(--muted); min-width: 0; }
-.chip:hover { background: var(--hover); color: var(--text); }
+#box { background: var(--l1); border-radius: 12px; box-shadow: var(--e-raised); padding: 0; display: flex; flex-direction: column; overflow: clip; }
+[data-color-scheme="light"] #box { background: var(--base); }
+#input { resize: none; border: 0; outline: none; background: transparent; max-height: 40vh; min-height: 44px; line-height: 20px; padding: 16px 16px 8px; font-size: 13px; letter-spacing: -0.04px; }
+.ctl { height: 44px; flex: none; display: flex; align-items: center; gap: 2px; min-width: 0; padding: 0 8px; }
+.chip { height: 28px; display: inline-flex; align-items: center; gap: 4px; padding: 0 6px 0 8px; border-radius: 6px; font-size: 13px; letter-spacing: -0.04px; color: var(--muted); min-width: 0;
+  transition: background-color .15s, color .15s; }
+.chip:hover, .chip.open { background: var(--hover); color: var(--text); }
 .chip .nm { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chip .sq { width: 8px; height: 8px; border-radius: 2px; flex: none; }
-.chip svg { color: var(--icon-faint); }
+.chip .pv { color: var(--faint); white-space: nowrap; flex: none; }
+.chip .sl { color: var(--icon-faint); flex: none; margin: 0 2px; }
+#model .nm { color: var(--text); }
+.chip svg { color: var(--icon-faint); width: 14px; height: 14px; }
+.ctl > .ib { color: var(--icon-muted); }
 #model { flex: 0 1 auto; }
 .badge { font-size: 11px; font-weight: var(--w-medium); line-height: 16px; padding: 0 5px; border-radius: 4px; color: var(--ok); background: var(--ok-bg); box-shadow: 0 0 0 0.5px var(--ok-bd); flex: none; }
 .ctl .sp { flex: 1; }
 #busytext { color: var(--faint); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 #send { width: 28px; height: 28px; border-radius: 6px; display: grid; place-items: center; background: var(--contrast); color: var(--contrast-text); box-shadow: var(--e-btn-c); flex: none; }
 #send:hover { background: linear-gradient(#ffffff1f, #ffffff1f), var(--contrast); }
-#send:disabled { opacity: .45; cursor: default; }
-#atts { display: flex; gap: 6px; flex-wrap: wrap; }
+#send:disabled { opacity: .5; cursor: default; }
+#atts { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 12px 0; }
 #atts:empty { display: none; }
 .att { height: 24px; background: var(--l1); box-shadow: 0 0 0 0.5px var(--bd); padding: 0 2px 0 8px; font-size: 12px; display: flex; gap: 4px; align-items: center; border-radius: 6px; color: var(--muted); }
 #ac { position: absolute; bottom: calc(100% - 8px); left: 24px; right: 24px; background: var(--base); border-radius: 8px; box-shadow: var(--e-overlay); max-height: 288px; overflow-y: auto;
@@ -587,7 +591,29 @@ svg.i.only-m { display: none; }
 
 /* Dialogs, menus, toasts */
 #modal { position: fixed; inset: 0; background: var(--scrim); display: none; align-items: flex-start; justify-content: center; padding: 10vh 16px 16px; z-index: 20; }
-#modal.on { display: flex; }
+#modal.on { display: flex; animation: fade-in .15s ease-out; }
+#modal.on .dlg { animation: dlg-in .18s cubic-bezier(.2,.8,.2,1); }
+#modal.popm { background: none; padding: 0; animation: none; }
+#modal.popm .dlg { position: fixed; width: min(440px, calc(100vw - 16px)); background: var(--l2); box-shadow: var(--e-float); border-radius: 10px; animation: pop-down .15s ease-out; transform-origin: top left; }
+#modal.popm .dlg.up { animation-name: pop-up; transform-origin: bottom left; }
+[data-color-scheme="light"] #modal.popm .dlg { background: var(--base); }
+.dlg.pop .db { padding: 0; display: flex; flex-direction: column; min-height: 0; overflow: hidden; flex: 1; }
+.msrch { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px 0 14px; box-shadow: 0 .5px 0 var(--bd); flex: none; color: var(--icon-muted); position: relative; z-index: 2; }
+.msrch input[type=text] { flex: 1; height: 28px; border: 0; background: none; box-shadow: none !important; outline: none; padding: 0; font-size: 13px; }
+.mpop #mlist { overflow-y: auto; padding: 0 6px 6px; min-height: 0; flex: 1; }
+.mpop .lh { position: sticky; top: 0; z-index: 1; background: var(--l2); padding: 16px 6px 2px 30px; font-size: 12px; line-height: 18px; color: var(--faint); font-weight: var(--w-regular); }
+[data-color-scheme="light"] .mpop .lh { background: var(--base); }
+.mpop .li { min-height: 32px; height: 32px; padding: 0 6px 0 6px; gap: 6px; border-radius: 6px; font-size: 13px; letter-spacing: -0.04px; }
+.mpop .li.on, .mpop .li:hover { background: none; }
+.mpop .li:hover, .mpop .li.kb { background: var(--hover); }
+.mpop .li .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mpop .li .ld { font-size: 12px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li .ck { width: 16px; flex: none; display: grid; place-items: center; color: var(--icon); }
+.vrow { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px; box-shadow: 0 -.5px 0 var(--bd); }
+.vrow .vl { font-size: 12px; color: var(--faint); padding: 0 8px 0 6px; }
+.vrow button { height: 26px; padding: 0 10px; border-radius: 6px; font-size: 13px; color: var(--muted); letter-spacing: -0.04px; }
+.vrow button:hover { background: var(--hover); color: var(--text); }
+.vrow button.on { background: var(--pressed); color: var(--text); }
 .dlg { background: var(--base); border-radius: 10px; box-shadow: var(--e-overlay); width: min(560px, 100%); max-height: 80vh; display: flex; flex-direction: column; overflow: hidden; }
 .dlg .dh { display: flex; align-items: center; gap: 8px; height: 48px; flex: none; padding: 0 10px 0 16px; font-weight: var(--w-medium); }
 .dlg .dh span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -610,17 +636,36 @@ svg.i.only-m { display: none; }
 #pres { max-height: 56vh; overflow-y: auto; padding: 4px 8px 8px; }
 #pres .li svg { color: var(--icon-muted); }
 #pres .li .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#menu { position: fixed; z-index: 25; background: var(--base); border-radius: 8px; box-shadow: var(--e-overlay); padding: 4px; min-width: 200px; display: none; max-height: 70vh; overflow-y: auto; }
-#menu.on { display: block; }
-#menu button { width: 100%; height: 30px; display: flex; align-items: center; gap: 8px; padding: 0 8px; border-radius: 6px; font-size: 13px; }
+#menu { position: fixed; z-index: 25; background: var(--l2); border-radius: 8px; box-shadow: var(--e-float); padding: 4px; min-width: 160px; display: none; max-height: 70vh; overflow-y: auto;
+  transform-origin: top left; }
+[data-color-scheme="light"] #menu { background: var(--base); }
+#menu.on { display: block; animation: pop-down .15s ease-out; }
+#menu.up { transform-origin: bottom left; animation-name: pop-up; }
+#menu button { width: 100%; height: 28px; display: flex; align-items: center; gap: 8px; padding: 0 6px 0 10px; border-radius: 4px; font-size: 13px; letter-spacing: -0.04px; color: var(--text); }
 #menu button svg { color: var(--icon-muted); }
 #menu button:hover { background: var(--hover); }
+#menu button .lb { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: start; }
+#menu button .ck { display: grid; place-items: center; width: 16px; margin-left: 12px; flex: none; }
+#menu button .ck svg { color: var(--icon); }
+#menu .ks { display: inline-flex; gap: 2px; margin-left: 20px; flex: none; }
+#menu .gl { height: 28px; display: flex; align-items: center; padding: 0 10px; font-size: 11px; font-weight: var(--w-medium); letter-spacing: .05px; color: var(--faint); }
+.kbd { display: inline-flex; align-items: center; height: 16px; padding: 0 4px; border-radius: 3px; background: var(--l3); box-shadow: inset 0 0 0 .5px var(--bd);
+  font: var(--w-medium) 11px/1 var(--sans); letter-spacing: .05px; color: var(--muted); text-transform: uppercase; }
+[data-color-scheme="light"] .kbd { background: var(--l2); }
+@keyframes pop-down { from { opacity: 0; transform: translateY(-4px) scale(.98); } }
+@keyframes pop-up { from { opacity: 0; transform: translateY(4px) scale(.98); } }
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes dlg-in { from { opacity: 0; transform: translateY(6px) scale(.98); } }
+@keyframes toast-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { #menu.on, #modal.on, #modal.on .dlg, .toast { animation: none !important; } }
 #menu button.danger { color: var(--bad); }
 #menu button.danger svg { color: var(--bad); }
 #menu button .d { margin-left: auto; color: var(--faint); font-size: 12px; padding-left: 16px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#menu hr { border: 0; border-top: 1px solid var(--bm); margin: 4px 0; }
+#menu hr { border: 0; height: 1px; background: var(--bm); margin: 4px -4px; }
 #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 30; max-width: min(420px, calc(100% - 32px)); }
-.toast { background: var(--base); border-radius: 8px; box-shadow: var(--e-float); padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; word-wrap: break-word; min-width: 0; }
+.toast { background: var(--l2); border-radius: 8px; box-shadow: var(--e-float); padding: 10px 12px; display: flex; gap: 10px; align-items: flex-start; font-size: 13px; word-wrap: break-word; min-width: 0;
+  animation: toast-in .2s cubic-bezier(.2,.8,.2,1); }
+[data-color-scheme="light"] .toast { background: var(--base); }
 .toast svg { margin-top: 1px; color: var(--icon-muted); }
 .toast.success svg { color: var(--ok); } .toast.error svg { color: var(--bad); } .toast.warning svg { color: var(--warn); } .toast.info svg { color: var(--info); }
 
@@ -821,11 +866,11 @@ button.fproot:hover { background: var(--hover); color: var(--text); }
           <div id="queue" hidden></div>
           <div id="box">
             <div id="atts"></div>
-            <textarea id="input" rows="2" placeholder="Ask anything…" aria-label="Message"></textarea>
+            <textarea id="input" rows="1" placeholder="Ask anything, / for commands, @ for context…" aria-label="Message"></textarea>
             <div class="ctl">
-              <button class="ib" id="attach" title="Attach an image, or upload a file to the SD card" aria-label="Attach"></button>
-              <button class="chip" id="agent" title="Agent (Tab)"><span class="sq"></span><span class="nm">Build</span></button>
-              <button class="chip" id="model" title="Model"><span class="nm">…</span><span class="badge fr" hidden>Free</span></button>
+              <button class="ib" id="attach" title="Add images and files" aria-label="Add images and files"></button>
+              <button class="chip" id="agent" title="Choose agent (Tab)"><span class="nm">Build</span></button>
+              <button class="chip" id="model" title="Model"><span class="pv"></span><span class="sl">/</span><span class="nm">…</span><span class="badge fr" hidden>Free</span></button>
               <button class="chip" id="variant" title="Model variant (ctrl+t)" hidden><span class="nm"></span></button>
               <span class="sp"></span>
               <span id="busytext"></span>
@@ -1724,9 +1769,10 @@ function renderStatus() {
   const s = cur();
   const agent = (s && s.agent) || S.agent;
   $("#agent .nm").textContent = cap(agent);
-  $("#agent .sq").style.background = agentColor(agent);
   const ref = currentModel(), mi = modelInfo(ref);
   $("#model .nm").textContent = mi ? mi.name : tr("Pick a model");
+  $("#model .pv").textContent = mi ? mi.provider : "";
+  $("#model .pv").hidden = $("#model .sl").hidden = !mi;
   $("#model").title = mi ? `${mi.name} · ${mi.provider}` : tr("Model");
   $("#model .fr").hidden = !(mi && mi.free);
   const vl = modelVariants(ref), vc = currentVariant(ref);
@@ -2257,7 +2303,27 @@ $("#queue").addEventListener("pointercancel", qDrop);
 $("#send").onclick = () => $("#send").dataset.mode === "stop" ? abort() : submit();
 
 // Attachments: images go inline to vision models; other files are uploaded to the SD card.
-$("#attach").onclick = () => $("#file").click();
+$("#attach").onclick = e => plusMenu(e.currentTarget);
+// OpenCode's + menu: files, then the three ways to start a prompt.
+function plusMenu(anchor) {
+  const put = ch => {
+    input.focus();
+    if (ch === "@") {
+      const p = input.selectionStart, v = input.value, sp = p && !/\s/.test(v[p - 1]) ? " " : "";
+      input.value = v.slice(0, p) + sp + "@" + v.slice(p);
+      input.setSelectionRange(p + sp.length + 1, p + sp.length + 1);
+    } else {
+      input.value = ch + input.value.replace(/^[\/!]/, "");
+      input.setSelectionRange(1, 1);
+    }
+    autosize(); updateAC(); renderStatus();
+  };
+  openMenu(anchor, [
+    { label: tr("Images and files"), keys: [MOD, "U"], act: () => $("#file").click() }, "-",
+    { label: tr("Commands"), keys: ["/"], act: () => put("/") },
+    { label: tr("Context"), keys: ["@"], act: () => put("@") },
+    { label: tr("Shell command"), keys: ["!"], act: () => put("!") }], true);
+}
 $("#file").onchange = async e => {
   for (const f of e.target.files) {
     try {
@@ -3685,7 +3751,7 @@ function sessionMenu(anchor) {
 function agentMenu(anchor) {
   const prim = S.agents.filter(a => a.mode !== "subagent");
   const curName = ((cur() || {}).agent) || S.agent;
-  openMenu(anchor, prim.map(a => ({ label: cap(a.name), sq: agentColor(a.name), d: trServer(a.description).slice(0, 60), on: a.name === curName, act: () => setAgent(a.name) })), true);
+  openMenu(anchor, prim.map(a => ({ label: cap(a.name), title: trServer(a.description), on: a.name === curName, act: () => setAgent(a.name) })), true);
 }
 function openAgents() { agentMenu($("#agent")); }
 $("#sidetoggle").innerHTML = icon("sidebar", "only-d") + icon("menu", "only-m");
@@ -3700,6 +3766,7 @@ $("#morebtn").innerHTML = icon("outline-dots");
 $("#attach").innerHTML = icon("plus");
 $("#agent").insertAdjacentHTML("beforeend", icon("chevron-down"));
 $("#model").insertAdjacentHTML("beforeend", icon("chevron-down"));
+$("#variant").insertAdjacentHTML("beforeend", icon("chevron-down"));
 $("#hnew").innerHTML = icon("plus") + tr("New session");
 $("#hsicon").outerHTML = icon("magnifying-glass");
 $("#nnew").innerHTML = icon("new-session") + tr("New session");
@@ -3878,6 +3945,7 @@ $("#msgs").addEventListener("click", e => {
   }
 });
 document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "u" || e.key === "U") && S.view === "session") { e.preventDefault(); $("#file").click(); return; }
   if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); $("#modal").classList.contains("on") ? closeModal() : openSearch(); return; }
   if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === "r" || e.key === "R")) { e.preventDefault(); $("#reviewbtn").click(); return; }
   if (e.ctrlKey && e.key === "`") { e.preventDefault(); $("#termbtn").click(); return; }
@@ -3902,23 +3970,38 @@ function loadTerm() {
 }
 
 // ─── Menus ──────────────────────────────────────────────────────────────────
-function openMenu(anchor, items, alignLeft) {
+const MOD = /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘" : "Ctrl";
+function openMenu(anchor, items, alignLeft, up) {
   const m = $("#menu");
-  m.innerHTML = items.map((it, i) => it === "-" ? "<hr>" :
-    `<button data-i="${i}" class="${it.danger ? "danger" : ""}" role="menuitem">${it.sq ? `<span class="sq" style="width:8px;height:8px;border-radius:2px;flex:none;background:${it.sq}"></span>` : it.icon ? icon(it.icon) : ""}` +
-    `<span>${esc(it.label)}</span>${it.d ? `<span class="d">${esc(it.d)}</span>` : ""}${it.on ? icon("check") : ""}</button>`).join("");
+  closeMenu();
+  m.innerHTML = items.map((it, i) => it === "-" ? "<hr>" : it.group ? `<div class="gl">${esc(it.group)}</div>` :
+    `<button data-i="${i}" class="${it.danger ? "danger" : ""}" role="menuitem"${it.title ? ` title="${esc(it.title)}"` : ""}>${it.sq ? `<span class="sq" style="width:8px;height:8px;border-radius:2px;flex:none;background:${it.sq}"></span>` : it.icon ? icon(it.icon) : ""}` +
+    `<span class="lb">${esc(it.label)}</span>${it.d ? `<span class="d">${esc(it.d)}</span>` : ""}` +
+    `${it.keys ? `<span class="ks">${it.keys.map(k => `<span class="kbd">${esc(k)}</span>`).join("")}</span>` : ""}${it.on ? `<span class="ck">${icon("check")}</span>` : ""}</button>`).join("");
+  void m.offsetWidth;
   m.classList.add("on");
   const r = anchor.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
   let x = alignLeft ? r.left : r.right - w;
   x = Math.max(8, Math.min(x, window.innerWidth - w - 8));
-  let y = r.bottom + 4;
-  if (y + h > window.innerHeight - 8) y = Math.max(8, r.top - h - 4);
+  // Buttons in the prompt box open their menu above them, as OpenCode's do.
+  up = up || !!anchor.closest("#composer");
+  let y = up ? r.top - h - 6 : r.bottom + 6;
+  if (!up && y + h > window.innerHeight - 8) { y = r.top - h - 6; up = true; }
+  if (up && y < 8) { if (r.bottom + 6 + h <= window.innerHeight - 8) { y = r.bottom + 6; up = false; } else y = 8; }
+  m.classList.toggle("up", up);
+  m.style.transformOrigin = `${alignLeft ? "left" : "right"} ${up ? "bottom" : "top"}`;
   m.style.left = x + "px"; m.style.top = y + "px";
+  anchor.classList.add("open"); menuAnchor = anchor;
   m.onclick = e => { const b = e.target.closest("[data-i]"); if (!b) return; closeMenu(); items[+b.dataset.i].act(); };
   setTimeout(() => document.addEventListener("mousedown", menuAway, true), 0);
 }
 function menuAway(e) { if (!$("#menu").contains(e.target)) closeMenu(); }
-function closeMenu() { $("#menu").classList.remove("on"); document.removeEventListener("mousedown", menuAway, true); }
+let menuAnchor = null;
+function closeMenu() {
+  $("#menu").classList.remove("on");
+  if (menuAnchor) { menuAnchor.classList.remove("open"); menuAnchor = null; }
+  document.removeEventListener("mousedown", menuAway, true);
+}
 
 // ─── Dialogs ────────────────────────────────────────────────────────────────
 let modalResolve = null;
@@ -3933,7 +4016,27 @@ function openModal(title, html, onClose, cls) {
   m.onmousedown = e => { if (e.target === m) closeModal(); };
   modalResolve = onClose || null;
 }
-function closeModal() { $("#modal").classList.remove("on"); $("#modal").innerHTML = ""; if (modalResolve) { const r = modalResolve; modalResolve = null; r(null); } }
+function closeModal() {
+  const m = $("#modal");
+  m.classList.remove("on", "popm"); m.innerHTML = "";
+  if (popAnchor) { popAnchor.classList.remove("open"); popAnchor = null; }
+  if (modalResolve) { const r = modalResolve; modalResolve = null; r(null); }
+}
+// A popover: a dialog anchored to the button that opens it, above it when
+// the button is low on the page (the prompt box's), with no scrim.
+let popAnchor = null;
+function openPop(anchor, html, cls) {
+  openModal(null, html, null, "pop " + (cls || ""));
+  const m = $("#modal"), d = m.querySelector(".dlg"), r = anchor.getBoundingClientRect();
+  m.classList.add("popm");
+  const up = r.top > window.innerHeight - r.bottom;
+  d.style.left = Math.max(8, Math.min(r.left, window.innerWidth - d.offsetWidth - 8)) + "px";
+  if (up) { d.style.bottom = (window.innerHeight - r.top + 6) + "px"; d.style.maxHeight = Math.min(560, r.top - 14) + "px"; }
+  else { d.style.top = (r.bottom + 6) + "px"; d.style.maxHeight = Math.min(560, window.innerHeight - r.bottom - 14) + "px"; }
+  d.classList.toggle("up", up);
+  anchor.classList.add("open"); popAnchor = anchor;
+  return d;
+}
 function promptText(title, hint, value, secret, multiline) {
   return new Promise(resolve => {
     openModal(title, `<div class="form">${hint ? `<p>${esc(hint)}</p>` : ""}<input type="${secret ? "password" : "text"}" id="ptext" value="${esc(value || "")}" autocomplete="off">` +
@@ -4021,8 +4124,8 @@ function modelDetail(m) {
   return d;
 }
 function modelRow(ref, m, detail, dim, current) {
-  return `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="sw" style="${ref === current ? "background:var(--accent-bg)" : ""}"></span>` +
-    `<span style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">${tr("Free")}</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
+  return `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="ck">${ref === current ? icon("check") : ""}</span>` +
+    `<span class="nm" style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">${tr("Free")}</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
 }
 function bindModelList(list, search) {
   list.onclick = async e => {
@@ -4047,6 +4150,18 @@ function bindModelList(list, search) {
     const q = e.target.value.toLowerCase();
     list.querySelectorAll(".li").forEach(li => li.style.display = !q || li.textContent.toLowerCase().includes(q) || (li.dataset.ref || "").includes(q) ? "" : "none");
     list.querySelectorAll(".lh").forEach(lh => lh.style.display = q ? "none" : "");
+    list.querySelectorAll(".li.kb").forEach(li => li.classList.remove("kb"));
+  };
+  search.onkeydown = e => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp" && e.key !== "Enter") return;
+    const rows = [...list.querySelectorAll(".li")].filter(li => li.style.display !== "none");
+    if (!rows.length) return;
+    e.preventDefault();
+    let i = rows.findIndex(li => li.classList.contains("kb"));
+    if (e.key === "Enter") return (rows[i < 0 ? 0 : i]).click();
+    if (i >= 0) rows[i].classList.remove("kb");
+    i = e.key === "ArrowDown" ? (i + 1) % rows.length : (i <= 0 ? rows.length : i) - 1;
+    rows[i].classList.add("kb"); rows[i].scrollIntoView({ block: "nearest" });
   };
   search.focus();
 }
@@ -4070,15 +4185,20 @@ function modelListHTML() {
       if (p.keyless && m.free) continue;
       h += modelRow(p.id + "/" + m.id, m, modelDetail(m), m.supported === false, current);
     }
-    h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
+    h += `<div class="li" data-custom="${esc(p.id)}"><span class="ck"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
   }
   const total = S.providers.reduce((n, p) => n + (p.model_count || 0), 0);
   h += `<div class="lh">${tr("More")}</div><div class="li" data-allprov="1"><span class="sw"></span><span>${tr("All providers…")}</span><span class="ld">${tr("{0} providers", S.providers.length)} · ${tr("{0} models", total)}</span></div>`;
   return h;
 }
 function openModels() {
-  openModal(tr("Select model"), `<div class="search"><input type="text" id="msearch" placeholder="${tr("Search models")}"></div><div id="mlist">${modelListHTML()}</div>`);
+  const ref = currentModel(), vl = modelVariants(ref), vc = currentVariant(ref);
+  const vrow = vl.length ? `<div class="vrow"><span class="vl">${tr("Variant")}</span>` + [""].concat(vl).map(v => `<button data-variant="${esc(v || "default")}" class="${v === vc ? "on" : ""}">${esc(v ? cap(v) : tr("Default"))}</button>`).join("") + "</div>" : "";
+  const d = openPop($("#model"), `<div class="msrch">${icon("magnifying-glass")}<input type="text" id="msearch" placeholder="${tr("Search models")}" autocomplete="off"></div><div id="mlist">${modelListHTML()}</div>${vrow}`, "mpop");
+  d.querySelectorAll("[data-variant]").forEach(b => b.onclick = () => { closeModal(); setVariant(b.dataset.variant).catch(fail); });
   bindModelList($("#mlist"), $("#msearch"));
+  const on = d.querySelector(".li.on");
+  if (on) on.scrollIntoView({ block: "center" });
 }
 function providerRow(p) {
   let d = tr("{0} models", p.model_count || 0) + (p.free_count ? " · " + tr("{0} free of charge", p.free_count) : "");
@@ -4113,7 +4233,7 @@ async function openProviderModels(pid) {
     const usable = m.supported !== false && (p.connected || (p.keyless && m.free));
     h += modelRow(p.id + "/" + m.id, m, modelDetail(m), !usable, current);
   }
-  h += `<div class="li" data-custom="${esc(p.id)}"><span class="sw"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
+  h += `<div class="li" data-custom="${esc(p.id)}"><span class="ck"></span><span style="color:var(--faint)">${tr("Other {0} model…", esc(p.name))}</span></div>`;
   openModal(p.name, h + "</div>");
   bindModelList($("#mlist"), $("#msearch"));
 }
