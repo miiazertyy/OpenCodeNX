@@ -43,8 +43,8 @@ Use it from the couch with a controller, or from your phone over Wi-Fi.
 ---
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser, in OpenCode's design: session tabs at the top, the sessions on the left, a chat with tool calls and diffs, and the prompt box"></td>
-<td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console, like OpenCode's terminal app: the OpenCodeNX logo, the prompt with the agent and model under it, the buttons, and the WebUI address with a QR code beside it"></td>
+<td width="50%"><img src="assets/screenshots/webui.png" alt="The WebUI in a desktop browser, in OpenCode's design: the sessions on the left, a chat where the agent edited Atmosphère's settings with the edit open as a diff, and the prompt box"></td>
+<td width="50%"><img src="assets/screenshots/console-home.png" alt="The home screen on the console, like OpenCode's terminal app: the OpenCodeNX logo, the prompt with the agent and model under it, the R agents and X commands hints, and the WebUI's address at the top"></td>
 </tr>
 <tr>
 <td valign="top">
@@ -73,15 +73,15 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent read a config file and shows the change it made as a diff"></td>
+<td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent edited Atmosphère's system settings: the change as a diff, then its answer"></td>
 <td width="50%"><img src="assets/screenshots/console-homebrew-app.png" alt="A homebrew app the agent wrote in Lua: Split the bill, with sliders for the bill and the people, a tip choice, a toggle, and what each person pays"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
-<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices, a paired PC that is connected, and a big QR code"></td>
+<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, OpenCode's phone app, the paired devices and PCs, and a big QR code"></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: sessions, undo and redo, compact, export, models and agents"></td>
+<td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: new, switch and rename sessions, undo and redo, compact, export, open a folder and the explorer"></td>
 <td width="50%" align="center"><img src="assets/screenshots/webui-phone.png" width="300" alt="The WebUI on a phone"></td>
 </tr>
 <tr>
@@ -89,12 +89,12 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 <td width="50%"><img src="assets/screenshots/console-explorer.png" alt="The explorer on the left: the SD card as a tree, with the files the agent changed marked in green and orange"></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/screenshots/webui-editor.png" alt="The WebUI's editor: main.lua with line numbers and Lua in colour, an unsaved comment, and the attach, copy path, download and save buttons"></td>
+<td width="50%"><img src="assets/screenshots/webui-editor.png" alt="The WebUI's editor: main.lua with line numbers and Lua in colour, and the attach, copy path, download and save buttons"></td>
 <td width="50%"><img src="assets/screenshots/webui-folders.png" alt="The WebUI's Open folder window: places on the left, the folders of switch/lumen on the right, and the Open lumen button"></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/screenshots/webui-terminal.png" alt="The WebUI's terminal panel under a chat: nxsh greps Atmosphère's settings, then git, lua and node print their versions; the side panel lists the changed file"></td>
-<td width="50%"><img src="assets/screenshots/webui-console.png" alt="The WebUI's Console tab beside a chat: the console's screen as a live picture, and buttons for the controller below it"></td>
+<td width="50%"><img src="assets/screenshots/webui-terminal.png" alt="The WebUI's terminal panel under a chat: nxsh greps Atmosphère's settings, then git, lua and node print their versions"></td>
+<td width="50%"><img src="assets/screenshots/webui-console.png" alt="The WebUI's Console tab beside a chat: the console's screen as a live picture, and the controller's buttons and sticks below it"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-keyboard.png" alt="The built-in keyboard under a chat, suggesting the switch/ folder for an @file being typed"></td>
