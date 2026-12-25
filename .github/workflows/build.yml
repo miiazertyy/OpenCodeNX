@@ -99,11 +99,13 @@ jobs:
       # and submodules. Raised from 19.5 MB for `tcc`: TinyCC's compiler,
       # its C library table and headers (about 0.3 MB). Raised from 19.8 MB
       # for OpenCodeNX-chat, the chat with the app closed (about 1.3 MB packed).
+      # Raised from 21.3 MB for OpenCode's phone app: OpenCode's /api in the app
+      # and in OpenCodeNX-chat (about 0.2 MB).
       # CPython, which the NRO carries after its assets, is counted apart: the
       # limit is the app's.
       - name: Check the size
         env:
-          MAX_BYTES: 21300000
+          MAX_BYTES: 21600000
         run: |
           size=$(stat -c %s OpenCodeNX.nro)
           py=$(( $(stat -c %s python-wasi/python-wasi.zip) + 24 ))
