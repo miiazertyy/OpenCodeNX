@@ -202,6 +202,9 @@ public:
     // Same, in the calling thread; returns the last assistant text.
     bool prompt_sync(const PromptInput& in, std::string* out_text = nullptr, std::string* err = nullptr);
     bool busy(const std::string& session_id);
+    // Every session working now (its turn or a background worker), for the
+    // event stream's heartbeat: a page that missed an event catches up.
+    std::vector<std::string> busy_ids();
     // OpenCodeNX closing (or opening, for the chat agent) cuts the running
     // turns off. save_resume() writes the sessions working right now to
     // <data>/resume.json (false: none); whoever runs next calls

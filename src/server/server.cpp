@@ -1491,8 +1491,16 @@ void Server::handle(int fd) {
             std::string out;
             for (const auto& ev : batch) out += "data: " + ev.to_json().dump() + "\n\n";
             if (!out.empty()) ok = send_str(fd, out);
+            // A heartbeat the page sees (an SSE comment never reaches it): a
+            // page that hears nothing for a while knows the stream died and
+            // reconnects, and the busy sessions let it catch up on a turn
+            // whose events it missed.
             if (ok && std::chrono::steady_clock::now() - last_beat > std::chrono::seconds(10)) {
-                ok = send_str(fd, ": ping\n\n");
+                Json busy = Json::array();
+                for (const auto& id : e.busy_ids()) busy.push_back(id);
+                Json hb = Json::object().set("type", "server.heartbeat")
+                              .set("properties", Json::object().set("time", (int64_t)now_ms()).set("busy", busy));
+                ok = send_str(fd, "data: " + hb.dump() + "\n\n");
                 last_beat = std::chrono::steady_clock::now();
             }
             // Detect a closed client.

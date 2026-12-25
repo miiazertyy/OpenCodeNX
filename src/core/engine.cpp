@@ -1361,6 +1361,14 @@ bool Engine::busy(const std::string& id) {
     return r && (r->busy || r->worker_running);
 }
 
+std::vector<std::string> Engine::busy_ids() {
+    std::vector<std::string> ids;
+    Lock lk(mu_);
+    for (auto& kv : sessions_)
+        if (kv.second->busy || kv.second->worker_running) ids.push_back(kv.first);
+    return ids;
+}
+
 std::vector<std::string> Engine::at_work(const std::string& session) {
     std::vector<std::string> ids;
     Lock lk(mu_);

@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#080808">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>OpenCodeNX</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 240 300'%3E%3Cpath d='M180 240H60V120H180V240Z' fill='%234B4B4B'/%3E%3Cpath d='M180 60H60V240H180V60ZM240 300H0V0H240V300Z' fill='%23EEEEEE'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='0' y2='1'%3E%3Cstop offset='0' stop-color='%23F47B45'/%3E%3Cstop offset='1' stop-color='%23D2410A'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='512' height='512' rx='112' fill='url(%23g)'/%3E%3Cpath d='M320 224V352H192V224H320Z' fill='%23000' fill-opacity='.28'/%3E%3Cpath fill-rule='evenodd' d='M384 416H128V96H384V416ZM320 160H192V352H320V160Z' fill='%23fff'/%3E%3C/svg%3E">
 <link rel="preload" href="/assets/inter.woff2" as="font" type="font/woff2" crossorigin>
 <style>
 /* The design follows OpenCode's web app (MIT): its v2 tokens, sizes and icons. */
@@ -2004,11 +2004,13 @@ async function ensureSession() {
 }
 
 // ─── Live events ────────────────────────────────────────────────────────────
-let es = null;
+let es = null, lastEv = 0, esOpened = 0;
+const hbMiss = {};
 function connect() {
   if (es) es.close();
+  lastEv = esOpened = Date.now();
   es = new EventSource("/event" + (PW ? "?password=" + encodeURIComponent(PW) : ""));
-  es.onmessage = ev => { try { onEvent(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
+  es.onmessage = ev => { lastEv = Date.now(); try { onEvent(JSON.parse(ev.data)); } catch (e) { console.error(e); } };
   es.onerror = () => {
     $("#conn").classList.remove("ok"); $("#conntext").textContent = tr("Reconnecting…");
     // A refused stream (not signed in) looks like an error: check and sign in.
@@ -2020,6 +2022,52 @@ function connect() {
     }).catch(() => {});
   };
 }
+// The console sends a heartbeat every 10 s. A stream that says nothing for
+// 25 s died without an error (Wi-Fi, a sleeping phone, the console's app
+// pausing): open a new one, which catches up on everything missed. One the
+// browser closed for good (it got an error page) is opened again too.
+function staleStream() { return es && (es.readyState === 2 || (Date.now() - lastEv > 25000 && Date.now() - esOpened > 5000)); }
+function reconnect() {
+  $("#conn").classList.remove("ok"); $("#conntext").textContent = tr("Reconnecting…");
+  connect();
+}
+setInterval(() => { if (!signingIn && staleStream()) reconnect(); }, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden && es && (es.readyState === 2 || Date.now() - lastEv > 15000)) reconnect(); });
+window.addEventListener("online", () => { if (es) reconnect(); });
+// After a reconnect: what changed while the page wasn't listening, without
+// clearing the chat on screen.
+let resyncing = false;
+async function resync() {
+  if (resyncing) return;
+  resyncing = true;
+  try {
+    const sessions = await api("GET", "/session");
+    S.sessions = sessions || [];
+    S.sessions.forEach(s => { S.busy[s.id] = s.busy; S.activity[s.id] = s.activity || ""; });
+    if (S.sid && !S.sessions.find(s => s.id === S.sid)) { await openSession(""); return; }
+    if (S.sid) {
+      const sid = S.sid, msgs = await api("GET", `/session/${sid}/message`);
+      if (sid === S.sid) { S.msgs = msgs || []; computeTurnStart(); queueRender(); }
+      api("GET", `/session/${sid}/queue`).then(q => { S.queue[sid] = q || []; if (sid === S.sid) renderQueue(); }).catch(() => {});
+    }
+    renderSessions(); renderStatus();
+    loadRequests();
+  } catch (e) { console.error(e); }
+  finally { resyncing = false; }
+}
+// A heartbeat says which sessions work. One this page thinks works while the
+// console says it doesn't (or the other way round), two heartbeats in a row,
+// missed its events: read it again.
+function heartbeat(p) {
+  const busy = new Set(p.busy || []), known = new Set(S.sessions.map(s => s.id));
+  let off = false;
+  for (const id of known) {
+    if (!!S.busy[id] === busy.has(id)) { delete hbMiss[id]; continue; }
+    hbMiss[id] = (hbMiss[id] || 0) + 1;
+    if (hbMiss[id] >= 2) { delete hbMiss[id]; off = true; }
+  }
+  if (off) resync();
+}
 function findMsg(id) { return S.msgs.find(m => m.info.id === id); }
 function onEvent(e) {
   const p = e.properties || {};
@@ -2028,8 +2076,9 @@ function onEvent(e) {
       if (p.time) S.skew = p.time - Date.now();
       $("#conn").classList.add("ok");
       $("#conntext").textContent = tr("Connected to the console");
-      loadAll().catch(fail);
+      if (S.loaded) resync(); else loadAll().catch(fail);
       break;
+    case "server.heartbeat": if (p.time) S.skew = p.time - Date.now(); if (S.loaded) heartbeat(p); break;
     case "pty.exited": case "pty.deleted": if (window.T) termGone(p.id); break;
     case "mcp.updated":
       if (S.setPage === "extensions" && $("#mcpl")) { clearTimeout(S.mcpT); S.mcpT = setTimeout(mcpLoad, 150); }
