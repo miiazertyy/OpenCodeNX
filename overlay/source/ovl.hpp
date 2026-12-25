@@ -348,6 +348,8 @@ private:
     uint64_t close_armed_ = 0;   // A once on "Close OpenCodeNX": until then, A again closes it
     std::string cheats_err_, frozen_err_, agent_err_;
     int status_fails_ = 0;  // failed status polls in a row
+    int agent_fails_ = 0;   // failed /v1/agent polls in a row
+    int perm_fails_ = 0;    // failed permission polls in a row
     std::string sys_off_;   // why the sysmodule ended (its stopped.txt or disabled.txt), when it doesn't answer
     std::string chat_;   // the sysmodule's chat agent: "stopped", "starting", "running", "off" or why not
     std::vector<std::string> macros_;

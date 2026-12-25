@@ -412,6 +412,10 @@ void App::refresh(uint64_t now) {
     for (const auto& m : msgs_) waits = waits || m.tries < kTries;
     next_poll_ = now + (!shown_ ? (waits ? 1000 : 3000) : waits ? 400 : in_chat() && sbusy_ ? 800 : 1500);
     request("GET", env_.ocnxd + "/v1/agent", "", env_.ocnxd_token, [this](Reply& r) {
+        // One or two lost in a row keep what the last one said (the agents,
+        // and why the chat agent didn't start); the third says why.
+        if (!r.ok() && agents_known_ && ++agent_fails_ < 3) return;
+        if (r.ok()) agent_fails_ = 0;
         agents_known_ = true;
         std::vector<Agent> list;
         std::string seen, seen_key;   // for the log: every agent, and whether it was left out
@@ -505,6 +509,8 @@ void App::refresh_agent_lists() {
     if (!a) return;
     std::string tok = a->token;
     request("GET", agent_url("/permission?brief=1"), "", tok, [this](Reply& r) {
+        if (!r.ok() && ++perm_fails_ < 3) return;   // the same: one lost poll says nothing
+        if (r.ok()) perm_fails_ = 0;
         agent_err_ = r.ok() ? "" : r.error;
         perms_ = r.ok() ? r.json : Json();
     });

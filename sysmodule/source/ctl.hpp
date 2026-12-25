@@ -277,7 +277,10 @@ constexpr uint64_t kChatStopBelow = 6ull << 20, kQuitBelow = 3ull << 20, kEmerge
 constexpr int kEmergencyChecks = 5;
 // The other shared limits: the chat agent starts only with kStartLeft of
 // each left (threads, events, IPC sessions), and is stopped under kStopLeft.
-constexpr int64_t kStartLeft = 40, kStopLeft = 16;
+// It needs about 4 threads at rest, and makes no thread of its own that
+// would leave fewer than 8 (platform_switch.cpp): a console with many
+// sysmodules has only 25 or so left at the HOME menu.
+constexpr int64_t kStartLeft = 12, kStopLeft = 4;
 // Started at boot (the console on for under kBootMs) kBootTries times in a
 // row without then running kHealthyMs: it turns itself off (no boot2.flag),
 // so a console that crashes as it starts doesn't crash at every start.

@@ -108,8 +108,9 @@ void drop(int fd) {
 
 }  // namespace
 
-Reply http(const std::string& method, const std::string& url, const std::string& body,
-           const std::string& bearer, int timeout_ms) {
+namespace {
+Reply http_once(const std::string& method, const std::string& url, const std::string& body,
+                const std::string& bearer, int timeout_ms) {
     Reply r;
     uint64_t t0 = mono_ms();
     struct Took { Reply& r; uint64_t t0; ~Took() { r.ms = (int)(mono_ms() - t0); } } took{r, t0};
@@ -225,6 +226,24 @@ Reply http(const std::string& method, const std::string& url, const std::string&
         r.error = e.empty() ? "HTTP " + std::to_string(r.status) : e;
     }
     return r;
+}
+}  // namespace
+
+// A read the server dropped (busy, its buffers in use, or a socket closing
+// at either end) is asked once more before it counts as failed: a poll lost
+// now and then is no reason to show an error. Only reads: a message sent
+// twice would be answered twice (the overlay sends those again itself).
+Reply http(const std::string& method, const std::string& url, const std::string& body,
+           const std::string& bearer, int timeout_ms) {
+    Reply r = http_once(method, url, body, bearer, timeout_ms);
+    if (method != "GET" || r.ok()) return r;
+    bool dropped = r.status == 503 || r.error == "the connection broke" || r.error == "the connection closed without an answer" ||
+                   r.error.compare(0, 12, "no socket fr") == 0;
+    if (!dropped) return r;
+    usleep(150 * 1000);
+    Reply again = http_once(method, url, body, bearer, timeout_ms);
+    again.ms += r.ms + 150;
+    return again;
 }
 
 }  // namespace ovl

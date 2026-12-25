@@ -880,6 +880,25 @@ void thread_entry(void* arg) {
     w->done = true;   // the last thing it touches: reap() may close it now
 }
 
+#ifdef OCNX_AGENTD
+// The chat agent's threads come out of what every system program shares.
+// It leaves the console's own services kThreadReserve of them (Atmosphère's
+// error screen and crash reports need a few to start): past that, a thread
+// isn't made, and the work waits or runs where it was asked for.
+constexpr int64_t kThreadReserve = 8;
+bool system_threads_left_ok() {
+    u64 h = 0;
+    if (R_FAILED(svcGetInfo(&h, InfoType_ResourceLimit, INVALID_HANDLE, 0)) || !h) return true;
+    s64 lim = 0, cur = 0;
+    bool ok = true;
+    if (R_SUCCEEDED(svcGetResourceLimitLimitValue(&lim, (Handle)h, LimitableResource_Threads)) &&
+        R_SUCCEEDED(svcGetResourceLimitCurrentValue(&cur, (Handle)h, LimitableResource_Threads)))
+        ok = lim - cur > kThreadReserve;
+    svcCloseHandle((Handle)h);
+    return ok;
+}
+#endif
+
 bool start_thread(std::function<void()>& fn, size_t stack_size, uintptr_t site, bool inline_if_full) {
     reap();
     size_t ss = stack_size < 64 * 1024 ? 64 * 1024 : stack_size;
@@ -889,7 +908,11 @@ bool start_thread(std::function<void()>& fn, size_t stack_size, uintptr_t site, 
     w->site = site;
     started(site);
     // pthreads' priority, on the process's default core until it moves.
+#ifdef OCNX_AGENTD
+    bool ok = system_threads_left_ok() && R_SUCCEEDED(threadCreate(&w->thr, thread_entry, w, nullptr, ss, 0x3B, -2));
+#else
     bool ok = R_SUCCEEDED(threadCreate(&w->thr, thread_entry, w, nullptr, ss, 0x3B, -2));
+#endif
     if (ok) {
         {
             std::lock_guard<std::mutex> lk(g_workers_mu);

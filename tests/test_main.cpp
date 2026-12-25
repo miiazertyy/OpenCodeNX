@@ -12390,7 +12390,7 @@ TEST(ocnxd_memory_guard) {
     // stopped too, and it isn't started again while that lasts.
     be.sys_free = 64 << 20;
     agent_on = true;
-    be.threads_left = 12;
+    be.threads_left = 3;
     {
         ocnxd::Server sys(be, data, sd);
         CHECK(sys.memory_step(true));
@@ -12402,8 +12402,19 @@ TEST(ocnxd_memory_guard) {
         CHECK(contains(Json::parse_or(out)["chat"].str(), "short of threads"));
         std::string log;
         CHECK(vfs::read_file(root + "/data/logs/sysmodule.log", log));
-        CHECK(contains(log, "limits: 12 threads, 500 events and 500 IPC sessions left, 64.0 MB of memory free"));
+        CHECK(contains(log, "limits: 3 threads, 500 events and 500 IPC sessions left, 64.0 MB of memory free"));
     }
+    // 27 threads left, as a console with several sysmodules has at the HOME
+    // menu: the agent runs and is left alone.
+    agent_on = true;
+    be.threads_left = 27;
+    {
+        ocnxd::Server sys(be, data, sd);
+        CHECK(sys.memory_step(true));
+        CHECK(agent_on.load());
+        CHECK_EQ(stops.load(), 2);
+    }
+    agent_on = false;
     be.threads_left = -1;
     be.sys_free = 5 << 20;
     // With 5 MB and nothing to stop, the sysmodule stays. Once running, it
