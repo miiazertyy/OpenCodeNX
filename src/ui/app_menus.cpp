@@ -746,7 +746,7 @@ void App::open_settings() {
                item("server", T("Phone & PC (Web UI, QR code)"), srv),
                item("ftp", T("FTP server (SD card)"), ftp::shared().running() ? ftp::shared().url() : std::string(T("off"))),
                item("mtp", T("MTP over USB (SD card)"), T(mtp::running() ? mtp::status().c_str() : "off")),
-               item("mcp", T("MCP servers"), mcp_detail),
+               item("mcp", T("MCP servers & plugins"), mcp_detail),
                item("console", T("Console control (screen, controller, game memory)"), console_detail),
                item("homebrew", T("Homebrew"), T("every .nro on the SD card")),
                h2,
@@ -1793,7 +1793,7 @@ void App::open_homebrew() {
 
 void App::open_mcp() {
     ListModal l;
-    l.title = T("MCP servers");
+    l.title = T("MCP servers & plugins");
     l.tag = "mcp";
     l.close_on_pick = false;
     auto note = [](const std::string& label, const std::string& detail = "") {
@@ -1827,6 +1827,28 @@ void App::open_mcp() {
     }
     l.items.push_back(note(T("A to turn one on or off, X to reconnect it")));
     l.items.push_back(note(T("Add servers in the Web UI (Settings, Extensions) or in opencodenx.json's \"mcp\" section, as in OpenCode")));
+    // OpenCode plugins, run by node: what loaded, and why the others didn't.
+    Json pl = eng_.plugin_status();
+    l.items.push_back(note(T("Plugins")));
+    if (pl["status"].str() == "connecting") l.items.push_back(note(T("Loading…")));
+    else if (pl["status"].str() == "failed" && pl["plugins"].size() == 0) l.items.push_back(note(T("failed: {0}", {shorten(pl["error"].str(), 60)})));
+    else if (pl["plugins"].size() == 0) l.items.push_back(note(T("None yet")));
+    for (const auto& p : pl["plugins"].elements()) {
+        ListItem it;
+        it.id = "plg:" + p["name"].str();
+        it.label = p["name"].str();
+        it.has_color = true;
+        size_t n = p["tools"].size();
+        if (p["status"].str() == "loaded") {
+            it.detail = n == 1 ? std::string(T("1 tool")) : T("{0} tools", {std::to_string(n)});
+            it.color = th_->success;
+        } else {
+            it.detail = T("failed: {0}", {shorten(p["error"].str(), 60)});
+            it.color = th_->error;
+        }
+        l.items.push_back(it);
+    }
+    l.items.push_back(note(T("Put plugin files in {0}/plugin, or name them in opencodenx.json's \"plugin\" list, as in OpenCode", {eng_.data_dir()})));
     l.on_pick = [this](const ListItem& it) {
         if (!starts_with(it.id, "mcp:")) return;
         std::string name = it.id.substr(4);
@@ -1855,6 +1877,11 @@ void App::open_mcp() {
     };
     l.x_label = T("Reconnect");
     l.on_x = [this](const ListItem& it) {
+        if (starts_with(it.id, "plg:")) {   // the plugins load again, all together
+            eng_.plugins().connect("plugins");
+            open_mcp();
+            return;
+        }
         if (!starts_with(it.id, "mcp:")) return;
         eng_.mcp().connect(it.id.substr(4));
         open_mcp();

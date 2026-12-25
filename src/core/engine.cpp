@@ -164,6 +164,7 @@ void Engine::shutdown(int timeout_ms) {
     shut_down_ = true;
     runner::hub().unlisten(this);
     mcp_->shutdown();
+    plugins_->shutdown();
     // The terminals hang up; a shell that doesn't end in time is left running.
     {
         std::unique_ptr<pty::Manager> p;
@@ -507,6 +508,7 @@ void Engine::reload() {
     load_commands();
     load_skills();
     mcp_->configure(config_.raw["mcp"], project_dir_);
+    configure_plugins();
 }
 
 void Engine::reload_mcp() {
@@ -2009,6 +2011,7 @@ bool Engine::step(const std::string& id, const AgentInfo& agent, const ProviderI
         emit_message(s, s.messages.back());
     }
     (void)step_no;
+    plugin_request_hooks(id, agent, provider, model, req);
 
     llm::ProviderConfig pc = make_llm_config(provider, model, &config_);
     auto llm_provider = llm::make_provider(pc);
@@ -2406,6 +2409,15 @@ std::vector<llm::ToolSpec> Engine::tool_specs(const std::string& session_id, con
         if (disabled_by_rules(rules, a ? a : n)) continue;
         out.push_back({n, t->describe(*this), t->schema()});
     }
+    // The plugins' tools, under their own names, as in OpenCode.
+    std::set<std::string> named;
+    for (const auto& s : out) named.insert(s.name);
+    for (const auto& d : plugins_->tools()) {
+        if (!agent.tool_enabled(d.id) || tools_.get(d.id) || !named.insert(d.id).second) continue;
+        if (config_.tools_enabled.is_object() && config_.tools_enabled.has(d.id) && !config_.tools_enabled[d.id].boolean(true)) continue;
+        if (disabled_by_rules(rules, d.id)) continue;
+        out.push_back({d.id, d.description.empty() ? "The " + d.name + " tool of a plugin" : d.description, d.schema});
+    }
     // The MCP servers' tools, under OpenCode's names (server_tool).
     for (const auto& d : mcp_->tools()) {
         if (!agent.tool_enabled(d.id) || tools_.get(d.id)) continue;
@@ -2474,6 +2486,10 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
     Tool* tool = tools_.get(tool_name);
     std::unique_ptr<Tool> mcp_tool;
     mcp::ToolDef mcp_def;
+    if (!tool && plugins_->find(tool_name, mcp_def)) {
+        mcp_tool = make_mcp_tool(*plugins_, mcp_def, true);
+        tool = mcp_tool.get();
+    }
     if (!tool && mcp_->find(tool_name, mcp_def)) {
         mcp_tool = make_mcp_tool(*mcp_, mcp_def);
         tool = mcp_tool.get();
@@ -2565,6 +2581,32 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         }
     }
 
+    // Plugins' tool.execute.before: they may change the arguments, or stop the call.
+    Json hook_in = Json::object();
+    hook_in["tool"] = tool_name;
+    hook_in["sessionID"] = id;
+    hook_in["messageID"] = msg_id;
+    hook_in["callID"] = call_id;
+    hook_in["agent"] = agent.name;
+    if (plugin_has("tool.execute.before")) {
+        Json out = Json::object().set("args", input);
+        std::string perr;
+        if (!plugin_hook("tool.execute.before", hook_in, out, &perr)) {
+            finish(ToolResult::fail(perr.empty() ? "A plugin stopped this call." : perr));
+            return;
+        }
+        if (out["args"].is_object() && out["args"].dump() != input.dump()) {
+            input = out["args"];
+            Lock lk(mu_);
+            SessionRt* r = rt(id);
+            Part* p = r ? r->info.part(msg_id, part_id) : nullptr;
+            if (p) {
+                p->state.input = input;
+                p->version++;
+            }
+        }
+    }
+
     for (const auto& need : tool->permissions(input, ctx)) {
         std::string why;
         if (!ctx.ask(need, &why)) {
@@ -2584,6 +2626,20 @@ void Engine::execute_tool(const std::string& id, const std::string& msg_id, cons
         res = ToolResult::fail(std::string("The tool crashed: ") + e.what());
     }
     if (user_rejected && reject_feedback.empty() && res.error) halt = true;
+    // Plugins' tool.execute.after: they may change what the model reads.
+    if (plugin_has("tool.execute.after")) {
+        hook_in["args"] = input;
+        Json out = Json::object();
+        out["title"] = res.title;
+        out["output"] = res.output;
+        out["metadata"] = res.metadata.is_object() ? res.metadata : Json::object();
+        if (res.error) out["error"] = true;
+        if (plugin_hook("tool.execute.after", hook_in, out)) {
+            if (out["title"].is_string()) res.title = out["title"].str();
+            if (out["output"].is_string()) res.output = out["output"].str();
+            if (out["metadata"].is_object()) res.metadata = out["metadata"];
+        }
+    }
     // Cap anything a tool returns (most tools already do).
     size_t cap = (size_t)std::max<int64_t>(config_.tool_max_bytes * 2, 16 * 1024);
     if (res.output.size() > cap) res.output = truncate_output(res.output, cap, (size_t)config_.tool_max_lines * 2, tool_output_path(call_id));
@@ -2607,6 +2663,30 @@ bool Engine::check_permission(ToolContext& ctx, const std::string& tool, const P
         Lock lk(mu_);
         bool covered = !system || config_.expert_mode;
         if (config_.auto_approve && covered && need.action != "power" && need.action != "doom_loop") return true;
+    }
+    // Plugins' permission.ask may allow or deny before the user is asked.
+    if (plugin_has("permission.ask") && need.action != "doom_loop") {
+        Json in = Json::object();
+        in["type"] = need.action;
+        Json pat = Json::array();
+        for (const auto& r : need.resources) pat.push_back(r);
+        in["pattern"] = pat;
+        in["sessionID"] = ctx.session_id;
+        in["messageID"] = ctx.message_id;
+        in["callID"] = ctx.call_id;
+        in["agent"] = ctx.agent;
+        in["tool"] = tool;
+        in["title"] = need.title;
+        in["metadata"] = need.metadata.is_object() ? need.metadata : Json::object();
+        Json out = Json::object().set("status", "ask");
+        if (plugin_hook("permission.ask", in, out)) {
+            std::string st = out["status"].str("ask");
+            if (st == "allow") return true;
+            if (st == "deny") {
+                if (why) *why = out["message"].str("a plugin denies " + need.action + " for " + join(need.resources, ", "));
+                return false;
+            }
+        }
     }
     PermissionRequest req;
     req.id = new_id("per");

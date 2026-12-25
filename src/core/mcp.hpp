@@ -27,6 +27,7 @@ struct ServerConfig {
     bool enabled = true;
     bool nxsh = false;                          // local: run in nxsh (always on the console)
     int timeout_ms = 30000;                     // starting up and listing tools
+    bool plain = false;                         // tools named as the server names them (OpenCodeNX's plugin host)
     // From opencode.json's {"type": "local", "command": [...], ...}.
     static bool from_json(const std::string& name, const Json& j, ServerConfig& out, std::string* err);
     std::string target() const;                 // the URL, or the command line
@@ -68,7 +69,19 @@ public:
     std::vector<ToolDef> tools();
     bool find(const std::string& id, ToolDef& out);
     // Calls a tool; false (with out.text saying why) when it failed to run.
-    bool call(const std::string& id, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out);
+    // meta: sent as the call's "_meta" (the session and the call it is for).
+    bool call(const std::string& id, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out,
+              const Json& meta = Json());
+    // Any request, or a notification, to one connected server.
+    bool request(const std::string& name, const std::string& method, const Json& params, Json& result, std::string& err,
+                 int timeout_ms, const std::atomic<bool>* cancel = nullptr);
+    bool notify(const std::string& name, const std::string& method, const Json& params);
+    // What the server said it offers when it connected ({} when it isn't).
+    Json capabilities(const std::string& name);
+    // Answers the servers' own requests that MCP doesn't define: 1 answered
+    // (result), -1 failed (err), 0 not offered.
+    using RequestFn = std::function<int(const std::string& method, const Json& params, Json& result, std::string& err)>;
+    void on_request(RequestFn fn);
     std::vector<Status> status();
     bool status(const std::string& name, Status& out);
     // Connects (again, on a thread of its own) or disconnects one server now;
@@ -90,6 +103,7 @@ private:
     std::map<std::string, std::string> fingerprints_;   // config each client was made from
     std::map<std::string, std::string> bad_;            // servers whose config is wrong, and why
     std::shared_ptr<Notify> notify_ = std::make_shared<Notify>();
+    std::shared_ptr<RequestFn> request_fn_ = std::make_shared<RequestFn>();
     void start(const std::shared_ptr<Client>& c);
 };
 

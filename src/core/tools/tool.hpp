@@ -97,7 +97,8 @@ void register_builtin_tools(ToolRegistry& reg);
 
 // A tool of an MCP server (mcp_tool.cpp).
 namespace mcp { class Manager; struct ToolDef; }
-std::unique_ptr<Tool> make_mcp_tool(mcp::Manager& m, const mcp::ToolDef& d);
+// plugin: a tool of an OpenCode plugin (named as the plugin names it).
+std::unique_ptr<Tool> make_mcp_tool(mcp::Manager& m, const mcp::ToolDef& d, bool plugin = false);
 
 // Helpers shared by tools.
 std::string resolve_path(const ToolContext& ctx, const std::string& path);

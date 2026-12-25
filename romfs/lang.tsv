@@ -211,6 +211,7 @@ a	low: no boost modes	basse : pas de mode boost	baja: sin modos de aumento	niedr
 a	made here	fait ici	hecho aquí	hier gemacht	сделано здесь	在这里制作	ここで作成
 a	Make it again	Le refaire	Hacerlo otra vez	Neu erstellen	Создать заново	重新生成	作り直す
 a	Making the report…	Création du rapport…	Creando el informe…	Erstelle den Bericht…	Создание отчёта…	正在生成报告…	レポートを作成中…
+a	MCP servers & plugins	Serveurs MCP et plugins	Servidores MCP y plugins	MCP-Server und Plugins	MCP-серверы и плагины	MCP 服务器和插件	MCP サーバーとプラグイン
 a	Memory	Mémoire	Memoria	Speicher	Память	内存	メモリ
 a	Menu	Menu	Menú	Menü	Меню	菜单	メニュー
 a	menu	menu	menú	Menü	меню	菜单	メニュー
@@ -301,6 +302,7 @@ a	Port	Port	Puerto	Port	Порт	端口	ポート
 a	Port {0} was taken: the Web UI is on port {1}	Le port {0} était pris : l'interface web est sur le port {1}	El puerto {0} estaba ocupado: la interfaz web está en el puerto {1}	Port {0} war belegt: Die Web-Oberfläche läuft auf Port {1}	Порт {0} был занят: веб-интерфейс на порту {1}	端口 {0} 已被占用：网页界面使用端口 {1}	ポート {0} は使用中でした：Web UI はポート {1} です
 a	Position	Position	Posición	Position	Положение	位置	位置
 a	Press B again to stop the agent	Appuyez encore sur B pour arrêter l'agent	Pulsa B otra vez para detener al agente	Drücke noch einmal B, um den Agenten anzuhalten	Нажмите B ещё раз, чтобы остановить агента	再按一次 B 停止代理	もう一度 B でエージェントを停止
+a	Put plugin files in {0}/plugin, or name them in opencodenx.json's "plugin" list, as in OpenCode	Placez les fichiers des plugins dans {0}/plugin, ou nommez-les dans la liste « plugin » d'opencodenx.json, comme dans OpenCode	Pon los archivos de los plugins en {0}/plugin, o nómbralos en la lista “plugin” de opencodenx.json, como en OpenCode	Lege Plugin-Dateien in {0}/plugin ab oder nenne sie in der Liste „plugin“ von opencodenx.json, wie in OpenCode	Положите файлы плагинов в {0}/plugin или перечислите их в списке «plugin» в opencodenx.json, как в OpenCode	将插件文件放在 {0}/plugin 中，或在 opencodenx.json 的“plugin”列表中列出，与 OpenCode 相同	プラグインのファイルを {0}/plugin に置くか、OpenCode と同じく opencodenx.json の「plugin」リストに書きます
 a	queue	mettre en attente	en cola	einreihen	в очередь	排队	待機
 a	Queue a prompt	Mettre un message en attente	Poner un mensaje en cola	Nachricht einreihen	Сообщение в очередь	消息排队	メッセージを待機に追加
 a	Queue: a message sent while the agent works waits until it's done	Mettre en attente : un message envoyé pendant que l'agent travaille attend qu'il ait fini	Poner en cola: un mensaje enviado mientras el agente trabaja espera a que termine	In Warteschlange stellen: Eine Nachricht während der Arbeit wartet, bis der Agent fertig ist	Поставить в очередь: сообщение, отправленное во время работы агента, ждёт её конца	加入队列：代理工作时发送的消息会等到它完成	キューに追加：作業中に送ったメッセージは終わるまで待ちます
@@ -531,6 +533,7 @@ aow	Agent	Agent	Agente	Agent	Агент	代理	エージェント
 aow	Delete	Supprimer	Eliminar	Löschen	Удалить	删除	削除
 aow	Dismiss	Ignorer	Descartar	Verwerfen	Закрыть	忽略	閉じる
 aow	Free	Gratuit	Gratis	Kostenlos	Бесплатно	免费	無料
+aow	Loading…	Chargement…	Cargando…	Wird geladen…	Загрузка…	加载中…	読み込み中…
 aow	Model	Modèle	Modelo	Modell	Модель	模型	モデル
 aow	Models	Modèles	Modelos	Modelle	Модели	模型	モデル
 aow	New session	Nouvelle session	Nueva sesión	Neue Sitzung	Новый сеанс	新会话	新しいセッション
@@ -613,7 +616,6 @@ aw	Language	Langue	Idioma	Sprache	Язык	语言	言語
 aw	Language the agent answers in	Langue des réponses de l'agent	Idioma en que responde el agente	Sprache, in der der Agent antwortet	Язык ответов агента	代理回答所用的语言	エージェントが答える言語
 aw	List	Lister	Listar	Auflisten	Список	列表	一覧
 aw	Log in with claude.ai	Se connecter avec claude.ai	Iniciar sesión con claude.ai	Mit claude.ai anmelden	Войти через claude.ai	用 claude.ai 登录	claude.ai でログイン
-aw	MCP servers	Serveurs MCP	Servidores MCP	MCP-Server	Серверы MCP	MCP 服务器	MCP サーバー
 aw	More	Plus	Más	Mehr	Ещё	更多	その他
 aw	New file…	Nouveau fichier…	Archivo nuevo…	Neue Datei…	Новый файл…	新建文件…	新しいファイル…
 aw	New folder	Nouveau dossier	Carpeta nueva	Neuer Ordner	Новая папка	新建文件夹	新しいフォルダー
@@ -631,6 +633,7 @@ aw	Other {0} model…	Autre modèle {0}…	Otro modelo de {0}…	Anderes {0}-Mod
 aw	Paired PCs	PC associés	PC vinculados	Gekoppelte PCs	Связанные ПК	已配对的电脑	ペアリング済みの PC
 aw	Patch	Patch	Parche	Patch	Патч	补丁	パッチ
 aw	Phone & PC	Téléphone et PC	Teléfono y PC	Handy & PC	Телефон и ПК	手机和电脑	スマホと PC
+aw	Plugins	Plugins	Plugins	Plugins	Плагины	插件	プラグイン
 aw	Popular	Populaires	Populares	Beliebt	Популярные	热门	人気
 aw	Power	Alimentation	Energía	Strom	Питание	供电	電源
 aw	Providers & API keys	Fournisseurs et clés API	Proveedores y claves API	Anbieter & API-Schlüssel	Провайдеры и ключи API	提供商和 API 密钥	プロバイダーと API キー
@@ -829,7 +832,6 @@ o	{0}: on	{0} : activé	{0}: activado	{0}: an	{0}: вкл	{0}：开	{0}：オン
 ow	Close	Fermer	Cerrar	Schließen	Закрыть	关闭	閉じる
 ow	Hide	Masquer	Ocultar	Ausblenden	Скрыть	隐藏	非表示
 ow	HOME menu	Menu HOME	Menú HOME	HOME-Menü	Меню HOME	HOME 菜单	HOME メニュー
-ow	Loading…	Chargement…	Cargando…	Wird geladen…	Загрузка…	加载中…	読み込み中…
 ow	Message	Message	Mensaje	Nachricht	Сообщение	消息	メッセージ
 ow	Model: {0}	Modèle : {0}	Modelo: {0}	Modell: {0}	Модель: {0}	模型：{0}	モデル：{0}
 ow	now	maintenant	ahora	jetzt	сейчас	现在	今
@@ -1004,6 +1006,7 @@ w	Hide thinking	Masquer la réflexion	Ocultar el razonamiento	Denken ausblenden	
 w	Hide tool details	Masquer les détails des outils	Ocultar los detalles de las herramientas	Werkzeugdetails ausblenden	Скрыть подробности инструментов	隐藏工具详情	ツールの詳細を隠す
 w	High	Haute	Alta	Hoch	Важно	高	高
 w	Home	Accueil	Inicio	Startseite	Главная	主页	ホーム
+w	Hooks	Hooks	Hooks	Hooks	Хуки	钩子	フック
 w	hours	heures	horas	Stunden	ч	小时	時間
 w	How do you want to connect {0}?	Comment voulez-vous connecter {0} ?	¿Cómo quieres conectar {0}?	Wie möchtest du {0} verbinden?	Как вы хотите подключить {0}?	你想如何连接 {0}？	{0} をどう接続しますか？
 w	How much the model reasons	À quel point le modèle réfléchit	Cuánto razona el modelo	Wie viel das Modell nachdenkt	Насколько подробно модель размышляет	模型思考的程度	モデルがどれだけ考えるか
@@ -1040,6 +1043,7 @@ w	Light	Clair	Claro	Hell	Светлая	浅色	ライト
 w	List the files each turn changed when it finishes	Lister les fichiers modifiés par chaque tour une fois celui-ci terminé	Listar los archivos que cambió cada turno al terminar	Die in einer Runde geänderten Dateien nach deren Abschluss auflisten	Показывать файлы, изменённые за ход, после его завершения	每轮结束时列出该轮更改的文件	各ターンの完了時に、そのターンで変更されたファイルを一覧表示します
 w	Live	En direct	En vivo	Live	Прямой эфир	实时	ライブ
 w	Live connection	Connexion en direct	Conexión en vivo	Live-Verbindung	Соединение с консолью	实时连接	ライブ接続
+w	Loaded	Chargé	Cargado	Geladen	Загружено	已加载	読み込み済み
 w	Local network	Réseau local	Red local	Lokales Netzwerk	Локальная сеть	本地网络	ローカルネットワーク
 w	Local: a command the console runs	Local : une commande que la console exécute	Local: un comando que ejecuta la consola	Lokal: ein Befehl, den die Konsole ausführt	Локальный: команда, которую запускает консоль	本地：由主机运行的命令	ローカル：本体が実行するコマンド
 w	Log in	Se connecter	Iniciar sesión	Anmelden	Войти	登录	ログイン
@@ -1048,6 +1052,7 @@ w	Make text and controls larger across the app	Agrandir le texte et les commande
 w	Making edits	Application des modifications	Realizando ediciones	Änderungen werden vorgenommen	Внесение изменений	正在修改	編集を実行中
 w	Making it…	Création…	Creando…	Wird erstellt…	Создаётся…	正在生成…	作成中…
 w	Manage extensions available on the console	Gérez les extensions disponibles sur la console	Gestiona las extensiones disponibles en la consola	Erweiterungen auf der Konsole verwalten	Управление расширениями на консоли	管理主机上可用的扩展	本体で使える拡張機能を管理
+w	MCP servers	Serveurs MCP	Servidores MCP	MCP-Server	Серверы MCP	MCP 服务器	MCP サーバー
 w	Messages	Messages	Mensajes	Nachrichten	Сообщения	消息	メッセージ
 w	Middle click	Clic du milieu	Clic central	Mittelklick	Щелчок средней кнопкой	中键点击	中クリック
 w	minutes	minutes	minutos	Minuten	мин	分钟	分
@@ -1063,6 +1068,7 @@ w	New automation	Nouvelle automatisation	Nueva automatización	Neue Automatisier
 w	New file	Nouveau fichier	Archivo nuevo	Neue Datei	Новый файл	新建文件	新しいファイル
 w	New line	Nouvelle ligne	Línea nueva	Neue Zeile	Новая строка	换行	改行
 w	New MCP server	Nouveau serveur MCP	Nuevo servidor MCP	Neuer MCP-Server	Новый сервер MCP	新建 MCP 服务器	新しい MCP サーバー
+w	New plugin with OpenCodeNX	Nouveau plugin avec OpenCodeNX	Nuevo plugin con OpenCodeNX	Neues Plugin mit OpenCodeNX	Новый плагин с OpenCodeNX	用 OpenCodeNX 新建插件	OpenCodeNX で新しいプラグイン
 w	New sessions start there.	Les nouvelles sessions y démarrent.	Las sesiones nuevas empiezan ahí.	Neue Sitzungen starten dort.	Новые сеансы начинаются там.	新会话从那里开始。	新しいセッションはそこから始まります。
 w	New skill with OpenCodeNX	Nouvelle compétence avec OpenCodeNX	Nueva habilidad con OpenCodeNX	Neue Fähigkeit mit OpenCodeNX	Новый навык с помощью OpenCodeNX	使用 OpenCodeNX 新建技能	OpenCodeNX で新しいスキル
 w	New terminal	Nouveau terminal	Nueva terminal	Neues Terminal	Новый терминал	新建终端	新しいターミナル
@@ -1092,6 +1098,7 @@ w	None yet.	Aucun pour l'instant.	Aún no hay ninguno.	Noch keine.	Пока не
 w	None.	Aucun.	Ninguno.	Keine.	Нет.	无。	なし。
 w	Not connected · seen {0}	Non connecté · vu {0}	Sin conexión · visto {0}	Nicht verbunden · gesehen {0}	Не подключён · был {0}	未连接 · 上次在线：{0}	未接続 · 最終：{0}
 w	not signed in	non connecté	sin sesión iniciada	nicht angemeldet	вход не выполнен	未登录	未ログイン
+w	Not used on the console	Non utilisés sur la console	No se usan en la consola	Auf der Konsole nicht genutzt	Не используются на консоли	在主机上不使用	本体では使われません
 w	Not yet	Pas encore	Todavía no	Noch nicht	Ещё не было	尚未运行	まだ
 w	Nothing found.	Rien trouvé.	No se encontró nada.	Nichts gefunden.	Ничего не найдено.	什么也没找到。	見つかりませんでした。
 w	Notifications	Notifications	Notificaciones	Benachrichtigungen	Уведомления	通知	通知
@@ -1115,6 +1122,7 @@ w	Open the session	Ouvrir la session	Abrir la sesión	Sitzung öffnen	Откры
 w	Open the whole output	Ouvrir toute la sortie	Abrir toda la salida	Ganze Ausgabe öffnen	Открыть весь вывод	打开完整输出	出力全体を開く
 w	Open {0}	Ouvrir {0}	Abrir {0}	{0} öffnen	Открыть {0}	打开 {0}	{0} を開く
 w	Open {0}'s key page	Ouvrez la page des clés de {0}	Abre la página de claves de {0}	Öffne die Schlüsselseite von {0}	Откройте страницу ключей {0}	打开 {0} 的密钥页面	{0} のキーのページを開き
+w	OpenCode plugins, in JavaScript or TypeScript: put their files in {0} or a project's {1}, or name them in the “plugin” list of opencodenx.json. Their tools join the agent's, and their hooks see its tool calls and events. Packages come from a node_modules folder on the SD card.	Les plugins OpenCode, en JavaScript ou TypeScript : placez leurs fichiers dans {0} ou dans le dossier {1} d'un projet, ou nommez-les dans la liste « plugin » d'opencodenx.json. Leurs outils s'ajoutent à ceux de l'agent, et leurs hooks voient ses appels d'outils et ses événements. Les paquets viennent d'un dossier node_modules sur la carte SD.	Plugins de OpenCode, en JavaScript o TypeScript: pon sus archivos en {0} o en la carpeta {1} de un proyecto, o nómbralos en la lista “plugin” de opencodenx.json. Sus herramientas se suman a las del agente, y sus hooks ven sus llamadas a herramientas y sus eventos. Los paquetes vienen de una carpeta node_modules en la tarjeta SD.	OpenCode-Plugins in JavaScript oder TypeScript: Lege ihre Dateien in {0} oder im Ordner {1} eines Projekts ab, oder nenne sie in der Liste „plugin“ von opencodenx.json. Ihre Werkzeuge kommen zu denen des Agenten hinzu, und ihre Hooks sehen seine Werkzeugaufrufe und Ereignisse. Pakete kommen aus einem node_modules-Ordner auf der SD-Karte.	Плагины OpenCode на JavaScript или TypeScript: положите их файлы в {0} или в папку {1} проекта, или перечислите их в списке «plugin» в opencodenx.json. Их инструменты добавляются к инструментам агента, а их хуки видят его вызовы инструментов и события. Пакеты берутся из папки node_modules на SD-карте.	OpenCode 插件（JavaScript 或 TypeScript）：将文件放在 {0} 或项目的 {1} 中，或在 opencodenx.json 的“plugin”列表中列出。它们的工具会加入智能体的工具，它们的钩子能看到智能体的工具调用和事件。软件包来自 SD 卡上的 node_modules 文件夹。	OpenCode のプラグイン（JavaScript または TypeScript）: ファイルを {0} かプロジェクトの {1} に置くか、opencodenx.json の「plugin」リストに書きます。ツールはエージェントのツールに加わり、フックはエージェントのツール呼び出しとイベントを受け取ります。パッケージは SD カードの node_modules フォルダーから読み込まれます。
 w	OpenCodeNX, OpenCode for the Nintendo Switch	OpenCodeNX, OpenCode pour la Nintendo Switch	OpenCodeNX, OpenCode para Nintendo Switch	OpenCodeNX, OpenCode für die Nintendo Switch	OpenCodeNX — OpenCode для Nintendo Switch	OpenCodeNX：适用于 Nintendo Switch 的 OpenCode	OpenCodeNX：Nintendo Switch 向けの OpenCode
 w	OpenRouter is connected on the console	OpenRouter est connecté sur la console	OpenRouter está conectado en la consola	OpenRouter ist auf der Konsole verbunden	OpenRouter подключён на консоли	OpenRouter 已在主机上连接	本体で OpenRouter に接続しました
 w	Or type your own answer	Ou tapez votre propre réponse	O escribe tu propia respuesta	Oder tippe eine eigene Antwort	Или введите свой ответ	或输入你自己的回答	または自分の答えを入力
@@ -1135,7 +1143,6 @@ w	Picture	Image	Imagen	Bild	Картинка	图片	画像
 w	Pin	Épingler	Fijar	Anheften	Закрепить	置顶	ピン留め
 w	Pinned	Épinglées	Fijadas	Angeheftet	Закреплённые	已置顶	ピン留め済み
 w	Places	Emplacements	Lugares	Orte	Места	位置	場所
-w	Plugins	Plugins	Plugins	Plugins	Плагины	插件	プラグイン
 w	Preferences	Préférences	Preferencias	Präferenzen	Предпочтения	偏好设置	環境設定
 w	Press {0}	Appuyer sur {0}	Pulsar {0}	{0} drücken	Нажать {0}	按下 {0}	{0} を押す
 w	Press {0} to search sessions, commands and settings	Appuyez sur {0} pour chercher des sessions, des commandes et des paramètres	Pulsa {0} para buscar sesiones, comandos y ajustes	Drücke {0}, um Sitzungen, Befehle und Einstellungen zu suchen	Нажмите {0}, чтобы искать сеансы, команды и настройки	按 {0} 搜索会话、命令和设置	{0} でセッション、コマンド、設定を検索
@@ -1314,6 +1321,7 @@ w	Use {0} to attach an image or upload a file to the SD card	Utilisez {0} pour j
 w	Used	Utilisé	Usó	Verwendet	Использовано	已使用	使用
 w	Uses your Claude Pro/Max subscription. The login is saved in auth.json on the SD card.	Utilise votre abonnement Claude Pro/Max. La connexion est enregistrée dans auth.json sur la carte SD.	Usa tu suscripción Claude Pro/Max. El inicio de sesión se guarda en auth.json en la tarjeta SD.	Nutzt dein Claude-Pro/Max-Abo. Die Anmeldung wird in auth.json auf der SD-Karte gespeichert.	Используется ваша подписка Claude Pro/Max. Вход хранится в auth.json на SD-карте.	使用你的 Claude Pro/Max 订阅。登录信息保存在 SD 卡的 auth.json 中。	Claude Pro/Max のサブスクリプションを使います。ログイン情報は SD カードの auth.json に保存されます。
 w	Variant	Variante	Variante	Variante	Вариант	变体	バリアント
+w	View	Affichage	Ver	Ansicht	Просмотр	视图	表示
 w	vision	vision	visión	Bilder	картинки	视觉	画像入力
 w	Waiting	En attente	Esperando	Wartet	Ожидание	等待中	待機中
 w	Waiting for the console…	En attente de la console…	Esperando a la consola…	Warte auf die Konsole…	Ожидание консоли…	正在等待主机…	本体の応答を待っています…
@@ -1342,6 +1350,7 @@ w	Working…	En cours…	Trabajando…	Arbeitet…	Работает…	工作中
 w	Wrap code blocks	Retour à la ligne dans les blocs de code	Ajustar bloques de código	Codeblöcke umbrechen	Переносить строки в блоках кода	代码块自动换行	コードブロックを折り返す
 w	Wrap long lines in code blocks instead of scrolling	Revenir à la ligne dans les blocs de code au lieu de défiler	Ajustar las líneas largas en los bloques de código en lugar de desplazarse	Lange Zeilen in Codeblöcken umbrechen statt zu scrollen	Переносить длинные строки в блоках кода вместо прокрутки	代码块中的长行自动换行，而不是横向滚动	コードブロックの長い行をスクロールせずに折り返す
 w	Write a new skill for OpenCodeNX that 	Écris une nouvelle compétence pour OpenCodeNX qui 	Escribe una nueva habilidad para OpenCodeNX que 	Schreibe eine neue Fähigkeit für OpenCodeNX, die 	Напиши новый навык для OpenCodeNX, который 	为 OpenCodeNX 写一个新技能，用于 	OpenCodeNX 用の新しいスキルを書いて： 
+w	Write an OpenCode plugin for OpenCodeNX that 	Écris un plugin OpenCode pour OpenCodeNX qui 	Escribe un plugin de OpenCode para OpenCodeNX que 	Schreib ein OpenCode-Plugin für OpenCodeNX, das 	Напиши плагин OpenCode для OpenCodeNX, который 	为 OpenCodeNX 写一个 OpenCode 插件，用于 	OpenCodeNX 用の OpenCode プラグインを書いて。内容は 
 w	Yesterday	Hier	Ayer	Gestern	Вчера	昨天	昨日
 w	Your messages	Vos messages	Tus mensajes	Deine Nachrichten	Ваши сообщения	你的消息	あなたのメッセージ
 w	Zoom	Zoom	Zoom	Zoom	Масштаб	缩放	ズーム

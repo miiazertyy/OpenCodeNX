@@ -29,6 +29,7 @@ src/core/llm_anthropic.cpp
 src/core/llm_openai.cpp
 src/core/llm_responses.cpp
 src/core/mcp.cpp
+src/core/plugins.cpp
 src/core/permission.cpp
 src/core/pty.cpp
 src/core/session.cpp

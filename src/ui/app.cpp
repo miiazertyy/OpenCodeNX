@@ -70,8 +70,13 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
             variants_gen_++;   // picked here or in the WebUI
         } else if (e.type == "runner.updated") {
             runners_gen_++;   // a PC connected or left: Phone & PC shows it
-        } else if (e.type == "mcp.updated") {
+        } else if (e.type == "mcp.updated" || e.type == "plugin.updated") {
             mcp_gen_++;
+        } else if (e.type == "tui.toast.show") {   // a plugin's toast, as OpenCode's TUI shows it
+            const Json& p = e.properties;
+            std::string v = p["variant"].str("info"), title = p["title"].str();
+            toast(shorten((title.empty() ? "" : title + ": ") + p["message"].str(), 160),
+                  v == "error" ? th_->error : v == "warning" ? th_->warning : v == "success" ? th_->success : th_->muted);
         } else if (e.type == "task.updated") {
             tasks_gen_++;
             const Json& t = e.properties["task"];

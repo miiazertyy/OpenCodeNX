@@ -886,6 +886,8 @@ bool Server::start(int port, const std::string& password, std::string* err) {
     int lfd = listen_fd_;
     platform::spawn_thread([this, lfd] { accept_loop(lfd); }, 128 * 1024);
     overlay_token_ = platform::random_hex(24);
+    // OpenCode plugins' client reaches the server here, with that token.
+    engine_.set_local_server("http://127.0.0.1:" + std::to_string(port_), overlay_token_);
     announcing_ = true;
     platform::spawn_thread([this] { announce_loop(); }, 128 * 1024);
     return true;
@@ -1001,6 +1003,7 @@ void Server::accept_loop(int lfd) {
             lfd = nfd;
             listen_fd_ = nfd;
             port_ = wanted_port_;
+            engine_.set_local_server("http://127.0.0.1:" + std::to_string(port_), overlay_token_);
             health = AcceptHealth();
         }
         if (lfd < 0 && now_ms() >= reopen_at) {
@@ -1363,6 +1366,28 @@ void Server::handle(int fd) {
 
     // ── MCP servers (Settings, Extensions) ──
     if (m == "GET" && req.path == "/mcp") { json(fd, mcp_list(e)); return; }
+    // OpenCode plugins: what loaded, their tools and hooks (plugins.cpp).
+    if (m == "GET" && req.path == "/plugin") { json(fd, e.plugin_status()); return; }
+    // OpenCode's TUI toasts and log lines, as plugins send them.
+    if (m == "POST" && req.path == "/tui/show-toast") {
+        Json b = Json::parse_or(req.body);
+        Json t = Json::object();
+        t["title"] = b["title"].str();
+        t["message"] = b["message"].str();
+        t["variant"] = b["variant"].str("info");
+        e.emit("tui.toast.show", t);
+        json(fd, Json(true));
+        return;
+    }
+    if (m == "POST" && req.path == "/log") {
+        Json b = Json::parse_or(req.body);
+        std::string line = iso_time(now_ms()) + " " + b["level"].str("info") + " " + b["service"].str("plugin") + ": " + b["message"].str();
+        if (b["extra"].is_object() && b["extra"].size() > 0) line += " " + b["extra"].dump();
+        vfs::mkdirs(e.data_dir() + "/logs");
+        vfs::write_file(e.data_dir() + "/logs/plugins.log", line + "\n", true);
+        json(fd, Json(true));
+        return;
+    }
     if ((m == "POST" && req.path == "/mcp") || (m == "PATCH" && parts.size() == 2 && parts[0] == "mcp")) {
         std::string name = m == "POST" ? trim(body["name"].str()) : parts[1];
         if (!mcp_name_ok(name)) { error(fd, 400, "a server's name is letters, digits, _ and - (up to 64)"); return; }

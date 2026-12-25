@@ -130,6 +130,19 @@ public:
 
     // The config's MCP servers (mcp.hpp); their tools join the built-in ones.
     mcp::Manager& mcp() { return *mcp_; }
+    // OpenCode plugins (plugins.cpp): the config's "plugin" list and the JS
+    // files in <data>/plugin and .opencode/plugin, run by nxsh's node. Their
+    // tools join the agent's; their hooks see the tool calls, permission
+    // prompts, shell commands, model requests and every event.
+    mcp::Manager& plugins() { return *plugins_; }
+    // {status, error, plugins: [{name, spec, status, error, tools, hooks}]}
+    Json plugin_status();
+    // Whether a loaded plugin has the hook, and running it: output comes back
+    // as the plugins changed it. false (err): a hook threw.
+    bool plugin_has(const std::string& hook);
+    bool plugin_hook(const std::string& hook, const Json& input, Json& output, std::string* err = nullptr);
+    // Where the plugins' OpenCode client reaches this console's server.
+    void set_local_server(const std::string& url, const std::string& key);
     // The tools an agent is offered in a session (built-in and MCP), after its
     // permission rules.
     std::vector<llm::ToolSpec> offered_tools(const std::string& session_id, const std::string& agent);
@@ -492,6 +505,15 @@ private:
     void set_activity(const std::string& session_id, const std::string& activity);
     std::unique_ptr<Automations> automations_;
     std::unique_ptr<mcp::Manager> mcp_ = std::make_unique<mcp::Manager>();
+    std::unique_ptr<mcp::Manager> plugins_ = std::make_unique<mcp::Manager>();
+    std::mutex plugin_mu_;
+    std::set<std::string> plugin_hooks_;   // under plugin_mu_
+    std::atomic<bool> plugin_events_{false};
+    std::string local_url_, local_key_;    // under plugin_mu_
+    bool plugins_wired_ = false;
+    void configure_plugins();
+    void plugin_request_hooks(const std::string& session_id, const AgentInfo& agent, const ProviderInfo& provider,
+                              const ModelInfo& model, llm::Request& req);
     std::mutex pty_mu_;
     std::unique_ptr<pty::Manager> ptys_;
     int64_t automations_tick_ = 0;

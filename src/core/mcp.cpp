@@ -471,10 +471,12 @@ private:
 // ── A client ─────────────────────────────────────────────────────────────────
 
 class Client : public std::enable_shared_from_this<Client> {
+    friend class Manager;
 public:
     ServerConfig cfg;
     std::string cwd;
     std::function<void()> changed;
+    std::shared_ptr<Manager::RequestFn> on_request;
 
     Status status() {
         std::lock_guard<std::mutex> lk(m_);
@@ -566,6 +568,7 @@ public:
             std::lock_guard<std::mutex> lk(m_);
             server_name_ = result["serverInfo"]["name"].str();
             has_tools_ = result["capabilities"].has("tools");
+            caps_ = result["capabilities"];
         }
         Json note = Json::object();
         note["jsonrpc"] = "2.0";
@@ -610,10 +613,32 @@ public:
         return true;
     }
 
-    bool call(const std::string& tool, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out) {
+    Json capabilities() {
+        std::lock_guard<std::mutex> lk(m_);
+        return state_ == "connected" && caps_.is_object() ? caps_ : Json::object();
+    }
+    bool notify(const std::string& method, const Json& params) {
+        std::shared_ptr<Transport> t;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            if (state_ != "connected") return false;
+            t = transport_;
+        }
+        if (!t) return false;
+        Json note = Json::object();
+        note["jsonrpc"] = "2.0";
+        note["method"] = method;
+        note["params"] = params;
+        std::string err;
+        return t->send(note, err, nullptr, 5000);
+    }
+
+    bool call(const std::string& tool, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out,
+              const Json& meta = Json()) {
         Json params = Json::object();
         params["name"] = tool;
         params["arguments"] = args.is_object() ? args : Json::object();
+        if (meta.is_object()) params["_meta"] = meta;
         Json result;
         std::string err;
         if (!request("tools/call", params, result, err, timeout_ms, cancel)) {
@@ -649,6 +674,7 @@ private:
     uint64_t generation_ = 0;
     std::string state_ = "disconnected", error_, server_name_;
     bool has_tools_ = true;
+    Json caps_;
     std::vector<ToolDef> tools_;
     std::vector<int64_t> restarts_;
     std::map<std::string, std::string> known_;   // tool ids it had, kept while it restarts
@@ -801,7 +827,7 @@ private:
                     d.server = cfg.name;
                     d.name = t["name"].str();
                     if (d.name.empty()) continue;
-                    d.id = tool_id(cfg.name, d.name);
+                    d.id = cfg.plain ? d.name : tool_id(cfg.name, d.name);
                     d.description = t["description"].str(t["title"].str());
                     d.schema = t["inputSchema"].is_object() ? t["inputSchema"] : Json::object().set("type", "object");
                     if (!d.schema.has("type")) d.schema["type"] = "object";
@@ -832,9 +858,15 @@ private:
             Json reply = Json::object();
             reply["jsonrpc"] = "2.0";
             reply["id"] = j["id"];
+            Json res;
+            std::string why;
+            int handled = 0;
             if (method == "ping") reply["result"] = Json::object();
             else if (method == "roots/list") reply["result"] = Json::object().set("roots", Json::array());
-            else {
+            else if (on_request && *on_request && (handled = (*on_request)(method, j["params"], res, why)) != 0) {
+                if (handled > 0) reply["result"] = res.is_null() ? Json::object() : res;
+                else reply["error"] = Json::object().set("code", -32000.0).set("message", why);
+            } else {
                 Json e = Json::object();
                 e["code"] = -32601.0;
                 e["message"] = "OpenCodeNX does not offer " + method;
@@ -884,6 +916,7 @@ bool ServerConfig::from_json(const std::string& name, const Json& j, ServerConfi
     out.type = j["type"].str(j.has("url") ? "remote" : "local");
     out.enabled = j["enabled"].boolean(true);
     out.nxsh = j["nxsh"].boolean(false);
+    out.plain = j["_plain"].boolean(false);
     if (j.has("timeout")) out.timeout_ms = (int)std::clamp<int64_t>(j["timeout"].integer(30000), 1000, 600000);
     if (out.type == "remote") {
         out.url = trim(j["url"].str());
@@ -961,6 +994,7 @@ void Manager::configure(const Json& mcp, const std::string& cwd) {
                 c->cfg.enabled = true;
             }
             c->cwd = cwd;
+            c->on_request = request_fn_;
             std::string name = kv.first;
             std::weak_ptr<Notify> weak = notify_;
             c->changed = [weak, name] {
@@ -1046,7 +1080,8 @@ bool Manager::find(const std::string& id, ToolDef& out) {
     return false;
 }
 
-bool Manager::call(const std::string& id, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out) {
+bool Manager::call(const std::string& id, const Json& args, const std::atomic<bool>* cancel, int timeout_ms, CallResult& out,
+                   const Json& meta) {
     std::vector<std::shared_ptr<Client>> cs;
     {
         std::lock_guard<std::mutex> lk(m_);
@@ -1062,12 +1097,47 @@ bool Manager::call(const std::string& id, const Json& args, const std::atomic<bo
             out.error = true;
             return false;
         }
-        return c->call(name, args, cancel, timeout_ms, out);
+        return c->call(name, args, cancel, timeout_ms, out, meta);
     }
     out.text = "No connected MCP server has the tool " + id;
     out.error = true;
     return false;
 }
+
+bool Manager::request(const std::string& name, const std::string& method, const Json& params, Json& result, std::string& err,
+                      int timeout_ms, const std::atomic<bool>* cancel) {
+    std::shared_ptr<Client> c;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = clients_.find(name);
+        if (it != clients_.end()) c = it->second;
+    }
+    if (!c) { err = "no server " + name; return false; }
+    if (!c->wait_connected(c->cfg.timeout_ms)) { err = "the server " + name + " is not connected"; return false; }
+    return c->request(method, params, result, err, timeout_ms, cancel);
+}
+
+bool Manager::notify(const std::string& name, const std::string& method, const Json& params) {
+    std::shared_ptr<Client> c;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = clients_.find(name);
+        if (it != clients_.end()) c = it->second;
+    }
+    return c && c->notify(method, params);
+}
+
+Json Manager::capabilities(const std::string& name) {
+    std::shared_ptr<Client> c;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        auto it = clients_.find(name);
+        if (it != clients_.end()) c = it->second;
+    }
+    return c ? c->capabilities() : Json::object();
+}
+
+void Manager::on_request(RequestFn fn) { *request_fn_ = std::move(fn); }
 
 std::vector<Status> Manager::status() {
     std::vector<std::pair<std::shared_ptr<Client>, std::string>> cs;

@@ -145,7 +145,7 @@ tcc_%.o: $(TOPDIR)/$(TINYCC)/%.c
 # stay -O2.
 SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.cpp))) \
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
-             server.o api_v2.o ftp_server.o mtp.o mtp_usb.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o mcp.o \
+             server.o api_v2.o ftp_server.o mtp.o mtp_usb.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o mcp.o plugins.o \
              nxsh_tcc_libc.o engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o ttf.o miniapp.o miniapp_lua.o miniapp_js.o nro.o jpeg_decode.o \
              app_files.o app_menus.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
              llm_anthropic.o llm_openai.o llm_responses.o leaked_calls.o report.o report_app.o \
@@ -206,7 +206,7 @@ $(DATA)/webui.bin: data/webui.html
 	@gzip -9 -n -c $< > $@
 
 # The romfs as the NRO carries it: Node's library (romfs/js/node, about 4 MB
-# of JavaScript), the browser engine (romfs/js/browser), python3's own modules (romfs/python), tcc's headers
+# of JavaScript), the browser engine (romfs/js/browser), the plugin host (romfs/js/plugin), python3's own modules (romfs/python), tcc's headers
 # (romfs/tcc/include), the console's fonts,
 # the OpenCodeNX sysmodule (console control, built from sysmodule/ first; the app
 # installs it in /atmosphere/contents), the in-game overlay (built from
@@ -230,6 +230,7 @@ romfs:
 	@rm -f $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/node/*.js.gz $(DATA)/romfs/js/node/*.js.br \
 	       $(DATA)/romfs/js/node/pack* $(DATA)/romfs/js/node/index* \
 	       $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/browser/*.js.gz $(DATA)/romfs/js/browser/*.js.br \
+	       $(DATA)/romfs/js/plugin/*.js $(DATA)/romfs/js/plugin/*.js.gz $(DATA)/romfs/js/plugin/*.js.br \
 	       $(DATA)/romfs/python/*.py $(DATA)/romfs/python/*.py.gz $(DATA)/romfs/python/*.py.br \
 	       $(DATA)/romfs/web/*.js $(DATA)/romfs/web/*.js.gz $(DATA)/romfs/fonts/*.ttf $(DATA)/romfs/fonts/*.ttf.br \
 	       $(DATA)/romfs/models.tsv $(DATA)/romfs/models.tsv.br $(DATA)/romfs/lang.tsv $(DATA)/romfs/lang.tsv.br $(DATA)/romfs/lang.tsv.gz
@@ -252,20 +253,20 @@ else
 	@cp agentd/OpenCodeNX-chat.nsp $(DATA)/romfs/sysmodule/agentd.nsp
 endif
 ifneq ($(PYTHON3),)
-	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js
+	@$(PYTHON3) tools/strip_js.py $(DATA)/romfs/js/node/*.js $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/plugin/*.js
 	@$(PYTHON3) tools/pack_js.py $(DATA)/romfs/js/node
 else
 	@echo "python3 not found: the romfs keeps its JavaScript comments (a bigger NRO)"
 endif
 ifneq ($(BROTLI),)
 	@gzip -d -f $(DATA)/romfs/fonts/*.ttf.gz $(DATA)/romfs/models.tsv.gz
-	@$(BROTLI) -q 11 -w 22 -f --rm $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
+	@$(BROTLI) -q 11 -w 22 -f --rm $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/plugin/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/fonts/*.ttf \
 	                              $(DATA)/romfs/models.tsv $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp $(DATA)/romfs/sysmodule/opencodenx.ovl \
 	                              $(DATA)/romfs/sysmodule/agentd.nsp \
 	                              $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 else
 	@echo "brotli not found: the romfs is packed with gzip (a bigger NRO)"
-	@gzip -9 -n -f $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp \
+	@gzip -9 -n -f $(NODE_LIB) $(DATA)/romfs/js/browser/*.js $(DATA)/romfs/js/plugin/*.js $(DATA)/romfs/python/*.py $(DATA)/romfs/lang.tsv $(DATA)/romfs/sysmodule/exefs.nsp \
 	              $(DATA)/romfs/sysmodule/agentd.nsp \
 	              $(DATA)/romfs/sysmodule/opencodenx.ovl $(DATA)/romfs/tcc/include/*.h $(DATA)/romfs/tcc/include/sys/*.h
 endif

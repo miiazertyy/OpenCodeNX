@@ -10459,6 +10459,131 @@ struct McpHttpServer {
     }
 };
 
+// OpenCode plugins: a plugin function with tools and hooks (in the data
+// folder's plugin/), a Plugin.define in TypeScript (in .opencode/plugin/),
+// and two the config names that can't load. A scripted turn calls their
+// tools and the built-in ones the hooks change or stop.
+TEST(plugins_tools_and_hooks) {
+    vfs::mkdirs("/plg/data/plugin");
+    vfs::mkdirs("/plg/.opencode/plugin");
+    vfs::write_file("/plg/.env", "SECRET=1\n");
+    vfs::write_file("/plg/data/plugin/hello.js", R"JS(import { tool } from "@opencode-ai/plugin";
+export const Hello = async ({ directory, $ }) => {
+  const events = [];
+  return {
+    tool: {
+      greet: tool({
+        description: "Greets someone",
+        args: { name: tool.schema.string().describe("Who"), loud: tool.schema.boolean().optional() },
+        async execute(args, ctx) {
+          const s = `hello ${args.name} in ${ctx.directory} from ${ctx.sessionID ? "a session" : "nowhere"}`;
+          return args.loud ? s.toUpperCase() : s;
+        },
+      }),
+      seen: tool({ description: "Events seen", args: {}, async execute() { return events.join(","); } }),
+      sh: tool({ description: "Runs echo", args: {}, async execute() { return (await $`echo ${"a b"}`.text()).trim(); } }),
+    },
+    "tool.execute.before": async (input, output) => {
+      if (input.tool === "read" && String(output.args.filePath || "").endsWith(".env")) throw new Error("Do not read .env files");
+      if (input.tool === "greet") output.args.name += "!";
+    },
+    "tool.execute.after": async (input, output) => { if (input.tool === "greet") output.output += " (checked)"; },
+    "shell.env": async (input, output) => { output.env.PLUGIN_VAR = "from-plugin"; },
+    "permission.ask": async (input, output) => { output.status = input.type === "webfetch" ? "deny" : "allow"; },
+    "chat.params": async (input, output) => { output.temperature = 0.25; },
+    "experimental.chat.system.transform": async (input, output) => { output.system.push("PLUGIN-SYSTEM-LINE"); },
+    event: async ({ event }) => { if (event.type === "session.created") events.push(event.type); },
+  };
+};
+)JS");
+    vfs::write_file("/plg/.opencode/plugin/twice.ts", R"TS(import { Plugin } from "@opencode/plugin";
+type In = { n: number };
+export default Plugin.define({
+  id: "twice",
+  setup: async (ctx) => {
+    await ctx.tool.transform((tools) => tools.add({
+      name: "twice", description: "Doubles a number",
+      input: { type: "object", properties: { n: { type: "number" } }, required: ["n"] },
+      execute: async (input: In) => ({ output: { n: input.n * 2 }, content: String(input.n * 2) }),
+    }));
+    await ctx.session.hook("experimental.idle", async () => {});
+  },
+});
+)TS");
+    ScriptedLlm srv;
+    auto call = [](int i, const std::string& id, const std::string& name, const std::string& args) {
+        return "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":" + std::to_string(i) + ",\"id\":\"" + id +
+               "\",\"type\":\"function\",\"function\":{\"name\":\"" + name + "\",\"arguments\":" + Json(args).dump() + "}}]}}]}\n\n";
+    };
+    srv.replies = {call(0, "c1", "greet", R"({"name":"Ann"})") + call(1, "c2", "read", R"({"filePath":"/plg/.env"})") +
+                       call(2, "c3", "shell", R"({"command":"echo $PLUGIN_VAR","description":"show"})") + call(3, "c4", "twice", R"({"n":21})") +
+                       call(4, "c5", "webfetch", R"({"url":"http://127.0.0.1:9/","format":"text"})") + call(5, "c6", "seen", "{}") +
+                       call(6, "c7", "sh", "{}") +
+                       "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n",
+                   "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\n"
+                   "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+    CHECK(srv.start());
+    vfs::write_file("/plg/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\","
+                        "\"plugin\": [\"./nothere.js\", \"opencode-no-such-plugin@1.2.3\"], \"permission\": {\"webfetch\": \"ask\"}}");
+    Engine e;
+    e.init("/plg/data", "/plg");
+    e.config().auto_approve = false;
+    e.config().auto_compact = false;
+    e.plugins().wait_ready(120000);
+    Json st = e.plugin_status();
+    CHECK_EQ(st["status"].str(), std::string("connected"));
+    std::map<std::string, Json> by;
+    for (const auto& p : st["plugins"].elements()) by[p["name"].str()] = p;
+    CHECK_EQ(by["hello"]["status"].str(), std::string("loaded"));
+    CHECK_EQ(by["hello"]["tools"].dump(), std::string("[\"greet\",\"seen\",\"sh\"]"));
+    CHECK(contains(by["hello"]["hooks"].dump(), "tool.execute.before") && contains(by["hello"]["hooks"].dump(), "event"));
+    CHECK_EQ(by["twice"]["status"].str(), std::string("loaded"));
+    CHECK(contains(by["twice"]["unused"].dump(), "session.experimental.idle"));
+    CHECK(by["nothere"]["status"].str() == "failed" && contains(by["nothere"]["error"].str(), "doesn't exist"));
+    CHECK(by["opencode-no-such-plugin@1.2.3"]["status"].str() == "failed" &&
+          contains(by["opencode-no-such-plugin@1.2.3"]["error"].str(), "npm install opencode-no-such-plugin"));
+    CHECK(e.plugin_has("tool.execute.before") && e.plugin_has("shell.env") && e.plugin_has("event") && !e.plugin_has("chat.message"));
+    std::string sid = e.create_session();
+    e.set_session_cwd(sid, "/plg");
+    CHECK(e.set_session_model(sid, "fake/m"));
+    std::string offered;
+    for (const auto& t : e.offered_tools(sid, "build")) offered += t.name + " ";
+    CHECK(contains(offered, " greet ") && contains(offered, " twice ") && contains(offered, " seen "));
+    PromptInput in;
+    in.session_id = sid;
+    in.text = "use the plugins";
+    std::string err;
+    CHECK(e.prompt(in, &err));
+    e.wait_idle(sid);
+    SessionInfo si;
+    e.session_copy(sid, si);
+    std::map<std::string, Part> parts;
+    for (const auto& m : si.messages)
+        for (const auto& p : m.parts)
+            if (p.type == "tool") parts[p.tool] = p;
+    CHECK_EQ(parts["greet"].state.status, std::string("completed"));
+    CHECK_EQ(parts["greet"].state.output, std::string("hello Ann! in /plg from a session (checked)"));
+    CHECK_EQ(parts["greet"].state.input["name"].str(), std::string("Ann!"));
+    CHECK(parts["read"].state.status == "error" && contains(parts["read"].state.error, "Do not read .env files"));
+    CHECK(parts["shell"].state.status == "completed" && contains(parts["shell"].state.output, "from-plugin"));
+    CHECK_EQ(parts["twice"].state.output, std::string("42"));
+    CHECK(parts["webfetch"].state.status == "error" && contains(parts["webfetch"].state.error, "plugin denies webfetch"));
+    CHECK_EQ(parts["seen"].state.output, std::string("session.created"));
+    CHECK_EQ(parts["sh"].state.output, std::string("a b"));
+    CHECK(srv.bodies.size() == 2 && contains(srv.bodies[0], "\"temperature\":0.25") && contains(srv.bodies[0], "PLUGIN-SYSTEM-LINE"));
+    // Without plugins, no host runs.
+    vfs::remove_file("/plg/data/plugin/hello.js");
+    vfs::remove_file("/plg/.opencode/plugin/twice.ts");
+    vfs::write_file("/plg/data/opencodenx.json", "{}");
+    e.reload();
+    CHECK_EQ(e.plugin_status()["status"].str(), std::string("none"));
+    CHECK(!e.plugin_has("tool.execute.before"));
+    e.shutdown(2000);
+    vfs::remove_tree("/plg");
+}
+
 TEST(mcp_servers) {
     http::global_init();
     McpHttpServer web;

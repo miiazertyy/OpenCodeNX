@@ -681,12 +681,59 @@ WebUI (**Settings › Extensions**), or in the `mcp` section of
   `node` or `python3` runs there as it is. On a PC, `"nxsh": true` does the
   same; without it the command runs as a program of the PC.
 * A server that stops is started again; one that fails says why in the
-  list. On the console, **+ › MCP servers** shows each one's
+  list. On the console, **+ › MCP servers & plugins** shows each one's
   state and turns it on or off; in the WebUI, Extensions also edits and
   removes them. Header and environment values stay on the console: the
   WebUI shows dots in their place.
 * `opencodenx mcp` lists the servers and their tools on a PC, and
   `"enabled": false` keeps one in the file but off.
+
+### Plugins
+
+OpenCode plugins run on the console too, in JavaScript or TypeScript. Put
+their files in `/switch/OpenCodeNX/plugin/` (for every project) or a
+project's `.opencode/plugin/`, or name them in the `plugin` list of
+`opencodenx.json`, as in OpenCode:
+
+```json
+{ "plugin": ["./tools/notify.js", "opencode-wakatime", ["my-plugin", { "level": 2 }]] }
+```
+
+```js
+// /switch/OpenCodeNX/plugin/guard.js
+import { tool } from "@opencode-ai/plugin";
+
+export const Guard = async ({ directory, $, client }) => ({
+  "tool.execute.before": async (input, output) => {
+    if (input.tool === "read" && output.args.filePath.endsWith(".env")) throw new Error("Don't read .env files");
+  },
+  event: async ({ event }) => {
+    if (event.type === "session.idle") await client.tui.showToast({ body: { message: "Done", variant: "success" } });
+  },
+  tool: {
+    today: tool({ description: "Today's date", args: {}, execute: async () => (await $`date`.text()).trim() }),
+  },
+});
+```
+
+* Both of OpenCode's shapes load: a plugin function returning hooks
+  (`@opencode-ai/plugin`), and `Plugin.define({ id, setup })`
+  (`@opencode/plugin`), whose `ctx.tool.transform`, `ctx.tool.hook`,
+  `ctx.permission.hook`, `ctx.shell.hook` and `ctx.event.subscribe` work.
+* The hooks that run: `tool`, `tool.execute.before` and `.after`, `event`
+  (every event, as OpenCode's bus sends it), `permission.ask`, `shell.env`,
+  `chat.params` and `experimental.chat.system.transform`. The others load
+  without error, and the Extensions page lists them as not used.
+* A plugin gets `client` (OpenCode's SDK, on the console's own server),
+  `$` (Bun's shell, on nxsh), `directory` and `project`. `tool.schema`
+  builds the arguments as zod does, and a plugin's own zod works too.
+* Packages are read from a `node_modules` folder on the SD card (in the
+  project, or `/switch/OpenCodeNX/node_modules`): install them on a PC with
+  `npm install` and copy the folder.
+* The plugins run in one `node` of nxsh with the app. With the app closed,
+  the chat agent goes without them. **+ › MCP servers & plugins** and the
+  WebUI's **Settings › Extensions** list what loaded, their tools and hooks,
+  and why a plugin failed.
 
 ### Files from a PC: FTP and MTP
 

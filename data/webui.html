@@ -2278,6 +2278,8 @@ function onEvent(e) {
     case "mcp.updated":
       if (S.setPage === "extensions" && $("#mcpl")) { clearTimeout(S.mcpT); S.mcpT = setTimeout(mcpLoad, 150); }
       break;
+    case "plugin.updated": S.plugins = p; if (S.setPage === "extensions" && $("#plgl")) pluginRender(); break;
+    case "tui.toast.show": toast((p.title ? p.title + ": " : "") + (p.message || ""), p.variant); break;
     case "runner.updated": if (window.termPc) termPc(); if (S.setPage === "devices" && $("#pcs")) settingsPage("devices"); break;
     case "variant.updated": {
       S.config.model_variants = S.config.model_variants || {};
@@ -4192,9 +4194,10 @@ function prefill(text) {
 }
 const configFile = () => (S.app.data_dir || "/switch/OpenCodeNX") + "/opencodenx.json";
 async function extMenu(anchor) {
-  const [mcp, skills] = await Promise.all([api("GET", "/mcp").catch(() => ({})), api("GET", "/skill").catch(() => [])]);
+  const [mcp, skills, pl] = await Promise.all([api("GET", "/mcp").catch(() => ({})), api("GET", "/skill").catch(() => []), api("GET", "/plugin").catch(() => ({}))]);
   S.mcp = mcp;
-  const names = Object.keys(mcp || {}).sort(), plugins = [].concat((S.config && S.config.plugin) || []);
+  S.plugins = pl;
+  const names = Object.keys(mcp || {}).sort(), plugins = (pl && pl.plugins) || [];
   const cfg = { label: tr("Configuration file"), icon: "settings-gear", act: () => viewFile(configFile()) };
   openMenu(anchor, [
     { group: tr("Extensions") },
@@ -4206,9 +4209,11 @@ async function extMenu(anchor) {
       cfg,
     ] },
     { label: tr("Plugins"), icon: "puzzle", ct: plugins.length || null, sub: () => [
-      ...(plugins.length ? plugins.map(p => ({ label: String(p), act: () => viewFile(configFile()) }))
+      ...(plugins.length ? plugins.map(p => ({ label: p.name, d: p.status === "loaded" ? (p.tools.length ? trn(p.tools.length, tr("{0} tool"), tr("{0} tools")) : tr("Loaded")) : tr("Failed"),
+          on: p.status === "loaded", title: p.error || p.file || p.spec, act: () => openSettings("extensions") }))
         : [{ label: tr("No plugins configured"), disabled: true, act: () => {} }]),
       "-",
+      { label: tr("New plugin with OpenCodeNX"), icon: "plus", act: () => prefill(tr("Write an OpenCode plugin for OpenCodeNX that ")) },
       cfg,
     ] },
     { label: tr("Skills"), icon: "post-skill", ct: skills.length || null, sub: () => [
@@ -4930,7 +4935,7 @@ const SFIND = { general: ["Language", "Language the agent answers in", "Agent", 
   appearance: ["Color scheme", "Theme", "Zoom", "Reduce motion", "Interface font", "Code font", "Side panel", "Session tabs"],
   notifications: ["Agent", "Permissions", "Questions", "Errors", "System notifications", "Sound"],
   folders: ["Default folder"], devices: ["The console's address", "OpenCode's phone app", "Signed-in browsers", "Paired PCs"],
-  extensions: ["MCP servers"], experimental: ["Expert mode"], about: ["Updates", "Report for help", "Data folder", "Credits"] };
+  extensions: ["MCP servers", "Plugins"], experimental: ["Expert mode"], about: ["Updates", "Report for help", "Data folder", "Credits"] };
 function openSettings(page) {
   page = page || S.setPage || "general";
   const groups = [0, 1, 2].map(g => `<div class="sng">` + PAGES.filter(p => p[3] === g).map(p => `<button class="nav" data-page="${p[0]}">${icon(p[2])}${p[1]}</button>`).join("") + `</div>`).join("");
@@ -5131,9 +5136,16 @@ async function settingsPage(page) {
     case "extensions": {
       el.innerHTML = `${title}<h3>${tr("MCP servers")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("Their tools join the agent's, named {0}. They are saved in opencodenx.json, in the “mcp” section as in OpenCode.", `<code style="font-family:var(--mono)">server_tool</code>`)}</p>` +
         `<div class="devs" id="mcpl"><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p></div><div id="mcpf"></div>` +
-        `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">${tr("Add a server")}</button></div>`;
+        `<div class="btns" style="margin-top:16px"><button class="btn" id="mcpadd">${tr("Add a server")}</button></div>` +
+        `<h3>${tr("Plugins")}</h3><p style="color:var(--faint);font-size:13px;margin:-4px 0 8px">${tr("OpenCode plugins, in JavaScript or TypeScript: put their files in {0} or a project's {1}, or name them in the “plugin” list of opencodenx.json. Their tools join the agent's, and their hooks see its tool calls and events. Packages come from a node_modules folder on the SD card.",
+          `<code style="font-family:var(--mono)">${esc(disp((S.app.data_dir || "/switch/OpenCodeNX") + "/plugin"))}</code>`, `<code style="font-family:var(--mono)">.opencode/plugin</code>`)}</p>` +
+        `<div class="devs" id="plgl"><p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p></div>` +
+        `<div class="btns" style="margin-top:16px"><button class="btn" id="plgnew">${tr("New plugin with OpenCodeNX")}</button></div>`;
       $("#mcpadd").onclick = () => mcpForm();
+      $("#plgnew").onclick = () => { closeModal(); prefill(tr("Write an OpenCode plugin for OpenCodeNX that ")); };
       await mcpLoad();
+      try { S.plugins = await api("GET", "/plugin"); } catch (e) { S.plugins = {}; }
+      pluginRender();
       break;
     }
     case "devices": {
@@ -5217,6 +5229,26 @@ async function downloadReport(btn) {
 // MCP servers (Settings, Extensions). Secrets come back as \u2022\u2022\u2022 and are kept when sent back unchanged.
 const MCP_SECRET = "\u2022".repeat(8);
 const MCP_STATUS = { connected: [tr("Connected"), "ok"], connecting: [tr("Connecting"), "warn"], failed: [tr("Failed"), "bad"], disabled: [tr("Off"), ""], disconnected: [tr("Disconnected"), ""] };
+const PLUGIN_STATUS = { loaded: [tr("Loaded"), "ok"], failed: [tr("Failed"), "bad"] };
+function pluginRender() {
+  const el = $("#plgl");
+  if (!el || S.setPage !== "extensions") return;
+  const pl = S.plugins || {}, list = pl.plugins || [];
+  if (pl.status === "connecting") { el.innerHTML = `<p style="color:var(--faint);font-size:13px">${tr("Loading…")}</p>`; return; }
+  if (pl.status === "failed" && !list.length) { el.innerHTML = `<p style="color:var(--bad);font-size:13px;white-space:pre-wrap">${esc(pl.error || tr("Failed"))}</p>`; return; }
+  if (!list.length) { el.innerHTML = `<p style="color:var(--faint);font-size:13px">${tr("None yet.")}</p>`; return; }
+  el.innerHTML = list.map(p => {
+    const [label, cls] = PLUGIN_STATUS[p.status] || [p.status, ""];
+    const desc = `<code style="font-family:var(--mono);font-size:12px">${esc(p.file ? disp(p.file) : p.spec)}</code>` +
+      (p.error ? `<div style="color:var(--bad)">${esc(p.error)}</div>` : "") +
+      (p.tools && p.tools.length ? `<div>${trn(p.tools.length, tr("{0} tool"), tr("{0} tools"))}: ${esc(p.tools.join(", "))}</div>` : "") +
+      (p.hooks && p.hooks.length ? `<div>${tr("Hooks")}: ${esc(p.hooks.join(", "))}</div>` : "") +
+      (p.unused && p.unused.length ? `<div>${tr("Not used on the console")}: ${esc(p.unused.join(", "))}</div>` : "");
+    const ctl = p.file ? `<button class="btn ghost" data-pview="${esc(p.file)}">${tr("View")}</button>` : "";
+    return srow(`${esc(p.name)} <span class="mst ${cls}">${esc(label)}</span>`, desc, ctl);
+  }).join("");
+  el.querySelectorAll("[data-pview]").forEach(b => b.onclick = () => viewFile(b.dataset.pview));
+}
 async function mcpLoad() {
   let list;
   try { list = await api("GET", "/mcp"); } catch (e) { return fail(e); }

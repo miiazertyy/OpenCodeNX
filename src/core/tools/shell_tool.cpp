@@ -119,6 +119,14 @@ public:
         opt.cancel = ctx.cancel;
         opt.env["HOME"] = vfs::home();
         opt.env["OPENCODENX"] = "1";
+        // Plugins' shell.env: variables of their own for the command.
+        if (ctx.engine && ctx.engine->plugin_has("shell.env")) {
+            Json pin = Json::object().set("cwd", opt.cwd).set("command", cmd).set("sessionID", ctx.session_id).set("callID", ctx.call_id);
+            Json pout = Json::object().set("env", Json::object());
+            if (ctx.engine->plugin_hook("shell.env", pin, pout))
+                for (const auto& kv : pout["env"].items())
+                    if (kv.second.is_string()) opt.env[kv.first] = kv.second.str();
+        }
         // Runtime check for paths the static analysis could not see ($VAR,
         // globs): writes need the edit permission like the edit tools do.
         std::set<std::string> asked;
