@@ -774,13 +774,22 @@ void set_busy(bool busy) {
     (void)busy;
     return;
 #endif
+    // Awake while the agent works: auto-sleep off, and the media playback
+    // state, which keeps the screen from dimming and the console from
+    // sleeping whether the app runs as a game (title override) or as an
+    // applet (from the album), where auto-sleep alone isn't enough.
     int n = busy ? ++g_busy : --g_busy;
+    bool app = appletGetAppletType() == AppletType_Application || appletGetAppletType() == AppletType_SystemApplication;
     if (busy && n == 1) {
         appletSetAutoSleepDisabled(true);
+        appletSetMediaPlaybackState(true);
+        if (app) appletSetIdleTimeDetectionExtension(AppletIdleTimeDetectionExtension_ExtendedUnsafe);
         appletSetCpuBoostMode(ApmCpuBoostMode_FastLoad);
     } else if (!busy && n <= 0) {
         g_busy = 0;
         appletSetAutoSleepDisabled(false);
+        appletSetMediaPlaybackState(false);
+        if (app) appletSetIdleTimeDetectionExtension(AppletIdleTimeDetectionExtension_None);
         appletSetCpuBoostMode(ApmCpuBoostMode_Normal);
     }
 }

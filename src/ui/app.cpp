@@ -165,7 +165,9 @@ void App::update() {
         // menu too: suspended, it would keep its port and answer nothing, so
         // the browser's connections are reset and the overlay's time out.
         work_checked_ = frame_ms_;
-        bool w = eng_.working();
+        // Background tasks count too: a sub-agent or a shell job left
+        // running keeps the console awake as the turn did.
+        bool w = eng_.working() || eng_.running_tasks() > 0;
         bool serving = server_ && server_->running();
         if (w != working_ || serving != serving_) {
             if (w != working_) platform::set_busy(w);
