@@ -2021,6 +2021,18 @@ void Server::handle(int fd) {
         json(fd, arr);
         return;
     }
+    if (m == "GET" && req.path == "/skill") {
+        Json arr = Json::array();
+        for (const auto& sk : e.skills()) {
+            Json j = Json::object();
+            j["name"] = sk.name;
+            j["description"] = sk.description;
+            j["location"] = sk.path;
+            arr.push_back(j);
+        }
+        json(fd, arr);
+        return;
+    }
     if (m == "GET" && req.path == "/command") {
         Json arr = Json::array();
         for (const auto& c : e.commands()) {

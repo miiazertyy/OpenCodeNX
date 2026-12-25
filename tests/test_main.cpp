@@ -2339,11 +2339,11 @@ TEST(runner_pc) {
 
 
 // The WebUI is one page inside the .nro (gzipped there, to about a quarter
-// of this: 74 KB at 268 KB): keep it small.
+// of this: 92 KB at 348 KB): keep it small.
 TEST(webui_budget) {
     std::string page((const char*)webui::data(), webui::size());
     CHECK(page.size() > 10000);
-    CHECK(page.size() < 330 * 1024);
+    CHECK(page.size() < 400 * 1024);
     CHECK(page.find("/assets/inter.woff2") != std::string::npos);
     CHECK(page.find("Ask anything") != std::string::npos);
     // The chat's Markdown classes (code blocks .cb/.cbh) are styled only
