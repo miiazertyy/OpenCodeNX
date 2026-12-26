@@ -1112,7 +1112,7 @@ std::string Engine::fork_before(const std::string& id, const std::string& messag
     return nid;
 }
 
-bool Engine::aside(const std::string& id, const std::string& question, std::string& answer, std::string* err) {
+bool Engine::aside(const std::string& id, const std::string& question, std::string& answer, std::string* err, llm::Usage* usage, double* cost) {
     const ProviderInfo* p = nullptr;
     ModelInfo m;
     if (!resolve(id, "", "", p, m, err)) return false;
@@ -1141,12 +1141,15 @@ bool Engine::aside(const std::string& id, const std::string& question, std::stri
     if (m.output > 0) req.max_tokens = std::min<int64_t>(m.output, 16000);
     auto prov = llm::make_provider(make_llm_config(*p, m, &config_));
     llm::Result res = prov->chat(req, {}, nullptr);
+    if (usage) *usage = res.usage;
     if (res.usage.input + res.usage.output > 0) {
+        const double spent = (m.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
+                              m.cost_output * (double)res.usage.output + m.cost_cache_read * (double)res.usage.cache_read +
+                              m.cost_cache_write * (double)res.usage.cache_write) / 1e6;
+        if (cost) *cost = spent;
         Lock lk(mu_);
         if (SessionRt* r = rt(id)) {
-            r->info.cost += (m.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
-                             m.cost_output * (double)res.usage.output + m.cost_cache_read * (double)res.usage.cache_read +
-                             m.cost_cache_write * (double)res.usage.cache_write) / 1e6;
+            r->info.cost += spent;
             touch(*r);
         }
     }

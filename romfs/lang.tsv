@@ -37,12 +37,10 @@ a	A opens a subagent's session or a command's output	A ouvre la session d'un sou
 a	A opens one: OpenCodeNX closes and the app starts	A en ouvre une : OpenCodeNX se ferme et l'app démarre	A abre una: OpenCodeNX se cierra y la app se inicia	A öffnet eine: OpenCodeNX schließt sich und die App startet	A открывает: OpenCodeNX закроется, и приложение запустится	A 打开：OpenCodeNX 会关闭并启动该应用	A で開きます：OpenCodeNX が閉じてアプリが起動します
 a	A password is set (server.password); it works too	Un mot de passe est défini (server.password) ; il marche aussi	Hay una contraseña definida (server.password); también sirve	Ein Passwort ist gesetzt (server.password); es geht auch	Задан пароль (server.password); он тоже подойдёт	已设置密码（server.password），也可以使用	パスワードが設定されています（server.password）。それも使えます
 a	A port is a number from 1 to 65535	Un port est un nombre entre 1 et 65535	Un puerto es un número del 1 al 65535	Ein Port ist eine Zahl von 1 bis 65535	Порт — это число от 1 до 65535	端口是 1 到 65535 的数字	ポートは 1 から 65535 の数字です
-a	A side question (not added to the chat)	Une question à part (pas ajoutée à la discussion)	Una pregunta aparte (no se añade al chat)	Eine Nebenfrage (kommt nicht in den Chat)	Вопрос в сторону (не попадает в чат)	顺便问一句（不加入聊天）	ついでの質問（チャットには残りません）
 a	A to turn one on or off, X to reconnect it	A pour l'activer ou le couper, X pour le reconnecter	A para activarlo o desactivarlo, X para reconectarlo	A schaltet einen ein oder aus, X verbindet ihn neu	A — включить или выключить, X — переподключить	A 开启或关闭，X 重新连接	A でオン／オフ、X で再接続
 a	A turns a layout on or off · X makes it the first · + on the keyboard switches between them	A active ou coupe une disposition · X la met en premier · + sur le clavier passe de l'une à l'autre	A activa o desactiva una distribución · X la pone la primera · + en el teclado cambia entre ellas	A schaltet ein Layout ein oder aus · X macht es zum ersten · + auf der Tastatur wechselt	A включает или выключает раскладку · X делает её первой · + на клавиатуре переключает их	A 开启或关闭布局 · X 设为首个 · 键盘上按 + 切换	A で配列をオン／オフ · X で先頭に · キーボードの + で切り替え
 a	A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor	A taper · B ⌫ · Y espace · X ⇧ (deux fois : maj.) · L R curseur	A escribir · B ⌫ · Y espacio · X ⇧ (dos veces: mayús.) · L R cursor	A tippen · B ⌫ · Y Leer · X ⇧ (zweimal: Feststell) · L R Cursor	A ввод · B ⌫ · Y пробел · X ⇧ (дважды: Caps) · L R курсор	A 输入 · B ⌫ · Y 空格 · X ⇧（两次：大写锁定）· L R 光标	A 入力 · B ⌫ · Y 空白 · X ⇧（2 回：CapsLock）· L R カーソル
 a	Actions	Actions	Acciones	Aktionen	Действия	操作	操作
-a	active days	jours actifs	días activos	aktive Tage	активных дней	活跃天数	利用日数
 a	add a key or log in with claude.ai	ajouter une clé ou se connecter avec claude.ai	añadir una clave o iniciar sesión con claude.ai	Schlüssel hinzufügen oder mit claude.ai anmelden	добавить ключ или войти через claude.ai	添加密钥或用 claude.ai 登录	キーを追加、または claude.ai でログイン
 a	Add servers in the Web UI (Settings, Extensions) or in opencodenx.json's "mcp" section, as in OpenCode	Ajoutez des serveurs dans l'interface web (Paramètres, Extensions) ou dans la section « mcp » d'opencodenx.json, comme dans OpenCode	Añade servidores en la interfaz web (Ajustes, Extensiones) o en la sección "mcp" de opencodenx.json, como en OpenCode	Füge Server in der Web-Oberfläche (Einstellungen, Erweiterungen) oder im Abschnitt „mcp“ von opencodenx.json hinzu, wie bei OpenCode	Добавьте серверы в веб-интерфейсе (Настройки, Расширения) или в разделе "mcp" файла opencodenx.json, как в OpenCode	在网页界面（设置、扩展）或 opencodenx.json 的 "mcp" 部分添加服务器，与 OpenCode 相同	サーバーは Web UI（設定、拡張機能）か opencodenx.json の "mcp" で追加します（OpenCode と同じ）
 a	Add tests for the last change	Ajoute des tests pour le dernier changement	Añade pruebas para el último cambio	Füge Tests für die letzte Änderung hinzu	Добавь тесты для последнего изменения	为最近的改动添加测试	最後の変更にテストを追加して
@@ -69,7 +67,6 @@ a	Auto-approve off	Auto-approbation désactivée	Autoaprobación desactivada	Aut
 a	Auto-approve on	Auto-approbation activée	Autoaprobación activada	Automatisches Erlauben an	Авторазрешение включено	自动批准已开启	自動承認オン
 a	Battery	Batterie	Batería	Akku	Батарея	电池	バッテリー
 a	Battery & console	Batterie et console	Batería y consola	Akku & Konsole	Батарея и консоль	电池与主机	バッテリーと本体
-a	best streak	meilleure série	mejor racha	beste Serie	лучшая серия	最长连续	最長連続
 a	Beyond the SD card: this changes {0}. Going online after changing system files can get a console banned.	Au-delà de la carte SD : ceci modifie {0}. Aller en ligne après avoir modifié des fichiers système peut faire bannir la console.	Más allá de la tarjeta SD: esto cambia {0}. Conectarse a internet tras cambiar archivos del sistema puede hacer que baneen la consola.	Außerhalb der SD-Karte: Das ändert {0}. Nach Änderungen an Systemdateien online zu gehen, kann zur Sperre der Konsole führen.	За пределами SD-карты: это меняет {0}. Выход в сеть после изменения системных файлов может привести к бану консоли.	超出 SD 卡范围：这会更改{0}。更改系统文件后联网可能导致主机被封禁。	SD カードの外です：{0}を変更します。システムファイルを変更してオンラインにすると、本体が BAN されることがあります。
 a	binary	binaire	binario	binär	двоичный	二进制	バイナリ
 a	Binary file, or too big to compare.\n	Fichier binaire, ou trop gros pour être comparé.\n	Archivo binario, o demasiado grande para comparar.\n	Binärdatei, oder zu groß zum Vergleichen.\n	Двоичный файл или слишком большой для сравнения.\n	二进制文件，或太大无法比较。\n	バイナリファイル、または大きすぎて比較できません。\n
@@ -180,10 +177,8 @@ a	FTP server	Serveur FTP	Servidor FTP	FTP-Server	FTP-сервер	FTP 服务器	
 a	FTP server (SD card)	Serveur FTP (carte SD)	Servidor FTP (tarjeta SD)	FTP-Server (SD-Karte)	FTP-сервер (SD-карта)	FTP 服务器（SD 卡）	FTP サーバー（SD カード）
 a	FTP user name (empty: any)	Nom d'utilisateur FTP (vide : n'importe lequel)	Usuario FTP (vacío: cualquiera)	FTP-Benutzername (leer: beliebig)	Имя пользователя FTP (пусто: любое)	FTP 用户名（留空：任意）	FTP ユーザー名（空欄：何でも可）
 a	full power	pleine puissance	potencia completa	volle Leistung	полная мощность	全功率	フルパワー
-a	Full session	Session entière	Sesión completa	Ganze Sitzung	Весь сеанс	完整会话	セッション全体
 a	Game files	Fichiers des jeux	Archivos de los juegos	Spieldateien	Файлы игр	游戏文件	ゲームのファイル
 a	Game saves	Sauvegardes des jeux	Partidas guardadas	Spielstände	Сохранения игр	游戏存档	ゲームのセーブデータ
-a	Gathering your stats…	Calcul de vos statistiques…	Reuniendo tus estadísticas…	Statistiken werden gesammelt…	Собираем статистику…	正在汇总统计数据…	統計を集計中…
 a	Go to line	Aller à la ligne	Ir a la línea	Gehe zu Zeile	Перейти к строке	转到行	行へ移動
 a	Go to line…	Aller à la ligne…	Ir a la línea…	Gehe zu Zeile…	Перейти к строке…	转到行…	行へ移動…
 a	Going online after changing system files can get a console banned.	Aller en ligne après avoir modifié des fichiers système peut faire bannir la console.	Conectarse a internet tras cambiar archivos del sistema puede hacer que baneen la consola.	Nach Änderungen an Systemdateien online zu gehen, kann zur Sperre der Konsole führen.	Выход в сеть после изменения системных файлов может привести к бану консоли.	更改系统文件后联网可能导致主机被封禁。	システムファイルを変更してオンラインにすると、本体が BAN されることがあります。
@@ -213,7 +208,6 @@ a	Jan	janv.	ene	Jan	янв	1月	1月
 a	Jul	juil.	jul	Jul	июл	7月	7月
 a	Jump to it	Y aller	Ir a él	Dorthin springen	Перейти к нему	跳转到该消息	ここへ移動
 a	Jump to latest ↓	Aller au plus récent ↓	Ir a lo último ↓	Zum Neuesten ↓	К последнему ↓	跳到最新 ↓	最新へ ↓
-a	Jump to message	Aller à un message	Ir a un mensaje	Zu Nachricht springen	Перейти к сообщению	跳转到消息	メッセージへ移動
 a	Jun	juin	jun	Jun	июн	6月	6月
 a	Keep at least one layout	Gardez au moins une disposition	Deja al menos una distribución	Lass mindestens ein Layout an	Оставьте хотя бы одну раскладку	至少保留一个布局	配列を一つは残してください
 a	Key size	Taille des touches	Tamaño de las teclas	Tastengröße	Размер клавиш	按键大小	キーの大きさ
@@ -278,7 +272,6 @@ a	no key to copy	aucune clé à copier	no hay clave que copiar	kein Schlüssel z
 a	No matches	Aucun résultat	Sin resultados	Keine Treffer	Нет совпадений	无匹配项	一致なし
 a	no matches	aucun résultat	sin resultados	keine Treffer	ничего не найдено	无匹配项	一致なし
 a	No MCP servers	Aucun serveur MCP	Sin servidores MCP	Keine MCP-Server	Нет серверов MCP	没有 MCP 服务器	MCP サーバーはありません
-a	No messages in this chat yet	Pas encore de message dans cette discussion	Aún no hay mensajes en este chat	Noch keine Nachrichten in diesem Chat	В этом чате пока нет сообщений	此聊天还没有消息	このチャットにはまだメッセージがありません
 a	no model	aucun modèle	sin modelo	kein Modell	нет модели	无模型	モデルなし
 a	No session yet.	Aucune session pour l'instant.	Aún no hay ninguna sesión.	Noch keine Sitzung.	Сеансов пока нет.	还没有会话。	セッションはまだありません。
 a	No such folder: {0}	Dossier introuvable : {0}	No existe la carpeta: {0}	Ordner nicht gefunden: {0}	Нет такой папки: {0}	没有此文件夹：{0}	フォルダーがありません：{0}
@@ -307,7 +300,6 @@ a	one-handed, left	une main, gauche	una mano, izquierda	einhändig, links	одн
 a	one-handed, right	une main, droite	una mano, derecha	einhändig, rechts	одной рукой, справа	单手，右	片手、右
 a	Opacity	Opacité	Opacidad	Deckkraft	Непрозрачность	不透明度	不透明度
 a	open	ouvert	abierto	offen	открыто	已打开	起動
-a	Open a session first	Ouvrez d'abord une session	Abre primero una sesión	Öffne zuerst eine Sitzung	Сначала откройте сеанс	请先打开一个会话	先にセッションを開いてください
 a	Open as the workspace	Ouvrir comme espace de travail	Abrir como espacio de trabajo	Als Arbeitsordner öffnen	Открыть как рабочую папку	作为工作区打开	ワークスペースとして開く
 a	open file	ouvrir un fichier	abrir archivo	Datei öffnen	открыть файл	打开文件	ファイルを開く
 a	Open for	Ouvert depuis	Abierto desde hace	Offen seit	Открыто уже	已打开	起動時間
@@ -397,9 +389,7 @@ a	Select variant	Choisir une variante	Elegir variante	Variante wählen	Выбр�
 a	send	envoyer	enviar	senden	отправить	发送	送信
 a	Send the key from your phone	Envoyer la clé depuis votre téléphone	Enviar la clave desde el teléfono	Schlüssel vom Handy senden	Отправить ключ с телефона	从手机发送密钥	スマホからキーを送る
 a	Sep	sept.	sep	Sep	сен	9月	9月
-a	sessions	sessions	sesiones	Sitzungen	сеансы	会话	セッション
 a	set	défini	definida	gesetzt	задан	已设置	設定済み
-a	Settings, agents, commands and skills read again	Réglages, agents, commandes et compétences relus	Ajustes, agentes, comandos y skills leídos de nuevo	Einstellungen, Agenten, Befehle und Skills neu gelesen	Настройки, агенты, команды и навыки прочитаны заново	已重新读取设置、代理、命令和技能	設定、エージェント、コマンド、スキルを読み直しました
 a	Shell command (runs on the console)	Commande shell (lancée sur la console)	Comando de shell (se ejecuta en la consola)	Shell-Befehl (läuft auf der Konsole)	Команда shell (выполняется на консоли)	shell 命令（在主机上运行）	シェルコマンド（本体で実行）
 a	Show in the explorer	Montrer dans l'explorateur	Mostrar en el explorador	In den Dateien zeigen	Показать в проводнике	在文件管理器中显示	エクスプローラーで表示
 a	Show tool details (diffs, output)	Afficher les détails des outils (diffs, sorties)	Mostrar los detalles de las herramientas (diffs, salida)	Werkzeugdetails anzeigen (Diffs, Ausgabe)	Показывать подробности инструментов (diff, вывод)	显示工具详情（差异、输出）	ツールの詳細を表示（差分、出力）
@@ -409,11 +399,9 @@ a	Sign in by scanning the QR code	Se connecter en scannant le QR code	Iniciar se
 a	Sign in with OpenRouter on your phone	Se connecter à OpenRouter sur votre téléphone	Inicia sesión en OpenRouter en el teléfono	Melde dich auf dem Handy bei OpenRouter an	Войдите в OpenRouter на телефоне	在手机上登录 OpenRouter	スマホで OpenRouter にログイン
 a	snippets.json is not a JSON object of names and texts	snippets.json n'est pas un objet JSON de noms et de textes	snippets.json no es un objeto JSON de nombres y textos	snippets.json ist kein JSON-Objekt aus Namen und Texten	snippets.json — не объект JSON с именами и текстами	snippets.json 不是由名称和文本组成的 JSON 对象	snippets.json が名前とテキストの JSON オブジェクトではありません
 a	space	espace	espacio	Leer	пробел	空格	空白
-a	spent	dépensés	gastados	ausgegeben	потрачено	花费	使用額
 a	split, for thumbs	séparé, pour les pouces	dividido, para los pulgares	geteilt, für die Daumen	раздельная, для больших пальцев	分离式，适合拇指	分割、親指用
 a	starting	démarrage	iniciando	startet	запуск	启动中	起動中
 a	State	État	Estado	Status	Состояние	状态	状態
-a	Status	Statut	Estado	Status	Статус	状态	ステータス
 a	steer	orienter	orientar	steuern	направить	引导	方向を指示
 a	Steer: a message sent while the agent works is read between two steps	Orienter : un message envoyé pendant que l'agent travaille est lu entre deux étapes	Orientar: un mensaje enviado mientras el agente trabaja se lee entre dos pasos	Steuern: Eine Nachricht während der Arbeit wird zwischen zwei Schritten gelesen	Направить: сообщение, отправленное во время работы агента, читается между двумя шагами	引导：代理工作时发送的消息会在两步之间读取	方向を指示：作業中に送ったメッセージをステップの間に読みます
 a	steering…	orientation…	orientando…	steuert…	направляется…	引导中…	方向を指示中…
@@ -479,7 +467,6 @@ a	Todos	À faire	Pendientes	Aufgabenliste	Список дел	待办	TODO
 a	Toggle	Cocher	Marcar	Umschalten	Отметить	勾选	切り替え
 a	Token for a PC	Jeton pour un PC	Token para un PC	Token für einen PC	Токен для ПК	电脑用的令牌	PC 用のトークン
 a	Token: {0}	Jeton : {0}	Token: {0}	Token: {0}	Токен: {0}	令牌：{0}	トークン：{0}
-a	tokens	tokens	tokens	Tokens	токенов	词元	トークン
 a	Touch	Tactile	Táctil	Touch	Сенсорный экран	触摸	タッチ
 a	Try it	Essayer	Probar	Ausprobieren	Попробовать	试一试	試す
 a	Try the keyboard	Essayer le clavier	Probar el teclado	Tastatur ausprobieren	Попробовать клавиатуру	试用键盘	キーボードを試す
@@ -498,7 +485,6 @@ a	up a folder	dossier parent	carpeta superior	einen Ordner hoch	на папку 
 a	Update now	Mettre à jour	Actualizar ahora	Jetzt aktualisieren	Обновить сейчас	立即更新	今すぐ更新
 a	Update now (the build is still being attached)	Mettre à jour (la version est encore en cours de publication)	Actualizar ahora (la versión aún se está publicando)	Jetzt aktualisieren (die Version wird noch hochgeladen)	Обновить сейчас (сборка ещё загружается)	立即更新（版本仍在上传）	今すぐ更新（ビルドはまだ公開中）
 a	Usage is paid with your OpenRouter credits.	L'utilisation est payée avec vos crédits OpenRouter.	El uso se paga con tus créditos de OpenRouter.	Die Nutzung zahlst du mit deinem OpenRouter-Guthaben.	Использование оплачивается вашими кредитами OpenRouter.	使用费用从你的 OpenRouter 余额扣除。	利用料は OpenRouter のクレジットから支払われます。
-a	Usage statistics	Statistiques d'utilisation	Estadísticas de uso	Nutzungsstatistik	Статистика использования	使用统计	使用統計
 a	User name	Nom d'utilisateur	Usuario	Benutzername	Имя пользователя	用户名	ユーザー名
 a	Uses your Claude Pro/Max subscription, no API key	Utilise votre abonnement Claude Pro/Max, sans clé API	Usa tu suscripción Claude Pro/Max, sin clave API	Nutzt dein Claude-Pro/Max-Abo, kein API-Schlüssel	Использует вашу подписку Claude Pro/Max, без ключа API	使用你的 Claude Pro/Max 订阅，无需 API 密钥	Claude Pro/Max のサブスクリプションを使用、API キー不要
 a	Variant: default	Variante : par défaut	Variante: predeterminada	Variante: Standard	Вариант: по умолчанию	变体：默认	バリアント：標準
@@ -507,7 +493,6 @@ a	view it in the chat	le voir dans la discussion	verlo en el chat	im Chat ansehe
 a	Voltage	Tension	Voltaje	Spannung	Напряжение	电压	電圧
 a	waiting for a PC: connect a USB cable	en attente d'un PC : branchez un câble USB	esperando un PC: conecta un cable USB	wartet auf einen PC: Schließe ein USB-Kabel an	ожидание ПК: подключите кабель USB	等待电脑：请连接 USB 线	PC を待っています：USB ケーブルをつないでください
 a	Web UI	Interface web	Interfaz web	Web-Oberfläche	Веб-интерфейс	网页界面	Web UI
-a	Web UI server	Serveur de l'interface web	Servidor de la interfaz web	Server der Web-Oberfläche	Сервер веб-интерфейса	网页界面服务器	Web UI サーバー
 a	Web UI: {0}	Interface web : {0}	Interfaz web: {0}	Web-Oberfläche: {0}	Веб-интерфейс: {0}	网页界面：{0}	Web UI：{0}
 a	What is the tech stack of this project?	Quelles technologies ce projet utilise-t-il ?	¿Qué tecnologías usa este proyecto?	Welche Technik nutzt dieses Projekt?	Какие технологии использует этот проект?	这个项目用了哪些技术？	このプロジェクトの技術構成は？
 a	What's new in v{0}	Nouveautés de la v{0}	Novedades de la v{0}	Neu in v{0}	Что нового в v{0}	v{0} 的新内容	v{0} の新機能
@@ -536,8 +521,6 @@ a	{0} attachment(s)	Pièces jointes : {0}	Adjuntos: {0}	Anhänge: {0}	Вложе
 a	{0} changed on disk: reloaded	{0} a changé sur le disque : rechargé	{0} cambió en el disco: recargado	{0} auf der Karte geändert: neu geladen	{0} изменился на диске: перезагружен	{0} 在磁盘上已更改：已重新加载	{0} がディスク上で変更されたため再読み込みしました
 a	{0} client	{0} client	{0} cliente	{0} Client	клиентов: {0}	{0} 个客户端	クライアント {0} 台
 a	{0} clients	{0} clients	{0} clientes	{0} Clients	клиентов: {0}	{0} 个客户端	クライアント {0} 台
-a	{0} day	{0} jour	{0} día	{0} Tag	{0} день	{0} 天	{0} 日
-a	{0} days	{0} jours	{0} días	{0} Tage	{0} дн.	{0} 天	{0} 日
 a	{0} done	{0} terminées	{0} hechas	{0} erledigt	Выполнено: {0}	已完成 {0} 项	{0} 件完了
 a	{0} file here	{0} fichier ici	{0} archivo aquí	{0} Datei hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
 a	{0} files here	{0} fichiers ici	{0} archivos aquí	{0} Dateien hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
@@ -613,6 +596,8 @@ aow	waiting for your answer	attend votre réponse	esperando tu respuesta	wartet 
 aow	Write	Écrire	Escribir	Schreiben	Написать	写入	書き込み
 aow	writing	écrit	escribiendo	schreibt	пишет	书写中	書いています
 aow	{0} models	{0} modèles	{0} modelos	{0} Modelle	Моделей: {0}	{0} 个模型	モデル {0} 個
+aw	A side question (not added to the chat)	Une question à part (pas ajoutée à la discussion)	Una pregunta aparte (no se añade al chat)	Eine Nebenfrage (kommt nicht in den Chat)	Вопрос в сторону (не попадает в чат)	顺便问一句（不加入聊天）	ついでの質問（チャットには残りません）
+aw	active days	jours actifs	días activos	aktive Tage	активных дней	活跃天数	利用日数
 aw	add a key	ajouter une clé	añadir una clave	Schlüssel hinzufügen	добавить ключ	添加密钥	キーを追加
 aw	Add an API key for {0} first	Ajoutez d'abord une clé API pour {0}	Primero añade una clave API para {0}	Füge zuerst einen API-Schlüssel für {0} hinzu	Сначала добавьте ключ API для {0}	请先为 {0} 添加 API 密钥	先に {0} の API キーを追加してください
 aw	Agent	Agent	Agente	Agent	Агент	代理	エージェント
@@ -632,6 +617,7 @@ aw	Attach to the prompt	Joindre au message	Adjuntar al mensaje	An die Nachricht 
 aw	Auto	Auto	Auto	Auto	Авто	自动	自動
 aw	auto-approve	auto-approbation	autoaprobación	automatisch	автоматически	自动批准	自動承認
 aw	Auto-approve permissions	Tout autoriser automatiquement	Aprobar permisos automáticamente	Berechtigungen automatisch erlauben	Разрешать всё автоматически	自动批准权限	権限を自動で承認
+aw	best streak	meilleure série	mejor racha	beste Serie	лучшая серия	最长连续	最長連続
 aw	Browser	Navigateur	Navegador	Browser	Браузер	浏览器	ブラウザー
 aw	Cancel	Annuler	Cancelar	Abbrechen	Отмена	取消	キャンセル
 aw	Changes	Modifications	Cambios	Änderungen	Изменения	更改	変更
@@ -672,10 +658,13 @@ aw	Finished	Terminé	Terminado	Abgeschlossen	Завершено	已完成	完了
 aw	Folder	Dossier	Carpeta	Ordner	Папка	文件夹	フォルダー
 aw	Fork session	Dupliquer la session	Bifurcar la sesión	Sitzung abzweigen	Ответвить сеанс	分叉会话	セッションを分岐
 aw	free models work now; add a key for the rest	les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	los modelos gratis ya funcionan; añade una clave para el resto	kostenlose Modelle gehen schon; für den Rest einen Schlüssel hinzufügen	бесплатные модели уже работают; для остальных добавьте ключ	免费模型已可用；添加密钥可使用其余模型	無料モデルはすぐ使えます。他はキーを追加してください
+aw	Full session	Session entière	Sesión completa	Ganze Sitzung	Весь сеанс	完整会话	セッション全体
+aw	Gathering your stats…	Calcul de vos statistiques…	Reuniendo tus estadísticas…	Statistiken werden gesammelt…	Собираем статистику…	正在汇总统计数据…	統計を集計中…
 aw	General-purpose subagent for multi-step research and tasks. It works on its own from your prompt and reports back.	Sous-agent généraliste pour les recherches et tâches en plusieurs étapes. Il travaille seul à partir de votre message et fait son rapport.	Subagente general para investigaciones y tareas de varios pasos. Trabaja solo a partir de tu mensaje y presenta un informe.	Vielseitiger Subagent für Recherchen und Aufgaben in mehreren Schritten. Er arbeitet nach deiner Nachricht allein und berichtet dann.	Универсальный субагент для исследований и задач из нескольких шагов. Работает сам по вашему сообщению и присылает отчёт.	通用子代理，用于多步骤的研究和任务。它按你的消息独立工作，然后汇报。	複数の手順の調査や作業向けの汎用サブエージェント。メッセージをもとに独自に作業して報告します。
 aw	Help	Aide	Ayuda	Hilfe	Помощь	帮助	ヘルプ
 aw	Homebrew	Homebrew	Homebrew	Homebrew	Homebrew	自制软件	自作アプリ
 aw	Installed games	Jeux installés	Juegos instalados	Installierte Spiele	Установленные игры	已安装的游戏	インストール済みのゲーム
+aw	Jump to message	Aller à un message	Ir a un mensaje	Zu Nachricht springen	Перейти к сообщению	跳转到消息	メッセージへ移動
 aw	just now	à l'instant	ahora mismo	gerade eben	только что	刚刚	たった今
 aw	Keep editing	Continuer l'édition	Seguir editando	Weiter bearbeiten	Продолжить правку	继续编辑	編集を続ける
 aw	Language	Langue	Idioma	Sprache	Язык	语言	言語
@@ -688,10 +677,12 @@ aw	New file…	Nouveau fichier…	Archivo nuevo…	Neue Datei…	Новый фа
 aw	New folder	Nouveau dossier	Carpeta nueva	Neuer Ordner	Новая папка	新建文件夹	新しいフォルダー
 aw	New folder…	Nouveau dossier…	Carpeta nueva…	Neuer Ordner…	Новая папка…	新建文件夹…	新しいフォルダー…
 aw	no key needed	sans clé	no hace falta clave	kein Schlüssel nötig	ключ не нужен	无需密钥	キー不要
+aw	No messages in this chat yet	Pas encore de message dans cette discussion	Aún no hay mensajes en este chat	Noch keine Nachrichten in diesem Chat	В этом чате пока нет сообщений	此聊天还没有消息	このチャットにはまだメッセージがありません
 aw	No variants available: the current model does not support any variants.	Aucune variante : le modèle actuel n'en propose pas.	No hay variantes: el modelo actual no tiene ninguna.	Keine Varianten: Das aktuelle Modell hat keine.	Вариантов нет: у текущей модели их не бывает.	没有变体：当前模型不支持变体。	バリアントはありません：現在のモデルは対応していません。
 aw	not on the console yet	pas encore sur la console	aún no está en la consola	noch nicht auf der Konsole	пока нет на консоли	主机上还没有	まだ本体にありません
 aw	Now	Actuel	Actual	Jetzt	Сейчас	现在	現在
 aw	Online games can get the console banned	Les jeux en ligne peuvent faire bannir la console	Los juegos en línea pueden hacer que baneen la consola	Online-Spiele können zur Sperre der Konsole führen	Из-за сетевых игр консоль могут забанить	联机游戏可能导致主机被封禁	オンラインゲームでは本体が BAN されることがあります
+aw	Open a session first	Ouvrez d'abord une session	Abre primero una sesión	Öffne zuerst eine Sitzung	Сначала откройте сеанс	请先打开一个会话	先にセッションを開いてください
 aw	Open file	Ouvrir un fichier	Abrir archivo	Datei öffnen	Открыть файл	打开文件	ファイルを開く
 aw	Open folder	Ouvrir un dossier	Abrir carpeta	Ordner öffnen	Открыть папку	打开文件夹	フォルダーを開く
 aw	Open folder…	Ouvrir un dossier…	Abrir carpeta…	Ordner öffnen…	Открыть папку…	打开文件夹…	フォルダーを開く…
@@ -723,12 +714,16 @@ aw	Save	Enregistrer	Guardar	Speichern	Сохранить	保存	保存
 aw	Saved {0}	{0} enregistré	{0} guardado	{0} gespeichert	Сохранено: {0}	已保存 {0}	{0} を保存しました
 aw	Search	Rechercher	Buscar	Suchen	Поиск	搜索	検索
 aw	Session compacted	Session compactée	Sesión compactada	Sitzung komprimiert	Сеанс сжат	会话已压缩	セッションが圧縮されました
+aw	sessions	sessions	sesiones	Sitzungen	сеансы	会话	セッション
 aw	Settings	Paramètres	Ajustes	Einstellungen	Настройки	设置	設定
+aw	Settings, agents, commands and skills read again	Réglages, agents, commandes et compétences relus	Ajustes, agentes, comandos y skills leídos de nuevo	Einstellungen, Agenten, Befehle und Skills neu gelesen	Настройки, агенты, команды и навыки прочитаны заново	已重新读取设置、代理、命令和技能	設定、エージェント、コマンド、スキルを読み直しました
 aw	Show thinking	Afficher la réflexion	Mostrar el razonamiento	Gedanken anzeigen	Показывать размышления	显示思考过程	思考を表示
 aw	Side panel	Panneau latéral	Panel lateral	Seitenbereich	Боковая панель	侧面板	サイドパネル
 aw	Sign in with OpenRouter	Se connecter avec OpenRouter	Iniciar sesión con OpenRouter	Mit OpenRouter anmelden	Войти через OpenRouter	用 OpenRouter 登录	OpenRouter でログイン
 aw	Skill	Compétence	Habilidad	Skill	Навык	技能	スキル
 aw	Skills	Compétences	Habilidades	Fähigkeiten	Навыки	技能	スキル
+aw	spent	dépensés	gastados	ausgegeben	потрачено	花费	使用額
+aw	Status	Statut	Estado	Status	Статус	状态	ステータス
 aw	Steer	Orienter	Orientar	Steuern	Направить	引导	方向を指示
 aw	Submit	Soumettre	Enviar	Absenden	Отправить	提交	送信
 aw	Switch agent	Changer d'agent	Cambiar de agente	Agent wechseln	Сменить агента	切换代理	エージェントを切り替え
@@ -744,15 +739,20 @@ aw	the console	la console	la consola	die Konsole	консоль	主机	本体
 aw	The console's language	Langue de la console	Idioma de la consola	Sprache der Konsole	Язык консоли	主机的语言	本体の言語
 aw	The default agent. Reads, edits, runs commands and installs things on the console.	L'agent par défaut. Lit, modifie, lance des commandes et installe des choses sur la console.	El agente predeterminado. Lee, edita, ejecuta comandos e instala cosas en la consola.	Der Standard-Agent. Liest, bearbeitet, führt Befehle aus und installiert Dinge auf der Konsole.	Агент по умолчанию. Читает, правит, выполняет команды и устанавливает программы на консоли.	默认代理。可在主机上读取、编辑、运行命令和安装内容。	標準のエージェント。本体で読み取り、編集、コマンドの実行、インストールをします。
 aw	Theme	Thème	Tema	Design	Тема	主题	テーマ
+aw	tokens	tokens	tokens	Tokens	токенов	词元	トークン
 aw	Undid the last message and its file changes	Dernier message annulé, avec ses modifications de fichiers	Se deshizo el último mensaje y sus cambios en archivos	Letzte Nachricht und ihre Dateiänderungen rückgängig gemacht	Последнее сообщение и его изменения файлов отменены	已撤销上一条消息及其文件更改	最後のメッセージとファイルの変更を元に戻しました
 aw	Undo	Annuler	Deshacer	Rückgängig	Отменить	撤销	取り消す
 aw	Undo last message	Annuler le dernier message	Deshacer el último mensaje	Letzte Nachricht rückgängig	Отменить последнее сообщение	撤销上一条消息	最後のメッセージを取り消す
 aw	Undo the changes to this file?	Annuler les modifications de ce fichier ?	¿Deshacer los cambios de este archivo?	Änderungen an dieser Datei rückgängig machen?	Отменить изменения в этом файле?	撤销对此文件的更改？	このファイルの変更を元に戻しますか？
 aw	Unknown provider {0}	Fournisseur inconnu : {0}	Proveedor desconocido: {0}	Unbekannter Anbieter {0}	Неизвестный провайдер {0}	未知提供商 {0}	不明なプロバイダー {0}
 aw	Updates	Mises à jour	Actualizaciones	Updates	Обновления	更新	更新
+aw	Usage statistics	Statistiques d'utilisation	Estadísticas de uso	Nutzungsstatistik	Статистика использования	使用统计	使用統計
 aw	Variant: {0}	Variante : {0}	Variante: {0}	Variante: {0}	Вариант: {0}	变体：{0}	バリアント：{0}
+aw	Web UI server	Serveur de l'interface web	Servidor de la interfaz web	Server der Web-Oberfläche	Сервер веб-интерфейса	网页界面服务器	Web UI サーバー
 aw	what the model does on its own	ce que le modèle fait de lui-même	lo que el modelo hace por sí solo	was das Modell von sich aus tut	то, что модель делает сама	由模型自行决定	モデルにおまかせ
 aw	Yes	Oui	Sí	Ja	Да	是	はい
+aw	{0} day	{0} jour	{0} día	{0} Tag	{0} день	{0} 天	{0} 日
+aw	{0} days	{0} jours	{0} días	{0} Tage	{0} дн.	{0} 天	{0} 日
 aw	{0} days ago	il y a {0} jours	hace {0} días	vor {0} Tagen	дней назад: {0}	{0} 天前	{0} 日前
 aw	{0} entries	{0} éléments	{0} elementos	{0} Einträge	элементов: {0}	{0} 个条目	{0} 項目
 aw	{0} entry	{0} élément	{0} elemento	{0} Eintrag	элементов: {0}	{0} 个条目	{0} 項目
@@ -926,6 +926,7 @@ w	As the provider's API names it.	Tel que l'API du fournisseur le nomme.	Tal com
 w	Ask anything, / for commands, @ for context…	Demandez n'importe quoi, / pour les commandes, @ pour le contexte…	Pregunta lo que quieras, / para comandos, @ para contexto…	Beliebige Frage stellen, / für Befehle, @ für Kontext…	Спросите что угодно, / — команды, @ — контекст…	随便问点什么， / 可查看命令， @ 可添加上下文…	何でも質問できます。 / でコマンド、 @ でコンテキストを追加…
 w	At minute	À la minute	En el minuto	Zur Minute	В минуту	在第几分钟	何分に
 w	Attach a file from the SD card	Joindre un fichier de la carte SD	Adjuntar un archivo de la tarjeta SD	Eine Datei von der SD-Karte anhängen	Прикрепить файл с SD-карты	附加 SD 卡上的文件	SD カードのファイルを添付
+w	Attachment	Pièce jointe	Adjunto	Anhang	Вложение	附件	添付ファイル
 w	Auto-approve also covers system data (backed up first).	L'auto-approbation couvre aussi les données système (sauvegardées d'abord).	La autoaprobación incluye también los datos del sistema (con copia previa).	Das automatische Erlauben gilt auch für Systemdaten (vorher gesichert).	Авторазрешение действует и для системных данных (сначала делается копия).	自动批准也包括系统数据（会先备份）。	自動承認にシステムデータも含めます（先にバックアップします）。
 w	Automation created	Automatisation créée	Automatización creada	Automatisierung erstellt	Автоматизация создана	自动化已创建	オートメーションを作成しました
 w	Automation saved	Automatisation enregistrée	Automatización guardada	Automatisierung gespeichert	Автоматизация сохранена	自动化已保存	オートメーションを保存しました
@@ -1034,6 +1035,7 @@ w	For code, diffs and the terminal, in this browser. A font other than OpenMono 
 w	For the OpenCode theme, in this browser.	Pour le thème OpenCode, dans ce navigateur.	Para el tema OpenCode, en este navegador.	Für das OpenCode-Design, in diesem Browser.	Для темы OpenCode, в этом браузере.	用于此浏览器中的 OpenCode 主题。	このブラウザでの OpenCode テーマ用。
 w	For this session and new ones. Tab switches it.	Pour cette session et les nouvelles. Tab permet d'en changer.	Para esta sesión y las nuevas. Tab lo cambia.	Für diese Sitzung und neue. Tab wechselt ihn.	Для этого сеанса и новых. Tab переключает его.	用于此会话和新会话，按 Tab 切换。	このセッションと新しいセッション用。Tab で切り替えます。
 w	Fork	Dupliquer	Bifurcar	Abzweigen	Ответвить	分叉	分岐
+w	Fork from message	Dupliquer à partir d'un message	Bifurcar desde un mensaje	Von Nachricht abzweigen	Ответвить от сообщения	从消息分叉	メッセージから分岐
 w	Fork the session	Dupliquer la session	Bifurcar la sesión	Die Sitzung abzweigen	Ответвить сеанс	分叉此会话	このセッションを分岐
 w	Forked into a new session	Dupliquée dans une nouvelle session	Bifurcada en una sesión nueva	In eine neue Sitzung abgezweigt	Создан новый сеанс-ответвление	已分叉为新会话	新しいセッションに分岐しました
 w	Free models work now; connect a key for the rest	Les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	Los modelos gratuitos ya funcionan; conecta una clave para el resto	Kostenlose Modelle funktionieren schon; für den Rest einen Schlüssel verbinden	Бесплатные модели уже работают; для остальных добавьте ключ	免费模型现在就能用；其余模型需要连接密钥	無料モデルはすぐ使えます。残りはキーを接続してください
@@ -1198,9 +1200,11 @@ w	Previous 7 days	7 derniers jours	Últimos 7 días	Letzte 7 Tage	Последн
 w	Projects	Projets	Proyectos	Projekte	Проекты	项目	プロジェクト
 w	Prompt	Invite	Prompt	Prompt	Промпт	Prompt	プロンプト
 w	Providers	Fournisseurs	Proveedores	Anbieter	Провайдеры	提供商	プロバイダー
+w	Put each in a folder of {0}, with a SKILL.md, as in OpenCode	Placez chacune dans un dossier de {0}, avec un SKILL.md, comme dans OpenCode	Pon cada una en una carpeta de {0}, con un SKILL.md, como en OpenCode	Lege jeden in einen Ordner von {0}, mit einer SKILL.md, wie in OpenCode	Положите каждый в свою папку в {0} вместе с SKILL.md, как в OpenCode	每个技能放在 {0} 下的一个文件夹中，并包含 SKILL.md，与 OpenCode 相同	それぞれを {0} のフォルダーに SKILL.md と一緒に置きます（OpenCode と同じ）
 w	Questions	Questions	Preguntas	Fragen	Вопросы	问题	質問
 w	Queue	Mettre en attente	Poner en cola	In Warteschlange stellen	Поставить в очередь	加入队列	キューに追加
 w	Ran	Exécuté	Ejecutó	Ausgeführt	Выполнено	已运行	実行
+w	Read the settings again	Relire les réglages	Volver a leer los ajustes	Einstellungen neu einlesen	Перечитать настройки	重新读取设置	設定を読み直す
 w	Read-only: {0}	Lecture seule : {0}	Solo lectura: {0}	Nur lesen: {0}	Только чтение: {0}	只读：{0}	読み取り専用：{0}
 w	Reasoning	Raisonnement	Razonamiento	Reasoning	Рассуждение	推理	推論
 w	reasoning	réflexion	razonamiento	Denken	размышления	推理	推論
@@ -1261,6 +1265,7 @@ w	Show the model's reasoning, folded, above its answer.	Affiche la réflexion du
 w	Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).	Affiche les modifications, fichiers et tâches à faire de la session à côté de la discussion (Ctrl Maj R).	Muestra los cambios, archivos y pendientes de la sesión junto al chat (Ctrl Mayús R).	Zeigt Änderungen, Dateien und Aufgaben der Sitzung neben dem Chat (Strg Umschalt R).	Показывать изменения, файлы и дела сеанса рядом с чатом (Ctrl Shift R).	在聊天旁显示会话的更改、文件和待办（Ctrl Shift R）。	セッションの変更、ファイル、ToDo をチャットの横に表示します（Ctrl Shift R）。
 w	Show tool details	Afficher les détails des outils	Mostrar los detalles de las herramientas	Werkzeugdetails anzeigen	Показывать подробности инструментов	显示工具详情	ツールの詳細を表示
 w	Show {0} earlier messages	Afficher {0} messages précédents	Mostrar {0} mensajes anteriores	{0} frühere Nachrichten anzeigen	Показать более ранние сообщения: {0}	显示之前的 {0} 条消息	前の {0} 件のメッセージを表示
+w	Side question	Question à part	Pregunta aparte	Nebenfrage	Вопрос в сторону	顺便问一句	ついでの質問
 w	Sidebar	Barre latérale	Barra lateral	Seitenleiste	Боковой список	侧栏	サイドバー
 w	Sign in	Se connecter	Iniciar sesión	Anmelden	Войти	登录	サインイン
 w	Sign in to OpenRouter and approve OpenCodeNX: it creates a key for the console, so there is nothing to copy. Usage is paid with your OpenRouter credits.	Connectez-vous à OpenRouter et approuvez OpenCodeNX : il crée une clé pour la console, il n'y a donc rien à copier. L'utilisation est payée avec vos crédits OpenRouter.	Inicia sesión en OpenRouter y aprueba OpenCodeNX: crea una clave para la consola, así que no hay nada que copiar. El uso se paga con tus créditos de OpenRouter.	Melde dich bei OpenRouter an und bestätige OpenCodeNX: Es erstellt einen Schlüssel für die Konsole, du musst also nichts kopieren. Bezahlt wird mit deinem OpenRouter-Guthaben.	Войдите в OpenRouter и подтвердите OpenCodeNX: он создаст ключ для консоли, копировать ничего не нужно. Использование оплачивается вашими кредитами OpenRouter.	登录 OpenRouter 并批准 OpenCodeNX：它会为主机创建密钥，无需复制任何内容。用量由你的 OpenRouter 余额支付。	OpenRouter にログインして OpenCodeNX を承認してください。本体用のキーが作られるので、コピーは不要です。料金は OpenRouter のクレジットから支払われます。
@@ -1303,6 +1308,7 @@ w	The agent has a question	L'agent a une question	El agente tiene una pregunta	D
 w	The agent hit an error	L'agent a rencontré une erreur	El agente encontró un error	Beim Agenten ist ein Fehler aufgetreten	Агент столкнулся с ошибкой	智能体遇到了错误	エージェントでエラーが発生しました
 w	The agent sees the screen, presses buttons and reads game memory. Needs Atmosphère.	L'agent voit l'écran, appuie sur les boutons et lit la mémoire du jeu. Nécessite Atmosphère.	El agente ve la pantalla, pulsa botones y lee la memoria del juego. Necesita Atmosphère.	Der Agent sieht den Bildschirm, drückt Tasten und liest den Spielspeicher. Braucht Atmosphère.	Агент видит экран, нажимает кнопки и читает память игры. Нужна Atmosphère.	代理可以查看屏幕、按按钮并读取游戏内存。需要 Atmosphère。	エージェントが画面を見て、ボタンを押し、ゲームのメモリを読みます。Atmosphère が必要です。
 w	The agent’s model	Le modèle de l'agent	El modelo del agente	Das Modell des Agenten	Модель агента	代理的模型	エージェントのモデル
+w	The answer shows here and stays out of the chat.	La réponse s'affiche ici et n'est pas ajoutée à la discussion.	La respuesta aparece aquí y no se añade al chat.	Die Antwort erscheint hier und kommt nicht in den Chat.	Ответ появится здесь и не попадёт в чат.	回答显示在这里，不会加入聊天。	回答はここに表示され、チャットには残りません。
 w	The code was rejected (wrong, used, or expired). Codes expire within about a minute. Start over?	Le code a été refusé (faux, déjà utilisé ou expiré). Les codes expirent au bout d'une minute environ. Recommencer ?	El código fue rechazado (incorrecto, usado o caducado). Los códigos caducan en un minuto más o menos. ¿Empezar de nuevo?	Der Code wurde abgelehnt (falsch, benutzt oder abgelaufen). Codes laufen nach etwa einer Minute ab. Neu beginnen?	Код отклонён (неверный, уже использован или истёк). Коды действуют около минуты. Начать заново?	代码被拒绝（错误、已使用或已过期）。代码约一分钟后过期。重新开始？	コードが拒否されました（間違い、使用済み、期限切れ）。コードは約 1 分で期限切れになります。やり直しますか？
 w	the console didn't answer	la console n'a pas répondu	la consola no respondió	die Konsole hat nicht geantwortet	консоль не ответила	主机没有回应	本体が応答しませんでした
 w	The console said no	La console a refusé	La consola dijo que no	Die Konsole hat abgelehnt	На консоли отказали	主机拒绝了	本体で拒否されました
@@ -1398,6 +1404,8 @@ w	Your messages	Vos messages	Tus mensajes	Deine Nachrichten	Ваши сообщ�
 w	Zoom	Zoom	Zoom	Zoom	Масштаб	缩放	ズーム
 w	{0} and create a key.	{0} et créez une clé.	{0} y crea una clave.	{0} und erstelle einen Schlüssel.	{0} и создайте ключ.	{0}并创建密钥。	{0}、キーを作成します。
 w	{0} and everything in it will be deleted.	{0} et tout son contenu seront supprimés.	{0} y todo su contenido se eliminarán.	{0} wird mit dem gesamten Inhalt gelöscht.	{0} и всё содержимое будут удалены.	{0} 及其全部内容将被删除。	{0} とその中身がすべて削除されます。
+w	{0} answer	{0} réponse	{0} respuesta	{0} Antwort	ответов: {0}	{0} 个回答	回答 {0} 件
+w	{0} answers	{0} réponses	{0} respuestas	{0} Antworten	ответов: {0}	{0} 个回答	回答 {0} 件
 w	{0} at {1}	{0} à {1}	{0} a las {1}	{0} um {1}	{0} в {1}	{0} {1}	{0} {1}
 w	{0} attachment	{0} pièce jointe	{0} adjunto	{0} Anhang	вложений: {0}	{0} 个附件	添付 {0} 件
 w	{0} attachments	{0} pièces jointes	{0} adjuntos	{0} Anhänge	вложений: {0}	{0} 个附件	添付 {0} 件

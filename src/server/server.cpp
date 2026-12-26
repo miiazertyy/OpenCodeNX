@@ -2278,6 +2278,19 @@ void Server::handle(int fd) {
         json(fd, arr);
         return;
     }
+    if (m == "GET" && req.path == "/stats") {   // the days' answers from ?from= on, for /stats
+        SessionStore::Stats s = e.stats(atoll(apiv2::parse_query(req.query).get("from").c_str()));
+        Json days = Json::object();
+        for (const auto& d : s.days) days[std::to_string(d.first)] = d.second;
+        json(fd, Json::object().set("days", days).set("tokens", s.tokens).set("cost", s.cost).set("sessions", s.sessions)
+                     .set("active_days", s.active_days).set("streak", s.streak));
+        return;
+    }
+    if (m == "POST" && req.path == "/reload") {
+        e.reload();
+        json(fd, Json(true));
+        return;
+    }
     if (m == "GET" && req.path == "/skill") {
         Json arr = Json::array();
         for (const auto& sk : e.skills()) {
@@ -2709,8 +2722,15 @@ void Server::handle(int fd) {
         json(fd, Json(true));
         return;
     }
+    if (m == "POST" && action == "aside") {   // /btw
+        std::string text, err;
+        if (!e.aside(sid, body["prompt"].str(), text, &err)) { error(fd, 502, err.empty() ? "The model gave no answer" : err); return; }
+        json(fd, Json::object().set("text", text));
+        return;
+    }
     if (m == "POST" && action == "fork") {
-        std::string nid = e.fork_session(sid, body["messageID"].str());
+        std::string before = body["before"].str();
+        std::string nid = before.empty() ? e.fork_session(sid, body["messageID"].str()) : e.fork_before(sid, before);
         if (nid.empty()) { error(fd, 409, "This chat couldn't be copied: is it working, or the SD card full?"); return; }
         json(fd, session_json(e, nid, false));
         return;

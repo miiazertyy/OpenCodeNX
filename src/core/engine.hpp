@@ -226,7 +226,9 @@ public:
     std::string fork_before(const std::string& id, const std::string& message_id);
     // OpenCode's /btw: answers a question from what the session knows, with
     // no tools run and nothing added to the chat. Works while the agent does.
-    bool aside(const std::string& id, const std::string& question, std::string& answer, std::string* err = nullptr);
+    // `usage` and `cost` get what it took, which counts for the session.
+    bool aside(const std::string& id, const std::string& question, std::string& answer, std::string* err = nullptr,
+               llm::Usage* usage = nullptr, double* cost = nullptr);
     std::vector<std::string> children(const std::string& id);
     // The top-level session a session belongs to: itself, or the session
     // whose subagent it is (following parents). Its prompts show there.

@@ -917,6 +917,18 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
         put(out, 200, Json::object().set("data", ninfo));
         return true;
     }
+    if (sub == "generate" && m == "POST") {   // /btw: an answer that stays out of the chat
+        std::string text, err;
+        llm::Usage u;
+        double cost = 0;
+        if (trim(body["prompt"].str()).empty()) { put(out, 400, invalid("prompt is required", "prompt")); return true; }
+        if (!e.aside(sid, body["prompt"].str(), text, &err, &u, &cost)) {
+            put(out, 503, Json::object().set("_tag", "ServiceUnavailableError").set("message", err.empty() ? "The model gave no answer" : err));
+            return true;
+        }
+        put(out, 200, Json::object().set("data", Json::object().set("text", text).set("tokens", tokens(u)).set("cost", cost)));
+        return true;
+    }
     if (sub == "shell" && m == "POST") {
         std::string err;
         if (!e.run_shell(sid, body["command"].str(), &err)) {

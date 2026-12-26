@@ -713,6 +713,7 @@ svg.i.only-m { display: none; }
 .li.on { background: var(--pressed); }
 .li .sw { width: 8px; height: 8px; border-radius: 2px; flex: none; background: var(--l3); }
 .li .ld { margin-left: auto; color: var(--faint); font-size: 12px; text-align: right; padding-left: 12px; }
+#pres .li .ld { white-space: nowrap; max-width: 55%; overflow: hidden; text-overflow: ellipsis; flex: none; }
 .lh { color: var(--faint); font-size: 12px; font-weight: var(--w-medium); padding: 12px 8px 4px; }
 .form { padding: 0 8px 4px; }
 .form p { color: var(--muted); margin: 0 0 12px; font-size: 14px; }
@@ -723,6 +724,29 @@ svg.i.only-m { display: none; }
 .applink { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
 .applink code { font-family: var(--mono); font-size: 12px; color: var(--muted); word-break: break-all; }
 .dlg.palette { width: min(600px, 100%); }
+.btw { padding: 0 8px; line-height: 1.6; }
+.btw .bq { background: var(--l2); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.btw .ba { min-height: 24px; padding-bottom: 8px; }
+.btw .err, .stats .err { color: var(--bad); }
+.stt { padding: 0 8px; }
+.stt .srow { padding: 10px 0; }
+.stt .lh { padding-left: 0; margin-top: 8px; }
+.stt .sc { color: var(--muted); font-size: 13px; }
+.stt .ok { color: var(--ok); } .stt .bad { color: var(--bad); } .stt .warn { color: var(--warn); }
+.dlg:has(.stats) { width: min(820px, 100%); }
+.stats { padding: 12px 16px; text-align: center; }
+.stats .big { font-size: 48px; line-height: 56px; font-weight: 500; letter-spacing: -1.5px; font-variant-numeric: tabular-nums; }
+.stats .bl, .stats .mets span { color: var(--muted); font-size: 13px; }
+.hm { margin: 24px auto; max-width: calc(var(--w) * 16px); }
+.hmm, .hmg { display: grid; grid-template-columns: repeat(var(--w), minmax(0, 1fr)); gap: 2px; }
+.hmm { height: 20px; font-size: 11px; color: var(--faint); }
+.hmm span { white-space: nowrap; width: 0; }
+.hmg i { aspect-ratio: 1; border-radius: 2px; background: var(--hover); }
+.hmg .l1 { background: color-mix(in srgb, var(--accent) 30%, transparent); } .hmg .l2 { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.hmg .l3 { background: color-mix(in srgb, var(--accent) 75%, transparent); } .hmg .l4 { background: var(--accent); }
+.stats .mets { display: flex; justify-content: space-around; gap: 12px; flex-wrap: wrap; }
+.stats .mets b { display: block; font-weight: var(--w-medium); font-size: 15px; }
+.msg.jump .utext { animation: srow-hl 1.6s ease-out; border-radius: 8px; }
 .dlg.palette .db { padding: 0; }
 .pin { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--bm); color: var(--icon-muted); }
 .pin input { flex: 1; border: 0; outline: none; background: none; font-size: 15px; height: 100%; color: var(--text); }
@@ -2416,7 +2440,9 @@ const CLIENT_CMDS = [
   ["models", tr("Switch model")], ["agents", tr("Switch agent")], ["variants", tr("Switch model variant")], ["effort", tr("How much the model reasons")],
   ["undo", tr("Undo the last message and its file changes")], ["redo", tr("Redo")], ["compact", tr("Summarize to free context")], ["fork", tr("Fork the session")],
   ["export", tr("Download as Markdown")], ["rename", tr("Rename the session")], ["connect", tr("Providers & API keys")], ["open", tr("Open a folder")],
-  ["theme", tr("Change the theme")], ["settings", tr("Settings")], ["thinking", tr("Switch model variant (show/hide: thinking text)")], ["details", tr("Toggle tool details")],
+  ["theme", tr("Change the theme")], ["settings", tr("Settings")],
+  ["btw", tr("A side question (not added to the chat)")], ["timeline", tr("Jump to message")], ["skills", tr("Skills")], ["mcps", tr("MCP servers")],
+  ["plugins", tr("Plugins")], ["stats", tr("Usage statistics")], ["status", tr("Status")], ["pair", tr("Phone & PC")], ["reload", tr("Read the settings again")], ["thinking", tr("Switch model variant (show/hide: thinking text)")], ["details", tr("Toggle tool details")],
 ];
 function autosize() { input.style.height = "auto"; input.style.height = Math.min(input.scrollHeight, window.innerHeight * 0.4) + "px"; }
 input.addEventListener("input", () => { autosize(); updateAC(); renderStatus(); });
@@ -2453,10 +2479,17 @@ function showAC(items, kind) {
   box.querySelectorAll("div").forEach(d => d.onmousedown = ev => { ev.preventDefault(); pickAC(+d.dataset.i); });
 }
 function hideAC() { $("#ac").style.display = "none"; ac.items = []; }
-function pickAC(i) {
+function pickAC(i, fill) {
   const it = ac.items[i];
   if (!it) return;
   const pos = input.selectionStart, v = input.value;
+  // The page's own commands run as they are picked, as in OpenCode (Tab only
+  // fills the name in); /btw waits for its question.
+  const name = it.label.slice(1);
+  if (ac.kind === "cmd" && !fill && name !== "btw" && !v.slice(pos).trim() && CLIENT_CMDS.some(c => c[0] === name)) {
+    input.value = ""; hideAC(); autosize(); renderStatus();
+    return runCommand(name, "").catch(fail);
+  }
   if (ac.kind === "cmd") input.value = it.insert + v.slice(pos);
   else {
     const start = pos - it.at;
@@ -2473,7 +2506,7 @@ input.addEventListener("keydown", e => {
       $("#ac").querySelectorAll("div").forEach((d, i) => d.classList.toggle("on", i === ac.sel));
       return;
     }
-    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickAC(ac.sel); return; }
+    if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) { e.preventDefault(); pickAC(ac.sel, e.key === "Tab"); return; }
     if (e.key === "Escape") { hideAC(); return; }
   }
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !input.value.trim() && (S.queue[S.sid] || []).length) {
@@ -2528,7 +2561,18 @@ async function runCommand(name, args) {
     case "undo": return undo();
     case "redo": return redo();
     case "compact": case "summarize": return compact();
-    case "fork": return fork();
+    case "fork": return openFork();
+    case "btw": case "aside": return aside(args);
+    case "timeline": return openTimeline();
+    case "skills": return openSkills();
+    case "mcps": case "mcp": case "plugins": return openSettings("extensions");
+    case "pair": return openSettings("devices");
+    case "stats": return openStats();
+    case "status": return openStatus();
+    case "reload":
+      await api("POST", "/reload");
+      S.commands = await api("GET", "/command");
+      return toast(tr("Settings, agents, commands and skills read again"), "success");
     case "export": return exportMd();
     case "rename": return rename(S.sid, args);
     case "connect": case "auth": case "login": return openConnect(args);
@@ -2702,14 +2746,121 @@ async function compact() {
   toast(tr("Compacting…"), "info");
   try { await api("POST", `/session/${S.sid}/summarize`); toast(tr("Session compacted"), "success"); openSession(S.sid); } catch (e) { fail(e); }
 }
-async function fork() {
+async function fork(before, text) {
   if (!S.sid) return;
   try {
-    const s = await api("POST", `/session/${S.sid}/fork`, {});
+    const s = await api("POST", `/session/${S.sid}/fork`, before ? { before } : {});
     if (!S.sessions.some(x => x.id === s.id)) S.sessions.push(Object.assign({ time: { created: now(), updated: now() } }, s));
     toast(tr("Forked into a new session"), "success");
-    openSession(s.id);
+    await openSession(s.id);
+    if (text) prefill(text);
   } catch (e) { fail(e); }
+}
+// The prompts of this chat, newest first: /timeline jumps to one, /fork
+// starts a new session just before it.
+function promptRows(act) {
+  return S.msgs.filter(m => m.info.role === "user" && !m.info.synthetic).reverse().map(m => {
+    const text = (m.parts || []).filter(p => p.type === "text" && !p.synthetic).map(p => p.text).join("\n");
+    return { icon: "prompt", label: text.replace(/\s+/g, " ").trim() || tr("Attachment"), d: new Date(m.info.time.created).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }), act: () => act(m, text) };
+  });
+}
+function openTimeline() {
+  const rows = S.sid ? promptRows(m => jumpTo(m.info.id)) : [];
+  if (!rows.length) return toast(tr("No messages in this chat yet"), "info");
+  openPick(tr("Jump to message"), rows);
+}
+function openFork() {
+  const rows = S.sid ? promptRows((m, text) => fork(m.info.id, text)) : [];
+  if (!rows.length) return toast(tr("No messages in this chat yet"), "info");
+  openPick(tr("Fork from message"), [{ icon: "fork", label: tr("Full session"), act: () => fork() }, ...rows]);
+}
+function jumpTo(id) {
+  const i = S.msgs.findIndex(m => m.info.id === id);
+  if (i < 0) return;
+  setView("session");
+  if (i < winStart) { winStart = Math.max(0, i - 10); fullRender = true; render(); }
+  const el = document.getElementById("m-" + id);
+  // Messages take their size as they come into view: aim a few times.
+  const aim = n => { el.scrollIntoView({ block: "start" }); if (n) requestAnimationFrame(() => aim(n - 1)); };
+  if (el) { aim(5); el.classList.remove("jump"); void el.offsetWidth; el.classList.add("jump"); }
+}
+// A list to search and pick from, in the search palette's look.
+function openPick(title, rows) {
+  openModal(null, `<div class="pin">${icon("magnifying-glass")}<input id="pq" placeholder="${esc(title)}" aria-label="${esc(title)}" autocomplete="off"></div><div id="pres"></div>`, null, "palette");
+  const q = $("#pq"), res = $("#pres");
+  let sel = 0, list = rows;
+  const draw = () => {
+    const t = q.value.trim().toLowerCase();
+    list = rows.filter(r => !t || (r.label + " " + (r.d || "")).toLowerCase().includes(t));
+    sel = Math.min(sel, Math.max(0, list.length - 1));
+    res.innerHTML = list.map((r, k) => `<div class="li${k === sel ? " on" : ""}" data-k="${k}">${icon(r.icon)}<span class="t">${esc(r.label.slice(0, 300))}</span>${r.d ? `<span class="ld">${esc(r.d)}</span>` : ""}</div>`).join("") ||
+      `<div class="hempty">${tr("Nothing found.")}</div>`;
+    const on = res.querySelector(".li.on");
+    if (on) on.scrollIntoView({ block: "nearest" });
+  };
+  const go = k => { const r = list[k]; if (r) { closeModal(); r.act(); } };
+  res.onclick = e => { const li = e.target.closest("[data-k]"); if (li) go(+li.dataset.k); };
+  q.onkeydown = e => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); sel = (sel + (e.key === "ArrowDown" ? 1 : -1) + list.length) % Math.max(1, list.length); draw(); }
+    else if (e.key === "Enter") { e.preventDefault(); go(sel); }
+  };
+  q.oninput = () => { sel = 0; draw(); };
+  draw();
+  q.focus();
+}
+// /btw: a question about the chat, answered beside it and kept out of it.
+async function aside(text) {
+  if (!S.sid || !S.msgs.length) return toast(tr("Open a session first"), "warning");
+  if (!text) text = await promptText(tr("Side question"), tr("The answer shows here and stays out of the chat."));
+  if (!text || !text.trim()) return;
+  openModal(tr("Side question"), `<div class="btw"><div class="bq">${esc(text)}</div><div class="ba">${spin()}</div></div>`);
+  const box = $("#modal .ba");
+  try {
+    const r = await api("POST", `/session/${S.sid}/aside`, { prompt: text });
+    box.innerHTML = `<div class="md">${md(r.text)}</div>`;
+  } catch (e) { box.innerHTML = `<div class="err">${esc(trServer(e.message || String(e)))}</div>`; }
+}
+async function openSkills() {
+  const list = await api("GET", "/skill");
+  if (!list.length) return openModal(tr("Skills"), `<div class="form"><p>${tr("Put each in a folder of {0}, with a SKILL.md, as in OpenCode", `<code>${esc(disp((S.app.data_dir || "/switch/OpenCodeNX") + "/skills"))}</code>`)}</p></div>`);
+  openPick(tr("Skills"), list.map(s => ({ icon: "code", label: s.name, d: (s.description || "").slice(0, 90), act: () => prefill(input.value + (input.value && !/\s$/.test(input.value) ? " " : "") + "@" + s.name + " ") })));
+}
+async function openStatus() {
+  const [mcp, pl] = await Promise.all([api("GET", "/mcp").catch(() => ({})), api("GET", "/plugin").catch(() => ({}))]);
+  const row = (n, v, cls) => `<div class="srow"><div class="sl"><div>${esc(n)}</div>${v[1] ? `<div class="sd">${esc(v[1])}</div>` : ""}</div><div class="sc"><span class="${cls || ""}">${esc(v[0])}</span></div></div>`;
+  const names = Object.keys(mcp || {}).sort(), plugins = (pl && pl.plugins) || [];
+  openModal(tr("Status"), `<div class="stt">` + row("OpenCodeNX", [S.app.version || ""]) + row(tr("Model"), [currentModel() || "–"]) + row(tr("Web UI server"), [location.host]) +
+    `<div class="lh">${names.length ? tr("MCP servers") : tr("No MCP servers configured")}</div>` +
+    names.map(n => { const st = MCP_STATUS[mcp[n].status] || [mcp[n].status, ""]; return row(n, [st[0], mcp[n].error], st[1]); }).join("") +
+    (plugins.length ? `<div class="lh">${tr("Plugins")}</div>` + plugins.map(p => { const st = PLUGIN_STATUS[p.status] || [p.status, ""]; return row(p.name, [st[0], p.error], st[1]); }).join("") : "") + `</div>`);
+}
+// /stats: this year's tokens and a square for each day, as in OpenCode.
+async function openStats() {
+  const d = new Date(), y0 = new Date(d.getFullYear(), 0, 1);
+  openModal(tr("Usage statistics") + " · " + d.getFullYear(), `<div class="stats"><div class="hempty">${tr("Gathering your stats…")}</div></div>`);
+  const box = $("#modal .stats");
+  let s;
+  try { s = await api("GET", "/stats?from=" + y0.getTime()); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message || String(e))}</div>`; return; }
+  const utc = x => Math.round(Date.UTC(x.getFullYear(), x.getMonth(), x.getDate()) / 864e5), first = utc(y0), today = utc(d);
+  const monday = first - (first + 3) % 7, weeks = Math.floor((today - monday) / 7) + 1;
+  const levels = [...new Set(Object.values(s.days))].sort((a, b) => a - b);
+  const date = n => new Date(n * 864e5), fmt = o => new Intl.DateTimeFormat(LANG.code, Object.assign({ timeZone: "UTC" }, o));
+  const mon = fmt({ month: "short" }), full = fmt({ weekday: "short", month: "short", day: "numeric" });
+  let cells = "", months = "", shown = -1;
+  for (let w = 0; w < weeks; w++) {
+    const thu = date(Math.min(Math.max(monday + w * 7 + 3, first), today));
+    if (thu.getUTCMonth() !== shown) { shown = thu.getUTCMonth(); months += `<span style="grid-column:${w + 1}">${mon.format(thu)}</span>`; }
+    for (let r = 0; r < 7; r++) {
+      const n = monday + w * 7 + r, v = s.days[n];
+      if (n < first || n > today) continue;
+      const lv = v ? Math.ceil((levels.indexOf(v) + 1) * 4 / levels.length) : 0;
+      cells += `<i class="l${lv}" style="grid-area:${r + 1}/${w + 1}" title="${esc(full.format(date(n)))} · ${trn(v || 0, tr("{0} answer"), tr("{0} answers"))}"></i>`;
+    }
+  }
+  const met = [[trn(s.streak, tr("{0} day"), tr("{0} days")), tr("best streak")], [s.active_days, tr("active days")], [s.sessions, tr("sessions")], ["$" + s.cost.toFixed(2), tr("spent")]];
+  box.innerHTML = `<div class="big">${fmtTok(s.tokens)}</div><div class="bl">${tr("tokens")}</div>` +
+    `<div class="hm" style="--w:${weeks}"><div class="hmm">${months}</div><div class="hmg">${cells}</div></div>` +
+    `<div class="mets">${met.map(m => `<div><b>${m[0]}</b><span>${m[1]}</span></div>`).join("")}</div>`;
 }
 function download(name, text, type) {
   const a = document.createElement("a");
@@ -4381,7 +4532,9 @@ function openSearch() {
       { icon: "folder", label: tr("Open folder…"), d: disp(((cur() || {}).cwd) || S.workspace || "/"), act: openFolders },
       ...(S.sid ? [
         { icon: "edit", label: tr("Rename session"), act: () => rename(S.sid) },
-        { icon: "fork", label: tr("Fork session"), act: fork },
+        { icon: "fork", label: tr("Fork session"), act: openFork },
+        { icon: "prompt", label: tr("Jump to message"), act: openTimeline },
+        { icon: "help", label: tr("Side question"), act: () => aside() },
         { icon: "collapse", label: tr("Compact session"), act: compact },
         { icon: "reset", label: tr("Undo last message"), act: undo },
         { icon: "download", label: tr("Export as Markdown"), act: exportMd },

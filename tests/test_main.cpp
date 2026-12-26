@@ -17109,7 +17109,9 @@ TEST(api_v2_requests) {
     llm.replies = {
         call("call_q", "question", R"({"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cold"}]}]})"),
         call("call_w", "write", R"({"filePath":"/phreq/repo/new.txt","content":"one\ntwo\n"})"),
-        "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Blue.\"}}],\"usage\":{\"prompt_tokens\":40,\"completion_tokens\":2}}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"*Two* lines.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
     CHECK(llm.start());
     vfs::remove_tree("/phreq");
     vfs::mkdirs("/phreq/data/sessions");
@@ -17178,6 +17180,32 @@ TEST(api_v2_requests) {
     CHECK_EQ(st, 204);
     for (int i = 0; i < 100 && e.busy(sid); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(vfs::exists("/phreq/repo/new.txt"));
+
+    // A side question's answer stays out of the chat (session.generate, and
+    // the WebUI's own route), and a session starts again before a message.
+    auto call_json = [&](const char* method, const std::string& path, const std::string& body) { return Json::parse_or(api_call(port, method, path, body, "", &st)); };
+    SessionInfo then, after;
+    e.session_copy(sid, then);
+    Json gen = call_json("POST", "/api/session/" + sid + "/generate", R"({"prompt":"Which one?"})");
+    CHECK_EQ(st, 200);
+    CHECK(gen["data"]["text"].str() == "Blue." && gen["data"]["cost"].is_number() && gen["data"]["tokens"]["cache"]["read"].is_number());
+    CHECK_EQ(gen["data"]["tokens"]["output"].integer(), (int64_t)2);
+    CHECK_EQ(call_json("POST", "/session/" + sid + "/aside", R"({"prompt":"How long?"})")["text"].str(), std::string("*Two* lines."));
+    call_json("POST", "/api/session/" + sid + "/generate", "{}");
+    CHECK_EQ(st, 400);
+    e.session_copy(sid, after);
+    CHECK_EQ(after.messages.size(), then.messages.size());
+    std::string fork = call_json("POST", "/session/" + sid + "/fork", "{\"before\":\"" + then.messages[1].id + "\"}")["id"].str();
+    CHECK(e.session_copy(fork, after) && after.messages.size() == 1);
+    // This year's figures, and the lists kept with the settings.
+    e.flush_saves();
+    Json year = call_json("GET", "/stats?from=0", "");
+    CHECK(year["sessions"].integer() == 1 && year["active_days"].integer() == 1 && year["days"].size() == 1);
+    Json marks = call_json("PATCH", "/config", "{\"favorite_models\":[\"fake/m\"],\"pinned_sessions\":[\"" + sid + "\"]}");
+    marks = call_json("GET", "/config", "");
+    CHECK(marks["favorite_models"].dump() == "[\"fake/m\"]" && marks["pinned_sessions"][0].str() == sid);
+    CHECK(!Config::toggle(e.config().favorite_models, "fake/m") && e.config().favorite_models.empty());
+    CHECK(call_json("POST", "/reload", "").boolean());
 
     Json diff = get("/api/session/" + sid + "/diff", "GET /api/session/{sessionID}/diff");
     CHECK_EQ(diff["data"].size(), (size_t)1);
