@@ -276,6 +276,7 @@ void App::update() {
     for (auto& p : perms)
         if (p.id == perm_id_) still = true;
     if (!still) {
+        close_reply(perm_id_);
         perm_id_.clear();
         if (!perms.empty()) {
             perm_ = perms.front();
@@ -293,6 +294,7 @@ void App::update() {
     for (auto& q : qs)
         if (q.id == question_id_) still = true;
     if (!still) {
+        close_reply(question_id_);
         question_id_.clear();
         if (!qs.empty()) {
             question_ = qs.front();
@@ -1116,8 +1118,8 @@ void App::render() {
     }
     if (modals_.empty() && g_.snap_ready()) g_.snap_drop();
     // The agent's requests take the buttons, so they go on top of everything.
-    if (!perm_id_.empty()) draw_permission();
-    else if (!question_id_.empty()) draw_question();
+    if (perm_up()) draw_permission();
+    else if (question_up()) draw_question();
     if (osk_on()) osk_.draw(g_, th, w_, h_, target(), frame_ms_);
     draw_toasts();
     g_.flush();
@@ -1746,10 +1748,10 @@ void App::panel(int w, int h, const std::string& title, int& x, int& y) {
     y = std::max(20, std::min(avail / 4, (avail - h) / 2));
     g_.fill(x, y, w, h, th.panel);
     int lh = g_.line_h(), pad = dlg_pad();
-    g_.text(x + pad, y + lh, title, th.text, kBold);
     bool kbd = osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text;
     const char* esc = kbd ? "−" : "B";
     int ew = hint_width(g_, esc, T("close")) - g_.char_w() * 3;
+    g_.text(x + pad, y + lh, title, th.text, kBold, w - 2 * pad - ew - 2 * g_.char_w());
     hint(x + w - pad - ew, y + lh, esc, T("close"), [this] {
         if (osk_on() && !modals_.empty() && modals_.back().kind == Kind::Text) osk_event(OskEvent::Hide);
         else press(Btn::B);
@@ -1875,6 +1877,33 @@ void App::list_move(ListModal& l, int delta, bool wrap) {
     l.sel = sel[(size_t)np];
 }
 
+static constexpr int kQrDialogW = 1180;
+
+// The QR codes beside a list's rows: how big, and how wide their column is.
+App::QrLayout App::qr_layout(const ListModal& l) {
+    QrLayout q;
+    q.text = l.qr ? l.qr() : "";
+    q.n = q.text.empty() ? 0 : qr_modules(q.text);
+    if (!q.n) return q;
+    q.text2 = l.qr2 ? l.qr2() : "";
+    q.n2 = q.text2.empty() ? 0 : qr_modules(q.text2);
+    int lh = g_.line_h();
+    // Two codes share the height, each with its caption; the space between
+    // them keeps a camera from taking one for the other.
+    q.cap_h = lh + 8;
+    q.gap = lh / 2;
+    q.mp = q.n2 ? (h_ - 40 - dlg_head() - lh / 3 - 2 * q.cap_h - q.gap) / (q.n + q.n2 + 16) : (h_ - 300) / (q.n + 8);
+    q.mp = std::max(3, std::min(8, q.mp));
+    q.px = (std::max(q.n, q.n2) + 8) * q.mp;
+    // The column is as wide as what is written under the codes, which a
+    // translation or a big font makes wider than the code itself.
+    int pw = std::min(kQrDialogW, w_ - 60);
+    int cap_w = std::max(g_.width(l.qr_caption, kBold), q.n2 ? g_.width(l.qr2_caption, kBold) : 0);
+    q.col = std::max(q.px, std::min(cap_w + 2, pw * 45 / 100));
+    q.rows_w = pw - 2 * dlg_pad() - q.col - 32;
+    return q;
+}
+
 void App::draw_list(ListModal& l) {
     const Theme& th = *th_;
     int lh = g_.line_h();
@@ -1893,16 +1922,8 @@ void App::draw_list(ListModal& l) {
     int rows = std::min<int>(std::max<int>(1, (int)vis.size()), (h_ - 260) / row_h);
     bool show_filter = !l.filter.empty() || (physical_kb() && l.items.size() > 8);
     if (l.side) rows = std::max(1, (h_ - dlg_head() - (show_filter ? filter_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
-    std::string qr_text = l.qr ? l.qr() : "";
-    int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
-    std::string qr2_text = qr_n && l.qr2 ? l.qr2() : "";
-    int qr2_n = qr2_text.empty() ? 0 : qr_modules(qr2_text);
-    int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
-    // Two codes share the height, each with its caption; the space between
-    // them keeps a camera from taking one for the other.
-    const int cap_h = lh + 8, qr_gap = lh / 2;
-    if (qr2_n) qr_mp = std::max(3, std::min(8, (h_ - 40 - dlg_head() - lh / 3 - 2 * cap_h - qr_gap) / (qr_n + qr2_n + 16)));
-    int qr_px = qr_n ? (std::max(qr_n, qr2_n) + 8) * qr_mp : 0;
+    const QrLayout qr = qr_layout(l);
+    const int qr_n = qr.n, qr2_n = qr.n2, qr_mp = qr.mp, qr_px = qr.px, cap_h = qr.cap_h, qr_gap = qr.gap;
     // OpenCode's dialogs are 60 columns wide, or 88 ("large") when what
     // they list needs it; lists with pictures get more.
     int cw = g_.char_w();
@@ -1922,7 +1943,7 @@ void App::draw_list(ListModal& l) {
     }
     int need = qr_n || l.icons ? 0 : l.need_w;
     int list_w = std::clamp(need + 2 * dlg_pad() + 3 * cw, 60 * cw, 88 * cw);
-    int pw = std::min(qr_n ? 1180 : l.icons ? 940 : list_w, w_ - (qr_n ? 60 : 120));
+    int pw = std::min(qr_n ? kQrDialogW : l.icons ? 940 : list_w, w_ - (qr_n ? 60 : 120));
     int ph = dlg_head() + (show_filter ? filter_h : 0) + rows * row_h + dlg_foot();
     if (qr2_n) ph = std::max(ph, dlg_head() + (qr_n + qr2_n + 16) * qr_mp + 2 * cap_h + qr_gap + lh / 3);
     else if (qr_n) ph = std::max(ph, dlg_head() + qr_px + lh + 24 + dlg_foot());
@@ -1941,21 +1962,21 @@ void App::draw_list(ListModal& l) {
     } else {
         panel(pw, ph, l.title, x, y);
     }
-    int inner = pw - 2 * dlg_pad() - (qr_n ? qr_px + 32 : 0);
+    int inner = pw - 2 * dlg_pad() - (qr_n ? qr.col + 32 : 0);
     if (qr_n) {
         int qx = x + inner + 32, qy = y;
         auto code = [&](int n, const std::string& text, const std::string& caption) {
             int px = (n + 8) * qr_mp;
-            draw_qr(qx + (qr_px - px) / 2, qy, qr_mp, text);
+            draw_qr(qx + (qr.col - px) / 2, qy, qr_mp, text);
             // Two codes: what each is for stands out.
             if (!caption.empty()) {
                 int tw = g_.width(caption, qr2_n ? kBold : kRegular);
-                g_.text(qx + std::max(0, (qr_px - tw) / 2), qy + px + (qr2_n ? 4 : 8), caption, qr2_n ? th.text : th.muted, qr2_n ? kBold : kRegular, qr_px);
+                g_.text(qx + std::max(0, (qr.col - tw) / 2), qy + px + (qr2_n ? 4 : 8), caption, qr2_n ? th.text : th.muted, qr2_n ? kBold : kRegular, qr.col);
             }
             qy += px + cap_h + qr_gap;
         };
-        code(qr_n, qr_text, l.qr_caption);
-        if (qr2_n) code(qr2_n, qr2_text, l.qr2_caption);
+        code(qr_n, qr.text, l.qr_caption);
+        if (qr2_n) code(qr2_n, qr.text2, l.qr2_caption);
     }
     if (show_filter) {
         g_.fill(x, y, inner, filter_h - 4, th.element);
@@ -2093,7 +2114,21 @@ void App::draw_text_modal(TextModal& t) {
     const Theme& th = *th_;
     int lh = g_.line_h();
     int pw = std::min(900, w_ - 120);
-    int max_nl = osk_h_ > 0 ? std::max(2, (h_ - osk_h_ - 40 - (dlg_head() + 12 + dlg_foot())) / lh) : 10;
+    const int in_w = pw - 2 * dlg_pad();
+    // A title too long for its row (the agent's whole question) is written
+    // out under a short one, as far as the keyboard leaves room for it.
+    std::vector<Line> about;
+    if (g_.width(t.title, kBold) > in_w - hint_width(g_, "B", T("close")) - 2 * g_.char_w()) {
+        LayoutCtx ctx = layout_ctx(in_w);
+        wrap(ctx, {Run{t.title, th.muted}}, Line{}, about);
+        size_t room = osk_h_ > 0 ? (size_t)std::max(1, (h_ - osk_h_ - 40 - (dlg_head() + 12 + dlg_foot() + lh / 2)) / lh - 2) : 8;
+        if (about.size() > room) {
+            about.resize(room);
+            about.back().runs.push_back(Run{" …", th.muted});
+        }
+    }
+    const int about_h = about.empty() ? 0 : (int)about.size() * lh + lh / 2;
+    int max_nl = osk_h_ > 0 ? std::max(2, (h_ - osk_h_ - 40 - about_h - (dlg_head() + 12 + dlg_foot())) / lh) : 10;
     max_nl = std::min(max_nl, 10);
     std::string shown = t.ed.text;
     if (t.secret) {
@@ -2101,11 +2136,13 @@ void App::draw_text_modal(TextModal& t) {
         size_t i = 0;
         while (i < t.ed.text.size()) { utf8_next(t.ed.text, i); shown += "*"; }
     }
-    int inner = pw - 2 * dlg_pad();
+    int inner = in_w;
     int nl = std::clamp((int)wrap_edit(g_, shown, inner - 20).size(), 1, max_nl);
-    int ph = dlg_head() + nl * lh + 12 + dlg_foot();
+    int ph = dlg_head() + about_h + nl * lh + 12 + dlg_foot();
     int x, y;
-    panel(pw, ph, t.title, x, y);
+    panel(pw, ph, about.empty() ? t.title : T("Your answer"), x, y);
+    for (size_t i = 0; i < about.size(); i++) draw_line(about[i], x, y + (int)i * lh, inner);
+    y += about_h;
     g_.fill(x, y, inner, nl * lh + 12, th.element);
     draw_editor(t.ed, x + 10, y + 6, inner - 20, max_nl, blink_on(frame_ms_), t.secret, th.text);
     int hy = y + nl * lh + 12 + lh;
@@ -2114,6 +2151,9 @@ void App::draw_text_modal(TextModal& t) {
         hx = hint(hx, hy, "ZR", T("ok"), [this] { key_enter(false); });
         hx = hint(hx, hy, "−", T("cancel"), [this] { osk_event(OskEvent::Hide); });
         if (t.multiline) hint(hx, hy, "⇧ ⏎", T("new line"));
+    } else if (!physical_kb()) {
+        hx = hint(hx, hy, "A", T("ok"), [this] { key_enter(false); });
+        hint(hx, hy, "B", T("cancel"), [this] { press(Btn::B); });
     } else {
         hx = hint(hx, hy, "enter", T("ok"), [this] { key_enter(false); });
         hx = hint(hx, hy, "esc", T("cancel"), [this] { press(Btn::B); });
@@ -2283,6 +2323,24 @@ void App::draw_question() {
     int n_opts = (int)opts.size() + 1;
     int row_h = lh + 8;
     int ph = 18 + lh + 10 + (int)qlines.size() * lh + 12 + n_opts * row_h + 14 + lh + 20;
+    // A description that doesn't fit beside its answer goes under it, on up
+    // to three rows, while the box still fits on the screen.
+    const int mark_w = 4 * g_.char_w();
+    std::vector<std::vector<Line>> below((size_t)n_opts);
+    for (size_t i = 0; i < opts.size(); i++) {
+        std::string label = opts[i]["label"].str(), desc = opts[i]["description"].str();
+        if (desc.empty() || g_.width(label, kBold) + 16 + g_.width(desc) <= pw - 64 - mark_w - 24) continue;
+        std::vector<Line> dl;
+        wrap(layout_ctx(pw - 80 - mark_w), {Run{desc, th.muted}}, Line{}, dl);
+        if (dl.size() > 3) {
+            dl.resize(3);
+            dl.back().runs.push_back(Run{" …", th.muted});
+        }
+        int more = (int)dl.size() * lh;
+        if (ph + more > h_ - status_h() - input_h_ - 12) continue;
+        ph += more;
+        below[i] = std::move(dl);
+    }
     int x = 32, y = h_ - status_h() - input_h_ - ph + 4;
     g_.fill(0, 0, w_, h_, 0x000000, 110);
     scroll_areas_.clear();
@@ -2305,17 +2363,21 @@ void App::draw_question() {
         std::string desc = custom ? "" : opts[(size_t)i]["description"].str();
         bool sel = i == q_sel_;
         bool checked = !custom && std::find(q_selected_.begin(), q_selected_.end(), label) != q_selected_.end();
-        if (sel) g_.fill(cx - 8, cy, pw - 48, row_h - 2, th.element);
+        const std::vector<Line>& under = below[(size_t)i];
+        const int opt_h = row_h + (int)under.size() * lh;
+        if (!under.empty()) desc.clear();
+        if (sel) g_.fill(cx - 8, cy, pw - 48, opt_h - 2, th.element);
         std::string mark = custom ? "✎ " : multiple ? (checked ? "■ " : "□ ") : (sel ? "■ " : "□ ");
         if (custom) mark = "› ";
         int tx = g_.text(cx + 4, cy + 3, mark, sel ? th.secondary : th.muted);
         tx = g_.text(tx, cy + 3, label, sel ? th.text : blend(th.text, th.muted, 0.3f), sel ? kBold : kRegular);
         if (!desc.empty()) g_.text(tx + 16, cy + 3, desc, th.muted, kRegular, pw - 64 - (tx - cx) - 24);
-        add_hit(cx - 8, cy, pw - 48, row_h - 2, [this, i] {
+        for (size_t k = 0; k < under.size(); k++) draw_line(under[k], cx + 4 + g_.width("□ "), cy + 3 + (int)(k + 1) * lh, pw - 80 - mark_w);
+        add_hit(cx - 8, cy, pw - 48, opt_h - 2, [this, i] {
             q_sel_ = i;
             handle_question(Btn::A);
         });
-        cy += row_h;
+        cy += opt_h;
     }
     cy += 14;
     int hx = cx;
@@ -2344,7 +2406,7 @@ void App::draw_toasts() {
 // ─── Input ───────────────────────────────────────────────────────────────────
 
 bool App::typing() const {
-    if (!perm_id_.empty() || !question_id_.empty()) return false;
+    if (perm_up() || question_up()) return false;
     if (!modals_.empty()) {
         Kind k = modals_.back().kind;
         if (k == Kind::Code) return osk_on() || physical_kb();
@@ -2356,8 +2418,8 @@ bool App::typing() const {
 void App::press(Btn b) {
     dirty_ = true;
     int lh = g_.line_h();
-    if (!perm_id_.empty()) { handle_permission(b); return; }
-    if (!question_id_.empty()) { handle_question(b); return; }
+    if (perm_up()) { handle_permission(b); return; }
+    if (question_up()) { handle_question(b); return; }
     if (osk_on() && osk_.press(b, target(), frame_ms_ ? frame_ms_ : now_ms())) return;
     if (!modals_.empty()) {
         Modal& m = modals_.back();
@@ -2476,8 +2538,8 @@ void App::press(Btn b) {
 
 void App::scroll_by(float px) {
     dirty_ = true;
-    if (!perm_id_.empty()) { perm_sc_.by(px); return; }
-    if (!question_id_.empty()) return;
+    if (perm_up()) { perm_sc_.by(px); return; }
+    if (question_up()) return;
     if (!modals_.empty()) {
         if (modals_.back().kind == Kind::List) modals_.back().list.sc.by(px);
         if (modals_.back().kind == Kind::Code && !tabs_.empty()) tabs_[tab_].sc.by(px);
@@ -2517,7 +2579,7 @@ void App::sticks(float lx, float ly, float rx, float ry) {
     float dt = stick_ms_ ? std::min(0.1f, (float)(now - stick_ms_) / 1000.0f) : 0.0f;
     stick_ms_ = now;
     // Stick up is positive; scrolling up is negative pixels.
-    if (!perm_id_.empty()) {
+    if (perm_up()) {
         lstep_.update(0, now);
         float v = stick_speed(std::fabs(ry) > std::fabs(ly) ? ry : ly, 1400.0f);
         if (v != 0.0f) {
@@ -2526,7 +2588,7 @@ void App::sticks(float lx, float ly, float rx, float ry) {
         }
         return;
     }
-    if (!question_id_.empty()) {
+    if (question_up()) {
         int st = lstep_.update(ly, now);
         if (st) handle_question(st > 0 ? Btn::Up : Btn::Down);
         return;
@@ -2717,7 +2779,7 @@ void App::tap(int x, int y) {
 
 void App::text_input(const std::string& s) {
     dirty_ = true;
-    if (!perm_id_.empty() || !question_id_.empty()) return;
+    if (perm_up() || question_up()) return;
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         if (m.kind == Kind::Text) m.text.ed.insert(s);
@@ -2756,7 +2818,7 @@ void App::key_backspace() {
 }
 
 bool App::key_edit(int what, bool shift, bool word) {
-    if (!typing() || !perm_id_.empty() || !question_id_.empty()) return false;
+    if (!typing() || perm_up() || question_up()) return false;
     bool code = !modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty();
     if (!modals_.empty() && modals_.back().kind != Kind::Text && !code) return false;
     if (!code && what >= 8) return false;
@@ -2786,8 +2848,8 @@ bool App::key_edit(int what, bool shift, bool word) {
 
 void App::key_enter(bool shift) {
     dirty_ = true;
-    if (!perm_id_.empty()) return;   // never approve by accident
-    if (!question_id_.empty()) { handle_question(Btn::A); return; }
+    if (perm_up()) return;   // never approve by accident
+    if (question_up()) { handle_question(Btn::A); return; }
     if (!modals_.empty()) {
         Modal& m = modals_.back();
         if (m.kind == Kind::Code) {
@@ -2820,7 +2882,7 @@ void App::handle_permission(Btn b) {
         case Btn::X: eng_.reply_permission(id, "always"); perm_id_.clear(); break;
         case Btn::B: eng_.reply_permission(id, "reject"); perm_id_.clear(); break;
         case Btn::Y:
-            ask_text(T("Tell the agent what to do instead"), "", true, [this, id](const std::string& t) {
+            ask_reply(id, T("Tell the agent what to do instead"), [this, id](const std::string& t) {
                 eng_.reply_permission(id, "reject", trim(t));
                 if (perm_id_ == id) perm_id_.clear();
             });
@@ -2858,7 +2920,7 @@ void App::handle_question(Btn b) {
         case Btn::Down: q_sel_ = (q_sel_ + 1) % n_opts; break;
         case Btn::A: {
             if (q_sel_ == n_opts - 1) {
-                ask_text(q["question"].str(T("Your answer")), "", true, [answer](const std::string& t) {
+                ask_reply(id, q["question"].str(T("Your answer")), [answer](const std::string& t) {
                     if (!trim(t).empty()) answer({trim(t)});
                 });
                 break;
@@ -2883,6 +2945,28 @@ void App::handle_question(Btn b) {
             break;
         default: break;
     }
+}
+
+// The agent's prompts take the buttons and hide the keyboard, except while
+// their own text box is on top: that one is typed in, the prompt waits.
+bool App::replying(const std::string& id) const {
+    return !id.empty() && !modals_.empty() && modals_.back().kind == Kind::Text && modals_.back().text.reply_to == id;
+}
+bool App::perm_up() const { return !perm_id_.empty() && !replying(perm_id_); }
+bool App::question_up() const { return !question_id_.empty() && !replying(question_id_); }
+
+void App::ask_reply(const std::string& id, const std::string& title, TextCallback done) {
+    size_t n = modals_.size();
+    ask_text(title, "", true, std::move(done));
+    if (modals_.size() > n) modals_.back().text.reply_to = id;   // not the system's keyboard, which has answered already
+}
+
+// The prompt is gone (answered from a phone, or the turn was stopped): so
+// is the box its answer was being typed in.
+void App::close_reply(const std::string& id) {
+    if (!replying(id)) return;
+    modals_.pop_back();
+    if (osk_.shown() && !osk_prompt_) osk_.hide();
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -2955,7 +3039,23 @@ void App::confirm(const std::string& title, const std::string& body, std::functi
 void App::push_list(ListModal l) {
     // A long note goes on over the next rows: a translation can be longer
     // than the panel, where the English fits.
-    int note_w = l.side ? std::min(560, std::max(420, w_ * 2 / 5)) - 48 : (l.qr ? 60 : 84) * g_.char_w();
+    int note_w = l.side ? std::min(560, std::max(420, w_ * 2 / 5)) - 48 : 84 * g_.char_w();
+    if (l.qr && !l.side) {
+        QrLayout q = qr_layout(l);
+        if (q.n) note_w = q.rows_w - 24;
+        // What a note says after its label (an address, a command to type)
+        // goes on a row of its own when both don't fit on one.
+        for (size_t i = 0; q.n && i < l.items.size(); i++) {
+            ListItem& it = l.items[i];
+            if (!it.note || it.label.empty() || it.detail.empty()) continue;
+            if (g_.width(it.label) + 12 + g_.width(it.detail, kBold) <= note_w) continue;
+            ListItem rest = it;
+            rest.label.clear();
+            it.detail.clear();
+            if (l.sel > (int)i) l.sel++;
+            l.items.insert(l.items.begin() + (long)i + 1, rest);
+        }
+    }
     for (size_t i = 0; i < l.items.size(); i++) {
         if (!l.items[i].note || !l.items[i].detail.empty() || g_.width(l.items[i].label) <= note_w) continue;
         LayoutCtx ctx = layout_ctx(note_w);
@@ -3283,7 +3383,7 @@ bool App::physical_kb() const { return !keyboard_ && !osk_allowed_; }
 
 bool App::osk_on() const {
     if (!osk_allowed_ || system_kb() || !osk_.shown()) return false;
-    if (!perm_id_.empty() || !question_id_.empty()) return false;
+    if (perm_up() || question_up()) return false;
     return modals_.empty() || modals_.back().kind == Kind::Text || modals_.back().kind == Kind::Code;
 }
 

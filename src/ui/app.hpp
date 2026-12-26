@@ -153,12 +153,21 @@ private:
         std::string plus_label;
         bool icons = false;                // tall rows: an icon, the label, the detail under it
     };
+    struct QrLayout {
+        std::string text, text2;
+        int n = 0, n2 = 0;       // modules a side (0: no code)
+        int mp = 0, px = 0;      // a module's pixels, the bigger code's side with its border
+        int cap_h = 0, gap = 0;  // the caption's row, the space before the second code
+        int col = 0, rows_w = 0; // the codes' column, and what it leaves for the rows
+    };
+    QrLayout qr_layout(const ListModal& l);
     struct TextModal {
         std::string title;
         kb::Editor ed;
         bool multiline = false;
         bool secret = false;
         TextCallback done;
+        std::string reply_to;   // the permission or question it answers
     };
     struct ConfirmModal {
         std::string title, body;
@@ -344,6 +353,11 @@ private:
     int draw_qr(int x, int y, int module_px, const std::string& text);   // returns the side in px
     void ask_text(const std::string& title, const std::string& initial, bool multiline, TextCallback done, bool secret = false);
     void confirm(const std::string& title, const std::string& body, std::function<void()> yes);
+    void ask_reply(const std::string& id, const std::string& title, TextCallback done);   // typed for a prompt of the agent
+    void close_reply(const std::string& id);
+    bool replying(const std::string& id) const;
+    bool perm_up() const;       // the permission prompt takes the buttons
+    bool question_up() const;   // and the question's
     void cycle_agent(int dir);
     void new_session();
     void ensure_session();

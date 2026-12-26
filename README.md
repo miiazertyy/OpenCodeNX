@@ -78,7 +78,7 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-system.png" alt="A system data prompt: a red header, the edit to Atmosphère's system_settings.ini as a diff, and the allow and reject buttons"></td>
-<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, OpenCode's phone app, the paired devices and PCs, and a big QR code"></td>
+<td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices and PCs, and two QR codes: one for OpenCode's app, one for a browser"></td>
 </tr>
 <tr>
 <td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: new, switch and rename sessions, undo and redo, compact, export, open a folder and the explorer"></td>
