@@ -1209,6 +1209,26 @@ size_t SessionStore::make_room(std::vector<MessageInfo>& msgs, size_t want, bool
 // everything but the messages (and the redo list, when they leave it out),
 // "m" lines replace a message by id or add it at the end, "d" lines remove
 // one. Lines from another generation, and a last line cut short, are skipped.
+bool SessionStore::mentions(const std::string& id, const std::vector<std::string>& words) const {
+    std::vector<bool> seen(words.size());
+    size_t left = words.size(), keep = 0;
+    for (const auto& w : words) keep = std::max(keep, w.size());
+    for (const char* ext : {".json", ".log"}) {
+        FILE* f = left ? fopen(vfs::real(dir_ + "/" + id + ext).c_str(), "rb") : nullptr;
+        if (!f) continue;
+        std::string buf, piece(64 * 1024, '\0');
+        for (size_t n; left && (n = fread(&piece[0], 1, piece.size(), f)) > 0;) {
+            // The end of the piece before: a word may lie across two.
+            if (buf.size() > keep) buf.erase(0, buf.size() - keep);
+            for (size_t i = 0; i < n; i++) buf += (char)(piece[i] >= 'A' && piece[i] <= 'Z' ? piece[i] + 32 : piece[i]);
+            for (size_t i = 0; i < words.size(); i++)
+                if (!seen[i] && buf.find(words[i]) != std::string::npos) { seen[i] = true; left--; }
+        }
+        fclose(f);
+    }
+    return left == 0;
+}
+
 bool SessionStore::load(const std::string& id, SessionInfo& out, std::string* err, const Lean* lean) const {
     return read(id, out, err, lean, nullptr);
 }

@@ -57,6 +57,7 @@ src/core/nxsh_curl.cpp
 src/core/nxsh_tty.cpp
 src/core/tools/tool.cpp
 src/core/tools/fs_tools.cpp
+src/core/tools/other_sessions.cpp
 src/core/tools/session_tools.cpp
 src/core/tools/web_tools.cpp
 src/core/tools/html.cpp

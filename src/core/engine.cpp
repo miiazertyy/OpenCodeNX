@@ -4057,23 +4057,38 @@ void Engine::load_commands() {
     }
 }
 
-std::vector<CommandInfo> Engine::commands() const { return commands_; }
+std::vector<CommandInfo> Engine::commands() const {
+    std::vector<CommandInfo> out = commands_;
+    // The MCP servers' prompts, as OpenCode names them: /server:prompt.
+    for (const auto& p : mcp_->prompts()) {
+        CommandInfo c;
+        c.name = p.command();
+        c.description = p.description.empty() ? p.server + " · " + p.name : p.description;
+        c.source = "mcp";
+        for (const auto& a : p.args) c.wants_args = c.wants_args || a.second;
+        out.push_back(c);
+    }
+    return out;
+}
+
+// Arguments split at spaces, honouring quotes.
+static std::vector<std::string> split_args(const std::string& args) {
+    std::vector<std::string> argv;
+    std::string cur;
+    char q = 0;
+    bool has = false;
+    for (char c : args) {
+        if (q) { if (c == q) q = 0; else cur += c; continue; }
+        if (c == '"' || c == '\'') { q = c; has = true; continue; }
+        if (isspace((unsigned char)c)) { if (has || !cur.empty()) argv.push_back(cur); cur.clear(); has = false; continue; }
+        cur += c;
+    }
+    if (has || !cur.empty()) argv.push_back(cur);
+    return argv;
+}
 
 std::string Engine::expand_template(const std::string& tpl, const std::string& args, const std::string& cwd) {
-    // Split arguments, honouring quotes.
-    std::vector<std::string> argv;
-    {
-        std::string cur;
-        char q = 0;
-        bool has = false;
-        for (char c : args) {
-            if (q) { if (c == q) q = 0; else cur += c; continue; }
-            if (c == '"' || c == '\'') { q = c; has = true; continue; }
-            if (isspace((unsigned char)c)) { if (has || !cur.empty()) argv.push_back(cur); cur.clear(); has = false; continue; }
-            cur += c;
-        }
-        if (has || !cur.empty()) argv.push_back(cur);
-    }
+    std::vector<std::string> argv = split_args(args);
     std::string out;
     bool used_args = false;
     for (size_t i = 0; i < tpl.size(); i++) {
@@ -4114,6 +4129,18 @@ bool Engine::run_command(const std::string& id, const std::string& name, const s
     for (const auto& c : cmds)
         if (c.name == name) cmd = &c;
     if (!cmd) { if (err) *err = "unknown command /" + name; return false; }
+    if (cmd->source == "mcp") {
+        for (const auto& p : mcp_->prompts()) {
+            if (p.command() != name) continue;
+            PromptInput in;
+            std::string why;
+            in.session_id = id;
+            if (!mcp_->prompt_text(p, split_args(args), in.text, why)) { if (err) *err = why; return false; }
+            return prompt(in, err);
+        }
+        if (err) *err = "the MCP server of /" + name + " isn't connected any more";
+        return false;
+    }
     std::string cwd = "/";
     with_session(id, [&](const SessionInfo& s) { cwd = s.cwd; });
     PromptInput in;

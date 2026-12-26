@@ -181,6 +181,9 @@ public:
     bool load_messages(const std::string& id, const std::set<std::string>& ids, std::vector<MessageInfo>& out, std::string* err = nullptr) const;
     // The ids of all of a session's messages, in order.
     bool message_ids(const std::string& id, std::vector<std::string>& out, std::string* err = nullptr) const;
+    // Whether the session's files hold every one of these lower-case words,
+    // in any case: a quick look before reading it (the session tool's search).
+    bool mentions(const std::string& id, const std::vector<std::string>& words) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
     // What the last list() found, plus what this store wrote since, without

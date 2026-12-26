@@ -1624,6 +1624,8 @@ function toolHTML(p, nopics) {
       break;
     }
     case "skill": ic = "code"; label = tr("Skill"); arg = inp.name || arg; break;
+    case "session": ic = "bullet-list"; label = tr("Sessions"); arg = st.title || inp.action || ""; break;
+    case "list_mcp_resources": case "read_mcp_resource": ic = "code"; label = tr("MCP resources"); arg = tool[0] === "l" ? inp.server || "" : st.title || inp.uri; break;
     case "sysinfo": ic = "monitor"; label = tr("System info"); arg = ""; break;
     case "titles": ic = "bullet-list"; label = tr("Installed games"); arg = inp.search || ""; break;
     case "appstore": ic = "download"; label = tr("App Store"); arg = (inp.action || "") + " " + (inp.package || inp.query || ""); if (running && st.title) extra = esc(st.title); break;
@@ -1644,7 +1646,7 @@ function toolHTML(p, nopics) {
 // did most ("Edited games.md · 2 reads, 1 command"), opening to each step on
 // a rail. Thoughts alone read "Thought 4s". A subagent keeps its own row.
 const TL_KIND = { read: "read", list: "search", glob: "search", grep: "search", webfetch: "page", websearch: "web", skill: "skill", write: "edit", edit: "edit", patch: "edit", shell: "run", runner: "run" };
-const TL_TITLE = { todowrite: "To-dos", todoread: "To-dos", console: "Console", homebrew: "Homebrew", browser: "Browser", http: "HTTP", question: "Asked", sysinfo: "System info", titles: "Installed games", appstore: "App Store", github_install: "GitHub", power: "Power", task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" };
+const TL_TITLE = { session: "Sessions", list_mcp_resources: "MCP resources", read_mcp_resource: "MCP resources", todowrite: "To-dos", todoread: "To-dos", console: "Console", homebrew: "Homebrew", browser: "Browser", http: "HTTP", question: "Asked", sysinfo: "System info", titles: "Installed games", appstore: "App Store", github_install: "GitHub", power: "Power", task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" };
 const tlSolo = p => p.type === "tool" && p.tool === "task";
 const tlRunning = p => p.type === "tool" ? (p.state || {}).status === "pending" || (p.state || {}).status === "running" : p.type === "reasoning" && !(p.time && p.time.end);
 function editFiles(p) {

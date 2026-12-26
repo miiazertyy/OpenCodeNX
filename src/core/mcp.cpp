@@ -495,6 +495,11 @@ public:
         return state_ == "connected" ? tools_ : std::vector<ToolDef>();
     }
 
+    std::vector<Manager::Prompt> prompts() {
+        std::lock_guard<std::mutex> lk(m_);
+        return state_ == "connected" ? prompts_ : std::vector<Manager::Prompt>();
+    }
+
     // Starts the server, says hello and lists its tools.
     void connect() {
         stop_transport();
@@ -576,6 +581,7 @@ public:
         t->send(note, err, nullptr, cfg.timeout_ms);
         err.clear();
         if (!list_tools(err)) return fail(err, t);
+        list_prompts();
         set_state("connected", "");
     }
 
@@ -676,6 +682,7 @@ private:
     bool has_tools_ = true;
     Json caps_;
     std::vector<ToolDef> tools_;
+    std::vector<Manager::Prompt> prompts_;
     std::vector<int64_t> restarts_;
     std::map<std::string, std::string> known_;   // tool ids it had, kept while it restarts
 
@@ -845,6 +852,35 @@ private:
         return true;
     }
 
+    // Its prompts; a server that fails to list them still has its tools.
+    void list_prompts() {
+        std::vector<Manager::Prompt> all;
+        if (caps_has("prompts")) {
+            std::string cursor, err;
+            for (int page = 0; page < 20; page++) {
+                Json params = Json::object(), result;
+                if (!cursor.empty()) params["cursor"] = cursor;
+                if (!request("prompts/list", params, result, err, cfg.timeout_ms, nullptr)) break;
+                for (const auto& p : result["prompts"].elements()) {
+                    Manager::Prompt d;
+                    d.server = cfg.name;
+                    d.name = p["name"].str();
+                    d.description = p["description"].str(p["title"].str());
+                    for (const auto& a : p["arguments"].elements()) d.args.push_back({a["name"].str(), a["required"].boolean()});
+                    if (!d.name.empty()) all.push_back(d);
+                }
+                cursor = result["nextCursor"].str();
+                if (cursor.empty()) break;
+            }
+        }
+        std::lock_guard<std::mutex> lk(m_);
+        prompts_ = all;
+    }
+    bool caps_has(const char* what) {
+        std::lock_guard<std::mutex> lk(m_);
+        return caps_.is_object() && caps_.has(what);
+    }
+
     void handle(const Json& j) {
         std::string method = j["method"].str();
         if (method.empty() && j.has("id")) {   // an answer
@@ -893,6 +929,14 @@ private:
                 if (!c) return;
                 std::string err;
                 if (c->list_tools(err) && c->changed) c->changed();
+            }, 256 * 1024);
+        } else if (method == "notifications/prompts/list_changed") {
+            std::weak_ptr<Client> weak = shared_from_this();
+            platform::spawn_thread([weak] {
+                auto c = weak.lock();
+                if (!c) return;
+                c->list_prompts();
+                if (c->changed) c->changed();
             }, 256 * 1024);
         }
     }
@@ -1115,6 +1159,52 @@ bool Manager::request(const std::string& name, const std::string& method, const 
     if (!c) { err = "no server " + name; return false; }
     if (!c->wait_connected(c->cfg.timeout_ms)) { err = "the server " + name + " is not connected"; return false; }
     return c->request(method, params, result, err, timeout_ms, cancel);
+}
+
+std::string Manager::Prompt::command() const {
+    std::string out;
+    for (const std::string& part : {server, std::string(":"), name})
+        for (char c : part) out += isalnum((unsigned char)c) || c == '_' || c == '-' || (c == ':' && part == ":") ? c : '_';
+    return out;
+}
+
+std::vector<Manager::Prompt> Manager::prompts() {
+    std::vector<std::shared_ptr<Client>> cs;
+    {
+        std::lock_guard<std::mutex> lk(m_);
+        for (auto& kv : clients_) cs.push_back(kv.second);
+    }
+    std::vector<Prompt> out;
+    for (auto& c : cs)
+        for (auto& p : c->prompts()) out.push_back(p);
+    return out;
+}
+
+bool Manager::prompt_text(const Prompt& p, const std::vector<std::string>& argv, std::string& text, std::string& err) {
+    Json args = Json::object();
+    for (size_t i = 0; i < p.args.size(); i++) {
+        std::string v;
+        for (size_t k = i; k < argv.size() && (k == i || i + 1 == p.args.size()); k++) v += (k == i ? "" : " ") + argv[k];
+        if (!v.empty()) args[p.args[i].first] = v;
+        else if (p.args[i].second) { err = "/" + p.command() + " needs " + p.args[i].first; return false; }
+    }
+    Json result;
+    if (!request(p.server, "prompts/get", Json::object().set("name", p.name).set("arguments", args), result, err, 30000)) return false;
+    std::vector<std::string> texts;
+    for (const auto& m : result["messages"].elements()) {
+        const Json& c = m["content"];
+        std::string t = c["type"].str() == "text" ? c["text"].str() : c["type"].str() == "resource" ? c["resource"]["text"].str() : "";
+        if (!t.empty()) texts.push_back(t);
+    }
+    text = join(texts, "\n");
+    if (text.empty()) { err = "the prompt " + p.name + " of " + p.server + " came back empty"; return false; }
+    return true;
+}
+
+bool Manager::has_resources() {
+    for (const auto& s : status())
+        if (s.status == "connected" && capabilities(s.name).has("resources")) return true;
+    return false;
 }
 
 bool Manager::notify(const std::string& name, const std::string& method, const Json& params) {

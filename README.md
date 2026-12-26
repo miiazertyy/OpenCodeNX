@@ -655,6 +655,13 @@ what each one is doing ("thinking", "shell: make", "waiting for permission").
   WebUI and the overlay keep working. Started from the album, the system
   pauses it there: close it instead, and the chat agent takes over.
 
+### Other sessions
+
+The agent can look at your other chats when you refer to one: list them,
+search their text, and read the part it needs, from before a summary too.
+When you ask, it can also rename a session, start a new one, send a prompt to
+another or stop it; those last three ask first (the `session` permission).
+
 ### MCP servers
 
 Tools from MCP servers join the agent's own, named `server_tool` as in
@@ -685,6 +692,9 @@ WebUI (**Settings › Extensions**), or in the `mcp` section of
   state and turns it on or off; in the WebUI, Extensions also edits and
   removes them. Header and environment values stay on the console: the
   WebUI shows dots in their place.
+* A server's **resources** (documents, records) are there for the agent to
+  list and read, pictures included, and its **prompts** are commands:
+  `/github:review_pr 42` fills in the prompt's arguments in order.
 * `opencodenx mcp` lists the servers and their tools on a PC, and
   `"enabled": false` keeps one in the file but off.
 

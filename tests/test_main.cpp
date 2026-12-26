@@ -10832,7 +10832,14 @@ TEST(mcp_servers) {
                     "console.error('starting');\n"
                     "rl.on('line', line => {\n"
                     "  const m = JSON.parse(line);\n"
-                    "  if (m.method === 'initialize') send({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: 'jsnx' } } });\n"
+                    "  const ok = result => send({ jsonrpc: '2.0', id: m.id, result });\n"
+                    "  if (m.method === 'initialize') ok({ protocolVersion: '2025-06-18', capabilities: { tools: {}, resources: {}, prompts: {} }, serverInfo: { name: 'jsnx' } });\n"
+                    "  else if (m.method === 'resources/list') ok(m.params.cursor ? { resources: [{ uri: 'pic://dot', name: 'Dot', mimeType: 'image/png' }, { uri: 'ui://x', name: 'View' }] } : { resources: [{ uri: 'save://1', name: 'Save 1', description: 'The first save' }], nextCursor: 'n' });\n"
+                    "  else if (m.method === 'resources/templates/list') ok({ resourceTemplates: [{ uriTemplate: 'save://{slot}', name: 'A save' }] });\n"
+                    "  else if (m.method === 'resources/read' && m.params.uri === 'pic://dot') ok({ contents: [{ uri: 'pic://dot', mimeType: 'image/png', blob: 'iVBORw0KGgo=' }] });\n"
+                    "  else if (m.method === 'resources/read') ok({ contents: [{ uri: m.params.uri, text: 'hearts: 7' }] });\n"
+                    "  else if (m.method === 'prompts/list') ok({ prompts: [{ name: 'review it', description: 'Reviews a file', arguments: [{ name: 'file', required: true }, { name: 'how' }] }] });\n"
+                    "  else if (m.method === 'prompts/get') ok({ messages: [{ role: 'user', content: { type: 'text', text: 'Review ' + m.params.arguments.file + ' ' + (m.params.arguments.how || '') } }] });\n"
                     "  else if (m.method === 'tools/list') send({ jsonrpc: '2.0', id: m.id, result: { tools: [{ name: 'upper', description: 'Upper-cases text', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }, { name: 'boom', inputSchema: { type: 'object' } }] } });\n"
                     "  else if (m.method === 'tools/call' && m.params.name === 'boom') process.exit(3);\n"
                     "  else if (m.method === 'tools/call') send({ jsonrpc: '2.0', id: m.id, result: { content: [{ type: 'text', text: String(m.params.arguments.text).toUpperCase() }] } });\n"
@@ -10883,6 +10890,28 @@ TEST(mcp_servers) {
     CHECK(!r.error && r.output == "echo: older");
     r = call("web_pic", "{}");
     CHECK(!r.error && starts_with(r.output, "a dot"));
+    // Resources: listed over pages without the views, read as text or a picture.
+    CHECK(e.mcp().has_resources());
+    r = e.tools().get("list_mcp_resources")->execute(Json::object(), ctx);
+    CHECK(!r.error && contains(r.output, "js  save://1  Save 1: The first save") && contains(r.output, "js  pic://dot  Dot (image/png)"));
+    CHECK(contains(r.output, "js  template  save://{slot}  A save") && !contains(r.output, "ui://"));
+    r = e.tools().get("list_mcp_resources")->execute(Json::parse_or(R"({"server": "web"})"), ctx);
+    CHECK(r.error && contains(r.output, "offers no resources"));
+    r = e.tools().get("read_mcp_resource")->execute(Json::parse_or(R"({"server": "js", "uri": "save://1"})"), ctx);
+    CHECK(!r.error && r.output == "[Resource save://1]\nhearts: 7\n");
+    r = e.tools().get("read_mcp_resource")->execute(Json::parse_or(R"({"server": "js", "uri": "pic://dot"})"), ctx);
+    CHECK(!r.error && contains(r.output, "[Resource pic://dot (image/png)"));
+    // Prompts are commands, /server:prompt, their arguments filled in order.
+    bool command = false;
+    for (const auto& c : e.commands())
+        if (c.name == "js:review_it") command = c.source == "mcp" && c.wants_args && c.description == "Reviews a file";
+    CHECK(command);
+    auto prompts = e.mcp().prompts();
+    CHECK_EQ(prompts.size(), (size_t)1);
+    std::string text, why;
+    CHECK(!prompts.empty() && e.mcp().prompt_text(prompts[0], {"/a.ini", "very", "fast"}, text, why));
+    CHECK_EQ(text, std::string("Review /a.ini very fast"));
+    CHECK(!prompts.empty() && !e.mcp().prompt_text(prompts[0], {}, text, why) && contains(why, "needs file"));
     // The Streamable HTTP server got its session id back, and the ping an answer.
     {
         std::lock_guard<std::mutex> lk(web.mu);
@@ -10925,6 +10954,96 @@ TEST(mcp_servers) {
     CHECK(e.mcp().status().empty());
     e.shutdown();
     vfs::remove_tree("/mcpt");
+}
+
+// The session tool: the user's other chats, listed, searched, read, renamed,
+// started, prompted and stopped.
+TEST(session_tool) {
+    CHECK_EQ(parse_utc("1970-01-02", false), (int64_t)86400000);
+    CHECK_EQ(iso_time(parse_utc("2026-02-28T12:34:56Z", false)), std::string("2026-02-28T12:34:56Z"));
+    CHECK_EQ(iso_time(parse_utc("2024-02-29", true)), std::string("2024-02-29T23:59:59Z"));
+    CHECK_EQ(parse_utc("yesterday", false), (int64_t)0);
+    CHECK(query_terms("Zelda  \"save File\" back*") == (std::vector<std::string>{"zelda", "save file", "back"}));
+    vfs::remove_tree("/stool");
+    vfs::mkdirs("/stool/data");
+    vfs::mkdirs("/stool/games");
+    Engine e;
+    e.init("/stool/data", "/stool");
+    auto chat = [&](const std::string& title, const std::string& parent, std::vector<std::string> texts) {
+        SessionInfo s;
+        s.id = e.create_session(parent, title);
+        e.with_session(s.id, [&](const SessionInfo& x) { s = x; });
+        for (size_t i = 0; i < texts.size(); i++) {
+            MessageInfo m;
+            m.id = new_id("msg");
+            m.role = i % 2 ? "assistant" : "user";
+            m.created = now_ms();
+            Part p;
+            p.id = new_id("prt");
+            p.type = "text";
+            p.text = texts[i];
+            m.parts.push_back(p);
+            s.messages.push_back(m);
+        }
+        e.flush_saves();
+        CHECK(e.sessions_store().save(s));
+        return s;
+    };
+    SessionInfo a = chat("Zelda mods", "", {"Back up my SAVE file\nplease", "The save file is in /JKSV.", "thanks", "You're welcome"});
+    SessionInfo b = chat("Themes", "", {"Install a theme", "Done: the \"dark\" one"});
+    SessionInfo sub = chat("Looks around", a.id, {"find the save file", "found it"});
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session("", "Now");
+    ctx.agent = "build";
+    ctx.cwd = "/stool";
+    Tool* t = e.tools().get("session");
+    CHECK(t != nullptr);
+    if (!t) return;
+    auto call = [&](const std::string& json) { return t->execute(Json::parse_or(json), ctx); };
+    ToolResult r = call(R"({"action": "list"})");
+    CHECK(!r.error && contains(r.output, a.id) && contains(r.output, b.id) && !contains(r.output, sub.id));
+    CHECK(contains(r.output, "Now  · ") && contains(r.output, "· this session"));
+    r = call(R"({"action": "list", "subagents": true, "limit": 1})");
+    CHECK(contains(r.output, "(3 more"));
+    r = call(R"({"action": "search", "query": "\"save file\" back"})");
+    CHECK(!r.error && contains(r.output, "[" + a.messages[0].id + "] user") && !contains(r.output, a.messages[1].id) && !contains(r.output, b.id));
+    r = call(R"({"action": "search", "query": "save"})");
+    CHECK(contains(r.output, a.messages[1].id) && contains(r.output, sub.messages[0].id));   // the subagents' too
+    r = call(R"({"action": "search", "query": "themes"})");
+    CHECK(contains(r.output, b.id));   // by its title alone
+    r = call(R"({"action": "search", "query": "nothing-like-this"})");
+    CHECK(contains(r.output, "Nothing found"));
+    r = call(R"({"action": "list", "until": "2020-01-01"})");
+    CHECK(contains(r.output, "No sessions match"));
+    CHECK(call(R"({"action": "list", "since": "soon"})").error);
+    r = call("{\"action\": \"read\", \"id\": \"" + a.id + "\", \"limit\": 2}");
+    CHECK(!r.error && contains(r.output, "messages 3-4 of 4") && contains(r.output, "You're welcome") && !contains(r.output, "JKSV"));
+    CHECK(contains(r.output, "Older: message " + a.messages[2].id));
+    r = call("{\"action\": \"read\", \"id\": \"" + a.id + "\", \"message\": \"" + a.messages[2].id + "\", \"direction\": \"before\", \"limit\": 2}");
+    CHECK(contains(r.output, "messages 1-2 of 4") && contains(r.output, "Back up my SAVE file") && contains(r.output, "Newer: message " + a.messages[1].id));
+    CHECK(call(R"({"action": "read", "id": "ses_none"})").error);
+    r = call("{\"action\": \"rename\", \"title\": \"Later\"}");
+    CHECK(!r.error);
+    e.with_session(ctx.session_id, [&](const SessionInfo& s) { CHECK_EQ(s.title, std::string("Later")); });
+    // Reading asks nothing; reaching another session does.
+    CHECK(t->permissions(Json::parse_or(R"({"action": "search", "query": "x"})"), ctx).empty());
+    auto need = t->permissions(Json::parse_or("{\"action\": \"interrupt\", \"id\": \"" + b.id + "\"}"), ctx);
+    CHECK(need.size() == 1 && need[0].action == "session" && need[0].title == "Stop the session Themes");
+    CHECK(evaluate(e.rules_for(ctx.session_id, "build"), "session", "create") == Effect::Ask);
+    r = call(R"({"action": "create", "title": "Games", "directory": "games"})");
+    CHECK(!r.error && contains(r.output, "in /stool/games"));
+    std::string made = r.metadata["session_id"].str();
+    e.with_session(made, [&](const SessionInfo& s) { CHECK(s.title == "Games" && s.cwd == "/stool/games" && s.agent == "build"); });
+    CHECK(call(R"({"action": "create", "agent": "explore"})").error);
+    CHECK(call(R"({"action": "create", "directory": "nowhere"})").error);
+    r = call("{\"action\": \"interrupt\", \"id\": \"" + b.id + "\"}");
+    CHECK(!r.error && contains(r.output, "wasn't working"));
+    CHECK(call("{\"action\": \"prompt\", \"id\": \"" + ctx.session_id + "\", \"prompt\": \"x\"}").error);
+    ctx.session_id = sub.id;   // a subagent keeps to its own session
+    CHECK(call(R"({"action": "create"})").error);
+    e.shutdown();
+    vfs::remove_tree("/stool");
 }
 
 // JavaScript regular expressions on libregexp (grep -P, the grep tool, pip).

@@ -76,6 +76,18 @@ public:
     bool request(const std::string& name, const std::string& method, const Json& params, Json& result, std::string& err,
                  int timeout_ms, const std::atomic<bool>* cancel = nullptr);
     bool notify(const std::string& name, const std::string& method, const Json& params);
+    // The prompts servers offer, as the slash commands OpenCode makes of them.
+    struct Prompt {
+        std::string server, name, description;
+        std::vector<std::pair<std::string, bool>> args;   // name, required
+        std::string command() const;                      // <server>:<prompt>
+    };
+    std::vector<Prompt> prompts();
+    // A prompt's text, its arguments filled in from argv in order (the last
+    // one takes the rest).
+    bool prompt_text(const Prompt& p, const std::vector<std::string>& argv, std::string& text, std::string& err);
+    // Whether a connected server offers resources.
+    bool has_resources();
     // What the server said it offers when it connected ({} when it isn't).
     Json capabilities(const std::string& name);
     // Answers the servers' own requests that MCP doesn't define: 1 answered

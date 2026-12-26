@@ -265,10 +265,7 @@ void App::run_slash(const std::string& line) {
     else {
         for (const auto& c : eng_.commands()) {
             if (c.name != name) continue;
-            ensure_session();
-            std::string err;
-            if (!eng_.run_command(sid_, name, args, &err)) toast(err, th_->error);
-            follow_ = true;
+            run_custom(c, args);
             return;
         }
         toast(T("Unknown command /{0}", {name}), th_->error);
@@ -1357,16 +1354,11 @@ void App::open_commands() {
     }
     l.on_pick = [this](const ListItem& it) {
         std::string name = it.id;
-        std::string tpl;
+        CommandInfo cmd;
         for (const auto& c : eng_.commands())
-            if (c.name == name) tpl = c.template_text;
-        auto run = [this, name](const std::string& args) {
-            ensure_session();
-            std::string err;
-            if (!eng_.run_command(sid_, name, args, &err)) toast(err, th_->error);
-            follow_ = true;
-        };
-        if (contains(tpl, "$ARGUMENTS") || contains(tpl, "$1"))
+            if (c.name == name) cmd = c;
+        auto run = [this, cmd](const std::string& args) { run_custom(cmd, args); };
+        if (cmd.wants_args || contains(cmd.template_text, "$ARGUMENTS") || contains(cmd.template_text, "$1"))
             ask_text(T("Arguments for {0}", {"/" + name}), "", false, run);
         else
             run("");

@@ -996,6 +996,14 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         icon = "◈";
         label = T("Skill");
         arg = in["name"].str(st.title);
+    } else if (tool == "session") {
+        icon = "◇";
+        label = T("Sessions");
+        arg = st.title;
+    } else if (tool == "list_mcp_resources" || tool == "read_mcp_resource") {
+        icon = "◇";
+        label = T("MCP resources");
+        arg = tool[0] == 'l' ? in["server"].str() : st.title;
     } else if (tool == "sysinfo") {
         icon = "◈";
         label = T("System info");

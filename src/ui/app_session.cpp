@@ -443,6 +443,18 @@ void App::ask_aside(const std::string& question) {
     });
 }
 
+void App::run_custom(const CommandInfo& c, const std::string& args) {
+    ensure_session();
+    follow_ = true;
+    auto run = [this, sid = sid_, name = c.name, args] {
+        std::string err;
+        if (!eng_.run_command(sid, name, args, &err)) toast(err, th_->error);
+    };
+    // An MCP server's prompt is asked of the server first.
+    if (c.source == "mcp") platform::spawn_thread(run);
+    else run();
+}
+
 // ─── Find in session ─────────────────────────────────────────────────────────
 
 void App::open_find(const std::string& query) {

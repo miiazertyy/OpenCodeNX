@@ -805,6 +805,8 @@ void register_builtin_tools(ToolRegistry& reg) {
     register_browser_tool(reg);
 #endif
     register_session_tools(reg);
+    register_other_sessions_tool(reg);
+    register_mcp_resource_tools(reg);
     register_switch_tools(reg);
 #ifndef OCNX_AGENTD
     register_runner_tool(reg);

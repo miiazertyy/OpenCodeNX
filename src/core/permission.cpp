@@ -178,6 +178,7 @@ Ruleset default_rules() {
     r.push_back({"webfetch_post", "*", Effect::Ask});   // http requests that can change things on a server
     r.push_back({"install", "*", Effect::Ask});
     r.push_back({"uninstall", "*", Effect::Ask});
+    r.push_back({"session", "*", Effect::Ask});   // starting, prompting and stopping the user's other sessions
     r.push_back({"power", "*", Effect::Ask});
     r.push_back({"launch", "*", Effect::Ask});
     r.push_back({"console", "*", Effect::Ask});   // pressing buttons, game memory, cheats and games (console tool)

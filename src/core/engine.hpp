@@ -81,6 +81,7 @@ struct CommandInfo {
     std::string name, description, template_text, agent, model, source;
     bool subtask = false;
     bool builtin = false;
+    bool wants_args = false;        // an MCP prompt that needs its arguments
 };
 
 struct PromptInput {
@@ -332,6 +333,7 @@ public:
     bool run_subagent(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
                       std::string& child_id, std::string& output, std::string* err);
     std::vector<SkillInfo> skills() const;
+    const SessionStore& sessions_store() const { return store_; }
     SessionStore::Stats stats(int64_t from) const { return store_.stats(from); }   // slow: off the UI thread
 
     // ── Background tasks ──

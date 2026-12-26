@@ -319,6 +319,7 @@ private:
     void draw_doc(DocModal& d);
     // + in the models or the sessions: a favorite, a pinned chat, or not any more.
     void toggle_mark(std::vector<std::string>& list, bool sessions);
+    void run_custom(const CommandInfo& c, const std::string& args);   // a command of the config's, or an MCP prompt
     void open_timeline();                // your messages: jump to one, undo back to it, fork from it
     void open_stats();
     void open_status();
