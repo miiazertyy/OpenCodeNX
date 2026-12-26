@@ -73,7 +73,7 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 
 <table>
 <tr>
-<td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent edited Atmosphère's system settings: the change as a diff, then its answer"></td>
+<td width="50%"><img src="assets/screenshots/console-chat.png" alt="A chat where the agent edited Atmosphère's system settings: the change as a diff, then its answer, and the side panel with the context used"></td>
 <td width="50%"><img src="assets/screenshots/console-homebrew-app.png" alt="A homebrew app the agent wrote in Lua: Split the bill, with sliders for the bill and the people, a tip choice, a toggle, and what each person pays"></td>
 </tr>
 <tr>
@@ -81,7 +81,7 @@ keyboard, **X** the commands, **Y** the sessions, and **+** for the settings.
 <td width="50%"><img src="assets/screenshots/console-phone.png" alt="Phone and PC: the server switch, the address, sign-in by QR code, the code to type instead, the paired devices and PCs, and two QR codes: one for OpenCode's app, one for a browser"></td>
 </tr>
 <tr>
-<td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: new, switch and rename sessions, undo and redo, compact, export, open a folder and the explorer"></td>
+<td width="50%"><img src="assets/screenshots/console-commands.png" alt="The command palette: new, switch, rename and archive sessions, jump to a message, find, ask a side question, fork, undo and redo"></td>
 <td width="50%" align="center"><img src="assets/screenshots/webui-phone.png" width="300" alt="The WebUI on a phone"></td>
 </tr>
 <tr>
@@ -142,6 +142,26 @@ rejects, and **Y** rejects with a message for the agent.
 Prompts work like OpenCode's: `/command` runs a command (`/new`, `/undo`,
 `/compact`, `/models`, `/open`, `/edit`…), `!ls /switch` runs a shell
 command, and `@/path/to/file` attaches a file.
+
+These work in the app and the WebUI:
+
+| Command | Does |
+|---|---|
+| `/btw` | Asks a side question about the chat, answered without adding to it |
+| `/timeline` | Lists your messages, to jump to one or carry on from there |
+| `/fork` | Copies the session up to a message into a new one |
+| `/find` | Finds text in the chat (in the WebUI, the browser's own search does) |
+| `/archive` | Puts the session away; the session list has a row for the archived ones |
+| `/stats` | Sessions, tokens and cost, by day and by model |
+| `/status` | The version, the model, the WebUI's address, MCP servers, plugins and references |
+| `/skills`, `/mcps`, `/pair` | The skills, the MCP servers and plugins, Phone & PC |
+| `/automation` | Has the agent make or change prompts that run on a schedule |
+| `/reload` | Reads the settings, agents, commands and skills again |
+
+On a wide screen, a panel at the side of the chat shows how full the model's
+window is, what the session cost, the MCP servers and the to-do list;
+`/sidebar` hides it. **+** on a model makes it a favorite, and on a
+session pins it: both come first in their lists.
 
 `/effort` (also `/variants` and `/thinking`, as in OpenCode) changes how
 much the model reasons: Opus 5.5 goes from `low` to `max`, GPT-5.1 from

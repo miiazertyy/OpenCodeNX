@@ -2007,7 +2007,7 @@ void Server::handle(int fd) {
         return;
     }
     // The in-game overlay's model picker: the models that work now, small
-    // enough for the overlay's memory. Recent ones, the free ones, then each
+    // enough for the overlay's memory. Favorites, recent ones, the free ones, then each
     // connected provider's; a provider with many models comes as a row
     // ({id, title, count}) whose models ?provider=ID gives. Picking one is
     // PATCH /session/ID {model} (or PATCH /config for new sessions).
@@ -2071,10 +2071,17 @@ void Server::handle(int fd) {
             groups.push_back(g);
         } else {
             std::set<std::string> free_shown;
-            Json recent = Json::array();
+            Json favorite = Json::array(), recent = Json::array();
+            for (size_t i = 0; i < cfg.favorite_models.size() && favorite.size() < 30; i++) {
+                const ProviderInfo* p = nullptr;
+                ModelInfo mi;
+                if (cfg.resolve_model(cfg.favorite_models[i], p, mi) && works(*p, mi)) favorite.push_back(entry(*p, mi, p->name));
+            }
+            if (favorite.size()) groups.push_back(Json::object().set("title", "Favorites").set("models", favorite));
             for (size_t i = 0; i < cfg.recent_models.size() && recent.size() < 5; i++) {
                 const ProviderInfo* p = nullptr;
                 ModelInfo mi;
+                if (std::count(cfg.favorite_models.begin(), cfg.favorite_models.end(), cfg.recent_models[i])) continue;
                 if (cfg.resolve_model(cfg.recent_models[i], p, mi) && works(*p, mi)) recent.push_back(entry(*p, mi, p->name));
             }
             if (recent.size()) groups.push_back(Json::object().set("title", "Recent").set("models", recent));

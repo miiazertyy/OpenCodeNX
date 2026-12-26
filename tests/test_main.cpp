@@ -8329,7 +8329,7 @@ TEST(nxsh_nc) {
     CHECK_EQ(run("nc -zv 127.0.0.1 foo; echo $?"), std::string("nc: port number invalid: foo\n1\n"));
     CHECK_EQ(run("nc -U /x; echo $?"), std::string("nc: UNIX domain sockets are not available here\n1\n"));
     // A loopback round trip: the listener prints what the client sends.
-    CHECK_EQ(run("{ sleep 0.3; echo hello | nc -N 127.0.0.1 39171; } & nc -l 127.0.0.1 39171; wait"),
+    CHECK_EQ(run("{ sleep 0.3; echo hello | nc -N 127.0.0.1 29171; } & nc -l 127.0.0.1 29171; wait"),
              std::string("hello\n"));
     // Nothing listens on port 1: -z reports the refused connection.
     CHECK_EQ(run("nc -zv 127.0.0.1 1; echo $?"),
@@ -8364,10 +8364,10 @@ TEST(nxsh_serve) {
              usage + "serve: error: Failed to read TLS password file: [Errno 2] No such file or directory: 'p'\n2\n");
     CHECK_EQ(run("serve 70000; echo $?"), std::string("serve: port must be 0-65535.\n1\n"));
     // A round trip on loopback; after kill the server says nothing more.
-    CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt; serve -b 127.0.0.1 -d /srv 39191 > /srv.log 2> /srv.err &"
-                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 39191 | tail -n 1;"
+    CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt; serve -b 127.0.0.1 -d /srv 29191 > /srv.log 2> /srv.err &"
+                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 29191 | tail -n 1;"
                  " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
-             std::string("hi\nServing HTTP on 127.0.0.1 port 39191 (http://127.0.0.1:39191/) ...\n"
+             std::string("hi\nServing HTTP on 127.0.0.1 port 29191 (http://127.0.0.1:29191/) ...\n"
                          "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.0\" 200 -\n"));
     // HTTPS on Mbed TLS (--tls-cert): node's https as the client, ALPN's
     // http/1.1, and plain HTTP on the port dropped without a word.
@@ -8391,14 +8391,14 @@ TEST(nxsh_serve) {
         "-----END CERTIFICATE-----\n";
     CHECK_EQ(run("mkdir -p /srv && echo hi > /srv/f.txt && cat > /srv/k.pem <<'E'\n" + key + "E\ncat > /srv/c.pem <<'E'\n" +
                  cert + "E\n"
-                 "serve -b 127.0.0.1 -d /srv --tls-cert /srv/c.pem --tls-key /srv/k.pem 39193 > /srv.log 2> /srv.err &"
-                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 39193; echo \"plain: $?\";"
-                 " node -e 'require(\"https\").get({port: 39193, host: \"127.0.0.1\", servername: \"localhost\","
+                 "serve -b 127.0.0.1 -d /srv --tls-cert /srv/c.pem --tls-key /srv/k.pem 29193 > /srv.log 2> /srv.err &"
+                 " sleep 0.3; printf 'GET /f.txt HTTP/1.0\\r\\n\\r\\n' | nc -N 127.0.0.1 29193; echo \"plain: $?\";"
+                 " node -e 'require(\"https\").get({port: 29193, host: \"127.0.0.1\", servername: \"localhost\","
                  " ca: require(\"fs\").readFileSync(\"/srv/c.pem\"), path: \"/f.txt\", ALPNProtocols: [\"h2\", \"http/1.1\"]},"
                  " (r) => r.on(\"data\", (d) => console.log(r.statusCode, r.socket.alpnProtocol, String(d).trim())))';"
                  " kill %1; wait; cat /srv.log; sed 's/\\[.*\\]/[D]/' /srv.err; rm -r /srv /srv.log /srv.err"),
              std::string("plain: 0\n200 http/1.1 hi\n"
-                         "Serving HTTPS on 127.0.0.1 port 39193 (https://127.0.0.1:39193/) ...\n"
+                         "Serving HTTPS on 127.0.0.1 port 29193 (https://127.0.0.1:29193/) ...\n"
                          "127.0.0.1 - - [D] \"GET /f.txt HTTP/1.1\" 200 -\n"));
 }
 
@@ -8411,11 +8411,11 @@ TEST(nxsh_tcping_watch) {
         return s;
     };
     // tcping: an open port, a closed one, and its errors.
-    CHECK_EQ(mask(run("mkdir -p /tcp; serve -b 127.0.0.1 -d /tcp 39192 > /dev/null 2>&1 & sleep 0.3;"
-                      " tcping -c 2 -i 0.1 127.0.0.1 39192; echo \"st=$?\"; kill %1; wait; rm -r /tcp")),
-             std::string("TCPING 127.0.0.1 (127.0.0.1) port 39192\n"
-                         "port 39192 open on 127.0.0.1: tcp_seq=1 time=T ms\n"
-                         "port 39192 open on 127.0.0.1: tcp_seq=2 time=T ms\n\n"
+    CHECK_EQ(mask(run("mkdir -p /tcp; serve -b 127.0.0.1 -d /tcp 29192 > /dev/null 2>&1 & sleep 0.3;"
+                      " tcping -c 2 -i 0.1 127.0.0.1 29192; echo \"st=$?\"; kill %1; wait; rm -r /tcp")),
+             std::string("TCPING 127.0.0.1 (127.0.0.1) port 29192\n"
+                         "port 29192 open on 127.0.0.1: tcp_seq=1 time=T ms\n"
+                         "port 29192 open on 127.0.0.1: tcp_seq=2 time=T ms\n\n"
                          "--- 127.0.0.1 tcping statistics ---\n"
                          "2 probes sent, 2 open, 0 closed, 0 unanswered, time Tms\n"
                          "rtt min/avg/max/mdev = R ms\nst=0\n"));
@@ -8456,13 +8456,13 @@ TEST(nxsh_wget_bar) {
     nxsh::Options o;
     o.cwd = "/wgetbar";
     const std::string script =
-        "serve -b 127.0.0.1 -d s 39561 > /dev/null 2>&1 & S=$!\n"
-        "for i in $(seq 50); do nc -z 127.0.0.1 39561 2>/dev/null && break; sleep 0.1; done\n"
-        "wget --progress=bar --limit-rate=1m -O got.bin http://127.0.0.1:39561/f.bin 2>&1 | tr '\\r' '\\n' > bar.txt\n"
+        "serve -b 127.0.0.1 -d s 29561 > /dev/null 2>&1 & S=$!\n"
+        "for i in $(seq 50); do nc -z 127.0.0.1 29561 2>/dev/null && break; sleep 0.1; done\n"
+        "wget --progress=bar --limit-rate=1m -O got.bin http://127.0.0.1:29561/f.bin 2>&1 | tr '\\r' '\\n' > bar.txt\n"
         "grep -q '^got.bin  *100%\\[=*>]  *293K' bar.txt && echo bar\n"
         "grep -c '\\.\\.\\.\\.' bar.txt\n"
-        "wget -q --show-progress -O got2.bin http://127.0.0.1:39561/f.bin 2>&1 | tr '\\r' '\\n' | grep -q '^got2.bin  *100%\\[' && echo shown\n"
-        "wget -q -O got3.bin http://127.0.0.1:39561/f.bin 2>&1 | wc -c\n"
+        "wget -q --show-progress -O got2.bin http://127.0.0.1:29561/f.bin 2>&1 | tr '\\r' '\\n' | grep -q '^got2.bin  *100%\\[' && echo shown\n"
+        "wget -q -O got3.bin http://127.0.0.1:29561/f.bin 2>&1 | wc -c\n"
         "kill $S; wait $S\n"
         "cmp got.bin s/f.bin && cmp got2.bin s/f.bin && echo same\n";
     nxsh::Result r = nxsh::run(script, o);
@@ -10389,13 +10389,13 @@ TEST(nxsh_pip) {
         vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
         return d;
     }()) + "\nzeta ; python_version < '3'\n"));
-    CHECK_EQ(sh("cd /pw && serve -b 127.0.0.1 39197 > /dev/null 2>&1 & sleep 0.3; cd /pw;"
-                "pip install -i http://127.0.0.1:39197/simple -r req.txt 2>&1;"
-                "pip install -q -i http://127.0.0.1:39197/simple zeta 2>&1; echo st=$?;"
-                "pip download -i http://127.0.0.1:39197/simple -d dl 'beta<2' 2>&1; ls dl; kill %1"),
-             std::string("Looking in indexes: http://127.0.0.1:39197/simple\n"
+    CHECK_EQ(sh("cd /pw && serve -b 127.0.0.1 29197 > /dev/null 2>&1 & sleep 0.3; cd /pw;"
+                "pip install -i http://127.0.0.1:29197/simple -r req.txt 2>&1;"
+                "pip install -q -i http://127.0.0.1:29197/simple zeta 2>&1; echo st=$?;"
+                "pip download -i http://127.0.0.1:29197/simple -d dl 'beta<2' 2>&1; ls dl; kill %1"),
+             std::string("Looking in indexes: http://127.0.0.1:29197/simple\n"
                          "Collecting beta==1.0\n"
-                         "  Downloading http://127.0.0.1:39197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
+                         "  Downloading http://127.0.0.1:29197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
                              std::string d;
                              vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
                              return d.size();
@@ -10411,9 +10411,9 @@ TEST(nxsh_pip) {
                              vfs::read_file("/pw/wheels/zeta-0.1-py3-none-any.whl", d);
                              return sha256_hex(d);
                          }() + ")\nst=1\n"
-                         "Looking in indexes: http://127.0.0.1:39197/simple\n"
+                         "Looking in indexes: http://127.0.0.1:29197/simple\n"
                          "Collecting beta<2\n"
-                         "  Downloading http://127.0.0.1:39197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
+                         "  Downloading http://127.0.0.1:29197/wheels/beta-1.0-py3-none-any.whl (" + std::to_string([] {
                              std::string d;
                              vfs::read_file("/pw/wheels/beta-1.0-py3-none-any.whl", d);
                              return d.size();
@@ -15553,6 +15553,12 @@ TEST(overlay_models_and_thinking) {
     if (freeg)
         for (const auto& m : (*freeg)["models"].elements()) all_free = all_free && m["free"].boolean(false);
     CHECK(all_free);
+    // Favorites come first, and aren't repeated under the recent ones.
+    CHECK(mc["groups"][0]["title"].str() != "Favorites");
+    e.config().favorite_models = {"fake/m2", "no/such"};
+    Json fav = get("/model/choices?session=ses_think").json;
+    CHECK(fav["groups"][0]["title"].str() == "Favorites" && fav["groups"][0]["models"].size() == 1 && fav["groups"][0]["models"][0]["ref"].str() == "fake/m2");
+    e.config().favorite_models.clear();
     // A provider's models on their own: all of them.
     Json one = get("/model/choices?session=ses_think&provider=openrouter").json;
     bool refs = one["groups"].size() == 1 && orr && (int64_t)one["groups"][0]["models"].size() == (*orr)["count"].integer();

@@ -1329,6 +1329,8 @@ void App::open_models(const std::string& sid, const std::string& provider) {
                 Row h;
                 h.kind = 20;
                 h.text = g["title"].str();
+                if (h.text == "Favorites") h.text = T("Favorites");
+                if (h.text == "Recent") h.text = T("Recent");
                 mrows_.push_back(h);
             }
             if (g["models"].is_array()) {

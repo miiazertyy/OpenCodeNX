@@ -582,6 +582,7 @@ ao	Your answer	Votre réponse	Tu respuesta	Deine Antwort	Ваш ответ	你�
 ao	{0} messages	{0} messages	{0} mensajes	{0} Nachrichten	Сообщений: {0}	{0} 条消息	メッセージ {0} 件
 aow	Delete	Supprimer	Eliminar	Löschen	Удалить	删除	削除
 aow	Dismiss	Ignorer	Descartar	Verwerfen	Закрыть	忽略	閉じる
+aow	Favorites	Favoris	Favoritos	Favoriten	Избранное	收藏	お気に入り
 aow	Free	Gratuit	Gratis	Kostenlos	Бесплатно	免费	無料
 aow	Loading…	Chargement…	Cargando…	Wird geladen…	Загрузка…	加载中…	読み込み中…
 aow	Message	Message	Mensaje	Nachricht	Сообщение	消息	メッセージ
@@ -589,6 +590,7 @@ aow	Model	Modèle	Modelo	Modell	Модель	模型	モデル
 aow	Models	Modèles	Modelos	Modelle	Модели	模型	モデル
 aow	New session	Nouvelle session	Nueva sesión	Neue Sitzung	Новый сеанс	新会话	新しいセッション
 aow	Open	Ouvrir	Abrir	Öffnen	Открыть	打开	開く
+aow	Recent	Récents	Recientes	Zuletzt	Недавние	最近	最近
 aow	SD card	Carte SD	Tarjeta SD	SD-Karte	SD-карта	SD 卡	SD カード
 aow	Send	Envoyer	Enviar	Senden	Отправить	发送	送信
 aow	Session	Session	Sesión	Sitzung	Сеанс	会话	セッション
@@ -661,7 +663,6 @@ aw	exit {0}	code {0}	código {0}	Code {0}	код {0}	退出码 {0}	終了コー�
 aw	Failed	Échec	Fallido	Fehlgeschlagen	Ошибка	失败	失敗
 aw	Fast read-only subagent for finding files, searching contents and answering questions about the SD card.	Sous-agent rapide en lecture seule : trouve des fichiers, cherche dans leur contenu et répond aux questions sur la carte SD.	Subagente rápido de solo lectura: encuentra archivos, busca en su contenido y responde preguntas sobre la tarjeta SD.	Schneller Subagent, der nur liest: findet Dateien, durchsucht Inhalte und beantwortet Fragen zur SD-Karte.	Быстрый субагент только для чтения: находит файлы, ищет в их содержимом и отвечает на вопросы об SD-карте.	快速的只读子代理：查找文件、搜索内容并回答关于 SD 卡的问题。	高速な読み取り専用サブエージェント：ファイルを探し、内容を検索し、SD カードについての質問に答えます。
 aw	Favorite	Favori	Favorito	Favorit	Избранное	收藏	お気に入り
-aw	Favorites	Favoris	Favoritos	Favoriten	Избранное	收藏	お気に入り
 aw	Files	Fichiers	Archivos	Dateien	Файлы	文件	ファイル
 aw	Finished	Terminé	Terminado	Abgeschlossen	Завершено	已完成	完了
 aw	Folder	Dossier	Carpeta	Ordner	Папка	文件夹	フォルダー
@@ -710,7 +711,6 @@ aw	Put back {0}	{0} remis en place	{0} restaurado	{0} wiederhergestellt	Восс
 aw	Question	Question	Pregunta	Frage	Вопрос	问题	質問
 aw	Read	Lire	Leer	Lesen	Чтение	读取	読み込み
 aw	Read-only planning: investigates and proposes changes without making them.	Planification en lecture seule : étudie et propose des changements sans les faire.	Planificación de solo lectura: investiga y propone cambios sin hacerlos.	Planen ohne Schreiben: untersucht und schlägt Änderungen vor, ohne sie zu machen.	Планирование только для чтения: изучает и предлагает изменения, не внося их.	只读规划：研究并提出更改建议，但不实际更改。	読み取り専用の計画：調査して変更を提案します。変更はしません。
-aw	Recent	Récents	Recientes	Zuletzt	Недавние	最近	最近
 aw	Redo	Rétablir	Rehacer	Wiederherstellen	Повторить	重做	やり直す
 aw	References	Références	Referencias	Referenzen	Ссылки	引用	参照
 aw	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
