@@ -210,7 +210,19 @@ private:
     // OpenCode's TUI in the console's cells: 2 columns of margin on each
     // side, panels from there, text 3 columns further in.
     int chat_x() const { return 3 * g_.char_w(); }
-    int chat_w() const { return w_ - 6 * g_.char_w(); }
+    int chat_w() const { return main_w() - 6 * g_.char_w(); }
+    // OpenCode's side panel (the title, the context used, the price, the MCP
+    // servers, the to-do list): beside the chat when there is room for both,
+    // else over it while it is open. main_w() is what the chat has.
+    int cols() const { return w_ / std::max(1, g_.char_w()); }
+    int side_w() const { return std::min(cols() > 120 ? 42 : cols() >= 100 ? 32 : 42, cols() - 8) * g_.char_w(); }
+    bool side_visible() const;
+    bool side_beside() const { return side_visible() && cols() >= 100; }
+    int main_w() const { return w_ - (side_beside() ? side_w() : 0); }
+    void toggle_side();
+    void refresh_side(bool turn_ended);
+    void draw_side();
+    std::string usage_text() const;   // "8.2K (1%) · $0.02"
     // The status row under the prompt and the blank row below it.
     int status_h() const { return 2 * g_.line_h(); }
     // Dialogs as OpenCode's: a blank row, the title row and a blank row
@@ -571,6 +583,14 @@ private:
     std::string agent_ = "build", model_ref_, title_, cwd_ = "/";
     int64_t ctx_tokens_ = 0, ctx_limit_ = 0;
     double cost_ = 0;
+    // What the side panel shows beside them.
+    bool side_open_ = false;          // opened over the chat, on a narrow screen
+    bool child_ = false;              // a sub-agent's session: no panel, as in OpenCode
+    double child_cost_ = 0;           // what its sub-agents' sessions cost
+    std::vector<mcp::Status> side_mcp_;
+    std::string branch_, side_sid_, side_cwd_;
+    int64_t side_ms_ = 0;
+    bool side_shown_ = false;
     bool busy_ = false;
     bool was_busy_ = false;
     int64_t busy_since_ = 0;

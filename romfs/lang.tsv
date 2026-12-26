@@ -9,6 +9,7 @@ a	 · reasoning	 · raisonnement	 · razonamiento	 · Reasoning	 · рассуж
 a	 · vision	 · vision	 · visión	 · Bilder	 · изображения	 · 视觉	 · 画像
 a	"Always" allows: 	« Toujours » autorise : 	“Siempre” permite: 	„Immer“ erlaubt: 	«Всегда» разрешает: 	“始终允许”包括： 	「常に許可」の対象： 
 a	(from a subagent)	(d'un sous-agent)	(de un subagente)	(von einem Subagenten)	(от субагента)	（来自子代理）	（サブエージェントから）
+a	({0} remaining)	({0} restantes)	({0} pendientes)	({0} offen)	(осталось: {0})	（剩余 {0} 项）	（残り {0} 件）
 a	**\n\n2. Sign in with your Claude account (Pro or Max).\n3. The browser shows an authentication code. Paste it here — codes expire within about a minute, so be quick.	**\n\n2. Connectez-vous à votre compte Claude (Pro ou Max).\n3. Le navigateur affiche un code d'authentification. Collez-le ici : il expire en une minute environ, faites vite.	**\n\n2. Inicia sesión con tu cuenta de Claude (Pro o Max).\n3. El navegador muestra un código de autenticación. Pégalo aquí: caduca en un minuto más o menos, así que date prisa.	**\n\n2. Melde dich mit deinem Claude-Konto an (Pro oder Max).\n3. Der Browser zeigt einen Bestätigungscode. Füge ihn hier ein: Er läuft nach etwa einer Minute ab, also schnell.	**\n\n2. Войдите в свой аккаунт Claude (Pro или Max).\n3. Браузер покажет код подтверждения. Вставьте его сюда: он действует около минуты, поторопитесь.	**\n\n2. 登录你的 Claude 账号（Pro 或 Max）。\n3. 浏览器会显示一个验证码。把它粘贴到这里，验证码约一分钟后失效，请尽快。	**\n\n2. Claude アカウント（Pro または Max）でログインします。\n3. ブラウザに認証コードが表示されます。ここに貼り付けてください。約 1 分で期限切れになるのでお早めに。
 a	** changed on disk while you were editing it (the agent, or another app). Saving replaces that version with yours.	** a changé sur le disque pendant que vous le modifiiez (l'agent ou une autre app). Enregistrer remplace cette version par la vôtre.	** cambió en el disco mientras lo editabas (el agente u otra app). Al guardar, tu versión sustituye a esa.	** wurde auf der Karte geändert, während du es bearbeitet hast (vom Agenten oder einer anderen App). Speichern ersetzt diese Version durch deine.	** изменился на диске, пока вы его редактировали (агент или другое приложение). При сохранении ваша версия заменит ту.	** 在你编辑时被改动了（代理或其他应用）。保存会用你的版本替换它。	** は編集中にディスク上で変更されました（エージェントまたは別のアプリ）。保存すると、あなたの版で置き換わります。
 a	** is part of the console's system or boot files. A copy of the old file goes to backups/ first. A wrong value here can stop the console from booting.	** fait partie des fichiers système ou de démarrage de la console. L'ancien fichier est d'abord copié dans backups/. Une mauvaise valeur ici peut empêcher la console de démarrer.	** forma parte de los archivos del sistema o de arranque de la consola. Antes se copia el archivo anterior en backups/. Un valor incorrecto aquí puede impedir que la consola arranque.	** gehört zu den System- oder Startdateien der Konsole. Die alte Datei wird zuerst nach backups/ kopiert. Ein falscher Wert kann verhindern, dass die Konsole startet.	** — системный или загрузочный файл консоли. Старый файл сначала копируется в backups/. С неверным значением консоль может не загрузиться.	** 是主机的系统或启动文件。旧文件会先复制到 backups/。填错可能导致主机无法启动。	** は本体のシステムまたは起動用のファイルです。古いファイルは先に backups/ にコピーされます。値を間違えると本体が起動しなくなることがあります。
@@ -17,6 +18,7 @@ a	**{0}** and its history will be deleted.	**{0}** et son historique seront supp
 a	**{0}** goes back to how it was before this session changed it.	**{0}** redevient comme avant les modifications de cette session.	**{0}** vuelve a como estaba antes de que esta sesión lo cambiara.	**{0}** wird wieder so, wie es vor den Änderungen dieser Sitzung war.	**{0}** станет таким, каким был до изменений этого сеанса.	**{0}** 会恢复到本会话修改之前的样子。	**{0}** をこのセッションが変更する前の状態に戻します。
 a	**{0}** will be deleted.	**{0}** sera supprimé.	Se eliminará **{0}**.	**{0}** wird gelöscht.	**{0}** будет удалён.	将删除 **{0}**。	**{0}** を削除します。
 a	+ New session	+ Nouvelle session	+ Nueva sesión	+ Neue Sitzung	+ Новый сеанс	+ 新会话	+ 新しいセッション
+a	+{0} more	+{0} autres	+{0} más	+{0} weitere	ещё {0}	还有 {0} 项	ほか {0} 件
 a	1 tool	1 outil	1 herramienta	1 Werkzeug	1 инструмент	1 个工具	ツール 1 個
 a	1. On a phone or PC, open:\n\n**	1. Sur un téléphone ou un PC, ouvrez :\n\n**	1. En un teléfono o PC, abre:\n\n**	1. Öffne auf einem Handy oder PC:\n\n**	1. На телефоне или ПК откройте:\n\n**	1. 在手机或电脑上打开：\n\n**	1. スマホか PC で開きます：\n\n**
 a	1. Scan the code with your phone's camera.	1. Scannez le code avec l'appareil photo du téléphone.	1. Escanea el código con la cámara del teléfono.	1. Scanne den Code mit der Handykamera.	1. Отсканируйте код камерой телефона.	1. 用手机相机扫描二维码。	1. スマホのカメラでコードを読み取ります。
@@ -119,6 +121,7 @@ a	ctrl: A all · C copy · X cut · V paste · Z undo · Y redo	ctrl : A tout ·
 a	current	actuel	actual	aktuell	текущий	当前	現在
 a	deleted	supprimé	eliminado	gelöscht	удалён	已删除	削除
 a	Diff	Diff	Diff	Diff	Diff	差异	差分
+a	Disabled	Désactivé	Desactivado	Deaktiviert	Отключено	已禁用	無効
 a	docked at the bottom	fixé en bas	fijado abajo	unten angedockt	закреплена снизу	固定在底部	下に固定
 a	Docked, the USB-C port goes to the dock: use it in handheld mode.	Sur le dock, le port USB-C est pris par le dock : utilisez le mode portable.	En la base, el puerto USB-C lo usa la base: úsalo en modo portátil.	Im Dock ist der USB-C-Anschluss belegt: Nutze es im Handheld-Modus.	В док-станции порт USB-C занят: используйте портативный режим.	插在底座上时 USB-C 接口被占用：请在掌机模式下使用。	ドック中は USB-C 端子が使われています。携帯モードで使ってください。
 a	Don't allow	Ne pas autoriser	No permitir	Nicht erlauben	Не разрешать	不允许	許可しない
@@ -130,6 +133,7 @@ a	each user's saves, like JKSV	les sauvegardes de chaque utilisateur, comme JKSV
 a	Editor	Éditeur	Editor	Editor	Редактор	编辑器	エディター
 a	Editor ({0} open)	Éditeur ({0} ouverts)	Editor ({0} abiertos)	Editor ({0} offen)	Редактор (открыто: {0})	编辑器（已打开 {0} 个）	エディター（{0} 件）
 a	empty: the console will turn off	vide : la console va s'éteindre	vacía: la consola se apagará	leer: Die Konsole schaltet sich aus	разряжена: консоль выключится	电量耗尽：主机即将关机	残量なし：本体の電源が切れます
+a	Error	Erreur	Error	Fehler	Ошибка	错误	エラー
 a	every .nro on the SD card	tous les .nro de la carte SD	todos los .nro de la tarjeta SD	jede .nro auf der SD-Karte	все .nro на SD-карте	SD 卡上的所有 .nro	SD カードのすべての .nro
 a	Every log, the console's newest crash reports and its versions. No API keys and no chats.	Tous les journaux, les derniers rapports de plantage de la console et ses versions. Ni clés API ni discussions.	Todos los registros, los últimos informes de fallos de la consola y sus versiones. Ni claves API ni chats.	Alle Protokolle, die neuesten Absturzberichte der Konsole und ihre Versionen. Keine API-Schlüssel und keine Chats.	Все журналы, последние отчёты о сбоях консоли и её версии. Без ключей API и чатов.	所有日志、主机最近的崩溃报告和版本信息。不含 API 密钥和聊天内容。	すべてのログ、本体の最新のクラッシュレポート、バージョン情報。API キーとチャットは含みません。
 a	Exit OpenCodeNX	Quitter OpenCodeNX	Salir de OpenCodeNX	OpenCodeNX beenden	Выйти из OpenCodeNX	退出 OpenCodeNX	OpenCodeNX を終了
@@ -363,6 +367,7 @@ a	Shell command (runs on the console)	Commande shell (lancée sur la console)	Co
 a	Show in the explorer	Montrer dans l'explorateur	Mostrar en el explorador	In den Dateien zeigen	Показать в проводнике	在文件管理器中显示	エクスプローラーで表示
 a	Show tool details (diffs, output)	Afficher les détails des outils (diffs, sorties)	Mostrar los detalles de las herramientas (diffs, salida)	Werkzeugdetails anzeigen (Diffs, Ausgabe)	Показывать подробности инструментов (diff, вывод)	显示工具详情（差异、输出）	ツールの詳細を表示（差分、出力）
 a	Showing the first matches; open a smaller folder for more	Seuls les premiers résultats sont affichés ; ouvrez un dossier plus petit pour en voir plus	Se muestran los primeros resultados; abre una carpeta más pequeña para ver más	Nur die ersten Treffer; öffne einen kleineren Ordner für mehr	Показаны первые совпадения; откройте папку поменьше, чтобы увидеть остальные	仅显示前面的匹配项；打开更小的文件夹可查看更多	最初の一致だけを表示しています。小さいフォルダーを開くともっと見られます
+a	Side panel (context, price, to-do list)	Panneau latéral (contexte, prix, tâches)	Panel lateral (contexto, precio, tareas)	Seitenleiste (Kontext, Preis, Aufgaben)	Боковая панель (контекст, цена, задачи)	侧边栏（上下文、费用、待办）	サイドパネル（コンテキスト、料金、ToDo）
 a	Sign in by scanning the QR code	Se connecter en scannant le QR code	Iniciar sesión escaneando el código QR	Durch Scannen des QR-Codes anmelden	Войти, отсканировав QR-код	扫描二维码登录	QR コードを読み取ってログイン
 a	Sign in with OpenRouter on your phone	Se connecter à OpenRouter sur votre téléphone	Inicia sesión en OpenRouter en el teléfono	Melde dich auf dem Handy bei OpenRouter an	Войдите в OpenRouter на телефоне	在手机上登录 OpenRouter	スマホで OpenRouter にログイン
 a	snippets.json is not a JSON object of names and texts	snippets.json n'est pas un objet JSON de noms et de textes	snippets.json no es un objeto JSON de nombres y textos	snippets.json ist kein JSON-Objekt aus Namen und Texten	snippets.json — не объект JSON с именами и текстами	snippets.json 不是由名称和文本组成的 JSON 对象	snippets.json が名前とテキストの JSON オブジェクトではありません
@@ -408,6 +413,7 @@ a	the one you write in	celle dans laquelle vous écrivez	el idioma en que escrib
 a	The overlay is in /switch/.overlays: it needs nx-ovlloader with Tesla or Ultrahand	L'overlay est dans /switch/.overlays : il lui faut nx-ovlloader avec Tesla ou Ultrahand	El overlay está en /switch/.overlays: necesita nx-ovlloader con Tesla o Ultrahand	Das Overlay liegt in /switch/.overlays: Es braucht nx-ovlloader mit Tesla oder Ultrahand	Оверлей лежит в /switch/.overlays: ему нужен nx-ovlloader с Tesla или Ultrahand	悬浮窗位于 /switch/.overlays：需要 nx-ovlloader 和 Tesla 或 Ultrahand	オーバーレイは /switch/.overlays にあります：nx-ovlloader と Tesla か Ultrahand が必要です
 a	The overlay keeps chatting while OpenCodeNX is closed	L’overlay continue la discussion quand OpenCodeNX est fermé	El overlay sigue chateando con OpenCodeNX cerrado	Das Overlay chattet weiter, während OpenCodeNX geschlossen ist	Оверлей продолжает чат, пока OpenCodeNX закрыт	OpenCodeNX 关闭时，悬浮层仍可继续聊天	OpenCodeNX を閉じている間もオーバーレイでチャットできます
 a	The saved credential (API key or claude.ai login) for **{0}** will be deleted from auth.json.	L'identifiant enregistré (clé API ou connexion claude.ai) de **{0}** sera supprimé d'auth.json.	La credencial guardada (clave API o sesión de claude.ai) de **{0}** se eliminará de auth.json.	Die gespeicherten Zugangsdaten (API-Schlüssel oder claude.ai-Anmeldung) für **{0}** werden aus auth.json gelöscht.	Сохранённые учётные данные (ключ API или вход claude.ai) для **{0}** будут удалены из auth.json.	将从 auth.json 中删除 **{0}** 已保存的凭据（API 密钥或 claude.ai 登录）。	**{0}** の保存済み認証情報（API キーまたは claude.ai ログイン）を auth.json から削除します。
+a	The side panel shows beside a chat	Le panneau latéral s’affiche à côté d’une discussion	El panel lateral se muestra junto a un chat	Die Seitenleiste erscheint neben einem Chat	Боковая панель показывается рядом с чатом	侧边栏显示在对话旁边	サイドパネルはチャットの横に表示されます
 a	The sysmodule is running	Le sysmodule fonctionne	El sysmodule está en marcha	Das Sysmodule läuft	Системный модуль работает	系统模块正在运行	システムモジュールは動作中です
 a	The sysmodule isn't answering yet	Le sysmodule ne répond pas encore	El sysmodule aún no responde	Das Sysmodule antwortet noch nicht	Системный модуль пока не отвечает	系统模块还没有响应	システムモジュールがまだ応答しません
 a	The sysmodule {0}	Le sysmodule {0}	El sysmodule {0}	Das Sysmodule {0}	Системный модуль {0}	系统模块{0}	システムモジュール{0}
@@ -428,6 +434,7 @@ a	This provider does not offer a claude.ai login	Ce fournisseur ne propose pas d
 a	This session hasn't changed any files.	Cette session n'a modifié aucun fichier.	Esta sesión no ha cambiado ningún archivo.	Diese Sitzung hat keine Dateien geändert.	Этот сеанс не менял файлов.	本会话没有更改任何文件。	このセッションはファイルを変更していません。
 a	This view can't be saved	Cette vue ne peut pas être enregistrée	Esta vista no se puede guardar	Diese Ansicht lässt sich nicht speichern	Этот просмотр нельзя сохранить	此视图无法保存	この表示は保存できません
 a	This works on the console, with its USB-C port.	Ceci marche sur la console, avec son port USB-C.	Esto funciona en la consola, con su puerto USB-C.	Das geht auf der Konsole, mit ihrem USB-C-Anschluss.	Это работает на консоли, через её порт USB-C.	此功能在主机上通过 USB-C 接口使用。	本体の USB-C 端子で使う機能です。
+a	Todo	Tâches	Tareas	Aufgaben	Задачи	待办	ToDo
 a	Todos	À faire	Pendientes	Aufgabenliste	Список дел	待办	TODO
 a	Toggle	Cocher	Marcar	Umschalten	Отметить	勾选	切り替え
 a	Token for a PC	Jeton pour un PC	Token para un PC	Token für einen PC	Токен для ПК	电脑用的令牌	PC 用のトークン
@@ -484,6 +491,7 @@ a	{0} attachment(s)	Pièces jointes : {0}	Adjuntos: {0}	Anhänge: {0}	Вложе
 a	{0} changed on disk: reloaded	{0} a changé sur le disque : rechargé	{0} cambió en el disco: recargado	{0} auf der Karte geändert: neu geladen	{0} изменился на диске: перезагружен	{0} 在磁盘上已更改：已重新加载	{0} がディスク上で変更されたため再読み込みしました
 a	{0} client	{0} client	{0} cliente	{0} Client	клиентов: {0}	{0} 个客户端	クライアント {0} 台
 a	{0} clients	{0} clients	{0} clientes	{0} Clients	клиентов: {0}	{0} 个客户端	クライアント {0} 台
+a	{0} done	{0} terminées	{0} hechas	{0} erledigt	Выполнено: {0}	已完成 {0} 项	{0} 件完了
 a	{0} file here	{0} fichier ici	{0} archivo aquí	{0} Datei hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
 a	{0} files here	{0} fichiers ici	{0} archivos aquí	{0} Dateien hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
 a	{0} found	{0} trouvées	{0} encontradas	{0} gefunden	Найдено: {0}	找到 {0} 个	{0} 件
@@ -506,15 +514,18 @@ a	{0} providers · {1} models	{0} fournisseurs · {1} modèles	{0} proveedores �
 a	{0} session waits for you	{0} session vous attend	{0} sesión te espera	{0} Sitzung wartet auf dich	Сеансов ждёт вас: {0}	{0} 个会话在等你	{0} 件のセッションが待っています
 a	{0} sessions wait for you	{0} sessions vous attendent	{0} sesiones te esperan	{0} Sitzungen warten auf dich	Сеансов ждёт вас: {0}	{0} 个会话在等你	{0} 件のセッションが待っています
 a	{0} spaces	{0} espaces	{0} espacios	{0} Leerzeichen	Пробелов: {0}	{0} 个空格	空白 {0} 個
+a	{0} spent	{0} dépensés	{0} gastados	{0} ausgegeben	Потрачено {0}	已花费 {0}	{0} 使用
 a	{0} Task	Tâche {0}	Tarea de {0}	{0}-Aufgabe	Задача {0}	{0} 任务	{0} タスク
 a	{0} task running	{0} tâche en cours	{0} tarea en curso	{0} Aufgabe läuft	Выполняется задач: {0}	{0} 个任务运行中	{0} 件のタスクを実行中
 a	{0} tasks running	{0} tâches en cours	{0} tareas en curso	{0} Aufgaben laufen	Выполняется задач: {0}	{0} 个任务运行中	{0} 件のタスクを実行中
 a	{0} thought	{0} réflexion	{0} razonamiento	{0} Gedanke	размышлений: {0}	{0} 段思考	思考 {0} 件
 a	{0} thoughts	{0} réflexions	{0} razonamientos	{0} Gedanken	размышлений: {0}	{0} 段思考	思考 {0} 件
+a	{0} tokens	{0} tokens	{0} tokens	{0} Tokens	Токенов: {0}	{0} 个 token	{0} トークン
 a	{0} uses an API OpenCodeNX can't speak on the console yet	{0} utilise une API qu'OpenCodeNX ne parle pas encore sur la console	{0} usa una API que OpenCodeNX aún no habla en la consola	{0} nutzt eine API, die OpenCodeNX auf der Konsole noch nicht spricht	{0} использует API, который OpenCodeNX на консоли пока не поддерживает	{0} 使用的 API 目前 OpenCodeNX 在主机上还不支持	{0} の API は、本体の OpenCodeNX ではまだ使えません
 a	{0} · you have it	{0} · vous l'avez	{0} · ya la tienes	{0} · hast du schon	{0} · уже установлена	{0} · 已安装	{0} · 導入済み
 a	{0} · {1} files	{0} · {1} fichiers	{0} · {1} archivos	{0} · {1} Dateien	{0} · файлов: {1}	{0} · {1} 个文件	{0} · {1} ファイル
 a	{0}% ({1} exactly)	{0} % ({1} exactement)	{0} % ({1} exactamente)	{0} % (genau {1})	{0}% (точно {1})	{0}%（精确 {1}）	{0}%（正確には {1}）
+a	{0}% used	{0} % utilisés	{0} % usado	{0} % genutzt	Использовано {0}%	已使用 {0}%	{0}% 使用済み
 a	{0}: {1} (X: Tasks)	{0} : {1} (X : Tâches)	{0}: {1} (X: Tareas)	{0}: {1} (X: Aufgaben)	{0}: {1} (X: Задачи)	{0}：{1}（X：任务）	{0}：{1}（X：タスク）
 a	“{0}” is waiting for you (Y: sessions)	« {0} » vous attend (Y : sessions)	“{0}” te espera (Y: sesiones)	„{0}“ wartet auf dich (Y: Sitzungen)	«{0}» ждёт вас (Y: сеансы)	“{0}”正在等你（Y：会话）	「{0}」が待っています（Y：セッション）
 a	“{0}” isn't in {1}	« {0} » n'est pas dans {1}	“{0}” no está en {1}	„{0}“ kommt in {1} nicht vor	«{0}» нет в {1}	{1} 中没有“{0}”	{1} に「{0}」はありません
@@ -584,9 +595,11 @@ aw	Connected	Connectés	Conectados	Verbunden	Подключено	已连接	接�
 aw	connected	connecté	conectado	verbunden	подключено	已连接	接続済み
 aw	Connected {0}	{0} connecté	{0} conectado	{0} verbunden	Подключено: {0}	已连接 {0}	{0} を接続しました
 aw	Connected {0} with your claude.ai account	{0} connecté avec votre compte claude.ai	{0} conectado con tu cuenta de claude.ai	{0} mit deinem claude.ai-Konto verbunden	{0} подключён через ваш аккаунт claude.ai	已用你的 claude.ai 账号连接 {0}	claude.ai アカウントで {0} を接続しました
+aw	Connecting…	Connexion…	Conectando…	Verbindung wird hergestellt…	Подключение…	正在连接…	接続中…
 aw	Console	Console	Consola	Konsole	Консоль	主机	本体
 aw	Console control is off	Le contrôle de la console est désactivé	El control de la consola está desactivado	Die Konsolensteuerung ist aus	Управление консолью выключено	主机控制已关闭	本体の操作はオフです
 aw	Console control is on	Le contrôle de la console est activé	El control de la consola está activado	Die Konsolensteuerung ist an	Управление консолью включено	主机控制已开启	本体の操作はオンです
+aw	Context	Contexte	Contexto	Kontext	Контекст	上下文	コンテキスト
 aw	Data folder	Dossier des données	Carpeta de datos	Datenordner	Папка данных	数据文件夹	データフォルダー
 aw	Default	Par défaut	Predeterminado	Standard	По умолчанию	默认	デフォルト
 aw	default	par défaut	predeterminado	Standard	по умолчанию	默认	標準
@@ -655,6 +668,7 @@ aw	Search	Rechercher	Buscar	Suchen	Поиск	搜索	検索
 aw	Session compacted	Session compactée	Sesión compactada	Sitzung komprimiert	Сеанс сжат	会话已压缩	セッションが圧縮されました
 aw	Settings	Paramètres	Ajustes	Einstellungen	Настройки	设置	設定
 aw	Show thinking	Afficher la réflexion	Mostrar el razonamiento	Gedanken anzeigen	Показывать размышления	显示思考过程	思考を表示
+aw	Side panel	Panneau latéral	Panel lateral	Seitenbereich	Боковая панель	侧面板	サイドパネル
 aw	Sign in with OpenRouter	Se connecter avec OpenRouter	Iniciar sesión con OpenRouter	Mit OpenRouter anmelden	Войти через OpenRouter	用 OpenRouter 登录	OpenRouter でログイン
 aw	Skill	Compétence	Habilidad	Skill	Навык	技能	スキル
 aw	Steer	Orienter	Orientar	Steuern	Направить	引导	方向を指示
@@ -897,9 +911,7 @@ w	Connect a provider to choose its models.	Connectez un fournisseur pour choisir
 w	Connect and manage model providers	Les paramètres des fournisseurs seront configurables ici.	La configuración de proveedores estará disponible aquí.	Anbietereinstellungen können hier konfiguriert werden.	Настройки провайдеров будут доступны здесь.	可在此处配置提供商设置。	プロバイダー設定は今後ここで構成できるようになります。
 w	Connected to the console	Connecté à la console	Conectado a la consola	Mit der Konsole verbunden	Подключено к консоли	已连接到主机	本体に接続しました
 w	Connecting	Connexion	Conectando	Verbinde	Подключение	连接中	接続中
-w	Connecting…	Connexion…	Conectando…	Verbindung wird hergestellt…	Подключение…	正在连接…	接続中…
 w	connecting…	connexion…	conectando…	verbinde…	подключение…	正在连接…	接続中…
-w	Context	Contexte	Contexto	Kontext	Контекст	上下文	コンテキスト
 w	Context used	Contexte utilisé	Contexto usado	Belegter Kontext	Занято контекста	已用上下文	使用中のコンテキスト
 w	Context: {0}% of {1}	Contexte : {0} % de {1}	Contexto: {0} % de {1}	Kontext: {0} % von {1}	Контекст: {0}% из {1}	上下文：{1} 的 {0}%	コンテキスト：{1} の {0}%
 w	Continue to OpenRouter	Continuer vers OpenRouter	Continuar a OpenRouter	Weiter zu OpenRouter	Перейти в OpenRouter	前往 OpenRouter	OpenRouter へ進む
@@ -1196,7 +1208,6 @@ w	Show the model's reasoning, folded, above its answer.	Affiche la réflexion du
 w	Show the session's changes, files and to-dos next to the chat (Ctrl Shift R).	Affiche les modifications, fichiers et tâches à faire de la session à côté de la discussion (Ctrl Maj R).	Muestra los cambios, archivos y pendientes de la sesión junto al chat (Ctrl Mayús R).	Zeigt Änderungen, Dateien und Aufgaben der Sitzung neben dem Chat (Strg Umschalt R).	Показывать изменения, файлы и дела сеанса рядом с чатом (Ctrl Shift R).	在聊天旁显示会话的更改、文件和待办（Ctrl Shift R）。	セッションの変更、ファイル、ToDo をチャットの横に表示します（Ctrl Shift R）。
 w	Show tool details	Afficher les détails des outils	Mostrar los detalles de las herramientas	Werkzeugdetails anzeigen	Показывать подробности инструментов	显示工具详情	ツールの詳細を表示
 w	Show {0} earlier messages	Afficher {0} messages précédents	Mostrar {0} mensajes anteriores	{0} frühere Nachrichten anzeigen	Показать более ранние сообщения: {0}	显示之前的 {0} 条消息	前の {0} 件のメッセージを表示
-w	Side panel	Panneau latéral	Panel lateral	Seitenbereich	Боковая панель	侧面板	サイドパネル
 w	Sidebar	Barre latérale	Barra lateral	Seitenleiste	Боковой список	侧栏	サイドバー
 w	Sign in	Se connecter	Iniciar sesión	Anmelden	Войти	登录	サインイン
 w	Sign in to OpenRouter and approve OpenCodeNX: it creates a key for the console, so there is nothing to copy. Usage is paid with your OpenRouter credits.	Connectez-vous à OpenRouter et approuvez OpenCodeNX : il crée une clé pour la console, il n'y a donc rien à copier. L'utilisation est payée avec vos crédits OpenRouter.	Inicia sesión en OpenRouter y aprueba OpenCodeNX: crea una clave para la consola, así que no hay nada que copiar. El uso se paga con tus créditos de OpenRouter.	Melde dich bei OpenRouter an und bestätige OpenCodeNX: Es erstellt einen Schlüssel für die Konsole, du musst also nichts kopieren. Bezahlt wird mit deinem OpenRouter-Guthaben.	Войдите в OpenRouter и подтвердите OpenCodeNX: он создаст ключ для консоли, копировать ничего не нужно. Использование оплачивается вашими кредитами OpenRouter.	登录 OpenRouter 并批准 OpenCodeNX：它会为主机创建密钥，无需复制任何内容。用量由你的 OpenRouter 余额支付。	OpenRouter にログインして OpenCodeNX を承認してください。本体用のキーが作られるので、コピーは不要です。料金は OpenRouter のクレジットから支払われます。

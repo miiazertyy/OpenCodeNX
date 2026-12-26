@@ -345,6 +345,7 @@ void App::update() {
         rebuild_layout();
         dirty_ = true;
     }
+    refresh_side(relayout && !busy_);
 
     std::lock_guard<std::mutex> lk(toast_mu_);
     while (!toasts_.empty() && toasts_.front().until < frame_ms_) toasts_.pop_front();
@@ -467,6 +468,7 @@ void App::refresh_status(const SessionInfo& s) {
     }
     cost_ = s.cost;
     todos_ = s.todos;
+    child_ = !s.parent_id.empty();
     model_ref_ = s.model.empty() ? eng_.config().effective_model() : s.model;
     ctx_tokens_ = 0;
     for (auto it = s.messages.rbegin(); it != s.messages.rend(); ++it)
@@ -545,10 +547,10 @@ uint64_t App::message_sig(const SessionInfo& s, size_t index) const {
 }
 
 void App::rebuild_layout() {
+    int width = chat_w();   // before has_visible_ is worked out again: the side panel goes by it
     blocks_.clear();
     last_compact_ = false;
     has_visible_ = false;
-    int width = chat_w();
     if (layout_gen_ != cache_gen_ || width != cache_width_) {
         cache_.clear();
         msg_cache_.clear();
@@ -1113,6 +1115,7 @@ void App::render() {
             draw_top();
             if (!home) draw_input();
             if (osk_h_ == 0) draw_status();
+            if (side_visible()) draw_side();
         }
         for (size_t k = from; k < modals_.size(); k++) draw_modal(modals_[k]);
     }
@@ -1262,7 +1265,7 @@ void App::close_tab(const std::string& id) {
 // columns wide, as OpenCode's.
 int App::prompt_w() const {
     int cw = g_.char_w();
-    return has_visible_ ? w_ - 4 * cw : std::min(w_ - 4 * cw, 75 * cw);
+    return has_visible_ ? main_w() - 4 * cw : std::min(w_ - 4 * cw, 75 * cw);
 }
 
 void App::toggle_thinking() {
@@ -1390,8 +1393,8 @@ void App::draw_open_icon(int x, int y, int s, uint32_t color) {
 
 void App::draw_chat() {
     const Theme& th = *th_;
-    add_hit(0, chat_y_, w_, chat_h_, nullptr);
-    g_.clip(0, chat_y_, w_, chat_h_);
+    add_hit(0, chat_y_, main_w(), chat_h_, nullptr);
+    g_.clip(0, chat_y_, main_w(), chat_h_);
     if (!has_visible_) draw_home();
     else {
         int lh = g_.line_h();
@@ -1419,11 +1422,11 @@ void App::draw_chat() {
             int thumb = std::max(24, track * chat_h_ / content_h_);
             float f = std::clamp(chat_sc_.pos / (float)std::max(1, max_scroll()), 0.0f, 1.0f);
             int ty = chat_y_ + 8 + (int)((track - thumb) * f);
-            g_.fill(w_ - g_.char_w() - 2, ty, 4, thumb, th.border);
+            g_.fill(main_w() - g_.char_w() - 2, ty, 4, thumb, th.border);
         }
     }
     g_.unclip();
-    add_scroll(0, chat_y_, w_, chat_h_, Area::Chat);
+    add_scroll(0, chat_y_, main_w(), chat_h_, Area::Chat);
 }
 
 int App::draw_wordmark(int x, int y, int pw, int ph, bool nx) {
@@ -1547,20 +1550,20 @@ void App::draw_input() {
     const Theme& th = *th_;
     int lh = g_.line_h(), cw = g_.char_w();
     int y0 = h_ - (osk_h_ > 0 ? osk_h_ : status_h()) - input_h_;
-    g_.fill(0, y0, w_, input_h_, th.bg);
+    g_.fill(0, y0, main_w(), input_h_, th.bg);
     // The row above the box: OpenCode's "Jump to latest ↓" when the chat
     // isn't at the bottom.
     if (!follow_ && content_h_ > chat_h_) {
         std::string s = T("Jump to latest ↓");
         int sw = g_.width(s);
-        int jx = w_ - 2 * cw - sw;
+        int jx = main_w() - 2 * cw - sw;
         g_.text(jx, y0, s, th.info);
         add_hit(jx - cw, y0, sw + 2 * cw, lh, [this] { follow_ = true; chat_sc_.to((float)max_scroll()); });
     }
     if (queue_h_) {
         // OpenCode's queued-prompt dock: "2 queued · the next one", on the
         // raised background with a bar in the border colour. A tap lists them.
-        int bx = 2 * cw, by = y0 + lh, bw = w_ - 4 * cw, bh = 2 * lh;
+        int bx = 2 * cw, by = y0 + lh, bw = main_w() - 4 * cw, bh = 2 * lh;
         g_.fill(bx + cw, by, bw - cw, bh, th.element);
         g_.fill(bx + cw - bar_w(), by, bar_w(), bh, th.border);
         std::string next = queued_.front().text;
@@ -1573,7 +1576,7 @@ void App::draw_input() {
         g_.text(x, ty, " · " + next, th.muted, kRegular, bx + bw - 2 * cw - x);
         add_hit(bx, by, bw, bh, [this] { open_queue(); });
     }
-    draw_prompt(2 * cw, y0 + lh + queue_h_, w_ - 4 * cw, input_h_ - lh - queue_h_);
+    draw_prompt(2 * cw, y0 + lh + queue_h_, main_w() - 4 * cw, input_h_ - lh - queue_h_);
 }
 
 // Examples for the empty prompt, as OpenCode's TUI shows one.
@@ -1660,9 +1663,23 @@ void App::draw_status() {
     const Theme& th = *th_;
     int sh = status_h();
     int y0 = h_ - sh;
-    g_.fill(0, y0, w_, sh, th.bg);
+    const int mw = main_w();
+    g_.fill(0, y0, mw, sh, th.bg);
     int y = y0;   // the row under the prompt; a blank row below it
     int cw = g_.char_w();
+
+    // Right: the context used and the price, then key hints. The hints make
+    // room for the usage, as in OpenCode, and the folder for both.
+    struct H { const char* b; const char* l; Btn btn; };
+    std::vector<H> hs;
+    if (has_visible_) hs = {{"X", T("commands"), Btn::X}, {"Y", T("sessions"), Btn::Y}, {"+", T("menu"), Btn::Plus}};
+    const std::string info = has_visible_ ? usage_text() : "";
+    const int iw = info.empty() ? 0 : g_.width(info) + cw * 3;
+    auto right_w = [&] {
+        int t = iw;
+        for (const auto& h : hs) t += hint_width(g_, h.b, h.l);
+        return t - (t > 0 ? cw * 3 : 0);
+    };
 
     // Left: where the agent works, like OpenCode's "~/project:branch";
     // while it works, OpenCode's spinner and "esc interrupt" in its place.
@@ -1682,9 +1699,20 @@ void App::draw_status() {
             std::lock_guard<std::mutex> lk(toast_mu_);
             retry = retry_msg_;
         }
-        if (!retry.empty()) x = g_.text(x + cw * 3, y, retry, th.warning);
+        if (!retry.empty()) x = g_.text(x + cw * 3, y, retry, th.warning, kRegular, mw - 2 * cw - (x + cw * 3));
     } else {
-        x = g_.text(x0, y, vfs::display(cwd_), th.muted);
+        // OpenCode's "~/project:branch"; a long one loses its start.
+        std::string dir = vfs::display(cwd_) + (branch_.empty() ? "" : ":" + branch_);
+        int room = std::max(mw / 3, mw - 6 * cw - right_w());
+        if (g_.width(dir) > room) {
+            while (dir.size() > 1 && g_.width("…" + dir) > room) {
+                size_t i = 0;
+                utf8_next(dir, i);
+                dir.erase(0, i);
+            }
+            dir = "…" + dir;
+        }
+        x = g_.text(x0, y, dir, th.muted);
         add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
     }
     if (changed_files_ > 0) {
@@ -1711,25 +1739,13 @@ void App::draw_status() {
         return;
     }
 
-    // Right: context use and cost ("8.2K (1%) · $0.00"), then key hints.
-    std::string info;
-    if (ctx_tokens_ > 0) {
-        info = fmt_tokens(ctx_tokens_);
-        if (ctx_limit_ > 0) info += " (" + std::to_string((int)(100.0 * (double)ctx_tokens_ / (double)ctx_limit_)) + "%)";
-        info += " · " + fmt_cost(cost_);
-    } else if (cost_ > 0) {
-        info = fmt_cost(cost_);
-    }
-    struct H { const char* b; const char* l; Btn btn; };
-    const H hs[] = {{"X", T("commands"), Btn::X}, {"Y", T("sessions"), Btn::Y}, {"+", T("menu"), Btn::Plus}};
-    int total = 0;
-    for (const auto& h : hs) total += hint_width(g_, h.b, h.l);
-    total -= cw * 3;
-    int iw = info.empty() ? 0 : g_.width(info) + cw * 3;
-    int rx = w_ - 2 * cw - total - iw;
+    // Y sessions goes first, then + menu, then X commands.
+    while (!hs.empty() && mw - 2 * cw - right_w() < x + cw * 2) hs.erase(hs.begin() + (hs.size() > 1 ? 1 : 0));
+    int rx = mw - 2 * cw - right_w();
     if (rx < x + cw * 2) return;
     if (!info.empty()) {
         g_.text(rx, y, info, th.muted);
+        add_hit(rx - 6, y0, iw - cw * 3 + 12, sh, [this] { toggle_side(); });
         rx += iw;
     }
     for (const auto& h : hs) {
@@ -1778,6 +1794,8 @@ bool App::draw_backdrop(size_t from, size_t top, bool home) {
     mix(hard, std::hash<std::string>{}(in_.text));
     mix(hard, (uint64_t)queued_.size());
     mix(hard, (uint64_t)input_h_);
+    mix(hard, side_visible() ? (uint64_t)side_w() : 0);
+    mix(soft, (uint64_t)(int64_t)((cost_ + child_cost_) * 1e6));
     mix(soft, seen_version_);
     mix(soft, (uint64_t)layout_gen_);
     mix(soft, (uint64_t)(int64_t)std::floor(chat_sc_.pos));
@@ -1793,6 +1811,7 @@ bool App::draw_backdrop(size_t from, size_t top, bool home) {
         draw_top();
         if (!home) draw_input();
         if (osk_h_ == 0) draw_status();
+        if (side_visible()) draw_side();
     }
     for (size_t k = from; k < top; k++) draw_modal(modals_[k]);
     g_.fill(0, 0, w_, h_, 0x000000, 150);   // the top dialog's dimming
@@ -2502,6 +2521,7 @@ void App::press(Btn b) {
     switch (b) {
         case Btn::A: edit_prompt(); break;
         case Btn::B:
+            if (side_visible() && !side_beside()) { toggle_side(); break; }
             if (busy_) {
                 if (frame_ms_ - last_b_ < 2000) {
                     eng_.abort(sid_);
@@ -3515,7 +3535,7 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
                                          "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
-                                         "files", "edit", "changes", "tasks", "exit"};
+                                         "files", "edit", "changes", "tasks", "sidebar", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

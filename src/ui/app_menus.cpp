@@ -188,6 +188,8 @@ void App::run_slash(const std::string& line) {
         cfg.show_details = !cfg.show_details;
         layout_gen_++;
         save_state();
+    } else if (name == "sidebar") {
+        toggle_side();
     } else if (name == "thinking" && (args == "show" || args == "hide")) {
         cfg.show_thinking = args == "show";
         layout_gen_++;
@@ -278,6 +280,7 @@ void App::open_palette() {
                item("editor", tabs_.empty() ? T("Editor") : T("Editor ({0} open)", {std::to_string(tabs_.size())}), "/edit"),
                item("changes", changed_files_ ? T("Changes ({0})", {std::to_string(changed_files_)}) : T("Changes"), "/changes"),
                item("tasks", running_tasks_ ? T("Tasks ({0} running)", {std::to_string(running_tasks_)}) : T("Tasks"), "/tasks"),
+               item("side", T("Side panel"), "/sidebar"),
                header(T("Agent")),
                item("models", T("Switch model"), "/models"),
                item("agents", T("Switch agent"), T("L R  /agents")),
@@ -304,6 +307,7 @@ void App::open_palette() {
         else if (id == "editor") open_editor();
         else if (id == "changes") open_changes();
         else if (id == "tasks") open_tasks();
+        else if (id == "side") toggle_side();
         else if (id == "models") open_models();
         else if (id == "agents") open_agents();
         else if (id == "variants") open_variants();
@@ -756,6 +760,7 @@ void App::open_settings() {
                item("followup", T("Follow-up messages"), cfg.followup == "steer" ? T("steer") : T("queue")),
                item("menu_language", T("Language"), menu_language_name(cfg.menu_language)),
                item("language", T("Language the agent answers in"), cfg.language.empty() ? std::string(T("auto")) : cfg.language),
+               item("side", T("Side panel (context, price, to-do list)"), onoff(cfg.sidebar)),
                item("perf", T("Performance overlay"), onoff(cfg.perf_overlay)),
                item("renderer", T("Drawing"), cfg.renderer == "cpu" ? "CPU (framebuffer)" : "GPU (SDL2)"),
                item("theme", T("Theme"), theme_label(th_->name)),
@@ -814,6 +819,10 @@ void App::open_settings() {
         } else if (id == "menu_language") {
             open_menu_languages();
             return;
+        } else if (id == "side") {
+            c.sidebar = !c.sidebar;
+            side_open_ = c.sidebar && cols() < 100;
+            save_state();
         } else if (id == "perf") {
             c.perf_overlay = !c.perf_overlay;
             save_state();
