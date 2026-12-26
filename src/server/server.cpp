@@ -16,6 +16,7 @@
 #include <cstring>
 #include <deque>
 #include <mutex>
+#include <set>
 #include <thread>
 
 #include "../core/accept_health.hpp"
@@ -1362,6 +1363,18 @@ void Server::handle(int fd) {
         if (apiv2::route(e, m, req.path, apiv2::parse_query(req.query), body, {base}, r)) {
             respond(fd, r.status, r.body);
             return;
+        }
+        // Noted once each: the phone app only shows "HTTP 404".
+        if (note) {
+            std::string what = m;
+            for (size_t i = 0; i < parts.size(); i++) {
+                size_t us = parts[i].find('_');
+                what += (i ? "/" : " /") + (us != std::string::npos && us <= 4 ? parts[i].substr(0, us) + "_…" : utf8_truncate(parts[i], 60));
+            }
+            static std::mutex mu;
+            static std::set<std::string> seen;
+            Lock lk(mu);
+            if (seen.size() < 60 && seen.insert(what).second) note("OpenCode's app asked for a route that isn't here: " + what);
         }
         json(fd, Json::object().set("_tag", "NotFoundError").set("message", "No such route: " + m + " " + req.path), 404);
         return;

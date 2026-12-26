@@ -2097,8 +2097,11 @@ void Server::handle(const std::string& method, const std::string& path, const st
         res["released"] = true;
     } else if (path == "/v1/web/take" && post) {
         // The app is closing: the port is free in a moment, looked at soon.
+        // A closing even when the look missed that it was open (it opened
+        // and closed between two), so its task is carried on.
         web_held_until_ = 0;
         web_checked_ = 0;
+        web_free_ = -1;
     } else if (path == "/v1/apps/close" && post) {
         uint64_t prog = 0, pid = 0;
         if (!be_.running(prog, pid, err)) return fail(400, err);

@@ -6,6 +6,8 @@
 #include <cctype>
 
 #include "core/engine.hpp"
+#include "core/nxsh.hpp"
+#include "core/nxsh_git.hpp"
 #include "core/session.hpp"
 #include "core/util.hpp"
 #include "core/variant.hpp"
@@ -592,6 +594,27 @@ std::string query_dir(const Query& q, Engine& e) {
     return dir_of(d);
 }
 
+constexpr size_t kPatchBytes = 1u << 20;   // of patches in one answer
+
+// OpenCode's FileDiff.Info. A patch that is too long stays out ("more").
+Json file_diff(const std::string& dir, std::string path, const std::string& patch, size_t added, size_t removed,
+               const std::string& status, size_t& budget) {
+    std::string base = dir == "/" ? dir : dir + "/";
+    if (path.size() > base.size() && starts_with(path, base)) path = path.substr(base.size());
+    bool fits = patch.size() <= 256u * 1024 && patch.size() <= budget;
+    if (fits) budget -= patch.size();
+    Json j = Json::object();
+    j["file"] = path;
+    j["patch"] = fits ? patch : std::string();
+    j["additions"] = (double)added;
+    j["deletions"] = (double)removed;
+    j["status"] = status;
+    if (!fits) j["more"] = true;
+    return j;
+}
+
+const char* git_status(char c) { return c == 'A' ? "added" : c == 'D' ? "deleted" : "modified"; }
+
 std::string inbox_id(const PromptInput& p) {
     if (starts_with(p.message_id, "msg_")) return p.message_id;
     return "msg_" + (starts_with(p.queue_id, "que_") ? p.queue_id.substr(4) : p.queue_id) + "_q";
@@ -760,6 +783,28 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
         }
         return false;
     }
+    if (sub == "context" && parts.size() == 3 && m == "GET") {
+        // What the model is sent: from the last summary on.
+        std::vector<Json> all;
+        bool busy = e.busy(sid);
+        e.with_session(sid, [&](const SessionInfo& s) { all = messages_v2(s, busy); });
+        size_t from = 0;
+        for (size_t i = 0; i < all.size(); i++)
+            if (all[i]["type"].str() == "compaction") from = i;
+        Json d = Json::array();
+        for (size_t i = from; i < all.size(); i++) d.push_back(std::move(all[i]));
+        put(out, 200, Json::object().set("data", d));
+        return true;
+    }
+    if (sub == "diff" && parts.size() == 3 && m == "GET") {
+        std::string dir;
+        e.with_session(sid, [&](const SessionInfo& s) { dir = dir_of(s.cwd); });
+        size_t budget = kPatchBytes;
+        Json d = Json::array();
+        for (auto& f : e.session_diff(sid, true)) d.push_back(file_diff(dir, f.path, f.patch, f.added, f.removed, f.status, budget));
+        put(out, 200, Json::object().set("data", d));
+        return true;
+    }
     if (sub == "message" && parts.size() == 3 && m == "GET") {
         std::vector<Json> all;
         bool busy = e.busy(sid);
@@ -910,6 +955,15 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
         put(out, 200, Json::object().set("data", d));
         return true;
     }
+    if (sub == "permission" && parts.size() == 4 && m == "GET") {
+        for (const auto& r : e.pending_permissions(sid))
+            if (r.id == parts[3]) {
+                put(out, 200, Json::object().set("data", permission_v2(r.to_json())));
+                return true;
+            }
+        put(out, 404, Json::object().set("_tag", "PermissionNotFoundError").set("message", "No such request: " + parts[3]));
+        return true;
+    }
     if (sub == "permission" && parts.size() == 5 && parts[4] == "reply" && m == "POST") {
         std::string d = body["decision"].str();
         if (d != "once" && d != "always" && d != "reject") { put(out, 400, invalid("decision must be once, always or reject", "decision")); return true; }
@@ -928,12 +982,17 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
     }
     if (sub == "form" && parts.size() >= 4) {
         std::string qid = starts_with(parts[3], "frm_") ? parts[3].substr(4) : parts[3];
-        Json questions;
+        Json questions, form;
         bool found = false;
         for (const auto& qr : e.pending_questions(sid))
-            if (qr.id == qid) { questions = qr.questions; found = true; }
+            if (qr.id == qid) { questions = qr.questions; form = form_of(qr.to_json()); found = true; }
         if (!found) {
             put(out, 404, Json::object().set("_tag", "FormNotFoundError").set("message", "No such form: " + parts[3]));
+            return true;
+        }
+        if (parts.size() == 4 && m == "GET") {
+            form["state"] = Json::object().set("status", "pending");
+            put(out, 200, Json::object().set("data", form));
             return true;
         }
         if (parts.size() == 5 && parts[4] == "reply" && m == "POST") {
@@ -1058,6 +1117,96 @@ bool route(Engine& e, const std::string& m, const std::string& path, const Query
     if (top == "permission" && parts.size() == 2 && parts[1] == "request" && m == "GET") {
         Json d = Json::array();
         for (const auto& r : e.pending_permissions()) d.push_back(permission_v2(r.to_json()));
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
+    if (top == "form" && parts.size() == 1 && m == "GET") {
+        Json d = Json::array();
+        for (const auto& qr : e.pending_questions()) d.push_back(form_of(qr.to_json()));
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
+    if (top == "mcp" && parts.size() == 1 && m == "GET") {
+        Json d = Json::array();
+        for (const auto& s : e.mcp().status()) {
+            Json sj = Json::object().set("status", s.status == "connecting" ? "pending" : s.status);
+            if (s.status == "failed") sj["error"] = s.error;
+            Json j = Json::object().set("name", s.name).set("status", sj);
+            if (!s.server_name.empty()) j["title"] = s.server_name;
+            d.push_back(j);
+        }
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
+    if (top == "vcs" && parts.size() <= 2 && m == "GET") {
+        const std::string what = parts.size() == 2 ? parts[1] : "";
+        std::vector<nxsh::git::WorkFile> files;
+        std::string work;
+        if (what.empty()) {
+            Json v = Json::object(), b = Json::object();
+            if (nxsh::git::work_status(dir, files, &work, false)) {
+                std::string head;
+                v["provider"] = "git";
+                if (vfs::read_file(vfs::join(work, ".git/HEAD"), head, 4096) && starts_with(head, "ref: refs/heads/")) b["current"] = trim(head.substr(16));
+            }
+            v["branch"] = b;
+            put(out, 200, Json::object().set("location", location(dir)).set("data", v));
+            return true;
+        }
+        // "branch" and "committed" compare with another commit.
+        if (what == "status" || (what == "diff" && q.get("mode") == "working")) {
+            Json d = Json::array();
+            if (nxsh::git::work_status(dir, files, &work)) {
+                std::map<std::string, std::string> patches;
+                if (what == "diff" && !files.empty()) {
+                    nxsh::Options o;
+                    o.cwd = work;
+                    o.timeout_ms = 20000;
+                    std::string t = nxsh::run("git diff --no-color --no-ext-diff HEAD", o).output;
+                    for (size_t at = starts_with(t, "diff --git ") ? 0 : std::string::npos; at != std::string::npos;) {
+                        size_t next = t.find("\ndiff --git ", at);
+                        std::string one = t.substr(at, next == std::string::npos ? next : next + 1 - at);
+                        at = next == std::string::npos ? next : next + 1;
+                        size_t eol = one.find('\n'), b = one.rfind(" b/", eol);
+                        if (b != std::string::npos) patches[one.substr(b + 3, eol - b - 3)] = one;
+                    }
+                }
+                std::string base = work == "/" ? work : work + "/";
+                size_t budget = kPatchBytes;
+                for (const auto& f : files) {
+                    std::string rel = starts_with(f.path, base) ? f.path.substr(base.size()) : f.path;
+                    if (what == "diff") {
+                        auto p = patches.find(rel);
+                        d.push_back(file_diff(work, rel, p == patches.end() ? "" : p->second, f.added, f.removed, git_status(f.status), budget));
+                    } else {
+                        d.push_back(Json::object()
+                                        .set("file", rel)
+                                        .set("additions", (double)f.added)
+                                        .set("deletions", (double)f.removed)
+                                        .set("status", git_status(f.status)));
+                    }
+                }
+            }
+            put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+            return true;
+        }
+    }
+    if (top == "fs" && parts.size() == 2 && parts[1] == "find" && m == "GET") {
+        std::string want = to_lower(q.get("query")), type = q.get("type");
+        long limit = atol(q.get("limit").c_str());
+        limit = limit <= 0 ? 50 : std::min(limit, 200L);
+        std::string base = dir == "/" ? dir : dir + "/";
+        Json d = Json::array();
+        vfs::WalkOptions wo;
+        wo.max_depth = 8;
+        wo.skip_dirs = {"Nintendo", "emuMMC", ".git"};
+        vfs::walk(dir, wo, [&](const std::string& vp, const vfs::Entry& en) {
+            if (vp.size() <= base.size() || type == (en.is_dir ? "file" : "directory")) return true;
+            std::string rel = vp.substr(base.size());
+            if (want.empty() || to_lower(rel).find(want) != std::string::npos)
+                d.push_back(Json::object().set("path", rel).set("type", en.is_dir ? "directory" : "file"));
+            return (long)d.size() < limit;
+        });
         put(out, 200, Json::object().set("location", location(dir)).set("data", d));
         return true;
     }

@@ -12085,6 +12085,7 @@ TEST(console_shares_web_port) {
         // ...the app opens on it at once...
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
+        for (int i = 0; i < 100 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CHECK_EQ(app.port(), webp);
         for (int i = 0; i < 40 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CHECK(!sys.app_closed());   // it said so at once
@@ -12108,6 +12109,7 @@ TEST(console_shares_web_port) {
         CHECK(bind(other, (sockaddr*)&a, sizeof a) == 0 && listen(other, 4) == 0);
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
+        for (int i = 0; i < 100 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CHECK(app.port() != webp && app.port() > webp && app.wanted_port() == webp && app.port() != console::kPort);
         http_call(app.port(), "GET", "/app", "", "", &st);
         CHECK_EQ(st, 401);
@@ -12226,6 +12228,7 @@ TEST(chat_agent_handover) {
         std::string err;
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
+        for (int i = 0; i < 100 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         CHECK_EQ(app.port(), webp);
         CHECK(!agent_on.load());
         vfs::read_file("/och/data/logs/agentd.log", log);
@@ -12266,6 +12269,7 @@ TEST(chat_agent_handover) {
         std::string err;
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
+        for (int i = 0; i < 100 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         vfs::write_file("/och/data/resume.json",
                         "{\"time\": " + std::to_string((long long)time(nullptr)) + ", \"sessions\": [\"ses_gone\"]}");
         app.stop();
@@ -12286,6 +12290,7 @@ TEST(chat_agent_handover) {
         std::string err;
         oc::Server app(e);
         CHECK(app.start(webp, "", &err));
+        for (int i = 0; i < 100 && sys.app_closed(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         be.alive_pid = 77;
         vfs::write_file("/och/data/resume-live.json", "{\"time\": " + std::to_string((long long)time(nullptr)) +
                                                           ", \"up\": 0, \"pid\": 77, \"sessions\": [\"ses_gone\"], \"tries\": {}}");
@@ -16860,6 +16865,137 @@ TEST(api_v2_phone_app) {
     for (const auto& err : sc.errors) printf("    schema: %s\n", err.c_str());
     CHECK(sc.errors.empty());
     srv.stop();
+}
+
+// What the phone app loads beside the chat: the agent's questions and
+// permission requests waiting for an answer ("Requests"), the files a
+// session changed, the folder's git changes, files by name, MCP servers.
+TEST(api_v2_requests) {
+    ApiSchemas sc;
+    CHECK(sc.ok);
+    if (!sc.ok) return;
+    auto call = [](const char* id, const char* tool, const std::string& args) {
+        Json f = Json::object().set("name", tool).set("arguments", args);
+        Json tc = Json::array(), ch = Json::array();
+        tc.push_back(Json::object().set("index", 0).set("id", id).set("type", "function").set("function", f));
+        ch.push_back(Json::object().set("delta", Json::object().set("tool_calls", tc)));
+        return "data: " + Json::object().set("choices", ch).dump() +
+               "\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm llm;
+    llm.replies = {
+        call("call_q", "question", R"({"questions":[{"question":"Which colour?","header":"Colour","options":[{"label":"Red","description":"warm"},{"label":"Blue","description":"cold"}]}]})"),
+        call("call_w", "write", R"({"filePath":"/phreq/repo/new.txt","content":"one\ntwo\n"})"),
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"};
+    CHECK(llm.start());
+    vfs::remove_tree("/phreq");
+    vfs::mkdirs("/phreq/data/sessions");
+    vfs::mkdirs("/phreq/repo/src");
+    vfs::write_file("/phreq/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(llm.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\", \"permission\": {\"edit\": \"ask\"}}");
+    vfs::write_file("/phreq/repo/a.txt", "1\n2\n");
+    vfs::write_file("/phreq/repo/src/main.c", "int x;\n");
+    nxsh::Options o;
+    o.cwd = "/phreq/repo";
+    nxsh::Result g = nxsh::run("git init -q -b trunk && git config user.name t && git config user.email t@example.com && git add . && git commit -qm one && echo 3 >> a.txt", o);
+    CHECK_EQ(g.exit_code, 0);
+    Engine e;
+    e.init("/phreq/data", "/");
+    e.config().server_pairing = false;
+    e.config().auto_approve = false;
+    std::vector<std::string> notes;
+    std::mutex nm;
+    Server srv(e);
+    srv.note = [&](const std::string& l) { std::lock_guard<std::mutex> lk(nm); notes.push_back(l); };
+    int port = 0, st = 0;
+    for (int p = 47941; p < 47961 && !port; p++)
+        if (srv.start(p, "")) port = p;
+    CHECK(port != 0);
+    if (!port) return;
+    auto get = [&](const std::string& path, const std::string& route, int want = 200) {
+        Json j = Json::parse_or(api_call(port, "GET", path, "", "", &st));
+        CHECK_EQ(st, want);
+        if (st == want && !route.empty()) CHECK(sc.route(route, j));
+        return j;
+    };
+    const std::string at = "location%5Bdirectory%5D=%2Fphreq%2Frepo";
+    CHECK_EQ(get("/api/form?" + at, "GET /api/form")["data"].size(), (size_t)0);
+    CHECK_EQ(get("/api/permission/request?" + at, "GET /api/permission/request")["data"].size(), (size_t)0);
+
+    std::string sid = Json::parse_or(api_call(port, "POST", "/api/session", R"({"location":{"directory":"/phreq/repo"}})", "", &st))["data"]["id"].str();
+    CHECK(!sid.empty());
+    api_call(port, "POST", "/api/session/" + sid + "/prompt", R"({"text":"go"})", "", &st);
+    CHECK_EQ(st, 200);
+    Json forms;
+    for (int i = 0; i < 100 && forms["data"].size() == 0; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        forms = get("/api/form?" + at, "GET /api/form");
+    }
+    CHECK_EQ(forms["data"].size(), (size_t)1);
+    std::string fid = forms["data"][0]["id"].str();
+    CHECK_EQ(forms["data"][0]["sessionID"].str(), sid);
+    Json one = get("/api/session/" + sid + "/form/" + fid, "GET /api/session/{sessionID}/form/{formID}");
+    CHECK_EQ(one["data"]["state"]["status"].str(), std::string("pending"));
+    get("/api/session/" + sid + "/form/frm_none", "", 404);
+    api_call(port, "POST", "/api/session/" + sid + "/form/" + fid + "/reply", R"({"answer":{"q0":"Blue"}})", "", &st);
+    CHECK_EQ(st, 204);
+
+    Json reqs;
+    for (int i = 0; i < 100 && reqs["data"].size() == 0; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        reqs = get("/api/permission/request?" + at, "GET /api/permission/request");
+    }
+    CHECK_EQ(reqs["data"].size(), (size_t)1);
+    CHECK_EQ(get("/api/form?" + at, "GET /api/form")["data"].size(), (size_t)0);
+    std::string rid = reqs["data"][0]["id"].str();
+    CHECK_EQ(get("/api/session/" + sid + "/permission/" + rid, "GET /api/session/{sessionID}/permission/{requestID}")["data"]["id"].str(), rid);
+    get("/api/session/" + sid + "/permission/per_none", "", 404);
+    api_call(port, "POST", "/api/session/" + sid + "/permission/" + rid + "/reply", R"({"decision":"once"})", "", &st);
+    CHECK_EQ(st, 204);
+    for (int i = 0; i < 100 && e.busy(sid); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(vfs::exists("/phreq/repo/new.txt"));
+
+    Json diff = get("/api/session/" + sid + "/diff", "GET /api/session/{sessionID}/diff");
+    CHECK_EQ(diff["data"].size(), (size_t)1);
+    CHECK_EQ(diff["data"][0]["file"].str(), std::string("new.txt"));
+    CHECK_EQ(diff["data"][0]["status"].str(), std::string("added"));
+    CHECK(contains(diff["data"][0]["patch"].str(), "+two"));
+    CHECK(get("/api/session/" + sid + "/context", "GET /api/session/{sessionID}/context")["data"].size() >= 2);
+
+    Json vcs = get("/api/vcs?" + at, "GET /api/vcs");
+    CHECK_EQ(vcs["data"]["branch"]["current"].str(), std::string("trunk"));
+    Json gs = get("/api/vcs/status?" + at, "GET /api/vcs/status");
+    CHECK_EQ(gs["data"].size(), (size_t)2);
+    Json gd = get("/api/vcs/diff?mode=working&" + at, "GET /api/vcs/diff");
+    CHECK_EQ(gd["data"].size(), (size_t)2);
+    for (const auto& f : gd["data"].elements())
+        if (f["file"].str() == "a.txt") {
+            CHECK_EQ(f["status"].str(), std::string("modified"));
+            CHECK(starts_with(f["patch"].str(), "diff --git a/a.txt b/a.txt\n") && contains(f["patch"].str(), "\n+3\n"));
+        }
+    Json none = get("/api/vcs?location%5Bdirectory%5D=%2Fphreq%2Fdata", "GET /api/vcs");
+    CHECK(!none["data"].has("provider"));
+
+    Json found = get("/api/fs/find?query=MAIN&" + at, "GET /api/fs/find");
+    CHECK_EQ(found["data"].dump(), std::string("[{\"path\":\"src/main.c\",\"type\":\"file\"}]"));
+    CHECK_EQ(get("/api/fs/find?query=src&type=directory&" + at, "GET /api/fs/find")["data"].size(), (size_t)1);
+    CHECK_EQ(get("/api/mcp", "GET /api/mcp")["data"].size(), (size_t)0);
+
+    // A route that isn't here is noted, once, without the ids in it.
+    get("/api/session/" + sid + "/nothing", "", 404);
+    get("/api/session/" + sid + "/nothing", "", 404);
+    {
+        std::lock_guard<std::mutex> lk(nm);
+        int n = 0;
+        for (const auto& l : notes) n += contains(l, "a route that isn't here: GET /api/session/ses_…/nothing");
+        CHECK_EQ(n, 1);
+    }
+    for (const auto& err : sc.errors) printf("    schema: %s\n", err.c_str());
+    CHECK(sc.errors.empty());
+    srv.stop();
+    e.shutdown();
+    vfs::remove_tree("/phreq");
 }
 
 // Questions are OpenCode's forms, permissions its permission requests,
