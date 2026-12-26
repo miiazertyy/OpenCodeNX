@@ -389,9 +389,14 @@ void App::open_sessions(bool refresh) {
     auto list = eng_.cached_sessions(false, &fresh);
     if (refresh) refresh_sessions();
     int sel = 0;
+    // The pinned ones first, as in OpenCode.
+    const auto& pins = eng_.config().pinned_sessions;
+    auto pinned = [&](const std::string& id) { return std::find(pins.begin(), pins.end(), id) != pins.end(); };
+    std::stable_partition(list.begin(), list.end(), [&](const SessionSummary& s) { return pinned(s.id); });
     for (const auto& s : list) {
         ListItem it;
         it.id = s.id;
+        if (pinned(s.id)) it.badge = T("Pinned");
         it.label = s.title.empty() ? s.id : s.title;
         it.detail = ago(s.updated) + " · " + count_text(s.message_count, T("{0} message"), T("{0} messages"));
         if (eng_.busy(s.id)) {
@@ -427,6 +432,8 @@ void App::open_sessions(bool refresh) {
             open_sessions();
         });
     };
+    l.plus_label = T("Pin");
+    l.on_plus = [this] { toggle_mark(eng_.config().pinned_sessions, true); };
     l.y_label = T("Rename");
     l.on_y = [this](const ListItem& it) {
         if (it.id == "new") return;
@@ -504,11 +511,20 @@ void App::open_models() {
         h.header = true;
         l.items.push_back(h);
     };
+    if (!cfg.favorite_models.empty()) {
+        header(T("Favorites"));
+        for (const auto& ref : cfg.favorite_models) {
+            const ProviderInfo* p = nullptr;
+            ModelInfo m;
+            if (cfg.resolve_model(ref, p, m)) add(*p, m, p->name);
+        }
+    }
     if (!cfg.recent_models.empty()) {
         header(T("Recent"));
         for (size_t i = 0; i < cfg.recent_models.size() && i < 5; i++) {
             const ProviderInfo* p = nullptr;
             ModelInfo m;
+            if (std::count(cfg.favorite_models.begin(), cfg.favorite_models.end(), cfg.recent_models[i])) continue;
             if (!cfg.resolve_model(cfg.recent_models[i], p, m)) continue;
             add(*p, m, p->name);
         }
@@ -572,7 +588,28 @@ void App::open_models() {
         if (s == std::string::npos || s == 0) return;
         open_connect(ref.substr(0, s));
     };
+    l.plus_label = T("Favorite");
+    l.on_plus = [this] { toggle_mark(eng_.config().favorite_models, false); };
     push_list(std::move(l));
+}
+
+void App::toggle_mark(std::vector<std::string>& list, bool sessions) {
+    if (modals_.empty() || modals_.back().kind != Kind::List) return;
+    const ListModal& l = modals_.back().list;
+    if (l.sel < 0 || l.sel >= (int)l.items.size()) return;
+    auto vis = visible_items(l);
+    if (std::find(vis.begin(), vis.end(), l.sel) == vis.end()) return;
+    const std::string id = l.items[(size_t)l.sel].id, filter = l.filter;
+    if (id.empty() || (sessions ? id == "new" : id.back() == ':' || starts_with(id, "custom:"))) return;
+    Config::toggle(list, id);
+    save_state();
+    modals_.pop_back();
+    if (sessions) open_sessions();
+    else open_models();
+    ListModal& n = modals_.back().list;
+    n.filter = filter;
+    for (size_t i = 0; i < n.items.size(); i++)
+        if (n.items[i].id == id) { n.sel = (int)i; break; }
 }
 
 // Every provider in the catalog, then its models.

@@ -530,6 +530,11 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
             for (auto& f : st["recent_folders"].elements())
                 if (f.is_string() && !f.str().empty() && recent_folders.size() < 10) recent_folders.push_back(f.str());
         }
+        for (auto* l : {&favorite_models, &pinned_sessions}) {
+            l->clear();
+            for (auto& r : st[l == &favorite_models ? "favorite_models" : "pinned_sessions"].elements())
+                if (r.is_string() && l->size() < 200) l->push_back(r.str());
+        }
         recent_models.clear();
         for (auto& r : st["recent_models"].elements())
             if (r.is_string()) recent_models.push_back(r.str());
@@ -639,6 +644,13 @@ bool Config::remove_api_key(const std::string& provider_id) {
     return vfs::write_file_atomic(auth_path(), auth.dump(2) + "\n");
 }
 
+bool Config::toggle(std::vector<std::string>& list, const std::string& id) {
+    auto it = std::find(list.begin(), list.end(), id);
+    if (it == list.end()) { list.push_back(id); return true; }
+    list.erase(it);
+    return false;
+}
+
 void Config::remember_model(const std::string& ref) {
     model = ref;
     std::vector<std::string> r = {ref};
@@ -696,6 +708,11 @@ bool Config::save_state(std::string* err) const {
     Json rm = Json::array();
     for (auto& r : recent_models) rm.push_back(r);
     st["recent_models"] = rm;
+    for (const auto* l : {&favorite_models, &pinned_sessions}) {
+        Json a = Json::array();
+        for (const auto& r : *l) a.push_back(r);
+        st[l == &favorite_models ? "favorite_models" : "pinned_sessions"] = a;
+    }
     Json mv = Json::object();
     for (const auto& v : model_variants) mv[v.first] = v.second;
     st["model_variants"] = mv;

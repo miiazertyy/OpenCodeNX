@@ -1910,6 +1910,11 @@ void Server::handle(int fd) {
         Json rm = Json::array();
         for (const auto& r : e.config().recent_models) rm.push_back(r);
         j["recent_models"] = rm;
+        for (const auto* l : {&e.config().favorite_models, &e.config().pinned_sessions}) {
+            Json a = Json::array();
+            for (const auto& r : *l) a.push_back(r);
+            j[l == &e.config().favorite_models ? "favorite_models" : "pinned_sessions"] = a;
+        }
         Json mv = Json::object();
         for (const auto& v : e.config().model_variants) mv[v.first] = v.second;
         j["model_variants"] = mv;
@@ -1931,6 +1936,13 @@ void Server::handle(int fd) {
         if (body["expert_mode"].is_bool()) c.expert_mode = body["expert_mode"].boolean();
         if (body["show_thinking"].is_bool()) c.show_thinking = body["show_thinking"].boolean();
         if (body["show_details"].is_bool()) c.show_details = body["show_details"].boolean();
+        for (auto* l : {&c.favorite_models, &c.pinned_sessions}) {
+            const Json& a = body[l == &c.favorite_models ? "favorite_models" : "pinned_sessions"];
+            if (!a.is_array()) continue;
+            l->clear();
+            for (const auto& r : a.elements())
+                if (r.is_string() && l->size() < 200 && std::find(l->begin(), l->end(), r.str()) == l->end()) l->push_back(r.str());
+        }
         if (body["followup"].is_string()) c.followup = body["followup"].str() == "steer" ? "steer" : "queue";
         if (body["language"].is_string()) c.language = utf8_truncate(trim(body["language"].str()), 40);
         bool menus = false;

@@ -128,6 +128,9 @@ public:
     std::string language;          // the agent answers in it (empty: the one you write in)
     std::string menu_language;     // the menus', "fr" (empty: the console's)
     std::vector<std::string> recent_models;
+    std::vector<std::string> favorite_models;    // provider/model, first in the model lists
+    std::vector<std::string> pinned_sessions;    // session ids, first in the session lists
+    static bool toggle(std::vector<std::string>& list, const std::string& id);   // true: now in it
     // The variant picked for each model ("provider/model" -> "high"), as
     // OpenCode remembers it. Missing: the model's default.
     std::map<std::string, std::string> model_variants;

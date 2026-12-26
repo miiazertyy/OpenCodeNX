@@ -665,6 +665,8 @@ aw	Enter an API key	Saisir une clé API	Escribir una clave API	API-Schlüssel ei
 aw	exit {0}	code {0}	código {0}	Code {0}	код {0}	退出码 {0}	終了コード {0}
 aw	Failed	Échec	Fallido	Fehlgeschlagen	Ошибка	失败	失敗
 aw	Fast read-only subagent for finding files, searching contents and answering questions about the SD card.	Sous-agent rapide en lecture seule : trouve des fichiers, cherche dans leur contenu et répond aux questions sur la carte SD.	Subagente rápido de solo lectura: encuentra archivos, busca en su contenido y responde preguntas sobre la tarjeta SD.	Schneller Subagent, der nur liest: findet Dateien, durchsucht Inhalte und beantwortet Fragen zur SD-Karte.	Быстрый субагент только для чтения: находит файлы, ищет в их содержимом и отвечает на вопросы об SD-карте.	快速的只读子代理：查找文件、搜索内容并回答关于 SD 卡的问题。	高速な読み取り専用サブエージェント：ファイルを探し、内容を検索し、SD カードについての質問に答えます。
+aw	Favorite	Favori	Favorito	Favorit	Избранное	收藏	お気に入り
+aw	Favorites	Favoris	Favoritos	Favoriten	Избранное	收藏	お気に入り
 aw	Files	Fichiers	Archivos	Dateien	Файлы	文件	ファイル
 aw	Finished	Terminé	Terminado	Abgeschlossen	Завершено	已完成	完了
 aw	Folder	Dossier	Carpeta	Ordner	Папка	文件夹	フォルダー
@@ -696,6 +698,8 @@ aw	Other {0} model…	Autre modèle {0}…	Otro modelo de {0}…	Anderes {0}-Mod
 aw	Paired PCs	PC associés	PC vinculados	Gekoppelte PCs	Связанные ПК	已配对的电脑	ペアリング済みの PC
 aw	Patch	Patch	Parche	Patch	Патч	补丁	パッチ
 aw	Phone & PC	Téléphone et PC	Teléfono y PC	Handy & PC	Телефон и ПК	手机和电脑	スマホと PC
+aw	Pin	Épingler	Fijar	Anheften	Закрепить	置顶	ピン留め
+aw	Pinned	Épinglées	Fijadas	Angeheftet	Закреплённые	已置顶	ピン留め済み
 aw	Plugins	Plugins	Plugins	Plugins	Плагины	插件	プラグイン
 aw	Popular	Populaires	Populares	Beliebt	Популярные	热门	人気
 aw	Power	Alimentation	Energía	Strom	Питание	供电	電源
@@ -1183,8 +1187,6 @@ w	Permission required	Permission requise	Permiso requerido	Berechtigung erforder
 w	Permissions	Permissions	Permisos	Berechtigungen	Разрешения	权限	権限
 w	Pick a model	Choisir un modèle	Elige un modelo	Modell wählen	Выберите модель	选择模型	モデルを選択
 w	Picture	Image	Imagen	Bild	Картинка	图片	画像
-w	Pin	Épingler	Fijar	Anheften	Закрепить	置顶	ピン留め
-w	Pinned	Épinglées	Fijadas	Angeheftet	Закреплённые	已置顶	ピン留め済み
 w	Places	Emplacements	Lugares	Orte	Места	位置	場所
 w	Play	Écouter	Reproducir	Abspielen	Воспроизвести	播放	再生
 w	Preferences	Préférences	Preferencias	Präferenzen	Предпочтения	偏好设置	環境設定

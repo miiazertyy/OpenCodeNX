@@ -691,6 +691,11 @@ svg.i.only-m { display: none; }
 .mpop .li.on, .mpop .li:hover { background: none; }
 .mpop .li:hover, .mpop .li.kb { background: var(--hover); }
 .mpop .li .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.li .fav { display: none; margin: -3px -4px -3px 4px; }
+.li:hover .fav, .li.kb .fav, .li .fav.on { display: inline-grid; }
+.li .fav.on { background: none; }
+.li .fav.on path { fill: currentColor; }
+@media (hover: none) { .li .fav { display: inline-grid; } }
 .mpop .li .ld { font-size: 12px; max-width: 45%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .li .ck { width: 16px; flex: none; display: grid; place-items: center; color: var(--icon); }
 .vrow { flex: none; display: flex; align-items: center; gap: 2px; padding: 6px; box-shadow: 0 -.5px 0 var(--bd); }
@@ -1070,6 +1075,7 @@ const ICONS = {
   "sliders": ["0 0 16 16", "<path d=\"M7.5 11.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0ZM12.5 4.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0Z\" stroke=\"currentColor\"/><path d=\"M1.5 4.5H8.5M12.5 4.5H14.5M1.5 11.5H3.5M7.5 11.5H14.5\" stroke=\"currentColor\" stroke-linecap=\"round\"/>"],
   "mcp": ["0 0 20 20", "<g><path d=\"M0.972656 9.37176L9.5214 1.60019C10.7018 0.527151 12.6155 0.527151 13.7957 1.60019C14.9761 2.67321 14.9761 4.41295 13.7957 5.48599L7.3397 11.3552\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M7.42871 11.2747L13.7957 5.48643C14.9761 4.41338 16.8898 4.41338 18.0702 5.48643L18.1147 5.52688C19.2951 6.59993 19.2951 8.33966 18.1147 9.4127L10.3831 16.4414C9.98966 16.7991 9.98966 17.379 10.3831 17.7366L11.9707 19.1799\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M11.6587 3.54346L5.33619 9.29119C4.15584 10.3642 4.15584 12.1039 5.33619 13.177C6.51649 14.25 8.43019 14.25 9.61054 13.177L15.9331 7.42923\" stroke=\"currentColor\" stroke-linecap=\"round\"/></g>"],
   "puzzle": ["0 0 16 16", "<path d=\"M1.5 4.5H4.5V3.5a2 2 0 0 1 4 0V4.5H11.5V7.5H12.5a2 2 0 0 1 0 4H11.5V14.5H8.5V13.5a2 2 0 0 0-4 0V14.5H1.5V11.5H2.5a2 2 0 0 0 0-4H1.5Z\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"],
+  "star": ["0 0 16 16", "<path d=\"M8 2.5L9.7 6L13.5 6.5L10.7 9.2L11.4 13L8 11.2L4.6 13L5.3 9.2L2.5 6.5L6.3 6L8 2.5Z\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "pin": ["0 0 16 16", "<path d=\"M9.5 2.5L13.5 6.5M10.5 3.5L7.5 6.5H5.5L9.5 10.5V8.5L12.5 5.5M7.5 8.5L2.5 13.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "cube": ["0 0 16 16", "<path d=\"M8 14.5L14.5 11V5L8 1.5L1.5 5V11L8 14.5ZM1.5 5L8 8.5M14.5 5L8 8.5M8 8.5V14.5\" stroke-linecap=\"square\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "post-skill": ["0 0 16 16", "<path d=\"M3 2.5C3.5 2.5 4.5 2.8 4.5 4L4.5 5.5V12C4.5 12.5 4.8 13.5 6 13.5M6 13.5C7.2 13.5 7.5 12.5 7.5 12V10.5H14.5V12C14.5 12.5 14.2 13.5 13 13.5H6ZM4.5 5.5H1.5V4C1.5 3.5 1.8 2.5 3 2.5M12.5 8.5V4.5C12.5 3.39543 11.6046 2.5 10.5 2.5H3\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/><path d=\"M6.5 5.5H10.5M6.5 7.5H9\" stroke-linecap=\"square\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
@@ -2146,6 +2152,11 @@ async function loadAll() {
   ]);
   S.app = app; S.config = config; S.providers = prov.providers || []; S.agents = agents || []; S.commands = cmds || [];
   S.sessions = sessions || [];
+  try {   // Pins this browser kept before the console did.
+    const old = JSON.parse(localStorage.getItem("oc.pins") || "[]").filter(id => S.sessions.some(s => s.id === id));
+    localStorage.removeItem("oc.pins");
+    if (old.length) { config.pinned_sessions = [...new Set([...pins(), ...old])]; api("PATCH", "/config", { pinned_sessions: config.pinned_sessions }).catch(() => {}); }
+  } catch {}
   S.sessions.forEach(s => { S.busy[s.id] = s.busy; S.activity[s.id] = s.activity || ""; });
   api("GET", "/folder").then(folderInfo).catch(() => {});
   S.loaded = true;
@@ -2713,15 +2724,17 @@ async function exportJson() {
     download(exportName() + ".json", JSON.stringify({ info, messages }, null, 2), "application/json");
   } catch (e) { fail(e); }
 }
-// Pinned sessions stay on top of the lists, as in OpenCode's web app (kept in this browser).
-const pins = () => { try { return JSON.parse(localStorage.getItem("oc.pins") || "[]"); } catch { return []; } };
+// Pinned sessions stay on top of the lists, as in OpenCode's web app (kept on the console, for its own list too).
+const pins = () => S.config.pinned_sessions || [];
 const isPinned = id => pins().includes(id);
 function setPinned(id, on) {
   const p = pins().filter(x => x !== id);
   if (on) p.unshift(id);
-  localStorage.setItem("oc.pins", JSON.stringify(p));
+  S.config.pinned_sessions = p;
+  setConfig({ pinned_sessions: p });
   renderSessions(); renderHome(); renderTabs();
 }
+const favorites = () => S.config.favorite_models || [];
 async function exportMd() {
   if (!S.sid) return;
   try {
@@ -4443,10 +4456,20 @@ function modelDetail(m) {
 }
 function modelRow(ref, m, detail, dim, current) {
   return `<div class="li${ref === current ? " on" : ""}" data-ref="${esc(ref)}"><span class="ck">${ref === current ? icon("check") : ""}</span>` +
-    `<span class="nm" style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">${tr("Free")}</span>` : ""}<span class="ld">${esc(detail)}</span></div>`;
+    `<span class="nm" style="${dim ? "color:var(--faint)" : ""}">${esc(m.name || m.id)}</span>${m.free ? `<span class="badge">${tr("Free")}</span>` : ""}<span class="ld">${esc(detail)}</span>` +
+    `<button class="ib sm fav${favorites().includes(ref) ? " on" : ""}" data-fav="${esc(ref)}" title="${tr("Favorite")}" aria-label="${tr("Favorite")}">${icon("star")}</button></div>`;
 }
 function bindModelList(list, search) {
   list.onclick = async e => {
+    const fv = e.target.closest("[data-fav]");
+    if (fv) {
+      const ref = fv.dataset.fav, on = !favorites().includes(ref), top = list.scrollTop;
+      S.config.favorite_models = on ? [...favorites(), ref] : favorites().filter(r => r !== ref);
+      setConfig({ favorite_models: favorites() });
+      if (list.id === "mlist") { list.innerHTML = modelListHTML(); list.scrollTop = top; search.dispatchEvent(new Event("input")); }
+      else fv.classList.toggle("on", on);
+      return;
+    }
     const c = e.target.closest("[data-connect]");
     if (c) { e.preventDefault(); closeModal(); return openConnect(c.dataset.connect); }
     const pv = e.target.closest("[data-prov]");
@@ -4485,9 +4508,11 @@ function bindModelList(list, search) {
 }
 function modelListHTML() {
   const current = currentModel(), vis = r => r === current || !PREF.hidden.includes(r);
-  const recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r));
+  const fav = favorites().filter(r => modelInfo(r)), recent = (S.config.recent_models || []).slice(0, 5).filter(r => modelInfo(r) && !fav.includes(r));
+  const known = r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); };
   let h = "";
-  if (recent.length) h += `<div class="lh">${tr("Recent")}</div>` + recent.filter(vis).map(r => { const mi = modelInfo(r); return modelRow(r, { name: mi.name, free: mi.free }, mi.provider, !mi.connected, current); }).join("");
+  if (fav.length) h += `<div class="lh">${tr("Favorites")}</div>` + fav.map(known).join("");
+  if (recent.length) h += `<div class="lh">${tr("Recent")}</div>` + recent.filter(vis).map(known).join("");
   // Free models first, as OpenCode shows them: no key needed.
   for (const p of S.providers) {
     if (!p.keyless || !p.models) continue;
