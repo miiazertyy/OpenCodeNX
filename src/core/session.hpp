@@ -93,6 +93,7 @@ struct SessionInfo {
     std::string model;
     std::string cwd = "/";
     int64_t created = 0, updated = 0;
+    int64_t archived = 0;             // when it was put away (0: it isn't)
     std::vector<MessageInfo> messages;
     std::vector<Todo> todos;
     Ruleset approvals;                // "Always" answers for this session
@@ -124,6 +125,7 @@ struct SessionSummary {
     std::string id, title, parent_id, agent, model;
     std::string cwd;                  // its folder ("" in an index from before it was kept: "/")
     int64_t created = 0, updated = 0;
+    int64_t archived = 0;
     size_t message_count = 0;
     double cost = 0;
 };

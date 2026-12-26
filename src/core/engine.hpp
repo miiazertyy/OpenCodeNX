@@ -194,6 +194,8 @@ public:
     bool apply_catalog();
     bool catalog_refreshing() const { return catalog_busy_.load(); }
     bool rename_session(const std::string& id, const std::string& title);
+    // Out of the lists until it is written in again, or taken back.
+    bool archive_session(const std::string& id, bool on);
     bool set_session_agent(const std::string& id, const std::string& agent);
     bool set_session_model(const std::string& id, const std::string& model);
     // Model variants (/effort, /variants, /thinking): the reasoning efforts the

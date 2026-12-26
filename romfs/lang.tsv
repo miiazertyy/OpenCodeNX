@@ -14,7 +14,6 @@ a	**\n\n2. Sign in with your Claude account (Pro or Max).\n3. The browser shows 
 a	** changed on disk while you were editing it (the agent, or another app). Saving replaces that version with yours.	** a changé sur le disque pendant que vous le modifiiez (l'agent ou une autre app). Enregistrer remplace cette version par la vôtre.	** cambió en el disco mientras lo editabas (el agente u otra app). Al guardar, tu versión sustituye a esa.	** wurde auf der Karte geändert, während du es bearbeitet hast (vom Agenten oder einer anderen App). Speichern ersetzt diese Version durch deine.	** изменился на диске, пока вы его редактировали (агент или другое приложение). При сохранении ваша версия заменит ту.	** 在你编辑时被改动了（代理或其他应用）。保存会用你的版本替换它。	** は編集中にディスク上で変更されました（エージェントまたは別のアプリ）。保存すると、あなたの版で置き換わります。
 a	** is part of the console's system or boot files. A copy of the old file goes to backups/ first. A wrong value here can stop the console from booting.	** fait partie des fichiers système ou de démarrage de la console. L'ancien fichier est d'abord copié dans backups/. Une mauvaise valeur ici peut empêcher la console de démarrer.	** forma parte de los archivos del sistema o de arranque de la consola. Antes se copia el archivo anterior en backups/. Un valor incorrecto aquí puede impedir que la consola arranque.	** gehört zu den System- oder Startdateien der Konsole. Die alte Datei wird zuerst nach backups/ kopiert. Ein falscher Wert kann verhindern, dass die Konsole startet.	** — системный или загрузочный файл консоли. Старый файл сначала копируется в backups/. С неверным значением консоль может не загрузиться.	** 是主机的系统或启动文件。旧文件会先复制到 backups/。填错可能导致主机无法启动。	** は本体のシステムまたは起動用のファイルです。古いファイルは先に backups/ にコピーされます。値を間違えると本体が起動しなくなることがあります。
 a	**{0}** and everything in it will be deleted.	**{0}** et tout son contenu seront supprimés.	Se eliminará **{0}** y todo su contenido.	**{0}** und der ganze Inhalt werden gelöscht.	**{0}** и всё содержимое будут удалены.	将删除 **{0}** 及其中的所有内容。	**{0}** と中のすべてを削除します。
-a	**{0}** and its history will be deleted.	**{0}** et son historique seront supprimés.	Se eliminará **{0}** y su historial.	**{0}** und der Verlauf werden gelöscht.	**{0}** и история будут удалены.	将删除 **{0}** 及其历史记录。	**{0}** とその履歴を削除します。
 a	**{0}** goes back to how it was before this session changed it.	**{0}** redevient comme avant les modifications de cette session.	**{0}** vuelve a como estaba antes de que esta sesión lo cambiara.	**{0}** wird wieder so, wie es vor den Änderungen dieser Sitzung war.	**{0}** станет таким, каким был до изменений этого сеанса.	**{0}** 会恢复到本会话修改之前的样子。	**{0}** をこのセッションが変更する前の状態に戻します。
 a	**{0}** will be deleted.	**{0}** sera supprimé.	Se eliminará **{0}**.	**{0}** wird gelöscht.	**{0}** будет удалён.	将删除 **{0}**。	**{0}** を削除します。
 a	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings
@@ -53,6 +52,9 @@ a	Allowed	Autorisé	Permitido	Erlaubt	Разрешено	已允许	許可しま�
 a	Analog clock	Horloge à aiguilles	Reloj de agujas	Zeigeruhr	Часы со стрелками	指针时钟	アナログ時計
 a	API key for {0}	Clé API pour {0}	Clave API para {0}	API-Schlüssel für {0}	Ключ API для {0}	{0} 的 API 密钥	{0} の API キー
 a	Apr	avr.	abr	Apr	апр	4月	4月
+a	Archive or delete	Archiver ou supprimer	Archivar o eliminar	Archivieren oder löschen	В архив или удалить	归档或删除	アーカイブまたは削除
+a	Archive session	Archiver la session	Archivar sesión	Sitzung archivieren	Архивировать сессию	归档会话	セッションをアーカイブ
+a	Archived sessions	Sessions archivées	Sesiones archivadas	Archivierte Sitzungen	Архив сессий	已归档的会话	アーカイブしたセッション
 a	Arguments for {0}	Arguments de {0}	Argumentos de {0}	Argumente für {0}	Аргументы для {0}	{0} 的参数	{0} の引数
 a	Ask a side question	Poser une question à part	Hacer una pregunta aparte	Eine Nebenfrage stellen	Задать вопрос в сторону	顺便问一句	ついでに質問する
 a	Ask anything… "{0}"	Demandez ce que vous voulez… « {0} »	Pregunta lo que quieras… “{0}”	Frag irgendwas… „{0}“	Спросите что угодно… «{0}»	随便问… “{0}”	何でも聞いてください… 「{0}」
@@ -284,6 +286,7 @@ a	None yet: scan the code with a phone's camera	Aucun pour l'instant : scannez l
 a	Not allowed	Refusé	No permitido	Nicht erlaubt	Запрещено	未允许	許可しませんでした
 a	not answering	ne répond pas	no responde	antwortet nicht	не отвечает	无响应	応答なし
 a	not enough to charge while playing	pas assez pour charger en jouant	no basta para cargar mientras juegas	reicht nicht, um beim Spielen zu laden	не хватает для зарядки во время игры	不足以边玩边充电	プレイ中の充電には足りません
+a	Nothing is archived.	Rien n'est archivé.	No hay nada archivado.	Nichts ist archiviert.	Архив пуст.	没有已归档的会话。	アーカイブはありません。
 a	Nothing is queued.	Rien en attente.	No hay nada en cola.	Nichts in der Warteschlange.	Очередь пуста.	队列为空。	待機中のものはありません。
 a	Nothing matches.	Aucun résultat.	Sin resultados.	Keine Treffer.	Ничего не найдено.	没有匹配项。	一致するものがありません。
 a	Nothing to redo	Rien à rétablir	Nada que rehacer	Nichts zu wiederholen	Нечего повторять	没有可重做的内容	やり直すものはありません
@@ -320,6 +323,7 @@ a	Opening the chat…	Ouverture de la discussion…	Abriendo el chat…	Chat wir
 a	Or keep working: it installs when you close OpenCodeNX.	Ou continuez : elle s'installe quand vous fermez OpenCodeNX.	O sigue trabajando: se instala al cerrar OpenCodeNX.	Oder arbeite weiter: Es wird installiert, wenn du OpenCodeNX schließt.	Или продолжайте работу: установится, когда вы закроете OpenCodeNX.	或继续工作：关闭 OpenCodeNX 时会安装。	このまま作業も続けられます：OpenCodeNX を閉じるとインストールされます。
 a	Or on a PC: the WebUI's Settings › About.	Ou sur un PC : Paramètres › À propos dans l'interface web.	O en un PC: Ajustes › Acerca de en la interfaz web.	Oder am PC: Einstellungen › Über in der Web-Oberfläche.	Или на ПК: в веб-интерфейсе Настройки › О программе.	或在电脑上：网页界面的 设置 › 关于。	PC では：Web UI の 設定 › 情報。
 a	Or open	Ou ouvrez	O abre	Oder öffne	Или откройте	或打开	または開く
+a	Out of the list until you write in it again	Hors de la liste jusqu'à ce que vous y écriviez à nouveau	Fuera de la lista hasta que vuelvas a escribir en ella	Nicht in der Liste, bis du wieder darin schreibst	Нет в списке, пока вы снова в неё не напишете	从列表中移除，直到再次在其中发送消息	もう一度書き込むまで一覧に出ません
 a	Page up / page down	Page précédente / suivante	Página anterior / siguiente	Seite hoch / runter	Страница вверх / вниз	上一页 / 下一页	前のページ / 次のページ
 a	Paired devices	Appareils associés	Dispositivos vinculados	Gekoppelte Geräte	Связанные устройства	已配对的设备	ペアリング済みの端末
 a	Password	Mot de passe	Contraseña	Passwort	Пароль	密码	パスワード
@@ -499,6 +503,7 @@ a	What's new in v{0}	Nouveautés de la v{0}	Novedades de la v{0}	Neu in v{0}	Ч�
 a	When it quits, the homebrew menu opens.	Quand elle se ferme, le menu homebrew s'ouvre.	Al cerrarse, se abre el menú homebrew.	Wenn sie sich beendet, öffnet sich das Homebrew-Menü.	Когда приложение закроется, откроется меню homebrew.	它退出后会打开自制软件菜单。	終了すると homebrew メニューが開きます。
 a	When it quits, you come back here.	Quand elle se ferme, vous revenez ici.	Al cerrarse, vuelves aquí.	Wenn sie sich beendet, kommst du hierher zurück.	Когда приложение закроется, вы вернётесь сюда.	它退出后会回到这里。	終了するとここに戻ります。
 a	Windows and Linux open it like a phone; on a Mac use OpenMTP or Android File Transfer.	Windows et Linux l'ouvrent comme un téléphone ; sur Mac, utilisez OpenMTP ou Android File Transfer.	Windows y Linux la abren como un teléfono; en Mac usa OpenMTP o Android File Transfer.	Windows und Linux öffnen sie wie ein Handy; auf dem Mac nimm OpenMTP oder Android File Transfer.	Windows и Linux открывают её как телефон; на Mac используйте OpenMTP или Android File Transfer.	Windows 和 Linux 会像手机一样打开它；Mac 请用 OpenMTP 或 Android File Transfer。	Windows と Linux ではスマホのように開きます。Mac では OpenMTP か Android File Transfer を使ってください。
+a	With its history, for good	Avec son historique, définitivement	Con su historial, para siempre	Mit ihrem Verlauf, endgültig	Вместе с историей, навсегда	连同历史记录，永久删除	履歴ごと完全に削除
 a	With OpenCodeNX closed, the overlay can't chat	Quand OpenCodeNX est fermé, l’overlay ne peut pas discuter	Con OpenCodeNX cerrado, el overlay no puede chatear	Bei geschlossenem OpenCodeNX kann das Overlay nicht chatten	Когда OpenCodeNX закрыт, оверлей не может вести чат	OpenCodeNX 关闭时，悬浮层无法聊天	OpenCodeNX を閉じている間はオーバーレイでチャットできません
 a	Without a password, anyone on this network can change the SD card.	Sans mot de passe, n'importe qui sur ce réseau peut modifier la carte SD.	Sin contraseña, cualquiera en esta red puede cambiar la tarjeta SD.	Ohne Passwort kann jeder in diesem Netz die SD-Karte ändern.	Без пароля любой в этой сети может изменить SD-карту.	没有密码时，此网络中的任何人都能更改 SD 卡。	パスワードなしでは、このネットワークの誰でも SD カードを変更できます。
 a	Without sign-in, **anyone on this network** can use the agent, which can change files on the console.	Sans connexion, **n'importe qui sur ce réseau** peut utiliser l'agent, qui peut modifier les fichiers de la console.	Sin inicio de sesión, **cualquiera en esta red** puede usar el agente, que puede cambiar archivos de la consola.	Ohne Anmeldung kann **jeder in diesem Netz** den Agenten nutzen, der Dateien auf der Konsole ändern kann.	Без входа **любой в этой сети** может пользоваться агентом, который может менять файлы на консоли.	不登录时，**此网络中的任何人**都能使用代理，而代理可以更改主机上的文件。	ログインなしでは、**このネットワークの誰でも**エージェントを使え、本体のファイルを変更できます。
@@ -521,6 +526,7 @@ a	{0} attachment(s)	Pièces jointes : {0}	Adjuntos: {0}	Anhänge: {0}	Вложе
 a	{0} changed on disk: reloaded	{0} a changé sur le disque : rechargé	{0} cambió en el disco: recargado	{0} auf der Karte geändert: neu geladen	{0} изменился на диске: перезагружен	{0} 在磁盘上已更改：已重新加载	{0} がディスク上で変更されたため再読み込みしました
 a	{0} client	{0} client	{0} cliente	{0} Client	клиентов: {0}	{0} 个客户端	クライアント {0} 台
 a	{0} clients	{0} clients	{0} clientes	{0} Clients	клиентов: {0}	{0} 个客户端	クライアント {0} 台
+a	{0} day ago	il y a {0} jour	hace {0} día	vor {0} Tag	дней назад: {0}	{0} 天前	{0} 日前
 a	{0} done	{0} terminées	{0} hechas	{0} erledigt	Выполнено: {0}	已完成 {0} 项	{0} 件完了
 a	{0} file here	{0} fichier ici	{0} archivo aquí	{0} Datei hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
 a	{0} files here	{0} fichiers ici	{0} archivos aquí	{0} Dateien hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
@@ -611,12 +617,15 @@ aw	Allow always	Toujours autoriser	Permitir siempre	Immer erlauben	Разреш�
 aw	Allow once	Autoriser une fois	Permitir una vez	Einmal erlauben	Разрешить один раз	允许一次	今回のみ許可
 aw	Also from the local network	Aussi depuis le réseau local	También desde la red local	Auch aus dem lokalen Netz	Также из локальной сети	也允许局域网访问	ローカルネットワークからも
 aw	An update would not go through: see the ✗ above.	Une mise à jour échouerait : voir le ✗ ci-dessus.	Una actualización no funcionaría: mira el ✗ de arriba.	Ein Update würde scheitern: siehe ✗ oben.	Обновление не пройдёт: см. ✗ выше.	更新无法完成：见上方的 ✗。	更新は完了できません：上の ✗ を見てください。
+aw	Archive	Archiver	Archivar	Archivieren	Архивировать	归档	アーカイブ
+aw	Archived: it comes back when you write in it	Archivée : elle revient quand vous y écrivez	Archivada: vuelve cuando escribes en ella	Archiviert: Sie kommt zurück, wenn du darin schreibst	В архиве: вернётся, когда вы в неё напишете	已归档：在其中发送消息后会重新出现	アーカイブしました。書き込むと一覧に戻ります
 aw	Asked	Question posée	Preguntado	Gefragt	Вопрос задан	已提问	質問しました
 aw	Attach	Joindre	Adjuntar	Anhängen	Прикрепить	附加	添付
 aw	Attach to the prompt	Joindre au message	Adjuntar al mensaje	An die Nachricht anhängen	Прикрепить к сообщению	附加到消息	メッセージに添付
 aw	Auto	Auto	Auto	Auto	Авто	自动	自動
 aw	auto-approve	auto-approbation	autoaprobación	automatisch	автоматически	自动批准	自動承認
 aw	Auto-approve permissions	Tout autoriser automatiquement	Aprobar permisos automáticamente	Berechtigungen automatisch erlauben	Разрешать всё автоматически	自动批准权限	権限を自動で承認
+aw	Back in the sessions	De retour dans les sessions	De vuelta en las sesiones	Wieder bei den Sitzungen	Снова в списке сессий	已回到会话列表	セッション一覧に戻しました
 aw	best streak	meilleure série	mejor racha	beste Serie	лучшая серия	最长连续	最長連続
 aw	Browser	Navigateur	Navegador	Browser	Браузер	浏览器	ブラウザー
 aw	Cancel	Annuler	Cancelar	Abbrechen	Отмена	取消	キャンセル
@@ -641,7 +650,6 @@ aw	Default	Par défaut	Predeterminado	Standard	По умолчанию	默认	�
 aw	default	par défaut	predeterminado	Standard	по умолчанию	默认	標準
 aw	Delete file?	Supprimer le fichier ?	¿Eliminar el archivo?	Datei löschen?	Удалить файл?	删除文件？	ファイルを削除しますか？
 aw	Delete folder?	Supprimer le dossier ?	¿Eliminar la carpeta?	Ordner löschen?	Удалить папку?	删除文件夹？	フォルダーを削除しますか？
-aw	Delete session?	Supprimer la session ?	¿Eliminar la sesión?	Sitzung löschen?	Удалить сеанс?	删除会话？	セッションを削除しますか？
 aw	Deleted {0}	{0} supprimé	{0} eliminado	{0} gelöscht	Удалено: {0}	已删除 {0}	{0} を削除しました
 aw	Downloading the test copy	Téléchargement de la copie d'essai	Descargando la copia de prueba	Lade die Testkopie	Скачивание пробной копии	正在下载测试副本	テスト用のコピーをダウンロード中
 aw	Downloading {0}	Téléchargement de {0}	Descargando {0}	Lade {0}	Скачивание {0}	正在下载 {0}	{0} をダウンロード中
@@ -731,6 +739,7 @@ aw	Switch model	Changer de modèle	Cambiar modelo	Modell wechseln	Сменить
 aw	Switch model variant	Changer de variante	Cambiar de variante	Variante wechseln	Сменить вариант модели	切换模型变体	バリアントを切り替え
 aw	System	Système	Sistema	System	Система	系统	システム
 aw	System info	Infos système	Información del sistema	Systeminfo	О системе	系统信息	システム情報
+aw	Take out of the archive	Désarchiver	Desarchivar	Archivierung aufheben	Разархивировать	取消归档	アーカイブを解除
 aw	Tasks	Tâches	Tareas	Aufgaben	Задачи	任务	タスク
 aw	Tell the agent what to do instead	Dire à l'agent quoi faire à la place	Decirle al agente qué hacer en su lugar	Dem Agenten sagen, was er stattdessen tun soll	Сказать агенту, что сделать вместо этого	告诉代理该怎么做	代わりにすることをエージェントに伝える
 aw	Test again	Tester à nouveau	Probar otra vez	Noch einmal testen	Проверить ещё раз	再测试一次	もう一度テスト
@@ -922,6 +931,8 @@ w	Answers	Réponses	Respuestas	Antworten	Ответы	回答	回答
 w	API key	Clé API	Clave API	API-Schlüssel	Ключ API	API 密钥	APIキー
 w	App Store	App Store	App Store	App Store	App Store	App Store	App Store
 w	Appearance	Apparence	Apariencia	Erscheinungsbild	Внешний вид	外观	外観
+w	Archive the session	Archiver la session	Archivar la sesión	Die Sitzung archivieren	Архивировать сессию	归档该会话	このセッションをアーカイブ
+w	Archived	Archivées	Archivadas	Archiviert	В архиве	已归档	アーカイブ済み
 w	As the provider's API names it.	Tel que l'API du fournisseur le nomme.	Tal como lo llama la API del proveedor.	So, wie die API des Anbieters es nennt.	Так, как его называет API провайдера.	按提供商 API 中的名称填写。	プロバイダーの API での名前。
 w	Ask anything, / for commands, @ for context…	Demandez n'importe quoi, / pour les commandes, @ pour le contexte…	Pregunta lo que quieras, / para comandos, @ para contexto…	Beliebige Frage stellen, / für Befehle, @ für Kontext…	Спросите что угодно, / — команды, @ — контекст…	随便问点什么， / 可查看命令， @ 可添加上下文…	何でも質問できます。 / でコマンド、 @ でコンテキストを追加…
 w	At minute	À la minute	En el minuto	Zur Minute	В минуту	在第几分钟	何分に
@@ -990,6 +1001,7 @@ w	Dark	Sombre	Oscuro	Dunkel	Тёмная	深色	ダーク
 w	Date	Date	Fecha	Datum	Дата	日期	日付
 w	Default folder	Dossier par défaut	Carpeta predeterminada	Standardordner	Папка по умолчанию	默认文件夹	既定のフォルダー
 w	Delete automation	Supprimer l'automatisation	Eliminar la automatización	Automatisierung löschen	Удалить автоматизацию	删除自动化	オートメーションを削除
+w	Delete session?	Supprimer la session ?	¿Eliminar la sesión?	Sitzung löschen?	Удалить сеанс?	删除会话？	セッションを削除しますか？
 w	Delete “{0}”? It will not run again.	Supprimer « {0} » ? Elle ne s'exécutera plus.	¿Eliminar «{0}»? No volverá a ejecutarse.	„{0}“ löschen? Sie wird nicht mehr ausgeführt.	Удалить «{0}»? Она больше не будет запускаться.	删除“{0}”？它将不再运行。	「{0}」を削除しますか？今後は実行されません。
 w	Delete…	Supprimer…	Eliminar…	Löschen…	Удалить…	删除…	削除…
 w	Deny	Refuser	Denegar	Verweigern	Запретить	拒绝	拒否

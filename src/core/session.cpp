@@ -196,6 +196,7 @@ Json SessionInfo::to_json(bool with_messages, bool with_state) const {
     j["cwd"] = cwd;
     j["time"]["created"] = created;
     j["time"]["updated"] = updated;
+    if (archived) j["time"]["archived"] = archived;
     j["cost"] = cost;
     j["tokens"] = usage_json(tokens);
     j["title_generated"] = title_generated;
@@ -242,6 +243,7 @@ SessionInfo SessionInfo::from_json(const Json& j) {
     s.cwd = j["cwd"].str("/");
     s.created = j["time"]["created"].integer();
     s.updated = j["time"]["updated"].integer();
+    s.archived = j["time"]["archived"].integer();
     s.cost = j["cost"].number();
     s.tokens = usage_from(j["tokens"]);
     s.title_generated = j["title_generated"].boolean();
@@ -834,6 +836,7 @@ SessionSummary SessionStore::summary(const SessionInfo& s) {
     o.cwd = s.cwd;
     o.created = s.created;
     o.updated = s.updated;
+    o.archived = s.archived;
     o.message_count = s.messages.size() + s.dropped;
     o.cost = s.cost;
     return o;
@@ -882,6 +885,7 @@ void SessionStore::load_index() const {
         ie.s.cwd = e["cwd"].str();
         ie.s.created = e["created"].integer();
         ie.s.updated = e["updated"].integer();
+        ie.s.archived = e["archived"].integer();
         ie.s.message_count = (size_t)std::max<int64_t>(0, e["messages"].integer());
         ie.s.cost = e["cost"].number();
         ie.size = (uint64_t)std::max<int64_t>(0, e["size"].integer());
@@ -903,6 +907,7 @@ void SessionStore::save_index() const {
         if (!ie.s.cwd.empty() && ie.s.cwd != "/") e["cwd"] = ie.s.cwd;
         e["created"] = (double)ie.s.created;
         e["updated"] = (double)ie.s.updated;
+        if (ie.s.archived) e["archived"] = (double)ie.s.archived;
         e["messages"] = (double)ie.s.message_count;
         e["cost"] = ie.s.cost;
         e["size"] = (double)ie.size;
@@ -1473,6 +1478,7 @@ std::vector<SessionSummary> SessionStore::list() const {
         s.cwd = j["cwd"].str();
         s.created = j["time"]["created"].integer();
         s.updated = j["time"]["updated"].integer();
+        s.archived = j["time"]["archived"].integer();
         s.message_count = (size_t)std::max<int64_t>(0, j["__count"].integer());
         s.cost = j["cost"].number();
         IndexEntry& ie = index_[key];

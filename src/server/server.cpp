@@ -2573,8 +2573,10 @@ void Server::handle(int fd) {
         if (m == "GET") {
             Json arr = Json::array();
             long limit = atol(req.param("limit").c_str());
+            const bool put_away = req.param("archived") != "false";
             for (const auto& s : e.list_sessions(req.param("children") == "true")) {
                 if (limit > 0 && (long)arr.size() >= limit) break;
+                if (s.archived && !put_away) continue;
                 Json j = Json::object();
                 j["id"] = s.id;
                 j["title"] = s.title;
@@ -2582,6 +2584,7 @@ void Server::handle(int fd) {
                 j["agent"] = s.agent;
                 j["model"] = s.model;
                 j["time"] = Json::object().set("created", (double)s.created).set("updated", (double)s.updated);
+                if (s.archived) j["time"]["archived"] = (double)s.archived;
                 j["messages"] = (double)s.message_count;
                 j["cost"] = s.cost;
                 j["busy"] = e.busy(s.id);
@@ -2611,6 +2614,7 @@ void Server::handle(int fd) {
         if (m == "DELETE") { json(fd, Json(e.delete_session(sid))); return; }
         if (m == "PATCH") {
             if (body["title"].is_string()) e.rename_session(sid, body["title"].str());
+            if (body["archived"].is_bool()) e.archive_session(sid, body["archived"].boolean());
             if (body["agent"].is_string()) e.set_session_agent(sid, body["agent"].str());
             std::string mr = model_ref(body["model"]);
             if (!mr.empty() && !e.set_session_model(sid, mr)) { error(fd, 400, "unknown model " + mr); return; }

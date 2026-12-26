@@ -17205,6 +17205,36 @@ TEST(api_v2_requests) {
     marks = call_json("GET", "/config", "");
     CHECK(marks["favorite_models"].dump() == "[\"fake/m\"]" && marks["pinned_sessions"][0].str() == sid);
     CHECK(!Config::toggle(e.config().favorite_models, "fake/m") && e.config().favorite_models.empty());
+    // Archived: out of the lists that ask for it, its time kept in the file,
+    // and back once it is written in again.
+    int64_t was = 0, now = 0;
+    e.with_session(sid, [&](const SessionInfo& x) { was = x.updated; });
+    call_json("PATCH", "/api/session/" + sid, "{\"archived\":true}");
+    auto listed = [&](const std::string& query) {
+        Json got = call_json("GET", "/api/session" + query, "");
+        for (const auto& x : got["data"].elements())
+            if (x["id"].str() == sid) return x["time"]["archived"].integer() > 0 ? 2 : 1;
+        return 0;
+    };
+    CHECK_EQ(listed(""), 2);
+    CHECK_EQ(listed("?archived=true"), 2);
+    CHECK_EQ(listed("?archived=false"), 0);
+    CHECK(call_json("GET", "/session?archived=false", "").dump().find(sid) == std::string::npos);
+    CHECK(call_json("GET", "/session", "").dump().find(sid) != std::string::npos);
+    e.flush_saves();
+    SessionInfo kept;
+    CHECK(e.sessions_store().load(sid, kept) && kept.archived > 0);
+    e.with_session(sid, [&](const SessionInfo& x) { now = x.updated; });
+    CHECK_EQ(now, was);
+    call_json("PATCH", "/session/" + sid, "{\"archived\":false}");
+    CHECK_EQ(listed("?archived=false"), 1);
+    CHECK(e.archive_session(sid, true));
+    PromptInput again;
+    again.session_id = sid;
+    again.text = "Still there?";
+    CHECK(e.prompt(again));
+    CHECK_EQ(listed("?archived=false"), 1);
+    for (int i = 0; i < 100 && e.busy(sid); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(call_json("POST", "/reload", "").boolean());
 
     Json diff = get("/api/session/" + sid + "/diff", "GET /api/session/{sessionID}/diff");

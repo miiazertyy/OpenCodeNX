@@ -313,7 +313,8 @@ private:
     void send(const std::string& text);
     void run_slash(const std::string& line);
     void open_palette();
-    void open_sessions(bool refresh = true);
+    void open_sessions(bool refresh = true, bool archived = false);
+    void put_away(const std::string& id, bool on);   // archive a session, or take it back
     // OpenCode's session commands (app_session.cpp).
     void open_doc(const std::string& title, const std::string& sub, const std::string& md);
     void draw_doc(DocModal& d);

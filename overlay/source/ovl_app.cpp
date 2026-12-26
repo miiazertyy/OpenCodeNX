@@ -518,7 +518,7 @@ void App::refresh_agent_lists() {
     if (!shown_) return;
     if (in_chat()) refresh_session();
     else if (now_ >= list_retry_at_)
-        request("GET", agent_url("/session?limit=15"), "", tok, [this](Reply& r) {
+        request("GET", agent_url("/session?limit=15&archived=false"), "", tok, [this](Reply& r) {
             // Unanswered, it's asked again a little later rather than at
             // every poll: each request left waiting costs the agent a thread.
             list_retry_at_ = r.error == "no answer in time" ? now_ + 15000 : 0;

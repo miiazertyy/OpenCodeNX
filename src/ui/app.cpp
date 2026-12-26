@@ -2449,13 +2449,30 @@ void App::draw_toasts() {
     int lh = g_.line_h();
     int y = h_ - status_h() - input_h_ - 12;
     for (auto it = toasts_.rbegin(); it != toasts_.rend(); ++it) {
-        int tw = std::min(g_.width(it->msg), w_ / 2);
-        int bw = tw + 36, bh = lh + 16;
+        // At most 60 characters wide, as in OpenCode, on as many rows as it takes.
+        LayoutCtx ctx = layout_ctx(std::min(60 * g_.char_w(), w_ * 3 / 5));
+        std::vector<Line> lines;
+        wrap(ctx, {run(it->msg, th.text)}, Line{}, lines);
+        int tw = 0;
+        for (const auto& l : lines) {
+            int lw = 0;
+            for (const auto& r : l.runs) lw += g_.width(r.text);
+            tw = std::max(tw, lw);
+        }
+        int bw = tw + 36, bh = lh * std::max(1, (int)lines.size()) + 16;
         y -= bh;
         int x = w_ - bw - 20;
         g_.fill(x, y, bw, bh, th.element);
         g_.fill(x, y, 3, bh, it->color);
-        g_.text(x + 20, y + 8, it->msg, th.text, kRegular, tw);
+        int ty = y + 8;
+        for (const auto& l : lines) {
+            int tx = x + 20;
+            for (const auto& r : l.runs) {
+                g_.text(tx, ty, r.text, th.text);
+                tx += g_.width(r.text);
+            }
+            ty += lh;
+        }
         y -= 8;
     }
 }
@@ -3605,7 +3622,7 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
                                          "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
                                          "files", "edit", "changes", "tasks", "sidebar", "btw", "timeline", "fork", "find", "skills",
-                                         "mcps", "stats", "status", "pair", "settings", "update", "reload", "exit"};
+                                         "mcps", "archive", "stats", "status", "pair", "settings", "update", "reload", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

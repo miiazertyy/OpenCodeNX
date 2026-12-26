@@ -125,7 +125,7 @@ std::string finish_of(const std::string& f) {
 
 struct Basic {
     std::string id, title, parent, agent, model, cwd;
-    int64_t created = 0, updated = 0;
+    int64_t created = 0, updated = 0, archived = 0;
     double cost = 0;
     llm::Usage tokens;
 };
@@ -144,6 +144,7 @@ Json session_info(const Basic& s, bool busy) {
     t["created"] = (double)s.created;
     t["updated"] = (double)std::max(s.created, s.updated);
     if (busy) t["busy"] = (double)std::max(s.created, s.updated);
+    if (s.archived) t["archived"] = (double)s.archived;
     j["time"] = t;
     if (!s.title.empty()) j["title"] = s.title;
     j["location"] = location(s.cwd);
@@ -160,6 +161,7 @@ Basic basic(const SessionSummary& s) {
     b.cwd = s.cwd;
     b.created = s.created;
     b.updated = s.updated;
+    b.archived = s.archived;
     b.cost = s.cost;
     return b;
 }
@@ -174,6 +176,7 @@ Basic basic(const SessionInfo& s) {
     b.cwd = s.cwd;
     b.created = s.created;
     b.updated = s.updated;
+    b.archived = s.archived;
     b.cost = s.cost;
     b.tokens = s.tokens;
     return b;
@@ -670,7 +673,7 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
     // parts: "session", ...
     if (parts.size() == 1 && m == "GET") {
         std::string search = to_lower(q.get("search")), parent = q.get("parentID"), dir = q.get("directory"),
-                    project = q.get("project"), cursor = q.get("cursor"), order = q.get("order");
+                    project = q.get("project"), cursor = q.get("cursor"), order = q.get("order"), archived;
         size_t offset = 0, limit = kSessionsPage;
         if (!cursor.empty()) {
             Json c = Json::parse_or(unb64url(cursor));
@@ -682,21 +685,20 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
             parent = c["parentID"].str();
             dir = c["directory"].str();
             project = c["project"].str();
+            archived = c["archived"].str();
         } else if (q.has("limit")) {
             long l = strtol(q.get("limit").c_str(), nullptr, 10);
             if (l < 1) { put(out, 400, invalid("limit must be a positive number", "limit")); return true; }
             limit = (size_t)l;
         }
-        if (q.get("archived") == "true") {
-            put(out, 200, Json::object().set("data", Json::array()).set("cursor", Json::object()));
-            return true;
-        }
+        if (cursor.empty() && q.has("archived")) archived = q.get("archived");
         std::vector<SessionSummary> all = e.list_sessions(true);
         if (order == "asc") std::reverse(all.begin(), all.end());
         std::vector<std::string> busy = e.busy_ids();
         std::vector<const SessionSummary*> keep;
         for (const auto& s : all) {
             if (parent == "null" && !s.parent_id.empty()) continue;
+            if (!archived.empty() && (s.archived != 0) != (archived == "true")) continue;
             if (!parent.empty() && parent != "null" && s.parent_id != parent) continue;
             if (!dir.empty() && dir_of(s.cwd) != dir) continue;
             if (!project.empty() && project_id(s.cwd) != project) continue;
@@ -716,6 +718,7 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
                               .set("parentID", parent)
                               .set("directory", dir)
                               .set("project", project)
+                              .set("archived", archived)
                               .dump());
         };
         if (offset > 0) cur["previous"] = enc(offset > limit ? offset - limit : 0);
@@ -778,6 +781,7 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
         }
         if (m == "PATCH") {
             if (body["title"].is_string()) e.rename_session(sid, body["title"].str());
+            if (body["archived"].is_bool()) e.archive_session(sid, body["archived"].boolean());
             none(out);
             return true;
         }

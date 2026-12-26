@@ -798,6 +798,7 @@ std::vector<SessionSummary> Engine::merge_sessions(std::vector<SessionSummary> a
             const SessionInfo& m = it->second->info;
             s.title = m.title;
             s.updated = m.updated;
+            s.archived = m.archived;
             s.message_count = m.messages.size();
             s.cost = m.cost;
             s.agent = m.agent;
@@ -882,6 +883,19 @@ bool Engine::rename_session(const std::string& id, const std::string& title) {
     r->info.title = trim(title).empty() ? r->info.title : trim(title);
     r->info.title_generated = true;
     touch(*r);
+    emit_session(r->info);
+    return true;
+}
+
+bool Engine::archive_session(const std::string& id, bool on) {
+    Lock lk(mu_);
+    SessionRt* r = rt(id);
+    if (!r) return false;
+    if ((r->info.archived != 0) == on) return true;
+    r->info.archived = on ? now_ms() : 0;
+    int64_t updated = r->info.updated;   // put away, not written in
+    touch(*r);
+    r->info.updated = updated;
     emit_session(r->info);
     return true;
 }
@@ -1235,6 +1249,10 @@ bool Engine::prompt(const PromptInput& in, std::string* err) {
     if (r->info.lean && !r->info.log_gen) {   // start_log failed as it opened
         if (err) *err = "The SD card didn't take a change to this chat's file: is it full?";
         return false;
+    }
+    if (r->info.archived) {   // written in again: back in the lists
+        r->info.archived = 0;
+        emit_session(r->info);
     }
     PromptInput q = in;
     q.queue_id = new_id("que");

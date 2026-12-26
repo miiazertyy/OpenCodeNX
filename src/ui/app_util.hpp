@@ -41,7 +41,7 @@ inline std::string ago(int64_t ms) {
     if (s < 60) return T("just now");
     if (s < 3600) return T("{0} min ago", {std::to_string(s / 60)});
     if (s < 86400) return T("{0} h ago", {std::to_string(s / 3600)});
-    return T("{0} days ago", {std::to_string(s / 86400)});
+    return count_text((size_t)(s / 86400), T("{0} day ago"), T("{0} days ago"));
 }
 
 inline std::string capitalize(std::string s) {

@@ -69,6 +69,7 @@ std::string session_line(const SessionSummary& s, const std::string& current) {
     std::string l = s.id + "  " + (s.title.empty() ? "(untitled)" : s.title) + "  · " + iso_time(s.updated) + " · " +
                     std::to_string(s.message_count) + " messages · " + (s.cwd.empty() ? "/" : s.cwd);
     if (!s.parent_id.empty()) l += " · subagent of " + s.parent_id;
+    if (s.archived) l += " · archived";
     if (s.id == current) l += " · this session";
     return l;
 }

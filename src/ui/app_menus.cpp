@@ -193,6 +193,8 @@ void App::run_slash(const std::string& line) {
     } else if (name == "btw") {
         if (!args.empty()) ask_aside(args);
         else ask_text(T("A side question (not added to the chat)"), "", false, [this](const std::string& t) { ask_aside(trim(t)); });
+    } else if (name == "archive") {
+        put_away(sid_, true);
     } else if (name == "timeline") {
         open_timeline();
     } else if (name == "stats") {
@@ -293,6 +295,7 @@ void App::open_palette() {
                item("new", T("New session"), "/new"),
                item("sessions", T("Switch session"), T("Y  /sessions")),
                item("rename", T("Rename session"), "/rename"),
+               item("archive", T("Archive session"), "/archive"),
                item("timeline", T("Jump to message"), "/timeline"),
                item("find", T("Find in session"), "/find"),
                item("btw", T("Ask a side question"), "/btw"),
@@ -331,6 +334,7 @@ void App::open_palette() {
         if (id == "new") new_session();
         else if (id == "sessions") open_sessions();
         else if (id == "rename") rename_session();
+        else if (id == "archive") put_away(sid_, true);
         else if (id == "timeline" || id == "find" || id == "btw" || id == "fork" || id == "skills" || id == "mcps" || id == "pair" ||
                  id == "stats" || id == "status" || id == "reload")
             run_slash("/" + id);
@@ -371,14 +375,26 @@ void App::refresh_sessions() {
     });
 }
 
-void App::open_sessions(bool refresh) {
+void App::put_away(const std::string& id, bool on) {
+    if (id.empty() || !eng_.archive_session(id, on)) return;
+    if (on) {
+        close_tab(id);
+        if (id == sid_) new_session();
+    }
+    toast(on ? T("Archived: it comes back when you write in it") : T("Back in the sessions"), th_->success);
+}
+
+// archived: the list of those put away, opened from the end of the sessions.
+void App::open_sessions(bool refresh, bool archived) {
     ListModal l;
-    l.title = T("Sessions");
-    l.tag = "sessions";
-    ListItem nw;
-    nw.id = "new";
-    nw.label = T("+ New session");
-    l.items.push_back(nw);
+    l.title = archived ? T("Archived sessions") : T("Sessions");
+    l.tag = archived ? "archived" : "sessions";
+    if (!archived) {
+        ListItem nw;
+        nw.id = "new";
+        nw.label = T("+ New session");
+        l.items.push_back(nw);
+    }
     // What is known shows at once: reading the folder took seconds with
     // many chats on the SD card, and the app froze meanwhile. It is read
     // again off the UI thread, and the list comes back with what it found.
@@ -390,7 +406,10 @@ void App::open_sessions(bool refresh) {
     const auto& pins = eng_.config().pinned_sessions;
     auto pinned = [&](const std::string& id) { return std::find(pins.begin(), pins.end(), id) != pins.end(); };
     std::stable_partition(list.begin(), list.end(), [&](const SessionSummary& s) { return pinned(s.id); });
+    size_t away = 0;
     for (const auto& s : list) {
+        away += s.archived != 0;
+        if ((s.archived != 0) != archived) continue;
         ListItem it;
         it.id = s.id;
         if (pinned(s.id)) it.badge = T("Pinned");
@@ -407,6 +426,19 @@ void App::open_sessions(bool refresh) {
         if (s.id == sid_) sel = (int)l.items.size();
         l.items.push_back(it);
     }
+    if (!archived && away) {
+        ListItem a;
+        a.id = "archived";
+        a.label = T("Archived sessions");
+        a.detail = std::to_string(away);
+        l.items.push_back(a);
+    }
+    if (archived && !away) {
+        ListItem n;
+        n.note = true;
+        n.label = T("Nothing is archived.");
+        l.items.push_back(n);
+    }
     if (!fresh && sessions_reading_) {
         ListItem n;
         n.note = true;
@@ -416,28 +448,43 @@ void App::open_sessions(bool refresh) {
     l.sel = sel;
     l.on_pick = [this](const ListItem& it) {
         if (it.id == "new") new_session();
+        else if (it.id == "archived") open_sessions(false, true);
         else show_session(it.id);
     };
-    l.x_label = T("Delete");
-    l.on_x = [this](const ListItem& it) {
-        if (it.id == "new") return;
-        std::string id = it.id;
-        confirm(T("Delete session?"), T("**{0}** and its history will be deleted.", {it.label}), [this, id] {
-            eng_.delete_session(id);
-            close_tab(id);
-            if (id == sid_) new_session();
-            open_sessions();
-        });
+    l.x_label = T("Archive or delete");
+    l.on_x = [this, archived](const ListItem& it) {
+        if (it.id == "new" || it.id == "archived") return;
+        ListModal o;
+        o.title = it.label;
+        ListItem a;
+        a.id = "archive";
+        a.label = archived ? T("Take out of the archive") : T("Archive");
+        a.detail = archived ? "" : T("Out of the list until you write in it again");
+        ListItem d;
+        d.id = "delete";
+        d.label = T("Delete");
+        d.detail = T("With its history, for good");
+        o.items = {a, d};
+        o.on_pick = [this, id = it.id, archived](const ListItem& pick) {
+            if (pick.id == "archive") put_away(id, !archived);
+            else {
+                eng_.delete_session(id);
+                close_tab(id);
+                if (id == sid_) new_session();
+            }
+            open_sessions(true, archived);
+        };
+        push_list(std::move(o));
     };
     l.plus_label = T("Pin");
     l.on_plus = [this] { toggle_mark(eng_.config().pinned_sessions, true); };
     l.y_label = T("Rename");
-    l.on_y = [this](const ListItem& it) {
-        if (it.id == "new") return;
+    l.on_y = [this, archived](const ListItem& it) {
+        if (it.id == "new" || it.id == "archived") return;
         std::string id = it.id;
-        ask_text(T("Rename session"), it.label, false, [this, id](const std::string& t) {
+        ask_text(T("Rename session"), it.label, false, [this, id, archived](const std::string& t) {
             if (!trim(t).empty()) eng_.rename_session(id, trim(t));
-            open_sessions();
+            open_sessions(true, archived);
         });
     };
     push_list(std::move(l));
@@ -597,7 +644,7 @@ void App::toggle_mark(std::vector<std::string>& list, bool sessions) {
     auto vis = visible_items(l);
     if (std::find(vis.begin(), vis.end(), l.sel) == vis.end()) return;
     const std::string id = l.items[(size_t)l.sel].id, filter = l.filter;
-    if (id.empty() || (sessions ? id == "new" : id.back() == ':' || starts_with(id, "custom:"))) return;
+    if (id.empty() || (sessions ? id == "new" || id == "archived" : id.back() == ':' || starts_with(id, "custom:"))) return;
     Config::toggle(list, id);
     save_state();
     modals_.pop_back();

@@ -383,6 +383,10 @@ select.sel { width: auto; height: 28px; font-size: 13px; padding: 0 28px 0 10px;
 #hlist .gh { height: auto; padding: 24px 8px 6px; margin: 0; font-size: 13px; color: var(--muted); font-weight: var(--w-medium); display: flex; align-items: center; }
 #hlist .gh:first-child { padding-top: 12px; }
 #hlist .gh .sp { flex: 1; }
+button.gh.arch { width: 100%; gap: 6px; text-align: left; cursor: pointer; }
+button.gh.arch:hover { color: var(--text); }
+button.gh.arch .c { color: var(--faint); font-weight: var(--w-regular, 400); }
+button.gh.arch svg { width: 14px; height: 14px; }
 .hnewb { height: 24px; display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 13px; font-weight: var(--w-regular); transition: background-color .15s, color .15s; }
 .hnewb:hover { background: var(--hover); color: var(--text); }
 .hr { position: relative; height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 12px; border-radius: 6px; cursor: pointer; transition: background-color .15s; }
@@ -1095,6 +1099,7 @@ if (LANG.code !== "en") {
 }
 // ─── Icons (OpenCode's icon set) ────────────────────────────────────────────
 const ICONS = {
+  "archive": ["0 0 16 16", "<path d=\"M2.5 5.5V13.5H13.5V5.5M2.5 5.5H1.5V2.5H14.5V5.5H13.5M2.5 5.5H13.5M6.5 7.5H9.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/>"],
   "arrow-left": ["0 0 16 16", "<g transform=\"rotate(270 8 8)\"><path d=\"M8 12.5V3.5M11.5 7L8 3.5L4.5 7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" stroke=\"currentColor\"/></g>"],
   "sliders": ["0 0 16 16", "<path d=\"M7.5 11.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0ZM12.5 4.5a2 2 0 1 1-4 0a2 2 0 0 1 4 0Z\" stroke=\"currentColor\"/><path d=\"M1.5 4.5H8.5M12.5 4.5H14.5M1.5 11.5H3.5M7.5 11.5H14.5\" stroke=\"currentColor\" stroke-linecap=\"round\"/>"],
   "mcp": ["0 0 20 20", "<g><path d=\"M0.972656 9.37176L9.5214 1.60019C10.7018 0.527151 12.6155 0.527151 13.7957 1.60019C14.9761 2.67321 14.9761 4.41295 13.7957 5.48599L7.3397 11.3552\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M7.42871 11.2747L13.7957 5.48643C14.9761 4.41338 16.8898 4.41338 18.0702 5.48643L18.1147 5.52688C19.2951 6.59993 19.2951 8.33966 18.1147 9.4127L10.3831 16.4414C9.98966 16.7991 9.98966 17.379 10.3831 17.7366L11.9707 19.1799\" stroke=\"currentColor\" stroke-linecap=\"round\"/><path d=\"M11.6587 3.54346L5.33619 9.29119C4.15584 10.3642 4.15584 12.1039 5.33619 13.177C6.51649 14.25 8.43019 14.25 9.61054 13.177L15.9331 7.42923\" stroke=\"currentColor\" stroke-linecap=\"round\"/></g>"],
@@ -1971,7 +1976,21 @@ function dayGroup(ms) {
   if (ms >= start - 6 * 86400000) return tr("Previous 7 days");
   return d.getFullYear() === now.getFullYear() ? tr("Older") : String(d.getFullYear());
 }
-function topSessions() { return S.sessions.filter(s => !s.parentID).sort((a, b) => b.time.updated - a.time.updated); }
+function topSessions() { return S.sessions.filter(s => !s.parentID && !s.time.archived).sort((a, b) => b.time.updated - a.time.updated); }
+const putAway = () => S.sessions.filter(s => !s.parentID && s.time.archived).sort((a, b) => b.time.archived - a.time.archived);
+// The archived sessions, folded at the end of a list, as in OpenCode's web app.
+function archivedHTML(list, row) {
+  if (!list.length) return "";
+  const open = !!S.showArchived;
+  return `<button class="gh arch" data-arch aria-expanded="${open}">${tr("Archived")}<span class="c">${list.length}</span>${icon(open ? "chevron-down" : "chevron-right")}</button>` + (open ? list.map(row).join("") : "");
+}
+function toggleArchived() { S.showArchived = !S.showArchived; renderSessions(); }
+function archive(id, on) {
+  const s = S.sessions.find(s => s.id === id);
+  if (!s) return;
+  api("PATCH", `/session/${id}`, { archived: on }).then(() => toast(on ? tr("Archived: it comes back when you write in it") : tr("Back in the sessions"), "success")).catch(fail);
+  if (on) { if (S.tabs.includes(id)) closeTab(id); else if (id === S.sid) showHome(); }
+}
 function grouped(list, row) {
   let h = "", last = "";
   const pin = new Set(pins());
@@ -1983,14 +2002,15 @@ function grouped(list, row) {
   }
   return h;
 }
+const isArchived = id => { const s = S.sessions.find(s => s.id === id); return !!(s && s.time.archived); };
 const rowActs = id => `<span class="acts"><button class="ib sm" data-act="rename" data-id="${esc(id)}" title="${tr("Rename")}">${icon("edit")}</button>` +
+  `<button class="ib sm" data-act="archive" data-id="${esc(id)}" title="${isArchived(id) ? tr("Take out of the archive") : tr("Archive")}">${icon(isArchived(id) ? "reset" : "archive")}</button>` +
   `<button class="ib sm" data-act="delete" data-id="${esc(id)}" title="${tr("Delete")}">${icon("trash")}</button></span>`;
 function renderSessions() {
-  const list = topSessions();
-  $("#sessions").innerHTML = list.length ? grouped(list, s =>
+  const list = topSessions(), row = s =>
     `<div class="sr${s.id === S.sid && S.view === "session" ? " on" : ""}" data-id="${esc(s.id)}" title="${esc(projectName(s.cwd))} · ${relTime(s.time.updated)}">` +
-    `<span class="t">${esc(s.title || tr("Untitled"))}</span>${S.busy[s.id] && S.activity[s.id] ? `<span class="sa">${esc(trServer(S.activity[s.id]))}</span>` : ""}${markHTML(s.id)}${rowActs(s.id)}</div>`) :
-    `<div class="hempty">${tr("No sessions yet.")}</div>`;
+    `<span class="t">${esc(s.title || tr("Untitled"))}</span>${S.busy[s.id] && S.activity[s.id] ? `<span class="sa">${esc(trServer(S.activity[s.id]))}</span>` : ""}${markHTML(s.id)}${rowActs(s.id)}</div>`;
+  $("#sessions").innerHTML = (list.length ? grouped(list, row) : `<div class="hempty">${tr("No sessions yet.")}</div>`) + archivedHTML(putAway(), row);
   renderTabs();
   if (S.view === "home") renderHome();
   $("#autobtn").classList.toggle("on", S.view === "automations");
@@ -2048,11 +2068,13 @@ function renderHome() {
   $("#projects").innerHTML = `<button class="pr${!S.project ? " on" : ""}" data-p="">${icon("sessions-stack")}<span class="n">${tr("All sessions")}</span><span class="c">${all.length}</span></button>` +
     [...projects].sort((a, b) => b[1] - a[1]).map(([c, n]) => `<button class="pr${S.project === c ? " on" : ""}" data-p="${esc(c)}" title="${esc(disp(c))}">${avatar(c)}<span class="n">${esc(placeName(c) || projectName(c))}</span><span class="c">${n}</span></button>`).join("");
   const q = $("#hsearch").value.toLowerCase();
-  const list = all.filter(s => (!S.project || (s.cwd || "/") === S.project) && (!q || (s.title || "").toLowerCase().includes(q)));
+  const shown = s => (!S.project || (s.cwd || "/") === S.project) && (!q || (s.title || "").toLowerCase().includes(q));
+  const list = all.filter(shown);
   const nb = `<span class="sp"></span><button class="hnewb" data-hnew>${icon("edit")}${tr("New session")}</button>`;
-  $("#hlist").innerHTML = list.length ? grouped(list, s => `<div class="hr" data-id="${esc(s.id)}">${avatar(s.cwd)}<span class="t">${esc(s.title || tr("Untitled"))}</span>` +
-    `<span class="m">${esc(placeName(s.cwd) || projectName(s.cwd))}</span>${markHTML(s.id)}<span class="w">${relTime(s.time.updated)}</span>${rowActs(s.id)}</div>`).replace("</div>", nb + "</div>") :
-    `<div class="gh">${tr("Today")}${nb}</div><div class="hempty">${q ? tr("No sessions match.") : tr("No sessions yet. Start one with “New session”.")}</div>`;
+  const row = s => `<div class="hr" data-id="${esc(s.id)}">${avatar(s.cwd)}<span class="t">${esc(s.title || tr("Untitled"))}</span>` +
+    `<span class="m">${esc(placeName(s.cwd) || projectName(s.cwd))}</span>${markHTML(s.id)}<span class="w">${relTime(s.time.updated)}</span>${rowActs(s.id)}</div>`;
+  $("#hlist").innerHTML = (list.length ? grouped(list, row).replace("</div>", nb + "</div>") :
+    `<div class="gh">${tr("Today")}${nb}</div><div class="hempty">${q ? tr("No sessions match.") : tr("No sessions yet. Start one with “New session”.")}</div>`) + archivedHTML(putAway().filter(shown), row);
 }
 function renderStatus() {
   const s = cur();
@@ -2439,7 +2461,7 @@ const CLIENT_CMDS = [
   ["new", tr("Start a new session")], ["home", tr("Go home")], ["sessions", tr("Show sessions")], ["search", tr("Search sessions, commands and settings")],
   ["models", tr("Switch model")], ["agents", tr("Switch agent")], ["variants", tr("Switch model variant")], ["effort", tr("How much the model reasons")],
   ["undo", tr("Undo the last message and its file changes")], ["redo", tr("Redo")], ["compact", tr("Summarize to free context")], ["fork", tr("Fork the session")],
-  ["export", tr("Download as Markdown")], ["rename", tr("Rename the session")], ["connect", tr("Providers & API keys")], ["open", tr("Open a folder")],
+  ["export", tr("Download as Markdown")], ["rename", tr("Rename the session")], ["archive", tr("Archive the session")], ["connect", tr("Providers & API keys")], ["open", tr("Open a folder")],
   ["theme", tr("Change the theme")], ["settings", tr("Settings")],
   ["btw", tr("A side question (not added to the chat)")], ["timeline", tr("Jump to message")], ["skills", tr("Skills")], ["mcps", tr("MCP servers")],
   ["plugins", tr("Plugins")], ["stats", tr("Usage statistics")], ["status", tr("Status")], ["pair", tr("Phone & PC")], ["reload", tr("Read the settings again")], ["thinking", tr("Switch model variant (show/hide: thinking text)")], ["details", tr("Toggle tool details")],
@@ -2564,6 +2586,7 @@ async function runCommand(name, args) {
     case "fork": return openFork();
     case "btw": case "aside": return aside(args);
     case "timeline": return openTimeline();
+    case "archive": return S.sid ? archive(S.sid, true) : undefined;
     case "skills": return openSkills();
     case "mcps": case "mcp": case "plugins": return openSettings("extensions");
     case "pair": return openSettings("devices");
@@ -4085,6 +4108,7 @@ function sessionMenu(anchor) {
   openMenu(anchor, [
     { label: tr("Rename"), icon: "edit", act: () => rename(s.id) },
     { label: pinned ? tr("Unpin") : tr("Pin"), icon: "pin", act: () => setPinned(s.id, !pinned) },
+    { label: s.time.archived ? tr("Take out of the archive") : tr("Archive"), icon: "archive", act: () => archive(s.id, !s.time.archived) },
     { label: tr("Fork"), icon: "fork", act: fork },
     { label: tr("Compact"), icon: "collapse", act: compact, d: tr("Summarize to free context") },
     { label: tr("Undo last message"), icon: "reset", act: undo },
@@ -4328,7 +4352,8 @@ $("#tabs").onclick = e => {
 };
 function onSessionRow(e) {
   const a = e.target.closest("[data-act]");
-  if (a) { e.stopPropagation(); return a.dataset.act === "rename" ? rename(a.dataset.id) : removeSession(a.dataset.id); }
+  if (a) { e.stopPropagation(); return a.dataset.act === "rename" ? rename(a.dataset.id) : a.dataset.act === "archive" ? archive(a.dataset.id, !isArchived(a.dataset.id)) : removeSession(a.dataset.id); }
+  if (e.target.closest("[data-arch]")) return toggleArchived();
   const row = e.target.closest("[data-id]");
   if (row) openSession(row.dataset.id);
 }
