@@ -159,6 +159,14 @@ $(SIZE_OBJS): CXXFLAGS += -Os
 awk_%.o nghttp2_%.o ssh2_%.o: CFLAGS += -Os
 LDFLAGS   = -specs=$(DEVKITPRO)/libnx/switch.specs -g $(OPT) $(ARCH) -Wl,--gc-sections -Wl,-Map,$(notdir $*.map)
 
+# The graphics driver (Mesa), the fonts' libraries and libpng, without their
+# exception tables (.eh_frame, about 640 KB of the NRO): none of them catches
+# an exception or calls back into code that throws one. The link finds these
+# copies first (-Lslim).
+SLIM_LIBS := EGL glapi drm_nouveau harfbuzz freetype png16
+SLIM      := $(SLIM_LIBS:%=slim/lib%.a)
+LDFLAGS   += -Lslim
+
 LIBS     := $(shell $(PORTLIBS)/bin/aarch64-none-elf-pkg-config --libs sdl2 SDL2_ttf libcurl) -llzma -lbz2 -lz -lnx
 LIBDIRS  := $(PORTLIBS) $(LIBNX)
 
@@ -308,7 +316,11 @@ DEPENDS := $(OFILES:.o=.d)
 all: $(OUTPUT).nro
 
 $(OUTPUT).nro: $(OUTPUT).elf $(OUTPUT).nacp
-$(OUTPUT).elf: $(OFILES)
+$(OUTPUT).elf: $(OFILES) $(SLIM)
+
+slim/%.a: $(PORTLIBS)/lib/%.a
+	@mkdir -p slim
+	@$(PREFIX)objcopy -R .eh_frame -R .rela.eh_frame $< $@
 
 $(OFILES_SRC): $(HFILES_BIN)
 
