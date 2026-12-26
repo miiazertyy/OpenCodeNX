@@ -208,6 +208,7 @@ std::vector<Found> discover(int wait_ms) {
     return out;
 }
 
+// "http://host:port/auth/connect/CODE" (the console's link), the older
 // "http://host:port/#pair=CODE", "host:port" or "host" → base URL, host, port.
 bool parse_url(const std::string& in, std::string& base, std::string& host, int& port) {
     std::string s = in;
@@ -231,6 +232,12 @@ bool parse_url(const std::string& in, std::string& base, std::string& host, int&
 }
 
 std::string code_from(const std::string& url) {
+    size_t link = url.find("/auth/connect/");
+    if (link != std::string::npos) {
+        std::string c = url.substr(link + 14);
+        size_t end = c.find_first_of("?#/");
+        return end == std::string::npos ? c : c.substr(0, end);
+    }
     size_t at = url.find("pair=");
     if (at == std::string::npos) return "";
     std::string c = url.substr(at + 5);
@@ -888,7 +895,7 @@ int client_main(const std::vector<std::string>& args, const std::atomic<bool>* s
             found = discover(1500);
             if (found.empty()) {
                 fprintf(stderr, "No console answered. Is OpenCodeNX's Phone & PC server on? Or run\n"
-                                "  opencodenx runner http://CONSOLE-IP:4096/#pair=CODE\nwith the address under its QR code.\n");
+                                "  opencodenx runner http://CONSOLE-IP:4096/auth/connect/CODE\nwith the link under its QR code.\n");
                 return 1;
             }
         }

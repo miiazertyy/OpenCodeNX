@@ -54,10 +54,11 @@ public:
     // keeps a token. Paired devices are saved in <data>/devices.json.
     bool auth_required() const;
     std::string pairing_code();                 // e.g. "7KQ4-M2XD", renewed after use or 10 minutes
-    std::string pair_url(const std::string& extra = "");   // url() + #pair=CODE[&extra]
-    // What OpenCode's phone app scans (OpenCode's own `opencode pair` code):
-    // {"code": the pairing code, "urls": [this server]}.
-    std::string app_pair_payload();
+    // With sign-in on, OpenCode's own pairing link, url() + auth/connect/CODE
+    // [?extra]: OpenCode's phone app takes it (scanned or typed), and a
+    // browser that opens it goes on to the WebUI signed in. Without, url()
+    // [#extra].
+    std::string pair_url(const std::string& extra = "");
     // Trades a code for a device token; "" when the code is wrong.
     std::string pair(const std::string& code, const std::string& device_name);
     void renew_pairing_code();

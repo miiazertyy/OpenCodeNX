@@ -108,7 +108,6 @@ public:
     Json console_st_;
     bool console_have_ = false;
     std::atomic<bool> console_reading_{false};
-    bool phone_app_qr_ = false;   // Phone & PC shows the QR code for OpenCode's phone app
     // The report for help: 0 none yet, 1 being made (a thread), 2 made.
     std::atomic<int> report_state_{0};
     std::mutex report_mu_;

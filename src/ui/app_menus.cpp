@@ -1452,11 +1452,9 @@ void App::open_phone() {
         // A PC pairs with the code even when browsers need no sign-in.
         l.items.push_back(note(server_->auth_required() ? T("Code to type instead") : T("Code for a PC"), server_->pairing_code()));
         l.items.push_back(item("renew", T("New code"), T("the old one stops working")));
-        l.items.push_back(item("app-qr", T("OpenCode's phone app"),
-                               phone_app_qr_ ? T("the QR code is for it now: in the app, add a server and scan it")
-                                             : T("show the QR code to scan in it")));
-        l.items.back().has_color = true;
-        l.items.back().color = phone_app_qr_ ? th_->success : th_->border;
+        // The QR code's link is OpenCode's own pairing link: OpenCode's phone
+        // app takes it, scanned or typed in its "pairing link" field.
+        if (server_->auth_required()) l.items.push_back(note(T("OpenCode's phone app: scan the code, or type"), server_->pair_url()));
         if (platform::is_switch()) {
             l.items.push_back(item("chat-closed", T("Chat with OpenCodeNX closed"), cfg.chat_when_closed ? T("on") : T("off")));
             l.items.back().has_color = true;
@@ -1479,9 +1477,9 @@ void App::open_phone() {
         for (const auto& p : pcs) l.items.push_back(item("pc:" + p.id, p.name, p.connected ? T("connected · {0}", {p.os}) : T("seen {0}", {ago(p.last_seen)})));
         l.qr = [this] {
             if (!server_ || !server_->running()) return std::string();
-            return phone_app_qr_ ? server_->app_pair_payload() : server_->pair_url();
+            return server_->pair_url();
         };
-        l.qr_caption = phone_app_qr_ ? T("Scan in OpenCode's phone app") : T("Scan with your phone");
+        l.qr_caption = T("Scan with your phone or OpenCode's app");
     }
     l.on_pick = [this](const ListItem& it) {
         auto& c = eng_.config();
@@ -1506,8 +1504,6 @@ void App::open_phone() {
             save_state();
         } else if (it.id == "renew") {
             server_->renew_pairing_code();
-        } else if (it.id == "app-qr") {
-            phone_app_qr_ = !phone_app_qr_;
         } else if (it.id == "chat-closed") {
             c.chat_when_closed = !c.chat_when_closed;
             save_state();

@@ -5,9 +5,10 @@
 // The shapes follow OpenCode's published protocol (packages/protocol,
 // openapi.json, MIT). The engine keeps OpenCode's older data model (messages
 // made of parts, the /event bus), which the WebUI uses; this file only
-// translates. The phone app pairs as OpenCode does: it scans a QR code with
-// {"code", "urls"} and redeems the code at GET /auth/connect/<code> for a
-// token it sends as the password of HTTP Basic auth (server.cpp).
+// translates. The phone app pairs as OpenCode does: it scans or takes the
+// console's link, OpenCode's own http://host:port/auth/connect/<code>, and
+// redeems the code there for a token it sends as the password of HTTP Basic
+// auth (server.cpp).
 #pragma once
 #include <cstdint>
 #include <map>

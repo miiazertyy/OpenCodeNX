@@ -535,19 +535,16 @@ void Server::renew_pairing_code() {
     pairing_code();
 }
 
+// With sign-in on, OpenCode's own pairing link (what `opencode pair`
+// prints): OpenCode's phone app reads it, scanned or pasted, and a phone's
+// browser opening it is sent on to the WebUI, signed in (the /auth/connect
+// route; extra rides along in the query and comes back in the WebUI's #).
 std::string Server::pair_url(const std::string& extra) {
-    std::string frag;
-    if (auth_required()) frag = "pair=" + clean_code(pairing_code());
-    if (!extra.empty()) frag += (frag.empty() ? "" : "&") + extra;
-    return url() + (frag.empty() ? "" : "#" + frag);
-}
-
-std::string Server::app_pair_payload() {
     std::string base = url();
+    if (!auth_required()) return base + (extra.empty() ? "" : "#" + extra);
     if (!base.empty() && base.back() == '/') base.pop_back();
-    Json urls = Json::array();
-    urls.push_back(base);
-    return Json::object().set("code", pairing_code()).set("urls", urls).dump();
+    std::string code = pairing_code();   // "7KQ4-M2XD": OpenCode's links take letters, digits, - and _
+    return base + "/auth/connect/" + code + (extra.empty() ? "" : "?" + extra);
 }
 
 // OpenCode's V2 event stream: the engine's events, translated for this
@@ -1220,10 +1217,15 @@ void Server::handle(int fd) {
         // for JSON gets its token.
         std::string accept = req.header("accept");
         if (!contains(accept, "json") && contains(accept, "text/html")) {
-            std::string c;
+            std::string c, more;
             for (char ch : dec)
                 if (isalnum((unsigned char)ch)) c += (char)toupper((unsigned char)ch);
-            respond(fd, 302, "", "text/plain", "Location: /#pair=" + c.substr(0, 16) + "\r\n");
+            // What the console's link carries besides the code (connect=...,
+            // signin=...): letters, digits and = & _ - . only, for the WebUI.
+            for (char ch : req.query)
+                if (isalnum((unsigned char)ch) || strchr("=&_-.", ch)) more += ch;
+            respond(fd, 302, "", "text/plain",
+                    "Location: /#pair=" + c.substr(0, 16) + (more.empty() ? "" : "&" + more.substr(0, 200)) + "\r\n");
             return;
         }
         std::string token = pair(dec, "OpenCode app");
@@ -1573,11 +1575,17 @@ void Server::handle(int fd) {
         json(fd, arr);
         return;
     }
+    // The link OpenCode's phone app takes (pasted, or as the QR code below),
+    // for the WebUI to show: the same one the console's QR code carries.
+    if (m == "GET" && req.path == "/pair/link") {
+        json(fd, Json::object().set("link", pair_url()).set("code", pairing_code()));
+        return;
+    }
     // The QR code OpenCode's phone app scans, for the WebUI to show.
     if (m == "GET" && req.path == "/pair/app.svg") {
         std::string svg;
         try {
-            auto q = qrcodegen::QrCode::encodeText(app_pair_payload().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            auto q = qrcodegen::QrCode::encodeText(pair_url().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
             int n = q.getSize(), b = 2;
             std::string d;
             for (int y = 0; y < n; y++)

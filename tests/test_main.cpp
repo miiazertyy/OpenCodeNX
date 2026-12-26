@@ -1998,7 +1998,14 @@ TEST(server_pairing) {
     CHECK_EQ(st, 403);
     std::string code = srv.pairing_code();
     CHECK_EQ(code.size(), (size_t)9);
-    CHECK(srv.pair_url().find("#pair=" + code.substr(0, 4) + code.substr(5)) != std::string::npos);
+    // OpenCode's own pairing link: OpenCode's phone app reads it, and a
+    // browser that opens it lands on the WebUI with the code.
+    {
+        std::string base = srv.url();
+        if (!base.empty() && base.back() == '/') base.pop_back();
+        CHECK_EQ(srv.pair_url(), base + "/auth/connect/" + code);
+        CHECK_EQ(srv.pair_url("connect=anthropic&claude=1"), base + "/auth/connect/" + code + "?connect=anthropic&claude=1");
+    }
     std::string lower = to_lower(code.substr(0, 4)) + " " + code.substr(5);   // typed loosely
     Json r = Json::parse_or(http_call(port, "POST", "/pair", "{\"code\":\"" + lower + "\",\"name\":\"Phone\"}", "", &st), Json::object());
     CHECK_EQ(st, 200);
@@ -2134,7 +2141,8 @@ TEST(runner_pc) {
 
     std::atomic<bool> stop{false};
     int rc = -1;
-    std::string url = "http://127.0.0.1:" + std::to_string(port) + "/#pair=" + srv.pairing_code();
+    // The console's link (its QR code's, OpenCode's /auth/connect/CODE).
+    std::string url = "http://127.0.0.1:" + std::to_string(port) + "/auth/connect/" + srv.pairing_code();
     std::thread pc([&] { rc = client_main({url, "--workspace", ws, "--name", "Desk"}, &stop); });
     for (int i = 0; i < 600 && !hub().connected(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
     CHECK(hub().connected());
@@ -10297,9 +10305,15 @@ int main(int argc, char** argv) {
     vfs::set_home("/switch/OpenCodeNX");
     platform::init();
     std::string only = argc > 1 ? argv[1] : "";
+    // "=a,b,c": those tests, in their usual order, in one process (to find
+    // which one leaves something behind for another).
+    std::set<std::string> several;
+    if (only.size() > 1 && only[0] == '=' && only.find(',') != std::string::npos)
+        for (const auto& n : split(only.substr(1), ',', false)) several.insert(n);
     for (auto& t : tests()) {
         // "=name" is that one test; the runner can then do several side by side.
-        if (only.size() > 1 && only[0] == '=' ? only.substr(1) != t.first : std::string(t.first).find(only) == std::string::npos) continue;
+        if (!several.empty() ? !several.count(t.first)
+            : only.size() > 1 && only[0] == '=' ? only.substr(1) != t.first : std::string(t.first).find(only) == std::string::npos) continue;
         int before = g_fail;
         t.second();
         printf("%s %s\n", g_fail == before ? "ok  " : "FAIL", t.first);
@@ -16503,10 +16517,18 @@ TEST(api_v2_phone_app) {
     if (!port) return;
     int st = 0;
 
-    // Pairing: the code the console shows, once.
-    Json payload = Json::parse_or(srv.app_pair_payload());
-    std::string code = payload["code"].str();
-    CHECK(!code.empty() && payload["urls"].size() == 1 && starts_with(payload["urls"][0].str(), "http://"));
+    // Pairing: the console's link (its QR code), read as OpenCode's app
+    // reads one: http(s)://host/auth/connect/<letters, digits, - and _>.
+    std::string link = srv.pair_url(), code;
+    {
+        size_t at = link.find("/auth/connect/");
+        CHECK(starts_with(link, "http://") && at != std::string::npos && link.find('/', 7) == at);
+        if (at != std::string::npos) code = link.substr(at + 14);
+        CHECK(!code.empty());
+        for (char ch : code) CHECK(isalnum((unsigned char)ch) || ch == '-' || ch == '_');
+    }
+    http_call(port, "GET", "/pair/link", "", "", &st);
+    CHECK_EQ(st, 401);   // the WebUI's copy of it needs a signed-in browser
     api_call(port, "GET", "/api/info", "", "", &st);
     CHECK_EQ(st, 401);
     Json tok = Json::parse_or(api_call(port, "GET", "/auth/connect/" + code, "", "", &st));
@@ -16531,6 +16553,29 @@ TEST(api_v2_phone_app) {
         for (ssize_t n; (n = recv(fd, b, sizeof b, 0)) > 0;) h2.append(b, (size_t)n);
         close(fd);
         CHECK(starts_with(h2, "HTTP/1.1 302") && contains(h2, "Location: /#pair=AB12CD34\r\n"));
+    }
+    // What the console's link carries besides the code comes back in the
+    // WebUI's # (and nothing else gets in).
+    {
+        std::string h2;
+        int fd = socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons((uint16_t)port);
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        CHECK(connect(fd, (sockaddr*)&a, sizeof a) == 0);
+        std::string rq = "GET /auth/connect/AB12-CD34?connect=anthropic&claude=1%0D%0AX:%20y HTTP/1.1\r\nHost: x\r\nAccept: text/html\r\nConnection: close\r\n\r\n";
+        send(fd, rq.data(), rq.size(), 0);
+        char b[2048];
+        for (ssize_t n; (n = recv(fd, b, sizeof b, 0)) > 0;) h2.append(b, (size_t)n);
+        close(fd);
+        CHECK(contains(h2, "Location: /#pair=AB12CD34&connect=anthropic&claude=10D0AX20y\r\n"));
+        CHECK(!contains(h2, "\r\nX: y"));
+    }
+    {
+        Json l2 = Json::parse_or(api_call(port, "GET", "/pair/link", "", token, &st));
+        CHECK_EQ(st, 200);
+        CHECK(starts_with(l2["link"].str(), "http://") && contains(l2["link"].str(), "/auth/connect/"));
     }
 
     auto get = [&](const std::string& path, const std::string& route, int want = 200) {
