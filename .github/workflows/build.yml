@@ -204,10 +204,11 @@ jobs:
           ./build/opencodenx-ui --root sdcard --romfs romfs --no-server --screenshot home.png
           test -s home.png
           ./build/opencodenx-ui --root sdcard --romfs romfs --with-server --open phone --screenshot phone.png
-      - name: The QR code scans
+      - name: The QR codes scan
         run: |
           npm install --no-save --silent jsqr pngjs
-          node tests/qr_check.js phone.png "#pair="
+          # The OpenCode app's, then a browser's.
+          node tests/qr_check.js phone.png '"urls":["http' /auth/connect/
       # The console's CPU drawing (+ › Drawing), next to SDL2's.
       - name: CPU drawing matches SDL2's
         env:
