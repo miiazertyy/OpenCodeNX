@@ -173,10 +173,18 @@ private:
         std::string title, body;
         std::function<void()> yes;
     };
-    enum class Kind { List, Text, Confirm, Help, Code };   // Code: the editor, on its tabs_
+    // Something to read, longer than the screen maybe: Markdown, scrolled.
+    struct DocModal {
+        std::string title, sub, md;
+        Scroller sc;
+        std::vector<Line> lines;   // md laid out for width w, in the look gen
+        int w = 0, gen = -1;
+    };
+    enum class Kind { List, Text, Confirm, Help, Code, Doc };   // Code: the editor, on its tabs_
     struct Modal {
         Kind kind = Kind::List;
         ListModal list;
+        DocModal doc;
         TextModal text;
         ConfirmModal confirm;
     };
@@ -184,7 +192,7 @@ private:
         SDL_Rect rc;
         std::function<void()> fn;
     };
-    enum class Area { Chat, List, Perm, Code };
+    enum class Area { Chat, List, Perm, Code, Doc };
     struct ScrollArea {
         SDL_Rect rc;
         Area area;
@@ -303,6 +311,23 @@ private:
     void run_slash(const std::string& line);
     void open_palette();
     void open_sessions(bool refresh = true);
+    // OpenCode's session commands (app_session.cpp).
+    void open_doc(const std::string& title, const std::string& sub, const std::string& md);
+    void draw_doc(DocModal& d);
+    void open_timeline();                // your messages: jump to one, undo back to it, fork from it
+    void open_message(const std::string& id, const std::string& text);
+    void open_fork();
+    void fork_from(const std::string& message_id, const std::string& prompt);
+    void undo_to(const std::string& message_id);
+    void jump_to(const std::string& message_id);
+    void ask_aside(const std::string& question);
+    void open_find(const std::string& query = "");
+    void close_find();
+    void find_again();                   // the matches in the chat as it is laid out now
+    void find_move(int delta);
+    bool find_press(Btn b);
+    void draw_find(int x, int y, int w, int h);
+    void draw_found(size_t line, int x, int y);
     // Reads the session folder off the UI thread (a stat per file on the SD
     // card, and every file changed elsewhere, such as by the chat agent);
     // an open session list comes back when it is done.
@@ -515,6 +540,18 @@ private:
     std::vector<Lines> blocks_;
     std::vector<std::string> block_keys_;   // keys pushed by the message being laid out
     std::vector<const Line*> lines_;
+    std::vector<std::pair<std::string, size_t>> msg_blocks_;   // a message's first block
+    std::vector<std::pair<std::string, size_t>> msg_lines_;    // and its first line
+    // Find in session: what is looked for, and where it is on screen.
+    struct Found { size_t line, from, to; int match; };        // bytes of a line's text
+    bool find_on_ = false;
+    std::string chat_find_;
+    std::vector<Found> found_;
+    int find_at_ = 0, find_n_ = 0;
+    std::atomic<int> asides_{0};         // side questions being answered
+    struct AsideAnswer { std::string question, answer, error; };
+    std::mutex aside_mu_;
+    std::vector<AsideAnswer> aside_done_;
     bool last_compact_ = false;   // the previous block was a one-line tool
     bool has_visible_ = false;    // the session has something to show
     struct SessionTab { std::string id, title; };

@@ -31,10 +31,12 @@ a	3. Paste it and press Save: it arrives here.	3. Collez-la et touchez Enregistr
 a	@file to attach · /command · !shell	@fichier à joindre · /commande · !shell	@archivo para adjuntar · /comando · !shell	@Datei zum Anhängen · /Befehl · !Shell	@файл — прикрепить · /команда · !shell	@文件 附加 · /命令 · !shell	@ファイル で添付 · /コマンド · !shell
 a	A claude.ai login is already in progress	Une connexion claude.ai est déjà en cours	Ya hay un inicio de sesión de claude.ai en curso	Eine claude.ai-Anmeldung läuft bereits	Вход в claude.ai уже выполняется	claude.ai 登录正在进行中	claude.ai のログインはすでに進行中です
 a	A folder name can't contain /	Un nom de dossier ne peut pas contenir /	El nombre de una carpeta no puede contener /	Ein Ordnername darf kein / enthalten	Имя папки не может содержать /	文件夹名不能包含 /	フォルダー名に / は使えません
+a	a new session, up to it	une nouvelle session, jusqu'à lui	una sesión nueva, hasta él	eine neue Sitzung, bis dorthin	новый сеанс, до него	新会话，到此为止	新しいセッション、ここまで
 a	A opens a subagent's session or a command's output	A ouvre la session d'un sous-agent ou la sortie d'une commande	A abre la sesión de un subagente o la salida de un comando	A öffnet die Sitzung eines Subagenten oder die Ausgabe eines Befehls	A открывает сеанс субагента или вывод команды	A 打开子代理的会话或命令的输出	A でサブエージェントのセッションやコマンドの出力を開きます
 a	A opens one: OpenCodeNX closes and the app starts	A en ouvre une : OpenCodeNX se ferme et l'app démarre	A abre una: OpenCodeNX se cierra y la app se inicia	A öffnet eine: OpenCodeNX schließt sich und die App startet	A открывает: OpenCodeNX закроется, и приложение запустится	A 打开：OpenCodeNX 会关闭并启动该应用	A で開きます：OpenCodeNX が閉じてアプリが起動します
 a	A password is set (server.password); it works too	Un mot de passe est défini (server.password) ; il marche aussi	Hay una contraseña definida (server.password); también sirve	Ein Passwort ist gesetzt (server.password); es geht auch	Задан пароль (server.password); он тоже подойдёт	已设置密码（server.password），也可以使用	パスワードが設定されています（server.password）。それも使えます
 a	A port is a number from 1 to 65535	Un port est un nombre entre 1 et 65535	Un puerto es un número del 1 al 65535	Ein Port ist eine Zahl von 1 bis 65535	Порт — это число от 1 до 65535	端口是 1 到 65535 的数字	ポートは 1 から 65535 の数字です
+a	A side question (not added to the chat)	Une question à part (pas ajoutée à la discussion)	Una pregunta aparte (no se añade al chat)	Eine Nebenfrage (kommt nicht in den Chat)	Вопрос в сторону (не попадает в чат)	顺便问一句（不加入聊天）	ついでの質問（チャットには残りません）
 a	A to turn one on or off, X to reconnect it	A pour l'activer ou le couper, X pour le reconnecter	A para activarlo o desactivarlo, X para reconectarlo	A schaltet einen ein oder aus, X verbindet ihn neu	A — включить или выключить, X — переподключить	A 开启或关闭，X 重新连接	A でオン／オフ、X で再接続
 a	A turns a layout on or off · X makes it the first · + on the keyboard switches between them	A active ou coupe une disposition · X la met en premier · + sur le clavier passe de l'une à l'autre	A activa o desactiva una distribución · X la pone la primera · + en el teclado cambia entre ellas	A schaltet ein Layout ein oder aus · X macht es zum ersten · + auf der Tastatur wechselt	A включает или выключает раскладку · X делает её первой · + на клавиатуре переключает их	A 开启或关闭布局 · X 设为首个 · 键盘上按 + 切换	A で配列をオン／オフ · X で先頭に · キーボードの + で切り替え
 a	A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor	A taper · B ⌫ · Y espace · X ⇧ (deux fois : maj.) · L R curseur	A escribir · B ⌫ · Y espacio · X ⇧ (dos veces: mayús.) · L R cursor	A tippen · B ⌫ · Y Leer · X ⇧ (zweimal: Feststell) · L R Cursor	A ввод · B ⌫ · Y пробел · X ⇧ (дважды: Caps) · L R курсор	A 输入 · B ⌫ · Y 空格 · X ⇧（两次：大写锁定）· L R 光标	A 入力 · B ⌫ · Y 空白 · X ⇧（2 回：CapsLock）· L R カーソル
@@ -51,6 +53,7 @@ a	Allowed	Autorisé	Permitido	Erlaubt	Разрешено	已允许	許可しま�
 a	Analog clock	Horloge à aiguilles	Reloj de agujas	Zeigeruhr	Часы со стрелками	指针时钟	アナログ時計
 a	API key for {0}	Clé API pour {0}	Clave API para {0}	API-Schlüssel für {0}	Ключ API для {0}	{0} 的 API 密钥	{0} の API キー
 a	Arguments for {0}	Arguments de {0}	Argumentos de {0}	Argumente für {0}	Аргументы для {0}	{0} 的参数	{0} の引数
+a	Ask a side question	Poser une question à part	Hacer una pregunta aparte	Eine Nebenfrage stellen	Задать вопрос в сторону	顺便问一句	ついでに質問する
 a	Ask anything… "{0}"	Demandez ce que vous voulez… « {0} »	Pregunta lo que quieras… “{0}”	Frag irgendwas… „{0}“	Спросите что угодно… «{0}»	随便问… “{0}”	何でも聞いてください… 「{0}」
 a	Ask OpenCodeNX	Demander à OpenCodeNX	Preguntar a OpenCodeNX	OpenCodeNX fragen	Спросить OpenCodeNX	询问 OpenCodeNX	OpenCodeNX に聞く
 a	Ask the agent for a new one: "make me a homebrew app that…"	Demandez-en une nouvelle à l'agent : « fais-moi un homebrew qui… »	Pídele una nueva al agente: “hazme un homebrew que…”	Bitte den Agenten um eine neue: „Mach mir ein Homebrew, das…“	Попросите агента сделать новое: «сделай мне homebrew, который…»	让代理做一个新的：“给我做一个能……的自制软件”	エージェントに頼めます：「～する自作アプリを作って」
@@ -112,6 +115,7 @@ a	Console control	Contrôle de la console	Control de la consola	Konsolensteuerun
 a	Console control (screen, controller, game memory)	Contrôle de la console (écran, manette, mémoire du jeu)	Control de la consola (pantalla, mando, memoria del juego)	Konsolensteuerung (Bildschirm, Controller, Spielspeicher)	Управление консолью (экран, контроллер, память игры)	主机控制（屏幕、手柄、游戏内存）	本体の操作（画面、コントローラー、ゲームのメモリ）
 a	Console control needs firmware 23.0.1 or later: update the console to use it	Le contrôle de la console nécessite le firmware 23.0.1 ou plus récent : mettez la console à jour pour l’utiliser	El control de la consola requiere el firmware 23.0.1 o posterior: actualiza la consola para usarlo	Die Konsolensteuerung braucht Firmware 23.0.1 oder neuer: Aktualisiere die Konsole, um sie zu nutzen	Для управления консолью нужна прошивка 23.0.1 или новее: обновите консоль, чтобы им пользоваться	控制主机需要 23.0.1 或更高版本的固件：请更新主机后使用	本体の操作にはファームウェア 23.0.1 以降が必要です。使うには本体を更新してください
 a	Console{0}	Console{0}	Consola{0}	Konsole{0}	Консоль{0}	主机{0}	本体{0}
+a	Copy to the prompt	Copier dans le prompt	Copiar al prompt	In den Prompt kopieren	Скопировать в запрос	复制到输入框	プロンプトにコピー
 a	Could not check:	Vérification impossible :	No se pudo comprobar:	Prüfen ging nicht:	Не удалось проверить:	无法检查：	確認できませんでした：
 a	Could not save settings: {0}	Impossible d'enregistrer les paramètres : {0}	No se pudieron guardar los ajustes: {0}	Einstellungen nicht gespeichert: {0}	Не удалось сохранить настройки: {0}	无法保存设置：{0}	設定を保存できませんでした：{0}
 a	Could not save the key: {0}	Impossible d'enregistrer la clé : {0}	No se pudo guardar la clave: {0}	Schlüssel nicht gespeichert: {0}	Не удалось сохранить ключ: {0}	无法保存密钥：{0}	キーを保存できませんでした：{0}
@@ -149,6 +153,8 @@ a	failed: {0}	échec : {0}	falló: {0}	fehlgeschlagen: {0}	ошибка: {0}	失
 a	FileZilla, WinSCP, Windows Explorer or Finder: type the address to open the SD card.	FileZilla, WinSCP, l'Explorateur Windows ou le Finder : tapez l'adresse pour ouvrir la carte SD.	FileZilla, WinSCP, el Explorador de Windows o Finder: escribe la dirección para abrir la tarjeta SD.	FileZilla, WinSCP, Windows-Explorer oder Finder: Gib die Adresse ein, um die SD-Karte zu öffnen.	FileZilla, WinSCP, Проводник Windows или Finder: введите адрес, чтобы открыть SD-карту.	FileZilla、WinSCP、Windows 资源管理器或访达：输入地址即可打开 SD 卡。	FileZilla、WinSCP、Windows のエクスプローラー、Finder でアドレスを入力すると SD カードが開きます。
 a	Find	Rechercher	Buscar	Suchen	Найти	查找	検索
 a	find	chercher	buscar	suchen	найти	查找	検索
+a	Find in session	Rechercher dans la session	Buscar en la sesión	In der Sitzung suchen	Найти в сеансе	在会话中查找	セッション内を検索
+a	Find in session…	Rechercher dans la session…	Buscar en la sesión…	In der Sitzung suchen…	Найти в сеансе…	在会话中查找…	セッション内を検索…
 a	Find the biggest files on the SD card	Trouve les plus gros fichiers de la carte SD	Busca los archivos más grandes de la tarjeta SD	Finde die größten Dateien auf der SD-Karte	Найди самые большие файлы на SD-карте	找出 SD 卡上最大的文件	SD カードで一番大きいファイルを探して
 a	Find “{0}”	Rechercher « {0} »	Buscar “{0}”	„{0}“ suchen	Найти «{0}»	查找“{0}”	「{0}」を検索
 a	Find…	Rechercher…	Buscar…	Suchen…	Найти…	查找…	検索…
@@ -157,6 +163,8 @@ a	First	En premier	Primera	Als erstes	Первой	设为首个	先頭に
 a	Fix a TODO in the codebase	Corrige un TODO dans le code	Arregla un TODO del código	Erledige ein TODO im Code	Исправь какой-нибудь TODO в коде	修复代码中的一个 TODO	コードの TODO を一つ直して
 a	floating (drag its bar, or ZL + right stick)	flottant (faites glisser sa barre, ou ZL + stick droit)	flotante (arrastra su barra, o ZL + stick derecho)	schwebend (an der Leiste ziehen, oder ZL + rechter Stick)	плавающая (тяните за полоску или ZL + правый стик)	浮动（拖动顶栏，或 ZL + 右摇杆）	フローティング（バーをドラッグ、または ZL + 右スティック）
 a	Follow-up messages	Messages de relance	Mensajes siguientes	Weitere Nachrichten	Следующие сообщения	后续消息	追加のメッセージ
+a	Fork from here	Dupliquer à partir d'ici	Bifurcar desde aquí	Ab hier abzweigen	Ответвить отсюда	从此处分叉	ここから分岐
+a	Forked session	Session dupliquée	Sesión bifurcada	Sitzung abgezweigt	Сеанс ответвлён	已分叉会话	セッションを分岐しました
 a	Free models work without a key; the rest need one (X to connect).	Les modèles gratuits marchent sans clé ; les autres en demandent une (X pour connecter).	Los modelos gratis funcionan sin clave; el resto necesita una (X para conectar).	Kostenlose Modelle gehen ohne Schlüssel; der Rest braucht einen (X verbindet).	Бесплатные модели работают без ключа; остальным он нужен (X — подключить).	免费模型无需密钥；其余需要密钥（X 连接）。	無料モデルはキー不要です。他はキーが必要です（X で接続）。
 a	Free · 	Gratuit · 	Gratis · 	Kostenlos · 	Бесплатно · 	免费 · 	無料 · 
 a	FTP password (empty: none)	Mot de passe FTP (vide : aucun)	Contraseña FTP (vacía: ninguna)	FTP-Passwort (leer: keins)	Пароль FTP (пусто: без пароля)	FTP 密码（留空：无）	FTP パスワード（空欄：なし）
@@ -165,6 +173,7 @@ a	FTP server	Serveur FTP	Servidor FTP	FTP-Server	FTP-сервер	FTP 服务器	
 a	FTP server (SD card)	Serveur FTP (carte SD)	Servidor FTP (tarjeta SD)	FTP-Server (SD-Karte)	FTP-сервер (SD-карта)	FTP 服务器（SD 卡）	FTP サーバー（SD カード）
 a	FTP user name (empty: any)	Nom d'utilisateur FTP (vide : n'importe lequel)	Usuario FTP (vacío: cualquiera)	FTP-Benutzername (leer: beliebig)	Имя пользователя FTP (пусто: любое)	FTP 用户名（留空：任意）	FTP ユーザー名（空欄：何でも可）
 a	full power	pleine puissance	potencia completa	volle Leistung	полная мощность	全功率	フルパワー
+a	Full session	Session entière	Sesión completa	Ganze Sitzung	Весь сеанс	完整会话	セッション全体
 a	Game files	Fichiers des jeux	Archivos de los juegos	Spieldateien	Файлы игр	游戏文件	ゲームのファイル
 a	Game saves	Sauvegardes des jeux	Partidas guardadas	Spielstände	Сохранения игр	游戏存档	ゲームのセーブデータ
 a	Go to line	Aller à la ligne	Ir a la línea	Gehe zu Zeile	Перейти к строке	转到行	行へ移動
@@ -192,7 +201,9 @@ a	It couldn't be made:	Création impossible :	No se pudo crear:	Erstellen ging n
 a	It has changes that aren't saved.	Il contient des modifications non enregistrées.	Tiene cambios sin guardar.	Es hat nicht gespeicherte Änderungen.	В нём есть несохранённые изменения.	其中有未保存的更改。	保存していない変更があります。
 a	it stays signed in (+ › Phone & PC lists it)	il reste connecté (listé dans + › Téléphone et PC)	sigue conectado (aparece en + › Teléfono y PC)	er bleibt angemeldet (steht unter + › Handy & PC)	вход сохраняется (см. + › Телефон и ПК)	会保持登录（可在 + › 手机和电脑 中查看）	ログインしたままになります（+ › スマホと PC に表示）
 a	its power isn't supported	sa puissance n'est pas prise en charge	su potencia no es compatible	seine Leistung wird nicht unterstützt	его мощность не поддерживается	不支持它的功率	この電力には対応していません
+a	Jump to it	Y aller	Ir a él	Dorthin springen	Перейти к нему	跳转到该消息	ここへ移動
 a	Jump to latest ↓	Aller au plus récent ↓	Ir a lo último ↓	Zum Neuesten ↓	К последнему ↓	跳到最新 ↓	最新へ ↓
+a	Jump to message	Aller à un message	Ir a un mensaje	Zu Nachricht springen	Перейти к сообщению	跳转到消息	メッセージへ移動
 a	Keep at least one layout	Gardez au moins une disposition	Deja al menos una distribución	Lass mindestens ein Layout an	Оставьте хотя бы одну раскладку	至少保留一个布局	配列を一つは残してください
 a	Key size	Taille des touches	Tamaño de las teclas	Tastengröße	Размер клавиш	按键大小	キーの大きさ
 a	Keyboard	Clavier	Teclado	Tastatur	Клавиатура	键盘	キーボード
@@ -221,6 +232,7 @@ a	Memory	Mémoire	Memoria	Speicher	Память	内存	メモリ
 a	Menu	Menu	Menú	Menü	Меню	菜单	メニュー
 a	menu	menu	menú	Menü	меню	菜单	メニュー
 a	Menu & settings	Menu et paramètres	Menú y ajustes	Menü & Einstellungen	Меню и настройки	菜单和设置	メニューと設定
+a	messages and file changes	messages et modifications de fichiers	mensajes y cambios en archivos	Nachrichten und Dateiänderungen	сообщения и изменения файлов	消息和文件更改	メッセージとファイルの変更
 a	Model id (as the provider's API names it)	Identifiant du modèle (tel que l'API du fournisseur le nomme)	Id. del modelo (como lo llama la API del proveedor)	Modell-ID (wie die API des Anbieters sie nennt)	Идентификатор модели (как в API провайдера)	模型 ID（提供商 API 中的名称）	モデル ID（プロバイダーの API での名前）
 a	Model: {0} ({1})	Modèle : {0} ({1})	Modelo: {0} ({1})	Modell: {0} ({1})	Модель: {0} ({1})	模型：{0}（{1}）	モデル：{0}（{1}）
 a	move	déplacer	mover	bewegen	курсор	移动	移動
@@ -238,6 +250,7 @@ a	New file in sdmc:{0}	Nouveau fichier dans sdmc:{0}	Archivo nuevo en sdmc:{0}	N
 a	New folder in sdmc:{0}	Nouveau dossier dans sdmc:{0}	Carpeta nueva en sdmc:{0}	Neuer Ordner in sdmc:{0}	Новая папка в sdmc:{0}	在 sdmc:{0} 中新建文件夹	sdmc:{0} に新しいフォルダー
 a	new line	nouvelle ligne	línea nueva	neue Zeile	новая строка	换行	改行
 a	New release	Nouvelle version	Versión nueva	Neue Version	Новая версия	新版本	新しいバージョン
+a	next	suivant	siguiente	weiter	далее	下一个	次へ
 a	next to it	à côté	al lado	daneben	рядом	在它旁边	同じ場所
 a	Nintendo (system)	Nintendo (système)	Nintendo (sistema)	Nintendo (System)	Nintendo (системная)	任天堂（系统）	任天堂（システム）
 a	No	Non	No	Nein	Нет	否	いいえ
@@ -248,7 +261,9 @@ a	No changes left in {0}	Plus aucune modification dans {0}	No quedan cambios en 
 a	No commands. Add Markdown files to {0}/commands	Aucune commande. Ajoutez des fichiers Markdown dans {0}/commands	No hay comandos. Añade archivos Markdown a {0}/commands	Keine Befehle. Lege Markdown-Dateien in {0}/commands ab	Команд нет. Добавьте файлы Markdown в {0}/commands	没有命令。请把 Markdown 文件放到 {0}/commands	コマンドがありません。{0}/commands に Markdown ファイルを追加してください
 a	No files open. X › Explorer to open one	Aucun fichier ouvert. X › Explorateur pour en ouvrir un	No hay archivos abiertos. X › Explorador para abrir uno	Keine Dateien offen. X › Dateien öffnet eine	Нет открытых файлов. X › Проводник — открыть файл	没有打开的文件。X › 文件管理器 打开一个	開いているファイルはありません。X › エクスプローラー で開きます
 a	no key to copy	aucune clé à copier	no hay clave que copiar	kein Schlüssel zum Kopieren	нет ключа для копирования	没有可复制的密钥	コピーするキーなし
+a	No matches	Aucun résultat	Sin resultados	Keine Treffer	Нет совпадений	无匹配项	一致なし
 a	no matches	aucun résultat	sin resultados	keine Treffer	ничего не найдено	无匹配项	一致なし
+a	No messages in this chat yet	Pas encore de message dans cette discussion	Aún no hay mensajes en este chat	Noch keine Nachrichten in diesem Chat	В этом чате пока нет сообщений	此聊天还没有消息	このチャットにはまだメッセージがありません
 a	no model	aucun modèle	sin modelo	kein Modell	нет модели	无模型	モデルなし
 a	No session yet.	Aucune session pour l'instant.	Aún no hay ninguna sesión.	Noch keine Sitzung.	Сеансов пока нет.	还没有会话。	セッションはまだありません。
 a	No such folder: {0}	Dossier introuvable : {0}	No existe la carpeta: {0}	Ordner nicht gefunden: {0}	Нет такой папки: {0}	没有此文件夹：{0}	フォルダーがありません：{0}
@@ -275,6 +290,7 @@ a	one-handed, left	une main, gauche	una mano, izquierda	einhändig, links	одн
 a	one-handed, right	une main, droite	una mano, derecha	einhändig, rechts	одной рукой, справа	单手，右	片手、右
 a	Opacity	Opacité	Opacidad	Deckkraft	Непрозрачность	不透明度	不透明度
 a	open	ouvert	abierto	offen	открыто	已打开	起動
+a	Open a session first	Ouvrez d'abord une session	Abre primero una sesión	Öffne zuerst eine Sitzung	Сначала откройте сеанс	请先打开一个会话	先にセッションを開いてください
 a	Open as the workspace	Ouvrir comme espace de travail	Abrir como espacio de trabajo	Als Arbeitsordner öffnen	Открыть как рабочую папку	作为工作区打开	ワークスペースとして開く
 a	open file	ouvrir un fichier	abrir archivo	Datei öffnen	открыть файл	打开文件	ファイルを開く
 a	Open for	Ouvert depuis	Abierto desde hace	Offen seit	Открыто уже	已打开	起動時間
@@ -310,6 +326,7 @@ a	Port	Port	Puerto	Port	Порт	端口	ポート
 a	Port {0} was taken: the Web UI is on port {1}	Le port {0} était pris : l'interface web est sur le port {1}	El puerto {0} estaba ocupado: la interfaz web está en el puerto {1}	Port {0} war belegt: Die Web-Oberfläche läuft auf Port {1}	Порт {0} был занят: веб-интерфейс на порту {1}	端口 {0} 已被占用：网页界面使用端口 {1}	ポート {0} は使用中でした：Web UI はポート {1} です
 a	Position	Position	Posición	Position	Положение	位置	位置
 a	Press B again to stop the agent	Appuyez encore sur B pour arrêter l'agent	Pulsa B otra vez para detener al agente	Drücke noch einmal B, um den Agenten anzuhalten	Нажмите B ещё раз, чтобы остановить агента	再按一次 B 停止代理	もう一度 B でエージェントを停止
+a	previous	précédent	anterior	zurück	назад	上一个	前へ
 a	Put plugin files in {0}/plugin, or name them in opencodenx.json's "plugin" list, as in OpenCode	Placez les fichiers des plugins dans {0}/plugin, ou nommez-les dans la liste « plugin » d'opencodenx.json, comme dans OpenCode	Pon los archivos de los plugins en {0}/plugin, o nómbralos en la lista “plugin” de opencodenx.json, como en OpenCode	Lege Plugin-Dateien in {0}/plugin ab oder nenne sie in der Liste „plugin“ von opencodenx.json, wie in OpenCode	Положите файлы плагинов в {0}/plugin или перечислите их в списке «plugin» в opencodenx.json, как в OpenCode	将插件文件放在 {0}/plugin 中，或在 opencodenx.json 的“plugin”列表中列出，与 OpenCode 相同	プラグインのファイルを {0}/plugin に置くか、OpenCode と同じく opencodenx.json の「plugin」リストに書きます
 a	queue	mettre en attente	en cola	einreihen	в очередь	排队	待機
 a	Queue a prompt	Mettre un message en attente	Poner un mensaje en cola	Nachricht einreihen	Сообщение в очередь	消息排队	メッセージを待機に追加
@@ -408,6 +425,7 @@ a	That browser will have to scan the QR code again.	Ce navigateur devra scanner 
 a	That session no longer exists	Cette session n'existe plus	Esa sesión ya no existe	Diese Sitzung gibt es nicht mehr	Этого сеанса больше нет	该会话已不存在	そのセッションはもうありません
 a	The agent stops running commands there; the PC has to be paired again.	L'agent n'y lance plus de commandes ; le PC devra être associé à nouveau.	El agente deja de ejecutar comandos allí; habrá que vincular el PC otra vez.	Der Agent führt dort keine Befehle mehr aus; der PC muss neu gekoppelt werden.	Агент перестанет выполнять там команды; ПК придётся связать заново.	代理将不再在那台电脑上运行命令；需要重新配对。	エージェントはその PC でコマンドを実行しなくなります。使うには再度ペアリングが必要です。
 a	the console's own NAND (sysMMC)	la NAND de la console (sysMMC)	la NAND de la consola (sysMMC)	den NAND der Konsole (sysMMC)	собственный NAND консоли (sysMMC)	主机自身的 NAND（sysMMC）	本体の NAND（sysMMC）
+a	The model gave no answer	Le modèle n'a pas répondu	El modelo no respondió	Das Modell hat nicht geantwortet	Модель не ответила	模型没有回答	モデルから回答がありませんでした
 a	the old one stops working	l'ancien ne marche plus	el anterior deja de funcionar	der alte geht nicht mehr	старый перестанет работать	旧的将失效	古いものは使えなくなります
 a	the one you write in	celle dans laquelle vous écrivez	el idioma en que escribes	die, in der du schreibst	тот, на котором вы пишете	你所用的语言	あなたが書いた言語
 a	The overlay is in /switch/.overlays: it needs nx-ovlloader with Tesla or Ultrahand	L'overlay est dans /switch/.overlays : il lui faut nx-ovlloader avec Tesla ou Ultrahand	El overlay está en /switch/.overlays: necesita nx-ovlloader con Tesla o Ultrahand	Das Overlay liegt in /switch/.overlays: Es braucht nx-ovlloader mit Tesla oder Ultrahand	Оверлей лежит в /switch/.overlays: ему нужен nx-ovlloader с Tesla или Ultrahand	悬浮窗位于 /switch/.overlays：需要 nx-ovlloader 和 Tesla 或 Ultrahand	オーバーレイは /switch/.overlays にあります：nx-ovlloader と Tesla か Ultrahand が必要です
@@ -424,6 +442,7 @@ a	the whole SD card	toute la carte SD	toda la tarjeta SD	die ganze SD-Karte	вс
 a	the workspace now	l'espace de travail actuel	el espacio de trabajo actual	jetzt der Arbeitsordner	текущая рабочая папка	当前工作区	現在のワークスペース
 a	Themes	Thèmes	Temas	Designs	Темы	主题	テーマ
 a	Thinking…	Raisonnement…	Pensando…	Denkt nach…	Размышляет…	思考中…	思考中…
+a	This chat couldn't be copied	Impossible de copier cette discussion	No se pudo copiar este chat	Dieser Chat konnte nicht kopiert werden	Не удалось скопировать этот чат	无法复制此聊天	このチャットをコピーできませんでした
 a	This copy	Cette copie	Esta copia	Diese Kopie	Эта копия	此副本	このコピー
 a	This file is read-only	Ce fichier est en lecture seule	Este archivo es de solo lectura	Diese Datei ist schreibgeschützt	Этот файл только для чтения	此文件为只读	このファイルは読み取り専用です
 a	This folder is empty.	Ce dossier est vide.	Esta carpeta está vacía.	Dieser Ordner ist leer.	Эта папка пуста.	此文件夹为空。	このフォルダーは空です。
@@ -447,7 +466,9 @@ a	type	taper	escribir	tippen	ввод	输入	入力
 a	Type a prompt (software keyboard) / select	Écrire un message (clavier à l'écran) / choisir	Escribir un mensaje (teclado en pantalla) / elegir	Nachricht schreiben (Bildschirmtastatur) / auswählen	Написать сообщение (экранная клавиатура) / выбрать	输入消息（屏幕键盘）/ 选择	メッセージを入力（画面キーボード）/ 選択
 a	Type the key here	Taper la clé ici	Escribir la clave aquí	Schlüssel hier eintippen	Ввести ключ здесь	在此输入密钥	ここにキーを入力
 a	Type your own answer…	Saisissez votre propre réponse…	Escribe tu propia respuesta…	Eigene Antwort eingeben…	Введите свой ответ…	输入你自己的答案…	自分の回答を入力…
+a	Undo back to here	Annuler jusqu'ici	Deshacer hasta aquí	Bis hierher rückgängig machen	Отменить до этого места	撤销到此处	ここまで元に戻す
 a	Undo file	Annuler pour ce fichier	Deshacer el archivo	Datei zurücksetzen	Отменить в файле	撤销文件	ファイルを元に戻す
+a	Undone back to that message, with its file changes	Annulé jusqu'à ce message, modifications de fichiers comprises	Deshecho hasta ese mensaje, con sus cambios en archivos	Bis zu dieser Nachricht rückgängig gemacht, mit ihren Dateiänderungen	Отменено до этого сообщения вместе с изменениями файлов	已撤销到该消息，包括文件更改	そのメッセージまで、ファイルの変更も含めて元に戻しました
 a	Unknown command /{0}	Commande inconnue : /{0}	Comando desconocido: /{0}	Unbekannter Befehl /{0}	Неизвестная команда /{0}	未知命令 /{0}	不明なコマンド /{0}
 a	Unknown model {0} (use provider/model)	Modèle inconnu : {0} (utilisez fournisseur/modèle)	Modelo desconocido: {0} (usa proveedor/modelo)	Unbekanntes Modell {0} (nutze Anbieter/Modell)	Неизвестная модель {0} (нужно провайдер/модель)	未知模型 {0}（请用 提供商/模型）	不明なモデル {0}（プロバイダー/モデル の形で）
 a	unsaved	non enregistré	sin guardar	nicht gespeichert	не сохранено	未保存	未保存
@@ -459,6 +480,7 @@ a	User name	Nom d'utilisateur	Usuario	Benutzername	Имя пользовател
 a	Uses your Claude Pro/Max subscription, no API key	Utilise votre abonnement Claude Pro/Max, sans clé API	Usa tu suscripción Claude Pro/Max, sin clave API	Nutzt dein Claude-Pro/Max-Abo, kein API-Schlüssel	Использует вашу подписку Claude Pro/Max, без ключа API	使用你的 Claude Pro/Max 订阅，无需 API 密钥	Claude Pro/Max のサブスクリプションを使用、API キー不要
 a	Variant: default	Variante : par défaut	Variante: predeterminada	Variante: Standard	Вариант: по умолчанию	变体：默认	バリアント：標準
 a	very low: the console will sleep	très basse : la console va se mettre en veille	muy baja: la consola entrará en reposo	sehr niedrig: Die Konsole geht in den Ruhemodus	очень низкое: консоль уйдёт в сон	很低：主机即将休眠	とても低い：本体がスリープします
+a	view it in the chat	le voir dans la discussion	verlo en el chat	im Chat ansehen	показать в чате	在聊天中查看	チャットで表示
 a	Voltage	Tension	Voltaje	Spannung	Напряжение	电压	電圧
 a	waiting for a PC: connect a USB cable	en attente d'un PC : branchez un câble USB	esperando un PC: conecta un cable USB	wartet auf einen PC: Schließe ein USB-Kabel an	ожидание ПК: подключите кабель USB	等待电脑：请连接 USB 线	PC を待っています：USB ケーブルをつないでください
 a	Web UI	Interface web	Interfaz web	Web-Oberfläche	Веб-интерфейс	网页界面	Web UI
@@ -546,6 +568,7 @@ aow	Delete	Supprimer	Eliminar	Löschen	Удалить	删除	削除
 aow	Dismiss	Ignorer	Descartar	Verwerfen	Закрыть	忽略	閉じる
 aow	Free	Gratuit	Gratis	Kostenlos	Бесплатно	免费	無料
 aow	Loading…	Chargement…	Cargando…	Wird geladen…	Загрузка…	加载中…	読み込み中…
+aow	Message	Message	Mensaje	Nachricht	Сообщение	消息	メッセージ
 aow	Model	Modèle	Modelo	Modell	Модель	模型	モデル
 aow	Models	Modèles	Modelos	Modelle	Модели	模型	モデル
 aow	New session	Nouvelle session	Nueva sesión	Neue Sitzung	Новый сеанс	新会话	新しいセッション
@@ -618,6 +641,7 @@ aw	Fast read-only subagent for finding files, searching contents and answering q
 aw	Files	Fichiers	Archivos	Dateien	Файлы	文件	ファイル
 aw	Finished	Terminé	Terminado	Abgeschlossen	Завершено	已完成	完了
 aw	Folder	Dossier	Carpeta	Ordner	Папка	文件夹	フォルダー
+aw	Fork session	Dupliquer la session	Bifurcar la sesión	Sitzung abzweigen	Ответвить сеанс	分叉会话	セッションを分岐
 aw	free models work now; add a key for the rest	les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	los modelos gratis ya funcionan; añade una clave para el resto	kostenlose Modelle gehen schon; für den Rest einen Schlüssel hinzufügen	бесплатные модели уже работают; для остальных добавьте ключ	免费模型已可用；添加密钥可使用其余模型	無料モデルはすぐ使えます。他はキーを追加してください
 aw	General-purpose subagent for multi-step research and tasks. It works on its own from your prompt and reports back.	Sous-agent généraliste pour les recherches et tâches en plusieurs étapes. Il travaille seul à partir de votre message et fait son rapport.	Subagente general para investigaciones y tareas de varios pasos. Trabaja solo a partir de tu mensaje y presenta un informe.	Vielseitiger Subagent für Recherchen und Aufgaben in mehreren Schritten. Er arbeitet nach deiner Nachricht allein und berichtet dann.	Универсальный субагент для исследований и задач из нескольких шагов. Работает сам по вашему сообщению и присылает отчёт.	通用子代理，用于多步骤的研究和任务。它按你的消息独立工作，然后汇报。	複数の手順の調査や作業向けの汎用サブエージェント。メッセージをもとに独自に作業して報告します。
 aw	Help	Aide	Ayuda	Hilfe	Помощь	帮助	ヘルプ
@@ -828,7 +852,6 @@ o	{0} more	{0} de plus	{0} más	{0} weitere	ещё {0}	还有 {0} 个	ほか {0}
 ow	Close	Fermer	Cerrar	Schließen	Закрыть	关闭	閉じる
 ow	Hide	Masquer	Ocultar	Ausblenden	Скрыть	隐藏	非表示
 ow	HOME menu	Menu HOME	Menú HOME	HOME-Menü	Меню HOME	HOME 菜单	HOME メニュー
-ow	Message	Message	Mensaje	Nachricht	Сообщение	消息	メッセージ
 ow	Model: {0}	Modèle : {0}	Modelo: {0}	Modell: {0}	Модель: {0}	模型：{0}	モデル：{0}
 ow	now	maintenant	ahora	jetzt	сейчас	现在	今
 ow	Once	Une fois	Una vez	Einmal	Один раз	一次	一度
@@ -977,7 +1000,6 @@ w	For code, diffs and the terminal, in this browser. A font other than OpenMono 
 w	For the OpenCode theme, in this browser.	Pour le thème OpenCode, dans ce navigateur.	Para el tema OpenCode, en este navegador.	Für das OpenCode-Design, in diesem Browser.	Для темы OpenCode, в этом браузере.	用于此浏览器中的 OpenCode 主题。	このブラウザでの OpenCode テーマ用。
 w	For this session and new ones. Tab switches it.	Pour cette session et les nouvelles. Tab permet d'en changer.	Para esta sesión y las nuevas. Tab lo cambia.	Für diese Sitzung und neue. Tab wechselt ihn.	Для этого сеанса и новых. Tab переключает его.	用于此会话和新会话，按 Tab 切换。	このセッションと新しいセッション用。Tab で切り替えます。
 w	Fork	Dupliquer	Bifurcar	Abzweigen	Ответвить	分叉	分岐
-w	Fork session	Dupliquer la session	Bifurcar la sesión	Sitzung abzweigen	Ответвить сеанс	分叉会话	セッションを分岐
 w	Fork the session	Dupliquer la session	Bifurcar la sesión	Die Sitzung abzweigen	Ответвить сеанс	分叉此会话	このセッションを分岐
 w	Forked into a new session	Dupliquée dans une nouvelle session	Bifurcada en una sesión nueva	In eine neue Sitzung abgezweigt	Создан новый сеанс-ответвление	已分叉为新会话	新しいセッションに分岐しました
 w	Free models work now; connect a key for the rest	Les modèles gratuits marchent déjà ; ajoutez une clé pour les autres	Los modelos gratuitos ya funcionan; conecta una clave para el resto	Kostenlose Modelle funktionieren schon; für den Rest einen Schlüssel verbinden	Бесплатные модели уже работают; для остальных добавьте ключ	免费模型现在就能用；其余模型需要连接密钥	無料モデルはすぐ使えます。残りはキーを接続してください

@@ -148,6 +148,119 @@ std::vector<Run> inline_runs(const std::string& text, uint32_t fg, const Theme& 
     return runs;
 }
 
+namespace {
+
+// A table row's cells; a | in `code` or after a backslash is text.
+std::vector<std::string> table_cells(const std::string& row) {
+    std::vector<std::string> cells;
+    std::string cur;
+    bool code = false;
+    size_t end = row.size() > 1 && row.back() == '|' && row[row.size() - 2] != '\\' ? row.size() - 1 : row.size();
+    for (size_t i = row[0] == '|' ? 1 : 0; i < end; i++) {
+        if (row[i] == '\\' && i + 1 < end && row[i + 1] == '|') { cur += '|'; i++; continue; }
+        if (row[i] == '`') code = !code;
+        if (row[i] == '|' && !code) { cells.push_back(trim(cur)); cur.clear(); continue; }
+        cur += row[i];
+    }
+    cells.push_back(trim(cur));
+    return cells;
+}
+
+bool table_rule(const std::string& t) { return t.size() > 2 && t[0] == '|' && t.find('-') != std::string::npos && t.find_first_not_of("|-: ") == std::string::npos; }
+
+// A grid, as OpenCode draws one: columns as wide as what is in them, or
+// sharing the width with their text wrapped. False when there isn't room.
+bool table(const LayoutCtx& ctx, const std::vector<std::string>& rows, uint32_t fg, const Line& proto, std::vector<Line>& out) {
+    const Theme& th = *ctx.theme;
+    const int cw = std::max(1, ctx.measure(" ", 0));
+    std::vector<std::vector<std::vector<Run>>> cells;   // by row, then column
+    std::vector<char> align;
+    for (const auto& c : table_cells(rows[1])) align.push_back(c.size() > 1 && c.back() == ':' ? (c[0] == ':' ? 'c' : 'r') : 'l');
+    const size_t n = align.size();
+    std::vector<int> want(n, 1);
+    for (size_t r = 0; r < rows.size(); r++) {
+        if (r == 1) continue;
+        auto cs = table_cells(rows[r]);
+        cs.resize(n);
+        cells.emplace_back();
+        for (size_t c = 0; c < n; c++) {
+            cells.back().push_back(inline_runs(cs[c], fg, th, r == 0 ? kBold : 0));
+            int w = 0;
+            for (const auto& run : cells.back().back()) w += ctx.measure(run.text, run.style);
+            want[c] = std::max(want[c], (w + cw - 1) / cw);
+        }
+    }
+    int room = (ctx.width - proto.indent) / cw - (int)(3 * n + 1);
+    std::vector<int> width = want;
+    int total = 0;
+    for (int w : want) total += w;
+    if (total > room) {
+        if (room < (int)n * 5) return false;
+        // The narrow columns keep their width, the others share the rest.
+        std::vector<bool> set(n, false);
+        int left = room, open = (int)n;
+        for (bool again = true; again && open;) {
+            again = false;
+            for (size_t c = 0; c < n; c++)
+                if (!set[c] && want[c] <= left / open) {
+                    set[c] = again = true;
+                    left -= want[c];
+                    if (--open == 0) break;
+                }
+        }
+        for (size_t c = 0; c < n; c++)
+            if (!set[c]) { width[c] = left / open; left -= width[c]; open--; }
+    }
+    auto text = [](const std::string& s, uint32_t color) { Run r; r.text = s; r.fg = color; return r; };
+    auto rule = [&](const char* a, const char* b, const char* c) {
+        std::string s = a;
+        for (size_t i = 0; i < n; i++) {
+            for (int k = 0; k < width[i] + 2; k++) s += "─";
+            s += i + 1 < n ? b : c;
+        }
+        Line l = proto;
+        l.runs = {text(s, th.border)};
+        out.push_back(l);
+    };
+    std::vector<std::vector<std::vector<Line>>> laid;
+    bool tall = false;
+    for (const auto& row : cells) {
+        laid.emplace_back();
+        for (size_t c = 0; c < n; c++) {
+            LayoutCtx cc = ctx;
+            cc.width = width[c] * cw;
+            std::vector<Line> ls;
+            wrap(cc, row[c], Line{}, ls);
+            tall |= ls.size() > 1 && laid.size() > 1;
+            laid.back().push_back(std::move(ls));
+        }
+    }
+    rule("┌", "┬", "┐");
+    for (size_t r = 0; r < laid.size(); r++) {
+        if (r == 1 || (r > 1 && tall)) rule("├", "┼", "┤");
+        size_t h = 1;
+        for (const auto& c : laid[r]) h = std::max(h, c.size());
+        for (size_t k = 0; k < h; k++) {
+            Line l = proto;
+            l.runs = {text("│ ", th.border)};
+            for (size_t c = 0; c < n; c++) {
+                int w = 0;
+                if (k < laid[r][c].size())
+                    for (const auto& run : laid[r][c][k].runs) w += ctx.measure(run.text, run.style);
+                int pad = std::max(0, (width[c] * cw - w) / cw), before = align[c] == 'r' ? pad : align[c] == 'c' ? pad / 2 : 0;
+                if (before) l.runs.push_back(text(std::string((size_t)before, ' '), fg));
+                if (k < laid[r][c].size()) l.runs.insert(l.runs.end(), laid[r][c][k].runs.begin(), laid[r][c][k].runs.end());
+                l.runs.push_back(text(std::string((size_t)(pad - before), ' ') + (c + 1 < n ? " │ " : " │"), th.border));
+            }
+            out.push_back(l);
+        }
+    }
+    rule("└", "┴", "┘");
+    return true;
+}
+
+}  // namespace
+
 void markdown(const LayoutCtx& ctx, const std::string& md, uint32_t fg, const Line& proto, std::vector<Line>& out) {
     const Theme& th = *ctx.theme;
     auto lines = split_lines(md);
@@ -262,7 +375,16 @@ void markdown(const LayoutCtx& ctx, const std::string& md, uint32_t fg, const Li
             out.insert(out.end(), tmp.begin(), tmp.end());
             continue;
         }
-        // Tables: show rows as-is (monospace keeps them readable); skip the separator.
+        if (t[0] == '|' && i + 1 < lines.size() && table_rule(trim(lines[i + 1]))) {
+            std::vector<std::string> rows;
+            size_t e = i;
+            for (; e < lines.size() && !trim(lines[e]).empty() && trim(lines[e])[0] == '|'; e++) rows.push_back(trim(lines[e]));
+            if (table(ctx, rows, fg, proto, out)) {
+                i = e - 1;
+                continue;
+            }
+        }
+        // No room for its columns, or not a whole table yet: the rows as they are.
         if (t[0] == '|') {
             bool sep = t.find_first_not_of("|-: ") == std::string::npos;
             if (sep) continue;

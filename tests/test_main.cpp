@@ -4533,6 +4533,59 @@ TEST(engine_runs_leaked_tool_calls) {
     vfs::remove_tree("/lkc");
 }
 
+// /btw answers from the session's messages without adding to them, and a
+// fork from a message of yours ends before it.
+TEST(engine_aside_and_fork_before) {
+    auto reply = [](const std::string& t) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":" + Json(t).dump() + "}}]}\n\n"
+               "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    ScriptedLlm srv;
+    srv.replies = {reply("It is 16 bytes."), reply("Written."), reply("Longer, by *0x10*."), reply("")};
+    CHECK(srv.start());
+    vfs::mkdirs("/asd/data");
+    vfs::write_file("/asd/data/opencodenx.json",
+                    "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
+                        std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
+    Engine e;
+    e.init("/asd/data", "/asd");
+    e.config().auto_compact = false;
+    std::string sid = e.create_session(), err;
+    e.set_session_cwd(sid, "/asd");
+    CHECK(e.set_session_model(sid, "fake/m"));
+    for (const char* text : {"how long is the header?", "write the converter"}) {
+        PromptInput in;
+        in.session_id = sid;
+        in.text = text;
+        CHECK(e.prompt(in, &err));
+        e.wait_idle(sid);
+    }
+    SessionInfo before, after;
+    e.session_copy(sid, before);
+    CHECK_EQ(before.messages.size(), (size_t)4);
+
+    std::string answer;
+    CHECK(e.aside(sid, "Longer or shorter on the Switch?", answer, &err));
+    CHECK_EQ(answer, std::string("Longer, by *0x10*."));
+    e.session_copy(sid, after);
+    CHECK_EQ(after.messages.size(), (size_t)4);
+    CHECK(srv.bodies.size() == 3 && contains(srv.bodies[2], "It is 16 bytes.") && contains(srv.bodies[2], "Longer or shorter on the Switch?"));
+    CHECK(!e.aside(sid, "And now?", answer, &err) && !err.empty());
+    CHECK(!e.aside("ses_none", "And now?", answer, &err));
+
+    std::string second = e.fork_before(sid, before.messages[2].id), first = e.fork_before(sid, before.messages[0].id);
+    SessionInfo f;
+    CHECK(e.session_copy(second, f));
+    CHECK_EQ(f.messages.size(), (size_t)2);
+    CHECK_EQ(f.model, std::string("fake/m"));
+    CHECK(e.session_copy(first, f));
+    CHECK_EQ(f.messages.size(), (size_t)0);
+    CHECK_EQ(f.model, std::string("fake/m"));
+    CHECK_EQ(f.cwd, std::string("/asd"));
+    CHECK(e.fork_before(sid, "msg_none").empty());
+    vfs::remove_tree("/asd");
+}
+
 // Markup the parser can't read (here cut off before its end): the turn
 // goes on with a note asking the model to call the tool properly, instead
 // of ending on the markup.

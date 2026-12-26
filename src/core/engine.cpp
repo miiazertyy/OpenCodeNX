@@ -1087,6 +1087,75 @@ std::string Engine::fork_session(const std::string& id, const std::string& up_to
     return nid;
 }
 
+static llm::ProviderConfig make_llm_config(const ProviderInfo& p, const ModelInfo& m, Config* cfg);
+
+std::string Engine::fork_before(const std::string& id, const std::string& message_id) {
+    std::string prev, title, agent, model, cwd;
+    bool found = false;
+    with_session(id, [&](const SessionInfo& s) {
+        title = s.title;
+        agent = s.agent;
+        model = s.model;
+        cwd = s.cwd;
+        for (const auto& m : s.messages) {
+            if (m.id == message_id) { found = true; break; }
+            prev = m.id;
+        }
+    });
+    if (!found) return "";
+    if (!prev.empty()) return fork_session(id, prev);
+    // Before the first message there is nothing to copy but the settings.
+    std::string nid = create_session("", title.empty() ? "" : title + " (fork)", agent);
+    if (nid.empty()) return "";
+    if (!model.empty()) set_session_model(nid, model);
+    if (!cwd.empty()) set_session_cwd(nid, cwd);
+    return nid;
+}
+
+bool Engine::aside(const std::string& id, const std::string& question, std::string& answer, std::string* err) {
+    const ProviderInfo* p = nullptr;
+    ModelInfo m;
+    if (!resolve(id, "", "", p, m, err)) return false;
+    llm::Request req;
+    {
+        Lock lk(mu_);
+        SessionRt* r = rt(id);
+        if (!r) { if (err) *err = "no such session"; return false; }
+        const AgentInfo* a = agents_.get(r->info.agent);
+        if (!a) a = agents_.get("build");
+        if (!a) { if (err) *err = "no such agent"; return false; }
+        // The session's own instructions and tools, so a provider that
+        // caches prompts reads the chat from its cache.
+        req.model = m.id;
+        req.system = system_prompt(r->info, *a, m);
+        req.tools = tool_specs(id, *a, m);
+        if (m.options.is_object()) req.extra_body = m.options;
+        // A copy: the chat may go on while this is answered.
+        req.messages = build_history(r->info, *p, m);
+    }
+    llm::Message u;
+    u.role = llm::Role::User;
+    u.text = "The user has a side question about the conversation so far. Answer it directly and briefly, in Markdown, from what "
+             "is already known here. Reply with text only: no tool runs for this one, and nothing is to be done or changed.\n\n" + question;
+    req.messages.push_back(std::move(u));
+    if (m.output > 0) req.max_tokens = std::min<int64_t>(m.output, 16000);
+    auto prov = llm::make_provider(make_llm_config(*p, m, &config_));
+    llm::Result res = prov->chat(req, {}, nullptr);
+    if (res.usage.input + res.usage.output > 0) {
+        Lock lk(mu_);
+        if (SessionRt* r = rt(id)) {
+            r->info.cost += (m.cost_input * (double)std::max<int64_t>(0, res.usage.input - res.usage.cache_read) +
+                             m.cost_output * (double)res.usage.output + m.cost_cache_read * (double)res.usage.cache_read +
+                             m.cost_cache_write * (double)res.usage.cache_write) / 1e6;
+            touch(*r);
+        }
+    }
+    answer = trim(res.text);
+    if (!res.ok()) { if (err) *err = res.error; return false; }
+    if (answer.empty()) { if (err) *err = "the model gave no answer: ask it again"; return false; }
+    return true;
+}
+
 // ─────────────────────────────── rules / models ───────────────────────────────
 
 Ruleset Engine::rules_for(const std::string& session_id, const std::string& agent) {

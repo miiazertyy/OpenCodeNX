@@ -205,9 +205,23 @@ void App::update() {
         if (was) after_chat_scroll();
         any |= perm_sc_.step(dt);
         if (!modals_.empty() && modals_.back().kind == Kind::List) any |= modals_.back().list.sc.step(dt);
+        if (!modals_.empty() && modals_.back().kind == Kind::Doc) any |= modals_.back().doc.sc.step(dt);
         if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty())
             any |= tabs_[std::min(tab_, tabs_.size() - 1)].sc.step(dt);
         if (any || was) dirty_ = true;
+    }
+    // A side question's answer: shown once nothing else is open.
+    if (modals_.empty() && !osk_on()) {
+        AsideAnswer a;
+        {
+            std::lock_guard<std::mutex> lk(aside_mu_);
+            if (!aside_done_.empty()) {
+                a = std::move(aside_done_.front());
+                aside_done_.erase(aside_done_.begin());
+            }
+        }
+        if (!a.answer.empty()) open_doc("/btw", a.question, a.answer);
+        else if (!a.error.empty()) toast("/btw: " + a.error, th_->error);
     }
     if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tick) {
         auto fn = modals_.back().list.tick;   // may close the modal; what it changes marks the frame
@@ -360,7 +374,7 @@ void App::update() {
 uint64_t App::visual_key() const {
     uint64_t k = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
-    mix(busy_ || opening() ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
+    mix(busy_ || opening() || asides_ > 0 ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
     mix(typing() ? (uint64_t)((frame_ms_ / 500) % 2) + 1 : 0);    // the caret blinks
     mix(std::hash<std::string>{}(clock_));
     mix(eng_.config().clock == "digital" ? 0 : (uint64_t)clock_now_);   // seconds: the analog hand, the time open
@@ -560,11 +574,13 @@ void App::rebuild_layout() {
     }
     uint64_t stamp = ++layout_stamp_;
     LayoutCtx ctx = layout_ctx(width);
+    msg_blocks_.clear();
     if (!sid_.empty()) {
         bool ok = eng_.with_session(sid_, [&](const SessionInfo& s) {
             refresh_status(s);
             for (size_t i = 0; i < s.messages.size(); i++) {
                 const MessageInfo& m = s.messages[i];
+                msg_blocks_.emplace_back(m.id, blocks_.size());
                 // What add_spacer() and the compact tool rows look at.
                 int in_state = (blocks_.empty() ? 1 : 0) |
                                (!blocks_.empty() && blocks_.back() == spacer_lines() ? 2 : 0) | (last_compact_ ? 4 : 0);
@@ -612,8 +628,14 @@ void App::rebuild_layout() {
         todos_.clear();
     }
     lines_.clear();
-    for (const auto& b : blocks_)
-        for (const auto& l : *b) lines_.push_back(&l);
+    msg_lines_.clear();
+    size_t mb = 0;
+    for (size_t i = 0; i <= blocks_.size(); i++) {
+        for (; mb < msg_blocks_.size() && msg_blocks_[mb].second == i; mb++) msg_lines_.emplace_back(msg_blocks_[mb].first, lines_.size());
+        if (i < blocks_.size())
+            for (const auto& l : *blocks_[i]) lines_.push_back(&l);
+    }
+    if (find_on_) find_again();
     content_h_ = (int)lines_.size() * g_.line_h() + g_.line_h();   // and the blank row above them
     chat_sc_.set_max((float)max_scroll());
     if (follow_ && !chat_sc_.held) chat_sc_.to(chat_sc_.max);
@@ -1405,6 +1427,7 @@ void App::draw_chat() {
         std::vector<std::pair<const Line*, int>> pics;
         for (size_t i = (size_t)first; i < lines_.size() && y < chat_y_ + chat_h_; i++, y += lh) {
             draw_line(*lines_[i], chat_x(), y, chat_w());
+            if (find_on_) draw_found(i, chat_x(), y);
             if (lines_[i]->act == 1) add_hit(chat_x() - g_.char_w(), y, chat_w() + 2 * g_.char_w(), lh, [this] { toggle_thinking(); });
             if (lines_[i]->act == 2 && line_files_.count(lines_[i]))
                 add_hit(chat_x(), y, chat_w(), lh, [this, f = line_files_[lines_[i]]] {
@@ -1576,7 +1599,8 @@ void App::draw_input() {
         g_.text(x, ty, " · " + next, th.muted, kRegular, bx + bw - 2 * cw - x);
         add_hit(bx, by, bw, bh, [this] { open_queue(); });
     }
-    draw_prompt(2 * cw, y0 + lh + queue_h_, main_w() - 4 * cw, input_h_ - lh - queue_h_);
+    if (find_on_) draw_find(2 * cw, y0 + lh + queue_h_, main_w() - 4 * cw, input_h_ - lh - queue_h_);
+    else draw_prompt(2 * cw, y0 + lh + queue_h_, main_w() - 4 * cw, input_h_ - lh - queue_h_);
 }
 
 // Examples for the empty prompt, as OpenCode's TUI shows one.
@@ -1672,7 +1696,8 @@ void App::draw_status() {
     // room for the usage, as in OpenCode, and the folder for both.
     struct H { const char* b; const char* l; Btn btn; };
     std::vector<H> hs;
-    if (has_visible_) hs = {{"X", T("commands"), Btn::X}, {"Y", T("sessions"), Btn::Y}, {"+", T("menu"), Btn::Plus}};
+    if (find_on_) hs = {{"↓", T("next"), Btn::Down}, {"↑", T("previous"), Btn::Up}, {"B", T("close"), Btn::B}};
+    else if (has_visible_) hs = {{"X", T("commands"), Btn::X}, {"Y", T("sessions"), Btn::Y}, {"+", T("menu"), Btn::Plus}};
     const std::string info = has_visible_ ? usage_text() : "";
     const int iw = info.empty() ? 0 : g_.width(info) + cw * 3;
     auto right_w = [&] {
@@ -1714,6 +1739,10 @@ void App::draw_status() {
         }
         x = g_.text(x0, y, dir, th.muted);
         add_hit(x0 - 6, y0, x - x0 + 12, sh, [this] { open_folder_picker(); });
+    }
+    if (asides_ > 0) {
+        draw_spinner(x + cw * 3, y + g_.line_h() / 2 - 3, th.primary, th.bg);
+        x = g_.text(x + cw * 4 + 8 * 10, y, "/btw", th.muted);
     }
     if (changed_files_ > 0) {
         int cx = x + cw * 3;
@@ -1839,6 +1868,7 @@ void App::draw_modal(Modal& m, bool dim) {
         case Kind::Text: draw_text_modal(m.text); break;
         case Kind::Confirm: draw_confirm(m.confirm); break;
         case Kind::Help: draw_help(); break;
+        case Kind::Doc: draw_doc(m.doc); break;
         case Kind::Code: break;
     }
 }
@@ -2446,6 +2476,11 @@ void App::press(Btn b) {
             case Kind::Help:
                 modals_.pop_back();
                 return;
+            case Kind::Doc:
+                if (b == Btn::Up || b == Btn::Down) m.doc.sc.by((b == Btn::Up ? -3.0f : 3.0f) * (float)lh);
+                else if (b == Btn::ZL || b == Btn::ZR) m.doc.sc.by((b == Btn::ZL ? -1.0f : 1.0f) * (float)h_ / 2);
+                else if (b == Btn::A || b == Btn::B) modals_.pop_back();
+                return;
             case Kind::Code:
                 code_press(b);
                 return;
@@ -2518,6 +2553,7 @@ void App::press(Btn b) {
         }
         return;
     }
+    if (find_on_ && find_press(b)) return;
     switch (b) {
         case Btn::A: edit_prompt(); break;
         case Btn::B:
@@ -2563,6 +2599,7 @@ void App::scroll_by(float px) {
     if (!modals_.empty()) {
         if (modals_.back().kind == Kind::List) modals_.back().list.sc.by(px);
         if (modals_.back().kind == Kind::Code && !tabs_.empty()) tabs_[tab_].sc.by(px);
+        if (modals_.back().kind == Kind::Doc) modals_.back().doc.sc.by(px);
         return;
     }
     chat_sc_.by(px);
@@ -2580,6 +2617,7 @@ Scroller* App::scroller(Area area, size_t modal) {
         case Area::Chat: return &chat_sc_;
         case Area::Perm: return perm_id_.empty() ? nullptr : &perm_sc_;
         case Area::List: return modal < modals_.size() && modals_[modal].kind == Kind::List ? &modals_[modal].list.sc : nullptr;
+        case Area::Doc: return modal < modals_.size() && modals_[modal].kind == Kind::Doc ? &modals_[modal].doc.sc : nullptr;
         case Area::Code: return tabs_.empty() ? nullptr : &tabs_[std::min(tab_, tabs_.size() - 1)].sc;
     }
     return nullptr;
@@ -2590,6 +2628,7 @@ bool App::animating() const {
     if (osk_on() && osk_.animating(frame_ms_)) return true;
     if (!modals_.empty() && modals_.back().kind == Kind::Code && !tabs_.empty() && tabs_[std::min(tab_, tabs_.size() - 1)].sc.moving())
         return true;
+    if (!modals_.empty() && modals_.back().kind == Kind::Doc) return modals_.back().doc.sc.moving();
     return !modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.sc.moving();
 }
 
@@ -2677,6 +2716,13 @@ void App::sticks(float lx, float ly, float rx, float ry) {
     }
     if (!modals_.empty()) {
         Modal& m = modals_.back();
+        if (m.kind == Kind::Doc) {
+            float v = stick_speed(std::fabs(ry) > std::fabs(ly) ? ry : ly, 1600.0f);
+            if (v != 0.0f) {
+                m.doc.sc.by(-v * dt);
+                dirty_ = true;
+            }
+        }
         if (m.kind != Kind::List) {
             lstep_.update(0, now);
             return;
@@ -2815,6 +2861,12 @@ void App::text_input(const std::string& s) {
         }
         return;
     }
+    if (find_on_) {
+        chat_find_ += s;
+        find_again();
+        find_move(0);
+        return;
+    }
     in_.insert(s);
     history_pos_ = -1;
 }
@@ -2832,6 +2884,12 @@ void App::key_backspace() {
                 tabs_[tab_].reveal = true;
             }
         } else if (m.kind == Kind::List) pop_utf8(m.list.filter);
+        return;
+    }
+    if (find_on_) {
+        pop_utf8(chat_find_);
+        find_again();
+        find_move(0);
         return;
     }
     in_.backspace();
@@ -2891,6 +2949,7 @@ void App::key_enter(bool shift) {
         press(Btn::A);
         return;
     }
+    if (find_on_) { find_move(shift ? -1 : 1); return; }
     if (shift) { in_.insert("\n"); return; }
     if (!trim(in_.text).empty()) send(in_.text);
 }
@@ -3171,6 +3230,7 @@ void App::ensure_session() {
 }
 
 void App::new_session() {
+    close_find();
     sid_.clear();
     opening_.clear();
     example_++;
@@ -3205,6 +3265,7 @@ void App::open_session(const std::string& id) {
         close_tab(id);
         return;
     }
+    if (sid_ != id) close_find();
     sid_ = id;
     seen_version_ = ~0ull;
     follow_ = true;
@@ -3535,7 +3596,7 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
                                          "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
-                                         "files", "edit", "changes", "tasks", "sidebar", "exit"};
+                                         "files", "edit", "changes", "tasks", "sidebar", "btw", "timeline", "fork", "find", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

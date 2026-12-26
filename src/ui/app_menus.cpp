@@ -190,6 +190,15 @@ void App::run_slash(const std::string& line) {
         save_state();
     } else if (name == "sidebar") {
         toggle_side();
+    } else if (name == "btw") {
+        if (!args.empty()) ask_aside(args);
+        else ask_text(T("A side question (not added to the chat)"), "", false, [this](const std::string& t) { ask_aside(trim(t)); });
+    } else if (name == "timeline") {
+        open_timeline();
+    } else if (name == "fork") {
+        open_fork();
+    } else if (name == "find") {
+        open_find(args);
     } else if (name == "thinking" && (args == "show" || args == "hide")) {
         cfg.show_thinking = args == "show";
         layout_gen_++;
@@ -270,6 +279,10 @@ void App::open_palette() {
                item("new", T("New session"), "/new"),
                item("sessions", T("Switch session"), T("Y  /sessions")),
                item("rename", T("Rename session"), "/rename"),
+               item("timeline", T("Jump to message"), "/timeline"),
+               item("find", T("Find in session"), "/find"),
+               item("btw", T("Ask a side question"), "/btw"),
+               item("fork", T("Fork session"), "/fork"),
                item("undo", T("Undo last message"), "/undo"),
                item("redo", T("Redo"), "/redo"),
                item("compact", T("Compact session"), "/compact"),
@@ -298,6 +311,7 @@ void App::open_palette() {
         if (id == "new") new_session();
         else if (id == "sessions") open_sessions();
         else if (id == "rename") rename_session();
+        else if (id == "timeline" || id == "find" || id == "btw" || id == "fork") run_slash("/" + id);
         else if (id == "undo") do_undo();
         else if (id == "redo") do_redo();
         else if (id == "compact") do_compact();

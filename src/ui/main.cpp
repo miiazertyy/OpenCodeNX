@@ -944,6 +944,13 @@ int main(int argc, char** argv) {
                 {"ZR", Btn::ZR}, {"Plus", Btn::Plus}, {"Minus", Btn::Minus}, {"Up", Btn::Up}, {"Down", Btn::Down},
                 {"Left", Btn::Left}, {"Right", Btn::Right}};
             for (const auto& name : split(buttons, ',', false)) {
+                // Between buttons: "/find text" sends that, "wait" is a second.
+                if (starts_with(name, "/")) {
+                    app.paste(name);
+                    app.key_enter(false);
+                } else if (name == "wait") {
+                    for (int64_t end = now_ms() + 1000; now_ms() < end;) frame();
+                }
                 for (const auto& n : kNames)
                     if (name == n.first) {
                         app.press(n.second);

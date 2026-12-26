@@ -221,6 +221,11 @@ public:
     // (the editor saving system data). Returns where the copy went, or "".
     std::string backup_file(const std::string& vpath);
     std::string fork_session(const std::string& id, const std::string& up_to_message_id = "");
+    // As OpenCode forks from a message of yours: the copy ends before it.
+    std::string fork_before(const std::string& id, const std::string& message_id);
+    // OpenCode's /btw: answers a question from what the session knows, with
+    // no tools run and nothing added to the chat. Works while the agent does.
+    bool aside(const std::string& id, const std::string& question, std::string& answer, std::string* err = nullptr);
     std::vector<std::string> children(const std::string& id);
     // The top-level session a session belongs to: itself, or the session
     // whose subagent it is (following parents). Its prompts show there.

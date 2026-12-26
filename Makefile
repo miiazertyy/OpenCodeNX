@@ -147,7 +147,7 @@ SIZE_OBJS := $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/nxsh*.c
              $(patsubst %.cpp,%.o,$(notdir $(wildcard $(TOPDIR)/src/core/tools/*.cpp))) \
              server.o api_v2.o ftp_server.o mtp.o mtp_usb.o automation.o catalog.o claude_oauth.o codec.o diff.o syntax.o pty.o runner.o mcp.o plugins.o \
              nxsh_tcc_libc.o engine.o engine_tasks.o agent.o session.o vfs.o ecma_regex.o variant.o keyboard.o zip.o updater.o config.o permission.o ttf.o miniapp.o miniapp_lua.o miniapp_js.o nro.o jpeg_decode.o \
-             app_files.o app_menus.o app_side.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
+             app_files.o app_menus.o app_side.o app_session.o qrcodegen.o places_switch.o platform_switch.o posix_switch.o codec.o http.o \
              llm_anthropic.o llm_openai.o llm_responses.o leaked_calls.o report.o report_app.o \
              runner_client.o console_ctl.o screenshot.o tour.o hekate.o \
              $(patsubst %.c,%.o,$(notdir $(wildcard $(TOPDIR)/src/third_party/lua/*.c))) \
