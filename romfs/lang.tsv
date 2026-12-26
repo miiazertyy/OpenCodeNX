@@ -17,6 +17,7 @@ a	**{0}** and everything in it will be deleted.	**{0}** et tout son contenu sero
 a	**{0}** and its history will be deleted.	**{0}** et son historique seront supprimés.	Se eliminará **{0}** y su historial.	**{0}** und der Verlauf werden gelöscht.	**{0}** и история будут удалены.	将删除 **{0}** 及其历史记录。	**{0}** とその履歴を削除します。
 a	**{0}** goes back to how it was before this session changed it.	**{0}** redevient comme avant les modifications de cette session.	**{0}** vuelve a como estaba antes de que esta sesión lo cambiara.	**{0}** wird wieder so, wie es vor den Änderungen dieser Sitzung war.	**{0}** станет таким, каким был до изменений этого сеанса.	**{0}** 会恢复到本会话修改之前的样子。	**{0}** をこのセッションが変更する前の状態に戻します。
 a	**{0}** will be deleted.	**{0}** sera supprimé.	Se eliminará **{0}**.	**{0}** wird gelöscht.	**{0}** будет удалён.	将删除 **{0}**。	**{0}** を削除します。
+a	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings	+  /settings
 a	+ New session	+ Nouvelle session	+ Nueva sesión	+ Neue Sitzung	+ Новый сеанс	+ 新会话	+ 新しいセッション
 a	+{0} more	+{0} autres	+{0} más	+{0} weitere	ещё {0}	还有 {0} 项	ほか {0} 件
 a	1 tool	1 outil	1 herramienta	1 Werkzeug	1 инструмент	1 个工具	ツール 1 個
@@ -41,6 +42,7 @@ a	A to turn one on or off, X to reconnect it	A pour l'activer ou le couper, X po
 a	A turns a layout on or off · X makes it the first · + on the keyboard switches between them	A active ou coupe une disposition · X la met en premier · + sur le clavier passe de l'une à l'autre	A activa o desactiva una distribución · X la pone la primera · + en el teclado cambia entre ellas	A schaltet ein Layout ein oder aus · X macht es zum ersten · + auf der Tastatur wechselt	A включает или выключает раскладку · X делает её первой · + на клавиатуре переключает их	A 开启或关闭布局 · X 设为首个 · 键盘上按 + 切换	A で配列をオン／オフ · X で先頭に · キーボードの + で切り替え
 a	A type · B ⌫ · Y space · X ⇧ (twice: caps) · L R cursor	A taper · B ⌫ · Y espace · X ⇧ (deux fois : maj.) · L R curseur	A escribir · B ⌫ · Y espacio · X ⇧ (dos veces: mayús.) · L R cursor	A tippen · B ⌫ · Y Leer · X ⇧ (zweimal: Feststell) · L R Cursor	A ввод · B ⌫ · Y пробел · X ⇧ (дважды: Caps) · L R курсор	A 输入 · B ⌫ · Y 空格 · X ⇧（两次：大写锁定）· L R 光标	A 入力 · B ⌫ · Y 空白 · X ⇧（2 回：CapsLock）· L R カーソル
 a	Actions	Actions	Acciones	Aktionen	Действия	操作	操作
+a	active days	jours actifs	días activos	aktive Tage	активных дней	活跃天数	利用日数
 a	add a key or log in with claude.ai	ajouter une clé ou se connecter avec claude.ai	añadir una clave o iniciar sesión con claude.ai	Schlüssel hinzufügen oder mit claude.ai anmelden	добавить ключ или войти через claude.ai	添加密钥或用 claude.ai 登录	キーを追加、または claude.ai でログイン
 a	Add servers in the Web UI (Settings, Extensions) or in opencodenx.json's "mcp" section, as in OpenCode	Ajoutez des serveurs dans l'interface web (Paramètres, Extensions) ou dans la section « mcp » d'opencodenx.json, comme dans OpenCode	Añade servidores en la interfaz web (Ajustes, Extensiones) o en la sección "mcp" de opencodenx.json, como en OpenCode	Füge Server in der Web-Oberfläche (Einstellungen, Erweiterungen) oder im Abschnitt „mcp“ von opencodenx.json hinzu, wie bei OpenCode	Добавьте серверы в веб-интерфейсе (Настройки, Расширения) или в разделе "mcp" файла opencodenx.json, как в OpenCode	在网页界面（设置、扩展）或 opencodenx.json 的 "mcp" 部分添加服务器，与 OpenCode 相同	サーバーは Web UI（設定、拡張機能）か opencodenx.json の "mcp" で追加します（OpenCode と同じ）
 a	Add tests for the last change	Ajoute des tests pour le dernier changement	Añade pruebas para el último cambio	Füge Tests für die letzte Änderung hinzu	Добавь тесты для последнего изменения	为最近的改动添加测试	最後の変更にテストを追加して
@@ -52,6 +54,7 @@ a	Allow a new device?	Autoriser un nouvel appareil ?	¿Permitir un dispositivo n
 a	Allowed	Autorisé	Permitido	Erlaubt	Разрешено	已允许	許可しました
 a	Analog clock	Horloge à aiguilles	Reloj de agujas	Zeigeruhr	Часы со стрелками	指针时钟	アナログ時計
 a	API key for {0}	Clé API pour {0}	Clave API para {0}	API-Schlüssel für {0}	Ключ API для {0}	{0} 的 API 密钥	{0} の API キー
+a	Apr	avr.	abr	Apr	апр	4月	4月
 a	Arguments for {0}	Arguments de {0}	Argumentos de {0}	Argumente für {0}	Аргументы для {0}	{0} 的参数	{0} の引数
 a	Ask a side question	Poser une question à part	Hacer una pregunta aparte	Eine Nebenfrage stellen	Задать вопрос в сторону	顺便问一句	ついでに質問する
 a	Ask anything… "{0}"	Demandez ce que vous voulez… « {0} »	Pregunta lo que quieras… “{0}”	Frag irgendwas… „{0}“	Спросите что угодно… «{0}»	随便问… “{0}”	何でも聞いてください… 「{0}」
@@ -60,11 +63,13 @@ a	Ask the agent for a new one: "make me a homebrew app that…"	Demandez-en une 
 a	Attach a file to the prompt	Joindre un fichier au message	Adjuntar un archivo al mensaje	Datei an die Nachricht anhängen	Прикрепить файл к сообщению	给消息附加文件	メッセージにファイルを添付
 a	Attached @{0}	@{0} joint	@{0} adjuntado	@{0} angehängt	Прикреплено: @{0}	已附加 @{0}	@{0} を添付しました
 a	attachment	pièce jointe	adjunto	Anhang	вложение	附件	添付ファイル
+a	Aug	août	ago	Aug	авг	8月	8月
 a	auto	auto	auto	auto	авто	自动	自動
 a	Auto-approve off	Auto-approbation désactivée	Autoaprobación desactivada	Automatisches Erlauben aus	Авторазрешение выключено	自动批准已关闭	自動承認オフ
 a	Auto-approve on	Auto-approbation activée	Autoaprobación activada	Automatisches Erlauben an	Авторазрешение включено	自动批准已开启	自動承認オン
 a	Battery	Batterie	Batería	Akku	Батарея	电池	バッテリー
 a	Battery & console	Batterie et console	Batería y consola	Akku & Konsole	Батарея и консоль	电池与主机	バッテリーと本体
+a	best streak	meilleure série	mejor racha	beste Serie	лучшая серия	最长连续	最長連続
 a	Beyond the SD card: this changes {0}. Going online after changing system files can get a console banned.	Au-delà de la carte SD : ceci modifie {0}. Aller en ligne après avoir modifié des fichiers système peut faire bannir la console.	Más allá de la tarjeta SD: esto cambia {0}. Conectarse a internet tras cambiar archivos del sistema puede hacer que baneen la consola.	Außerhalb der SD-Karte: Das ändert {0}. Nach Änderungen an Systemdateien online zu gehen, kann zur Sperre der Konsole führen.	За пределами SD-карты: это меняет {0}. Выход в сеть после изменения системных файлов может привести к бану консоли.	超出 SD 卡范围：这会更改{0}。更改系统文件后联网可能导致主机被封禁。	SD カードの外です：{0}を変更します。システムファイルを変更してオンラインにすると、本体が BAN されることがあります。
 a	binary	binaire	binario	binär	двоичный	二进制	バイナリ
 a	Binary file, or too big to compare.\n	Fichier binaire, ou trop gros pour être comparé.\n	Archivo binario, o demasiado grande para comparar.\n	Binärdatei, oder zu groß zum Vergleichen.\n	Двоичный файл или слишком большой для сравнения.\n	二进制文件，或太大无法比较。\n	バイナリファイル、または大きすぎて比較できません。\n
@@ -123,6 +128,7 @@ a	Couldn't save: {0}	Impossible d'enregistrer : {0}	No se pudo guardar: {0}	Nich
 a	CPU drawing starts the next time OpenCodeNX opens	Le dessin par le CPU commencera à la prochaine ouverture d'OpenCodeNX	El dibujo por CPU empieza la próxima vez que se abra OpenCodeNX	Zeichnen mit der CPU beginnt beim nächsten Start von OpenCodeNX	Отрисовка на CPU начнётся при следующем запуске OpenCodeNX	下次打开 OpenCodeNX 时开始用 CPU 绘制	次に OpenCodeNX を開くと CPU で描画します
 a	ctrl: A all · C copy · X cut · V paste · Z undo · Y redo	ctrl : A tout · C copier · X couper · V coller · Z annuler · Y rétablir	ctrl: A todo · C copiar · X cortar · V pegar · Z deshacer · Y rehacer	Strg: A alles · C kopieren · X ausschneiden · V einfügen · Z rückgängig · Y wiederholen	ctrl: A всё · C копировать · X вырезать · V вставить · Z отменить · Y повторить	ctrl：A 全选 · C 复制 · X 剪切 · V 粘贴 · Z 撤销 · Y 重做	ctrl：A すべて · C コピー · X 切り取り · V 貼り付け · Z 元に戻す · Y やり直す
 a	current	actuel	actual	aktuell	текущий	当前	現在
+a	Dec	déc.	dic	Dez	дек	12月	12月
 a	deleted	supprimé	eliminado	gelöscht	удалён	已删除	削除
 a	Diff	Diff	Diff	Diff	Diff	差异	差分
 a	Disabled	Désactivé	Desactivado	Deaktiviert	Отключено	已禁用	無効
@@ -150,6 +156,7 @@ a	Export to Markdown	Exporter en Markdown	Exportar a Markdown	Als Markdown expor
 a	Exported to {0}	Exporté vers {0}	Exportado a {0}	Exportiert nach {0}	Экспортировано в {0}	已导出到 {0}	{0} に書き出しました
 a	failed	échec	falló	fehlgeschlagen	ошибка	失败	失敗
 a	failed: {0}	échec : {0}	falló: {0}	fehlgeschlagen: {0}	ошибка: {0}	失败：{0}	失敗：{0}
+a	Feb	févr.	feb	Feb	фев	2月	2月
 a	FileZilla, WinSCP, Windows Explorer or Finder: type the address to open the SD card.	FileZilla, WinSCP, l'Explorateur Windows ou le Finder : tapez l'adresse pour ouvrir la carte SD.	FileZilla, WinSCP, el Explorador de Windows o Finder: escribe la dirección para abrir la tarjeta SD.	FileZilla, WinSCP, Windows-Explorer oder Finder: Gib die Adresse ein, um die SD-Karte zu öffnen.	FileZilla, WinSCP, Проводник Windows или Finder: введите адрес, чтобы открыть SD-карту.	FileZilla、WinSCP、Windows 资源管理器或访达：输入地址即可打开 SD 卡。	FileZilla、WinSCP、Windows のエクスプローラー、Finder でアドレスを入力すると SD カードが開きます。
 a	Find	Rechercher	Buscar	Suchen	Найти	查找	検索
 a	find	chercher	buscar	suchen	найти	查找	検索
@@ -176,6 +183,7 @@ a	full power	pleine puissance	potencia completa	volle Leistung	полная мо
 a	Full session	Session entière	Sesión completa	Ganze Sitzung	Весь сеанс	完整会话	セッション全体
 a	Game files	Fichiers des jeux	Archivos de los juegos	Spieldateien	Файлы игр	游戏文件	ゲームのファイル
 a	Game saves	Sauvegardes des jeux	Partidas guardadas	Spielstände	Сохранения игр	游戏存档	ゲームのセーブデータ
+a	Gathering your stats…	Calcul de vos statistiques…	Reuniendo tus estadísticas…	Statistiken werden gesammelt…	Собираем статистику…	正在汇总统计数据…	統計を集計中…
 a	Go to line	Aller à la ligne	Ir a la línea	Gehe zu Zeile	Перейти к строке	转到行	行へ移動
 a	Go to line…	Aller à la ligne…	Ir a la línea…	Gehe zu Zeile…	Перейти к строке…	转到行…	行へ移動…
 a	Going online after changing system files can get a console banned.	Aller en ligne après avoir modifié des fichiers système peut faire bannir la console.	Conectarse a internet tras cambiar archivos del sistema puede hacer que baneen la consola.	Nach Änderungen an Systemdateien online zu gehen, kann zur Sperre der Konsole führen.	Выход в сеть после изменения системных файлов может привести к бану консоли.	更改系统文件后联网可能导致主机被封禁。	システムファイルを変更してオンラインにすると、本体が BAN されることがあります。
@@ -201,9 +209,12 @@ a	It couldn't be made:	Création impossible :	No se pudo crear:	Erstellen ging n
 a	It has changes that aren't saved.	Il contient des modifications non enregistrées.	Tiene cambios sin guardar.	Es hat nicht gespeicherte Änderungen.	В нём есть несохранённые изменения.	其中有未保存的更改。	保存していない変更があります。
 a	it stays signed in (+ › Phone & PC lists it)	il reste connecté (listé dans + › Téléphone et PC)	sigue conectado (aparece en + › Teléfono y PC)	er bleibt angemeldet (steht unter + › Handy & PC)	вход сохраняется (см. + › Телефон и ПК)	会保持登录（可在 + › 手机和电脑 中查看）	ログインしたままになります（+ › スマホと PC に表示）
 a	its power isn't supported	sa puissance n'est pas prise en charge	su potencia no es compatible	seine Leistung wird nicht unterstützt	его мощность не поддерживается	不支持它的功率	この電力には対応していません
+a	Jan	janv.	ene	Jan	янв	1月	1月
+a	Jul	juil.	jul	Jul	июл	7月	7月
 a	Jump to it	Y aller	Ir a él	Dorthin springen	Перейти к нему	跳转到该消息	ここへ移動
 a	Jump to latest ↓	Aller au plus récent ↓	Ir a lo último ↓	Zum Neuesten ↓	К последнему ↓	跳到最新 ↓	最新へ ↓
 a	Jump to message	Aller à un message	Ir a un mensaje	Zu Nachricht springen	Перейти к сообщению	跳转到消息	メッセージへ移動
+a	Jun	juin	jun	Jun	июн	6月	6月
 a	Keep at least one layout	Gardez au moins une disposition	Deja al menos una distribución	Lass mindestens ein Layout an	Оставьте хотя бы одну раскладку	至少保留一个布局	配列を一つは残してください
 a	Key size	Taille des touches	Tamaño de las teclas	Tastengröße	Размер клавиш	按键大小	キーの大きさ
 a	Keyboard	Clavier	Teclado	Tastatur	Клавиатура	键盘	キーボード
@@ -227,6 +238,8 @@ a	low: no boost modes	basse : pas de mode boost	baja: sin modos de aumento	niedr
 a	made here	fait ici	hecho aquí	hier gemacht	сделано здесь	在这里制作	ここで作成
 a	Make it again	Le refaire	Hacerlo otra vez	Neu erstellen	Создать заново	重新生成	作り直す
 a	Making the report…	Création du rapport…	Creando el informe…	Erstelle den Bericht…	Создание отчёта…	正在生成报告…	レポートを作成中…
+a	Mar	mars	mar	Mär	мар	3月	3月
+a	May	mai	may	Mai	май	5月	5月
 a	MCP servers & plugins	Serveurs MCP et plugins	Servidores MCP y plugins	MCP-Server und Plugins	MCP-серверы и плагины	MCP 服务器和插件	MCP サーバーとプラグイン
 a	Memory	Mémoire	Memoria	Speicher	Память	内存	メモリ
 a	Menu	Menu	Menú	Menü	Меню	菜单	メニュー
@@ -238,6 +251,7 @@ a	Model: {0} ({1})	Modèle : {0} ({1})	Modelo: {0} ({1})	Modell: {0} ({1})	Мо�
 a	move	déplacer	mover	bewegen	курсор	移动	移動
 a	MTP over USB	MTP par USB	MTP por USB	MTP über USB	MTP по USB	USB MTP	USB の MTP
 a	MTP over USB (SD card)	MTP par USB (carte SD)	MTP por USB (tarjeta SD)	MTP über USB (SD-Karte)	MTP по USB (SD-карта)	USB MTP（SD 卡）	USB の MTP（SD カード）
+a	MTWTFSS	LMMJVSD	LMXJVSD	MDMDFSS	ПВСЧПСВ	一二三四五六日	月火水木金土日
 a	Needs an API key: X to connect (or set {0}).	Demande une clé API : X pour connecter (ou définissez {0}).	Necesita una clave API: X para conectar (o define {0}).	Braucht einen API-Schlüssel: X verbindet (oder setze {0}).	Нужен ключ API: X — подключить (или задайте {0}).	需要 API 密钥：X 连接（或设置 {0}）。	API キーが必要です：X で接続（または {0} を設定）。
 a	Needs an API key: X to connect.	Demande une clé API : X pour connecter.	Necesita una clave API: X para conectar.	Braucht einen API-Schlüssel: X verbindet.	Нужен ключ API: X — подключить.	需要 API 密钥：X 连接。	API キーが必要です：X で接続。
 a	needs firmware 23.0.1	nécessite le firmware 23.0.1	requiere el firmware 23.0.1	braucht Firmware 23.0.1	нужна прошивка 23.0.1	需要 23.0.1 固件	ファームウェア 23.0.1 が必要
@@ -263,6 +277,7 @@ a	No files open. X › Explorer to open one	Aucun fichier ouvert. X › Explorat
 a	no key to copy	aucune clé à copier	no hay clave que copiar	kein Schlüssel zum Kopieren	нет ключа для копирования	没有可复制的密钥	コピーするキーなし
 a	No matches	Aucun résultat	Sin resultados	Keine Treffer	Нет совпадений	无匹配项	一致なし
 a	no matches	aucun résultat	sin resultados	keine Treffer	ничего не найдено	无匹配项	一致なし
+a	No MCP servers	Aucun serveur MCP	Sin servidores MCP	Keine MCP-Server	Нет серверов MCP	没有 MCP 服务器	MCP サーバーはありません
 a	No messages in this chat yet	Pas encore de message dans cette discussion	Aún no hay mensajes en este chat	Noch keine Nachrichten in diesem Chat	В этом чате пока нет сообщений	此聊天还没有消息	このチャットにはまだメッセージがありません
 a	no model	aucun modèle	sin modelo	kein Modell	нет модели	无模型	モデルなし
 a	No session yet.	Aucune session pour l'instant.	Aún no hay ninguna sesión.	Noch keine Sitzung.	Сеансов пока нет.	还没有会话。	セッションはまだありません。
@@ -280,6 +295,8 @@ a	Nothing is queued.	Rien en attente.	No hay nada en cola.	Nichts in der Wartesc
 a	Nothing matches.	Aucun résultat.	Sin resultados.	Keine Treffer.	Ничего не найдено.	没有匹配项。	一致するものがありません。
 a	Nothing to redo	Rien à rétablir	Nada que rehacer	Nichts zu wiederholen	Нечего повторять	没有可重做的内容	やり直すものはありません
 a	Nothing to undo	Rien à annuler	Nada que deshacer	Nichts rückgängig zu machen	Нечего отменять	没有可撤销的内容	元に戻すものはありません
+a	Nov	nov.	nov	Nov	ноя	11月	11月
+a	Oct	oct.	oct	Okt	окт	10月	10月
 a	off	désactivé	desactivado	aus	выкл	关	オフ
 a	off (open to the network)	désactivé (ouvert au réseau)	desactivado (abierto a la red)	aus (offen fürs Netz)	выкл (открыто для сети)	关（对网络开放）	オフ（ネットワークに公開）
 a	ok	ok	ok	ok	ок	确定	決定
@@ -327,6 +344,7 @@ a	Port {0} was taken: the Web UI is on port {1}	Le port {0} était pris : l'inte
 a	Position	Position	Posición	Position	Положение	位置	位置
 a	Press B again to stop the agent	Appuyez encore sur B pour arrêter l'agent	Pulsa B otra vez para detener al agente	Drücke noch einmal B, um den Agenten anzuhalten	Нажмите B ещё раз, чтобы остановить агента	再按一次 B 停止代理	もう一度 B でエージェントを停止
 a	previous	précédent	anterior	zurück	назад	上一个	前へ
+a	Put each in a folder of {0}/skills, with a SKILL.md, as in OpenCode	Mettez chacune dans un dossier de {0}/skills, avec un SKILL.md, comme dans OpenCode	Pon cada uno en una carpeta de {0}/skills, con un SKILL.md, como en OpenCode	Lege jeden in einen Ordner in {0}/skills, mit einer SKILL.md, wie in OpenCode	Каждый кладите в папку внутри {0}/skills с файлом SKILL.md, как в OpenCode	将每个技能放入 {0}/skills 下的文件夹，并附带 SKILL.md，与 OpenCode 相同	OpenCode と同じく、{0}/skills 内のフォルダーに SKILL.md を入れて置いてください
 a	Put plugin files in {0}/plugin, or name them in opencodenx.json's "plugin" list, as in OpenCode	Placez les fichiers des plugins dans {0}/plugin, ou nommez-les dans la liste « plugin » d'opencodenx.json, comme dans OpenCode	Pon los archivos de los plugins en {0}/plugin, o nómbralos en la lista “plugin” de opencodenx.json, como en OpenCode	Lege Plugin-Dateien in {0}/plugin ab oder nenne sie in der Liste „plugin“ von opencodenx.json, wie in OpenCode	Положите файлы плагинов в {0}/plugin или перечислите их в списке «plugin» в opencodenx.json, как в OpenCode	将插件文件放在 {0}/plugin 中，或在 opencodenx.json 的“plugin”列表中列出，与 OpenCode 相同	プラグインのファイルを {0}/plugin に置くか、OpenCode と同じく opencodenx.json の「plugin」リストに書きます
 a	queue	mettre en attente	en cola	einreihen	в очередь	排队	待機
 a	Queue a prompt	Mettre un message en attente	Poner un mensaje en cola	Nachricht einreihen	Сообщение в очередь	消息排队	メッセージを待機に追加
@@ -378,8 +396,10 @@ a	Select	Sélectionner	Seleccionar	Auswählen	Выбрать	选择	選択
 a	Select variant	Choisir une variante	Elegir variante	Variante wählen	Выбрать вариант	选择变体	バリアントを選択
 a	send	envoyer	enviar	senden	отправить	发送	送信
 a	Send the key from your phone	Envoyer la clé depuis votre téléphone	Enviar la clave desde el teléfono	Schlüssel vom Handy senden	Отправить ключ с телефона	从手机发送密钥	スマホからキーを送る
+a	Sep	sept.	sep	Sep	сен	9月	9月
 a	sessions	sessions	sesiones	Sitzungen	сеансы	会话	セッション
 a	set	défini	definida	gesetzt	задан	已设置	設定済み
+a	Settings, agents, commands and skills read again	Réglages, agents, commandes et compétences relus	Ajustes, agentes, comandos y skills leídos de nuevo	Einstellungen, Agenten, Befehle und Skills neu gelesen	Настройки, агенты, команды и навыки прочитаны заново	已重新读取设置、代理、命令和技能	設定、エージェント、コマンド、スキルを読み直しました
 a	Shell command (runs on the console)	Commande shell (lancée sur la console)	Comando de shell (se ejecuta en la consola)	Shell-Befehl (läuft auf der Konsole)	Команда shell (выполняется на консоли)	shell 命令（在主机上运行）	シェルコマンド（本体で実行）
 a	Show in the explorer	Montrer dans l'explorateur	Mostrar en el explorador	In den Dateien zeigen	Показать в проводнике	在文件管理器中显示	エクスプローラーで表示
 a	Show tool details (diffs, output)	Afficher les détails des outils (diffs, sorties)	Mostrar los detalles de las herramientas (diffs, salida)	Werkzeugdetails anzeigen (Diffs, Ausgabe)	Показывать подробности инструментов (diff, вывод)	显示工具详情（差异、输出）	ツールの詳細を表示（差分、出力）
@@ -389,6 +409,7 @@ a	Sign in by scanning the QR code	Se connecter en scannant le QR code	Iniciar se
 a	Sign in with OpenRouter on your phone	Se connecter à OpenRouter sur votre téléphone	Inicia sesión en OpenRouter en el teléfono	Melde dich auf dem Handy bei OpenRouter an	Войдите в OpenRouter на телефоне	在手机上登录 OpenRouter	スマホで OpenRouter にログイン
 a	snippets.json is not a JSON object of names and texts	snippets.json n'est pas un objet JSON de noms et de textes	snippets.json no es un objeto JSON de nombres y textos	snippets.json ist kein JSON-Objekt aus Namen und Texten	snippets.json — не объект JSON с именами и текстами	snippets.json 不是由名称和文本组成的 JSON 对象	snippets.json が名前とテキストの JSON オブジェクトではありません
 a	space	espace	espacio	Leer	пробел	空格	空白
+a	spent	dépensés	gastados	ausgegeben	потрачено	花费	使用額
 a	split, for thumbs	séparé, pour les pouces	dividido, para los pulgares	geteilt, für die Daumen	раздельная, для больших пальцев	分离式，适合拇指	分割、親指用
 a	starting	démarrage	iniciando	startet	запуск	启动中	起動中
 a	State	État	Estado	Status	Состояние	状态	状態
@@ -458,6 +479,7 @@ a	Todos	À faire	Pendientes	Aufgabenliste	Список дел	待办	TODO
 a	Toggle	Cocher	Marcar	Umschalten	Отметить	勾选	切り替え
 a	Token for a PC	Jeton pour un PC	Token para un PC	Token für einen PC	Токен для ПК	电脑用的令牌	PC 用のトークン
 a	Token: {0}	Jeton : {0}	Token: {0}	Token: {0}	Токен: {0}	令牌：{0}	トークン：{0}
+a	tokens	tokens	tokens	Tokens	токенов	词元	トークン
 a	Touch	Tactile	Táctil	Touch	Сенсорный экран	触摸	タッチ
 a	Try it	Essayer	Probar	Ausprobieren	Попробовать	试一试	試す
 a	Try the keyboard	Essayer le clavier	Probar el teclado	Tastatur ausprobieren	Попробовать клавиатуру	试用键盘	キーボードを試す
@@ -476,6 +498,7 @@ a	up a folder	dossier parent	carpeta superior	einen Ordner hoch	на папку 
 a	Update now	Mettre à jour	Actualizar ahora	Jetzt aktualisieren	Обновить сейчас	立即更新	今すぐ更新
 a	Update now (the build is still being attached)	Mettre à jour (la version est encore en cours de publication)	Actualizar ahora (la versión aún se está publicando)	Jetzt aktualisieren (die Version wird noch hochgeladen)	Обновить сейчас (сборка ещё загружается)	立即更新（版本仍在上传）	今すぐ更新（ビルドはまだ公開中）
 a	Usage is paid with your OpenRouter credits.	L'utilisation est payée avec vos crédits OpenRouter.	El uso se paga con tus créditos de OpenRouter.	Die Nutzung zahlst du mit deinem OpenRouter-Guthaben.	Использование оплачивается вашими кредитами OpenRouter.	使用费用从你的 OpenRouter 余额扣除。	利用料は OpenRouter のクレジットから支払われます。
+a	Usage statistics	Statistiques d'utilisation	Estadísticas de uso	Nutzungsstatistik	Статистика использования	使用统计	使用統計
 a	User name	Nom d'utilisateur	Usuario	Benutzername	Имя пользователя	用户名	ユーザー名
 a	Uses your Claude Pro/Max subscription, no API key	Utilise votre abonnement Claude Pro/Max, sans clé API	Usa tu suscripción Claude Pro/Max, sin clave API	Nutzt dein Claude-Pro/Max-Abo, kein API-Schlüssel	Использует вашу подписку Claude Pro/Max, без ключа API	使用你的 Claude Pro/Max 订阅，无需 API 密钥	Claude Pro/Max のサブスクリプションを使用、API キー不要
 a	Variant: default	Variante : par défaut	Variante: predeterminada	Variante: Standard	Вариант: по умолчанию	变体：默认	バリアント：標準
@@ -513,6 +536,8 @@ a	{0} attachment(s)	Pièces jointes : {0}	Adjuntos: {0}	Anhänge: {0}	Вложе
 a	{0} changed on disk: reloaded	{0} a changé sur le disque : rechargé	{0} cambió en el disco: recargado	{0} auf der Karte geändert: neu geladen	{0} изменился на диске: перезагружен	{0} 在磁盘上已更改：已重新加载	{0} がディスク上で変更されたため再読み込みしました
 a	{0} client	{0} client	{0} cliente	{0} Client	клиентов: {0}	{0} 个客户端	クライアント {0} 台
 a	{0} clients	{0} clients	{0} clientes	{0} Clients	клиентов: {0}	{0} 个客户端	クライアント {0} 台
+a	{0} day	{0} jour	{0} día	{0} Tag	{0} день	{0} 天	{0} 日
+a	{0} days	{0} jours	{0} días	{0} Tage	{0} дн.	{0} 天	{0} 日
 a	{0} done	{0} terminées	{0} hechas	{0} erledigt	Выполнено: {0}	已完成 {0} 项	{0} 件完了
 a	{0} file here	{0} fichier ici	{0} archivo aquí	{0} Datei hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
 a	{0} files here	{0} fichiers ici	{0} archivos aquí	{0} Dateien hier	файлов здесь: {0}	此处有 {0} 个文件	ここに {0} ファイル
@@ -528,6 +553,8 @@ a	{0} is too big for the editor ({1})	{0} est trop gros pour l'éditeur ({1})	{0
 a	{0} isn't there any more	{0} n'est plus là	{0} ya no está ahí	{0} ist nicht mehr da	{0} там больше нет	{0} 已不在那里	{0} はもうありません
 a	{0} layout loaded	{0} disposition chargée	{0} distribución cargada	{0} Layout geladen	Загружено раскладок: {0}	已加载 {0} 个布局	配列を {0} 個読み込みました
 a	{0} layouts loaded	{0} dispositions chargées	{0} distribuciones cargadas	{0} Layouts geladen	Загружено раскладок: {0}	已加载 {0} 个布局	配列を {0} 個読み込みました
+a	{0} MCP server	{0} serveur MCP	{0} servidor MCP	{0} MCP-Server	{0} сервер MCP	{0} 个 MCP 服务器	MCP サーバー {0} 件
+a	{0} MCP servers	{0} serveurs MCP	{0} servidores MCP	{0} MCP-Server	Серверов MCP: {0}	{0} 个 MCP 服务器	MCP サーバー {0} 件
 a	{0} message	{0} message	{0} mensaje	{0} Nachricht	сообщений: {0}	{0} 条消息	メッセージ {0} 件
 a	{0} model	{0} modèle	{0} modelo	{0} Modell	моделей: {0}	{0} 个模型	モデル {0} 個
 a	{0} of its first capacity	{0} de sa capacité d'origine	{0} de su capacidad original	{0} der ursprünglichen Kapazität	{0} от исходной ёмкости	原始容量的 {0}	元の容量の {0}
@@ -679,6 +706,7 @@ aw	Read	Lire	Leer	Lesen	Чтение	读取	読み込み
 aw	Read-only planning: investigates and proposes changes without making them.	Planification en lecture seule : étudie et propose des changements sans les faire.	Planificación de solo lectura: investiga y propone cambios sin hacerlos.	Planen ohne Schreiben: untersucht und schlägt Änderungen vor, ohne sie zu machen.	Планирование только для чтения: изучает и предлагает изменения, не внося их.	只读规划：研究并提出更改建议，但不实际更改。	読み取り専用の計画：調査して変更を提案します。変更はしません。
 aw	Recent	Récents	Recientes	Zuletzt	Недавние	最近	最近
 aw	Redo	Rétablir	Rehacer	Wiederherstellen	Повторить	重做	やり直す
+aw	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
 aw	Remove	Supprimer	Quitar	Entfernen	Удалить	移除	削除
 aw	Remove the credential?	Retirer l'identifiant ?	¿Quitar la credencial?	Zugangsdaten entfernen?	Удалить учётные данные?	移除凭据？	認証情報を削除しますか？
 aw	Rename	Renommer	Renombrar	Umbenennen	Переименовать	重命名	名前を変更
@@ -695,6 +723,7 @@ aw	Show thinking	Afficher la réflexion	Mostrar el razonamiento	Gedanken anzeige
 aw	Side panel	Panneau latéral	Panel lateral	Seitenbereich	Боковая панель	侧面板	サイドパネル
 aw	Sign in with OpenRouter	Se connecter avec OpenRouter	Iniciar sesión con OpenRouter	Mit OpenRouter anmelden	Войти через OpenRouter	用 OpenRouter 登录	OpenRouter でログイン
 aw	Skill	Compétence	Habilidad	Skill	Навык	技能	スキル
+aw	Skills	Compétences	Habilidades	Fähigkeiten	Навыки	技能	スキル
 aw	Steer	Orienter	Orientar	Steuern	Направить	引导	方向を指示
 aw	Submit	Soumettre	Enviar	Absenden	Отправить	提交	送信
 aw	Switch agent	Changer d'agent	Cambiar de agente	Agent wechseln	Сменить агента	切换代理	エージェントを切り替え
@@ -1177,7 +1206,6 @@ w	Reduce animations or match your system	Réduire les animations ou suivre le r�
 w	Reduce motion	Réduire les animations	Reducir movimiento	Bewegung reduzieren	Уменьшить движение	减弱动态效果	モーションを減らす
 w	Refresh	Actualiser	Actualizar	Aktualisieren	Обновить	刷新	更新
 w	Reject with a message…	Refuser avec un message…	Rechazar con un mensaje…	Mit Nachricht ablehnen…	Отклонить с сообщением…	拒绝并附上消息…	メッセージを付けて拒否…
-w	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
 w	Remote: a URL	Distant : une URL	Remoto: una URL	Entfernt: eine URL	Удалённый: URL	远程：URL	リモート：URL
 w	remove	retirer	quitar	entfernen	удалить	移除	削除
 w	Remove it?	Le retirer ?	¿Quitarlo?	Entfernen?	Удалить?	确定移除？	削除しますか？
@@ -1237,7 +1265,6 @@ w	Sign in with OpenRouter instead	Se connecter plutôt avec OpenRouter	Iniciar s
 w	Sign out this browser	Déconnecter ce navigateur	Cerrar la sesión de este navegador	Diesen Browser abmelden	Выйти в этом браузере	退出此浏览器	このブラウザからログアウト
 w	Signed-in browsers	Navigateurs connectés	Navegadores con sesión iniciada	Angemeldete Browser	Браузеры со входом	已登录的浏览器	ログイン中のブラウザ
 w	simulated	simulée	simulada	simuliert	симуляция	模拟	シミュレーション
-w	Skills	Compétences	Habilidades	Fähigkeiten	Навыки	技能	スキル
 w	Sound	Son	Sonido	Ton	Звук	声音	音
 w	Sound effects	Effets sonores	Efectos de sonido	Soundeffekte	Звуковые эффекты	音效	効果音
 w	Spellcheck	Vérification orthographique	Revisión ortográfica	Rechtschreibprüfung	Проверка орфографии	拼写检查	スペルチェック

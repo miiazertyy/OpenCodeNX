@@ -3596,7 +3596,8 @@ std::vector<Suggestion> App::suggestions(const kb::Editor& ed) {
         for (const auto& c : eng_.commands()) names.emplace_back(c.name, c.description);
         static const char* kBuiltin[] = {"new", "undo", "redo", "compact", "models", "sessions", "agents", "themes",
                                          "connect", "export", "rename", "details", "effort", "variants", "thinking", "help", "open",
-                                         "files", "edit", "changes", "tasks", "sidebar", "btw", "timeline", "fork", "find", "exit"};
+                                         "files", "edit", "changes", "tasks", "sidebar", "btw", "timeline", "fork", "find", "skills",
+                                         "mcps", "stats", "status", "pair", "settings", "update", "reload", "exit"};
         for (const char* n : kBuiltin) names.emplace_back(n, "");
         for (const auto& n : names) {
             if (out.size() >= 4) break;

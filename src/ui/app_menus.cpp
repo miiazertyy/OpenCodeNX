@@ -195,6 +195,23 @@ void App::run_slash(const std::string& line) {
         else ask_text(T("A side question (not added to the chat)"), "", false, [this](const std::string& t) { ask_aside(trim(t)); });
     } else if (name == "timeline") {
         open_timeline();
+    } else if (name == "stats") {
+        open_stats();
+    } else if (name == "status") {
+        open_status();
+    } else if (name == "skills") {
+        open_skills();
+    } else if (name == "mcps" || name == "mcp" || name == "plugins") {
+        open_mcp();
+    } else if (name == "pair" || name == "web") {
+        open_phone();
+    } else if (name == "settings") {
+        open_settings();
+    } else if (name == "update") {
+        open_update();
+    } else if (name == "reload") {
+        eng_.reload();
+        toast(T("Settings, agents, commands and skills read again"), th_->success);
     } else if (name == "fork") {
         open_fork();
     } else if (name == "find") {
@@ -298,12 +315,18 @@ void App::open_palette() {
                item("models", T("Switch model"), "/models"),
                item("agents", T("Switch agent"), T("L R  /agents")),
                item("variants", T("Switch model variant"), "/effort"),
+               item("skills", T("Skills"), "/skills"),
+               item("mcps", T("MCP servers & plugins"), "/mcps"),
                item("commands", T("Run a command…"), "/commands"),
                item("shell", T("Run a shell command…"), "!"),
                header(T("System")),
                item("connect", T("Providers & API keys"), "/connect"),
                item("themes", T("Change theme"), "/themes"),
-               item("settings", T("Settings"), "+"),
+               item("settings", T("Settings"), T("+  /settings")),
+               item("pair", T("Phone & PC"), "/pair"),
+               item("stats", T("Usage statistics"), "/stats"),
+               item("status", T("Status"), "/status"),
+               item("reload", T("Reload"), "/reload"),
                item("help", T("Help"), "-"),
                item("exit", T("Exit OpenCodeNX"), "/exit")};
     l.on_pick = [this](const ListItem& it) {
@@ -311,7 +334,9 @@ void App::open_palette() {
         if (id == "new") new_session();
         else if (id == "sessions") open_sessions();
         else if (id == "rename") rename_session();
-        else if (id == "timeline" || id == "find" || id == "btw" || id == "fork") run_slash("/" + id);
+        else if (id == "timeline" || id == "find" || id == "btw" || id == "fork" || id == "skills" || id == "mcps" || id == "pair" ||
+                 id == "stats" || id == "status" || id == "reload")
+            run_slash("/" + id);
         else if (id == "undo") do_undo();
         else if (id == "redo") do_redo();
         else if (id == "compact") do_compact();

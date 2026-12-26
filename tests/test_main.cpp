@@ -4533,6 +4533,54 @@ TEST(engine_runs_leaked_tool_calls) {
     vfs::remove_tree("/lkc");
 }
 
+// /stats: each session's answers per day, kept so that only a session that
+// changed is read again; what a fork copied counts once.
+TEST(session_stats) {
+    const int64_t day = 86400000, noon = 1767268800000;   // 2026-01-01 12:00 UTC
+    CHECK_EQ(SessionStore::local_day(noon + 40 * day) - SessionStore::local_day(noon), 40);
+    SessionStore st;
+    st.set_dir("/stt/sessions");
+    auto session = [&](const std::string& id, int64_t created, std::vector<int> days) {
+        SessionInfo s;
+        s.id = id;
+        s.created = created;
+        for (int d : days) {
+            MessageInfo m;
+            m.id = "msg_" + id + std::to_string(s.messages.size());
+            m.role = "assistant";
+            m.created = noon + d * day;
+            m.tokens.input = 1000;
+            m.tokens.output = 10;
+            m.cost = 0.5;
+            s.updated = m.created;
+            s.messages.push_back(m);
+            m.id += "u";
+            m.role = "user";
+            s.messages.push_back(m);
+        }
+        CHECK(st.save(s));
+        return s;
+    };
+    session("ses_a", noon - day, {0, 1, 1, 2, 9});
+    session("ses_fork", noon + 9 * day, {0, 1, 1, 2, 9, 10});
+    session("ses_old", noon - 90 * day, {-90});
+    SessionStore::Stats r = st.stats(noon - 3600000);
+    CHECK_EQ(r.sessions, 2);
+    CHECK_EQ(r.active_days, 5);
+    CHECK_EQ(r.streak, 3);
+    CHECK_EQ(r.tokens, (int64_t)(7 * 1010));
+    CHECK(r.cost > 3.49 && r.cost < 3.51);
+    CHECK_EQ(r.days[SessionStore::local_day(noon + day)], 2);
+    CHECK(vfs::exists("/stt/sessions/sessions.stats"));
+    r = st.stats(noon + 5 * day);   // from what was kept
+    CHECK_EQ(r.active_days, 2);
+    session("ses_a", noon - day, {0, 1, 1, 2, 3, 4, 5, 9});
+    r = st.stats(noon - 3600000);
+    CHECK_EQ(r.streak, 6);
+    CHECK_EQ(st.list().size(), (size_t)3);
+    vfs::remove_tree("/stt");
+}
+
 // /btw answers from the session's messages without adding to them, and a
 // fork from a message of yours ends before it.
 TEST(engine_aside_and_fork_before) {
@@ -4543,7 +4591,8 @@ TEST(engine_aside_and_fork_before) {
     ScriptedLlm srv;
     srv.replies = {reply("It is 16 bytes."), reply("Written."), reply("Longer, by *0x10*."), reply("")};
     CHECK(srv.start());
-    vfs::mkdirs("/asd/data");
+    vfs::mkdirs("/asd/data/skills/saves");
+    vfs::write_file("/asd/data/skills/saves/SKILL.md", "---\nname: saves\ndescription: Converts saves.\n---\nKeep a backup first.\n");
     vfs::write_file("/asd/data/opencodenx.json",
                     "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" +
                         std::to_string(srv.port) + "/v1\"}, \"models\": {\"m\": {\"tool_call\": true}}}}, \"model\": \"fake/m\"}");
@@ -4553,7 +4602,7 @@ TEST(engine_aside_and_fork_before) {
     std::string sid = e.create_session(), err;
     e.set_session_cwd(sid, "/asd");
     CHECK(e.set_session_model(sid, "fake/m"));
-    for (const char* text : {"how long is the header?", "write the converter"}) {
+    for (const char* text : {"how long is the header?", "write the converter with @saves"}) {
         PromptInput in;
         in.session_id = sid;
         in.text = text;
@@ -4563,6 +4612,8 @@ TEST(engine_aside_and_fork_before) {
     SessionInfo before, after;
     e.session_copy(sid, before);
     CHECK_EQ(before.messages.size(), (size_t)4);
+    // A skill named with @ is loaded with the prompt.
+    CHECK(srv.bodies.size() == 2 && contains(srv.bodies[1], "Keep a backup first.") && !contains(srv.bodies[0], "Keep a backup first."));
 
     std::string answer;
     CHECK(e.aside(sid, "Longer or shorter on the Switch?", answer, &err));

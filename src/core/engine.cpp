@@ -1900,6 +1900,27 @@ bool Engine::push_user_message(const std::string& id, const PromptInput& in, boo
                 sp.synthetic = true;
                 sp.text = "Use the task tool with subagent_type=\"" + tok + "\" to handle the user's request above.";
                 u.parts.push_back(sp);
+                continue;
+            }
+            // A skill named with @ is loaded with the prompt, as the skill tool would.
+            bool skill = false;
+            for (const auto& k : skills_) skill |= k.name == tok;
+            if (Tool* st = skill ? tools_.get("skill") : nullptr) {
+                Json args = Json::object();
+                args["name"] = tok;
+                ToolContext ctx;
+                ctx.engine = this;
+                ctx.session_id = id;
+                ctx.cwd = s.cwd;
+                lk.unlock();
+                ToolResult res = st->execute(args, ctx);
+                lk.lock();
+                Part sp;
+                sp.id = new_id("prt");
+                sp.type = "text";
+                sp.synthetic = true;
+                sp.text = res.output;
+                u.parts.push_back(sp);
             }
         }
         for (const auto& f : in.files) {

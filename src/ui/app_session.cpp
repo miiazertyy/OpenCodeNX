@@ -3,13 +3,17 @@
 // the chat (/find) and ask a side question (/btw).
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <ctime>
+#include <memory>
+#include <set>
 
 #include "app.hpp"
 #include "app_util.hpp"
 #include "core/i18n.hpp"
 #include "core/util.hpp"
 #include "platform/platform.hpp"
+#include "server/server.hpp"
 
 namespace oc::ui {
 
@@ -55,7 +59,14 @@ void App::open_doc(const std::string& title, const std::string& sub, const std::
 void App::draw_doc(DocModal& d) {
     const Theme& th = *th_;
     int lh = g_.line_h(), cw = g_.char_w();
-    int pw = std::min(88 * cw, w_ - 120), inner = pw - 2 * dlg_pad();
+    int pw = std::min((d.paint ? 116 : 88) * cw, w_ - 120), inner = pw - 2 * dlg_pad();
+    if (d.paint) {
+        int x, y, h = d.paint(0, 0, inner, false);
+        panel(pw, dlg_head() + h + dlg_foot(), d.title, x, y);
+        d.paint(x, y, inner, true);
+        hint(x, y + h + lh, "A", T("ok"), [this] { press(Btn::A); });
+        return;
+    }
     if (d.w != inner || d.gen != layout_gen_) {
         d.w = inner;
         d.gen = layout_gen_;
@@ -220,6 +231,193 @@ void App::open_fork() {
         fork_from(it.id, prompt);
     };
     push_list(std::move(l));
+}
+
+// ─── What there is ───────────────────────────────────────────────────────────
+
+void App::open_skills() {
+    ListModal l;
+    l.title = T("Skills");
+    l.tag = "skills";
+    for (const auto& s : eng_.skills()) {
+        ListItem it;
+        it.id = s.name;
+        it.label = s.name;
+        it.detail = shorten(one_line(s.description), 90);
+        l.items.push_back(it);
+    }
+    if (l.items.empty()) {
+        ListItem n;
+        n.note = true;
+        n.label = T("None yet");
+        l.items.push_back(n);
+        n.label = T("Put each in a folder of {0}/skills, with a SKILL.md, as in OpenCode", {eng_.data_dir()});
+        l.items.push_back(n);
+    }
+    // As OpenCode does: named in the prompt, and loaded with it.
+    l.on_pick = [this](const ListItem& it) {
+        std::string t = in_.text;
+        if (!t.empty() && !isspace((unsigned char)t.back())) t += " ";
+        in_.set(t + "@" + it.id + " ");
+    };
+    push_list(std::move(l));
+}
+
+void App::open_status() {
+    std::string md = "**OpenCodeNX** " + std::string(kVersion) + "\n";
+    auto row = [&](const std::string& name, const std::string& value) { md += "- **" + name + "** " + value + "\n"; };
+    row(T("Model"), model_ref_.empty() ? std::string("–") : model_ref_);
+    row(T("Web UI server"), server_ && server_->running() ? server_->url() : std::string(T("off")));
+    auto servers = eng_.mcp().status();
+    md += "\n### " + (servers.empty() ? std::string(T("No MCP servers")) : count_text(servers.size(), T("{0} MCP server"), T("{0} MCP servers"))) + "\n";
+    for (const auto& st : servers)
+        row(st.name, st.status == "connected" ? T("Connected") : st.status == "failed" ? shorten(one_line(st.error), 200) :
+                     st.status == "disabled" ? T("Disabled") : st.status);
+    Json pl = eng_.plugin_status();
+    if (pl["plugins"].size()) md += "\n### " + std::string(T("Plugins")) + "\n";
+    for (const auto& p : pl["plugins"].elements())
+        row(p["name"].str(), p["status"].str() == "loaded" ? T("Connected") : shorten(one_line(p["error"].str()), 200));
+    open_doc(T("Status"), "", md);
+}
+
+namespace {
+
+// "1.2M", as OpenCode's /stats writes a number.
+std::string compact(int64_t n) {
+    static const char* const unit[] = {"", "K", "M", "B", "T"};
+    double v = (double)n;
+    int u = 0;
+    while (u < 4 && v >= 999.95) { v /= 1000; u++; }
+    char s[32];
+    snprintf(s, sizeof s, u && v < 999.5 && std::fabs(v - std::round(v)) >= 0.05 ? "%.1f%s" : "%.0f%s", v, unit[u]);
+    return s;
+}
+
+// OpenCode's digits for /stats, five rows of pixels.
+const char* const* big_digit(char c) {
+    static const char* const d[][5] = {
+        {"111", "101", "101", "101", "111"}, {"010", "110", "010", "010", "111"}, {"111", "001", "111", "100", "111"},
+        {"111", "001", "111", "001", "111"}, {"101", "101", "111", "001", "001"}, {"111", "100", "111", "001", "111"},
+        {"111", "100", "111", "101", "111"}, {"111", "001", "010", "010", "010"}, {"111", "101", "111", "101", "111"},
+        {"111", "101", "111", "001", "111"}, {"0", "0", "0", "0", "1"},           {"101", "110", "100", "110", "101"},
+        {"10001", "11011", "10101", "10001", "10001"}, {"110", "101", "110", "101", "110"}, {"111", "010", "010", "010", "010"}};
+    size_t at = std::string("0123456789.KMBT").find(c);
+    return d[at == std::string::npos ? 0 : at];
+}
+
+}  // namespace
+
+// OpenCode's /stats: this year's tokens, and a square for each day.
+void App::open_stats() {
+    struct Shared {
+        std::mutex mu;
+        bool ready = false;
+        SessionStore::Stats s;
+    };
+    auto sh = std::make_shared<Shared>();
+    time_t t = time(nullptr);
+    struct tm l;
+    localtime_r(&t, &l);
+    const int year = l.tm_year + 1900;
+    l.tm_mon = l.tm_hour = l.tm_min = l.tm_sec = 0;
+    l.tm_mday = 1;
+    l.tm_isdst = -1;
+    const int64_t from = (int64_t)mktime(&l) * 1000;
+    platform::spawn_thread([this, sh, from] {
+        SessionStore::Stats s = eng_.stats(from);
+        std::lock_guard<std::mutex> lk(sh->mu);
+        sh->s = std::move(s);
+        sh->ready = true;
+        dirty_ = true;
+    });
+    Modal m;
+    m.kind = Kind::Doc;
+    m.doc.title = T("Usage statistics") + std::string(" · ") + std::to_string(year);
+    m.doc.paint = [this, sh, from](int x, int y, int w, bool draw) {
+        const Theme& th = *th_;
+        const int lh = g_.line_h(), cw = g_.char_w();
+        const int first = SessionStore::local_day(from), today = SessionStore::local_day(now_ms());
+        const int monday = first - (first + 3) % 7, all = (today - monday) / 7 + 1;   // day 0 was a Thursday
+        const int cell = std::clamp((w - 3 * cw) / 53, 12, lh), weeks = std::min(all, (w - 3 * cw) / cell);
+        const int start = monday + (all - weeks) * 7, px = std::max(4, lh / 2);
+        const int height = 5 * px + 2 * lh + lh + 7 * cell + lh + 2 * lh;
+        if (!draw) return height;
+        std::lock_guard<std::mutex> lk(sh->mu);
+        if (!sh->ready) {
+            std::string s = T("Gathering your stats…");
+            g_.text(x + (w - g_.width(s, 0)) / 2, y + height / 2, s, th.muted);
+            return height;
+        }
+        const auto& st = sh->s;
+        std::string n = compact(st.tokens);
+        int nw = -px;
+        for (char c : n) nw += ((int)strlen(big_digit(c)[0]) + 1) * px;
+        int cx = x + (w - nw) / 2;
+        for (char c : n) {
+            const char* const* rows = big_digit(c);
+            const int cols = (int)strlen(rows[0]);
+            for (int r = 0; r < 5; r++)
+                for (int k = 0; k < cols; k++)
+                    if (rows[r][k] == '1') g_.fill(cx + k * px, y + r * px, px, px, th.text);
+            cx += (cols + 1) * px;
+        }
+        auto centred = [&](int mid, int at, const std::string& s, uint32_t color, int style) { g_.text(mid - g_.width(s, style) / 2, at, s, color, style); };
+        y += 5 * px + lh / 2;
+        centred(x + w / 2, y, T("tokens"), th.muted, 0);
+        y += lh + lh / 2;
+        // The shade of a day: where its answers stand among the other days'.
+        std::set<int> levels;
+        for (const auto& d : st.days) levels.insert(d.second);
+        const char* const months[] = {T("Jan"), T("Feb"), T("Mar"), T("Apr"), T("May"), T("Jun"), T("Jul"), T("Aug"), T("Sep"), T("Oct"), T("Nov"), T("Dec")};
+        const int gx = x + (w - 3 * cw - weeks * cell) / 2 + 3 * cw;
+        int shown = -1, clear = gx;
+        for (int k = 0; k < weeks; k++) {
+            // A week's Thursday says which month it is in.
+            time_t noon = (time_t)std::clamp(start + k * 7 + 3, first, today) * 86400 + 43200;
+            struct tm u;
+            gmtime_r(&noon, &u);
+            if (u.tm_mon == shown) continue;
+            shown = u.tm_mon;
+            if (gx + k * cell >= clear) clear = g_.text(gx + k * cell, y, months[u.tm_mon], th.muted) + cw;
+        }
+        y += lh;
+        std::string days = T("MTWTFSS");
+        for (int r = 0; r < 7; r++) {
+            size_t n1 = 1;
+            while (n1 < days.size() && ((unsigned char)days[n1] & 0xC0) == 0x80) n1++;
+            std::string letter = days.substr(0, n1);
+            days.erase(0, n1);
+            // Every other one where the text is taller than a square.
+            if (cell >= lh - 6 || r % 2 == 0) g_.text(gx - 3 * cw, y + r * cell + (cell - lh) / 2, letter, th.muted);
+            for (int k = 0; k < weeks; k++) {
+                const int day = start + k * 7 + r, gap = std::max(2, cell / 6);
+                if (day < first || day > today) continue;
+                auto it = st.days.find(day);
+                uint32_t color = th.element;
+                if (it != st.days.end()) {
+                    int rank = (int)std::distance(levels.begin(), levels.upper_bound(it->second));
+                    static const float shade[] = {0.3f, 0.5f, 0.75f, 1.0f};
+                    color = blend(th.panel, th.primary, shade[std::clamp((rank * 4 + (int)levels.size() - 1) / (int)levels.size(), 1, 4) - 1]);
+                }
+                g_.fill(gx + k * cell, y + r * cell, cell - gap, cell - gap, color);
+            }
+        }
+        y += 7 * cell + lh;
+        char spent[32];
+        snprintf(spent, sizeof spent, "$%.2f", st.cost);
+        const std::pair<std::string, std::string> metrics[] = {{count_text((size_t)st.streak, T("{0} day"), T("{0} days")), T("best streak")},
+                                                               {std::to_string(st.active_days), T("active days")},
+                                                               {std::to_string(st.sessions), T("sessions")},
+                                                               {spent, T("spent")}};
+        for (int k = 0; k < 4; k++) {
+            int mid = x + w * (2 * k + 1) / 8;
+            centred(mid, y, metrics[k].first, th.text, kBold);
+            centred(mid, y + lh, metrics[k].second, th.muted, 0);
+        }
+        return height;
+    };
+    modals_.push_back(std::move(m));
+    dirty_ = true;
 }
 
 // ─── A side question ─────────────────────────────────────────────────────────

@@ -332,6 +332,7 @@ public:
     bool run_subagent(ToolContext& ctx, const std::string& agent, const std::string& description, const std::string& prompt,
                       std::string& child_id, std::string& output, std::string* err);
     std::vector<SkillInfo> skills() const;
+    SessionStore::Stats stats(int64_t from) const { return store_.stats(from); }   // slow: off the UI thread
 
     // ── Background tasks ──
     // Subagents started with the task tool's `background` and shell commands

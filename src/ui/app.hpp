@@ -179,6 +179,9 @@ private:
         Scroller sc;
         std::vector<Line> lines;   // md laid out for width w, in the look gen
         int w = 0, gen = -1;
+        // Draws something else than a text: in this width, or only says how
+        // tall that is.
+        std::function<int(int x, int y, int w, bool draw)> paint;
     };
     enum class Kind { List, Text, Confirm, Help, Code, Doc };   // Code: the editor, on its tabs_
     struct Modal {
@@ -315,6 +318,9 @@ private:
     void open_doc(const std::string& title, const std::string& sub, const std::string& md);
     void draw_doc(DocModal& d);
     void open_timeline();                // your messages: jump to one, undo back to it, fork from it
+    void open_stats();
+    void open_status();
+    void open_skills();
     void open_message(const std::string& id, const std::string& text);
     void open_fork();
     void fork_from(const std::string& message_id, const std::string& prompt);

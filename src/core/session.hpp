@@ -189,6 +189,18 @@ public:
     // is what list() would answer; otherwise call list() off the UI thread.
     std::vector<SessionSummary> cached(bool* fresh = nullptr) const;
     void flush_index() const;   // writes the index if it changed
+    // What was done since `from`, over every session: answers per day (days
+    // since 1970, local time), tokens, cost. Each session's part is kept in
+    // sessions.stats with its files' sizes and times, so only the sessions
+    // that changed are read. Slow the first time: call it off the UI thread.
+    struct Stats {
+        std::map<int, int> days;
+        int64_t tokens = 0;
+        double cost = 0;
+        int sessions = 0, active_days = 0, streak = 0;
+    };
+    Stats stats(int64_t from) const;
+    static int local_day(int64_t ms);
     std::string snapshot_dir(const std::string& session_id) const;
     // Images the tools return are kept in files of their own,
     // <data>/blobs/<session id>/<hash>.b64 (base64), and the session holds

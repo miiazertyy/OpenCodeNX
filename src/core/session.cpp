@@ -1496,4 +1496,81 @@ std::vector<SessionSummary> SessionStore::cached(bool* fresh) const {
     return out;
 }
 
+int SessionStore::local_day(int64_t ms) {
+    time_t t = (time_t)(ms / 1000);
+    struct tm l;
+    localtime_r(&t, &l);
+    // Days from the civil date, so a clock change adds or drops none.
+    int y = l.tm_year + 1900 - (l.tm_mon < 2), m = (l.tm_mon + 10) % 12;
+    int era = y / 400, yoe = y - era * 400, doy = (153 * m + 2) / 5 + l.tm_mday - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+SessionStore::Stats SessionStore::stats(int64_t from) const {
+    const std::string cache = dir_ + "/sessions.stats";
+    Json old, now = Json::object();
+    std::string text;
+    if (vfs::read_file(cache, text, 16u << 20) && (!Json::parse(text, old, nullptr, false) || old["v"].integer() != 1)) old = Json();
+    text.clear();
+    bool changed = false;
+    Stats out;
+    const int first = local_day(from);
+    for (const auto& sum : list()) {
+        if (sum.updated < from) continue;
+        vfs::Stat f = vfs::stat(dir_ + "/" + sum.id + ".json"), g = vfs::stat(dir_ + "/" + sum.id + ".log");
+        std::string key = std::to_string(f.size) + "," + std::to_string(f.mtime) + "," + std::to_string(g.size) + "," + std::to_string(g.mtime);
+        Json e = old["sessions"][sum.id];
+        if (e["key"].str() != key) {
+            // The messages' figures only: their texts are cut short.
+            SessionInfo s;
+            Lean little{256, 0};
+            if (!load(sum.id, s, nullptr, &little)) continue;
+            std::map<int, std::array<double, 3>> days;   // answers, tokens, cost
+            for (const auto& m : s.messages) {
+                // What a fork copied counts for the chat it came from.
+                if (m.role != "assistant" || m.created < s.created) continue;
+                auto& d = days[local_day(m.created)];
+                d[0]++;
+                d[1] += (double)(m.tokens.input + m.tokens.output);
+                d[2] += m.cost;
+            }
+            e = Json::object();
+            e["key"] = key;
+            Json dj = Json::object();
+            for (const auto& d : days) {
+                Json a = Json::array();
+                for (double v : d.second) a.push_back(v);
+                dj[std::to_string(d.first)] = a;
+            }
+            e["days"] = dj;
+            changed = true;
+        }
+        bool any = false;
+        for (const auto& d : e["days"].items()) {
+            int day = atoi(d.first.c_str());
+            if (day < first || d.second.size() < 3) continue;
+            out.days[day] += (int)d.second[(size_t)0].integer();
+            out.tokens += d.second[(size_t)1].integer();
+            out.cost += d.second[(size_t)2].number();
+            any = true;
+        }
+        if (any && sum.parent_id.empty()) out.sessions++;
+        now[sum.id] = e;
+    }
+    int run = 0, prev = 0;
+    for (const auto& d : out.days) {
+        run = run && d.first == prev + 1 ? run + 1 : 1;
+        prev = d.first;
+        out.streak = std::max(out.streak, run);
+    }
+    out.active_days = (int)out.days.size();
+    if (changed) {
+        Json j = Json::object();
+        j["v"] = 1;
+        j["sessions"] = now;
+        vfs::write_file_atomic(cache, j.dump());
+    }
+    return out;
+}
+
 }  // namespace oc
