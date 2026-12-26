@@ -160,6 +160,15 @@ public:
     // ── Sessions ──
     std::string create_session(const std::string& parent_id = "", const std::string& title = "", const std::string& agent = "");
     std::vector<SessionSummary> list_sessions(bool include_children = false);
+    // The same without reading the session folder (SessionStore::cached):
+    // *fresh says whether list_sessions would answer the same.
+    std::vector<SessionSummary> cached_sessions(bool include_children, bool* fresh);
+    // Reads a chat into memory without holding up the rest of the engine
+    // (every other call that needs it reads it with the engine locked, which
+    // a long chat on an SD card makes seconds). For another thread than the
+    // UI's; false: it doesn't open.
+    bool preload(const std::string& id);
+    bool in_memory(const std::string& id);
     bool has_session(const std::string& id);
     // A picture a tool returned (metadata.attachments[].blob), as the file
     // it was (PNG, JPEG...).
@@ -401,10 +410,12 @@ public:
     // or lean, or not at all.
     std::function<void(const std::string&)> note;
 private:
+    std::vector<SessionSummary> merge_sessions(std::vector<SessionSummary> all, bool include_children);
     struct Waiter;
     struct SessionRt;
 
     SessionRt* rt(const std::string& id);   // loads from disk; mu_ held
+    SessionRt* adopt(const std::string& id, std::unique_ptr<SessionRt> r, size_t file_bytes, size_t log_bytes);
     void touch(SessionRt& r, bool save = true);
     void emit_session(const SessionInfo& s, const char* type = "session.updated");
     void emit_message(const SessionInfo& s, const MessageInfo& m);

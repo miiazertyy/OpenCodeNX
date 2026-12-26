@@ -764,14 +764,15 @@ OpenCode's newer HTTP API (`/api`, with its event stream) next to the one
 the WebUI uses, and every answer is checked against OpenCode's published
 schema in the tests.
 
-1. Open **+ › Phone & PC**. Its QR code is OpenCode's own pairing link,
-   `http://<console>:4096/auth/connect/<code>`, as `opencode pair`
-   prints it: OpenCode's app reads it, and a phone's camera opens the
-   WebUI with it, signed in. The link is also written under the list, and
-   the WebUI shows both in **Settings › Phone & PC**, with a Copy button
-   for a phone that has the WebUI and OpenCode's app on it.
-2. In the app, add a server and scan the code (or paste the link). It signs
-   in with that one-time code, as with `opencode serve`. The app's other
+1. Open **+ › Phone & PC**. It shows two QR codes: the top one, **OpenCode
+   app**, holds what `opencode pair` shows for the app to scan; the one
+   under it, **Browser**, is a link for the phone's camera, which opens the
+   WebUI signed in. The WebUI has the app's code too, in **Settings › Phone
+   & PC**, with a link to copy for a phone that has both the WebUI and
+   OpenCode's app on it.
+2. In the app, tap **Scan Pairing Code** and scan the top one (or tap
+   **Paste** there with the link copied). It signs in with that one-time
+   code, as with `opencode serve`. The app's other
    form, an address and a password, only works if you set a password
    (`server.password`); with the QR code there's nothing to type.
 

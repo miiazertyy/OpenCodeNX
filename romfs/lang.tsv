@@ -280,13 +280,14 @@ a	Open the address shown at the top on a phone or PC	Ouvrez l'adresse affichée 
 a	Open the Web UI to everyone?	Ouvrir l'interface web à tout le monde ?	¿Abrir la interfaz web a todo el mundo?	Web-Oberfläche für alle öffnen?	Открыть веб-интерфейс для всех?	向所有人开放网页界面？	Web UI を全員に公開しますか？
 a	Open this folder	Ouvrir ce dossier	Abrir esta carpeta	Diesen Ordner öffnen	Открыть эту папку	打开此文件夹	このフォルダーを開く
 a	Open {0}?	Ouvrir {0} ?	¿Abrir {0}?	{0} öffnen?	Открыть {0}?	打开 {0}？	{0} を開きますか？
-a	OpenCode's phone app: scan the code, or type	L’app mobile d’OpenCode : scannez le code, ou tapez	La app móvil de OpenCode: escanea el código o escribe	OpenCodes Handy-App: Scanne den Code oder tippe	Мобильное приложение OpenCode: отсканируйте код или введите	OpenCode 手机应用：扫描二维码，或输入	OpenCode のスマホアプリ：コードを読み取るか、次を入力
+a	OpenCode app	App OpenCode	App OpenCode	OpenCode-App	Приложение OpenCode	OpenCode 应用	OpenCode アプリ
 a	OpenCodeNX (built-in)	OpenCodeNX (intégré)	OpenCodeNX (integrado)	OpenCodeNX (eingebaut)	OpenCodeNX (встроенная)	OpenCodeNX（内置）	OpenCodeNX（内蔵）
 a	OpenCodeNX closes and {0} starts.	OpenCodeNX se ferme et {0} démarre.	OpenCodeNX se cierra y {0} se inicia.	OpenCodeNX schließt sich und {0} startet.	OpenCodeNX закроется, и запустится {0}.	OpenCodeNX 会关闭并启动 {0}。	OpenCodeNX が閉じて {0} が起動します。
 a	OpenCodeNX runs in	OpenCodeNX tourne en	OpenCodeNX se ejecuta en	OpenCodeNX läuft als	OpenCodeNX работает как	OpenCodeNX 运行方式	OpenCodeNX の実行形式
 a	OpenCodeNX {0} is out: + › Updates	OpenCodeNX {0} est sorti : + › Mises à jour	Ya salió OpenCodeNX {0}: + › Actualizaciones	OpenCodeNX {0} ist da: + › Updates	Вышел OpenCodeNX {0}: + › Обновления	OpenCodeNX {0} 已发布：+ › 更新	OpenCodeNX {0} が出ました：+ › 更新
 a	OpenCodeNX's memory	Mémoire d'OpenCodeNX	Memoria de OpenCodeNX	Speicher von OpenCodeNX	Память OpenCodeNX	OpenCodeNX 的内存	OpenCodeNX のメモリ
 a	OpenCodeNX's own folder	Dossier d'OpenCodeNX	La carpeta de OpenCodeNX	Ordner von OpenCodeNX	Папка OpenCodeNX	OpenCodeNX 的文件夹	OpenCodeNX のフォルダー
+a	Opening the chat…	Ouverture de la discussion…	Abriendo el chat…	Chat wird geöffnet …	Открываем чат…	正在打开对话…	チャットを開いています…
 a	Or keep working: it installs when you close OpenCodeNX.	Ou continuez : elle s'installe quand vous fermez OpenCodeNX.	O sigue trabajando: se instala al cerrar OpenCodeNX.	Oder arbeite weiter: Es wird installiert, wenn du OpenCodeNX schließt.	Или продолжайте работу: установится, когда вы закроете OpenCodeNX.	或继续工作：关闭 OpenCodeNX 时会安装。	このまま作業も続けられます：OpenCodeNX を閉じるとインストールされます。
 a	Or on a PC: the WebUI's Settings › About.	Ou sur un PC : Paramètres › À propos dans l'interface web.	O en un PC: Ajustes › Acerca de en la interfaz web.	Oder am PC: Einstellungen › Über in der Web-Oberfläche.	Или на ПК: в веб-интерфейсе Настройки › О программе.	或在电脑上：网页界面的 设置 › 关于。	PC では：Web UI の 設定 › 情報。
 a	Or open	Ou ouvrez	O abre	Oder öffne	Или откройте	或打开	または開く
@@ -311,6 +312,7 @@ a	Queue a prompt	Mettre un message en attente	Poner un mensaje en cola	Nachricht
 a	Queue: a message sent while the agent works waits until it's done	Mettre en attente : un message envoyé pendant que l'agent travaille attend qu'il ait fini	Poner en cola: un mensaje enviado mientras el agente trabaja espera a que termine	In Warteschlange stellen: Eine Nachricht während der Arbeit wartet, bis der Agent fertig ist	Поставить в очередь: сообщение, отправленное во время работы агента, ждёт её конца	加入队列：代理工作时发送的消息会等到它完成	キューに追加：作業中に送ったメッセージは終わるまで待ちます
 a	Queued prompts	Messages en attente	Mensajes en cola	Eingereihte Nachrichten	Сообщения в очереди	排队的消息	待機中のメッセージ
 a	read-only	lecture seule	solo lectura	nur lesen	только чтение	只读	読み取り専用
+a	Reading the sessions on the SD card…	Lecture des sessions sur la carte SD…	Leyendo las sesiones de la tarjeta SD…	Sitzungen werden von der SD-Karte gelesen …	Читаем сеансы с карты SD…	正在读取 SD 卡上的会话…	SD カードのセッションを読み込んでいます…
 a	ready to install	prête à installer	lista para instalar	bereit zum Installieren	готово к установке	可以安装	インストールできます
 a	Reconnect	Reconnecter	Reconectar	Wieder verbinden	Переподключиться	重新连接	再接続
 a	Redone	Rétabli	Rehecho	Wiederholt	Повторено	已重做	やり直しました
@@ -347,7 +349,6 @@ a	Saved	Enregistré	Guardado	Gespeichert	Сохранено	已保存	保存し�
 a	scan a QR code	scanner un QR code	escanear un código QR	QR-Code scannen	отсканировать QR-код	扫描二维码	QR コードを読み取る
 a	Scan to download it	Scannez pour le télécharger	Escanea para descargarlo	Zum Herunterladen scannen	Отсканируйте, чтобы скачать	扫码下载	読み取ってダウンロード
 a	Scan with your phone	Scannez avec votre téléphone	Escanea con el teléfono	Mit dem Handy scannen	Отсканируйте телефоном	用手机扫描	スマホで読み取り
-a	Scan with your phone or OpenCode's app	Scannez avec votre téléphone ou l’app d’OpenCode	Escanéalo con tu teléfono o la app de OpenCode	Mit dem Handy oder der App von OpenCode scannen	Отсканируйте телефоном или в приложении OpenCode	用手机或 OpenCode 应用扫描	スマホか OpenCode のアプリで読み取ってください
 a	Scroll · ← → recall earlier prompts	Défiler · ← → rappellent les messages précédents	Desplazar · ← → recuperan mensajes anteriores	Scrollen · ← → holen frühere Nachrichten zurück	Прокрутка · ← → прежние сообщения	滚动 · ← → 调出之前的消息	スクロール · ← → で前のメッセージ
 a	SD CARD	CARTE SD	TARJETA SD	SD-KARTE	SD-КАРТА	SD 卡	SD カード
 a	Search: 	Recherche : 	Buscar: 	Suche: 	Поиск: 	搜索： 	検索： 

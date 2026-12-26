@@ -94,7 +94,12 @@ public:
     bool typing() const;            // an inline text field has focus
     bool quit_requested() const { return quit_; }
     const std::string& session() const { return sid_; }
+    bool sessions_reading() const { return sessions_reading_; }   // the session folder, off the UI thread
     void open_session(const std::string& id);
+    // open_session for a tap or a button: a chat that isn't in memory is
+    // read off the UI thread, and the one on screen stays until it is there.
+    void show_session(const std::string& id);
+    bool opening() const { return !opening_.empty(); }
     void toast(const std::string& msg, uint32_t color = 0);
     std::atomic<int> console_gen_{0};    // bumped when console control changes (refreshes its list)
     std::atomic<bool> console_busy_{false};
@@ -139,6 +144,8 @@ private:
         std::string tag;   // identifies the palette (for refreshing in place)
         std::function<std::string()> qr;   // text for a QR code beside the rows ("" = none)
         std::string qr_caption;
+        std::function<std::string()> qr2;  // a second code, under the first
+        std::string qr2_caption;
         std::function<void()> tick;        // runs every frame while on top
         bool side = false;                 // a full-height panel on the left (the explorer)
         std::function<void()> on_plus;     // + while it is on top
@@ -274,7 +281,17 @@ private:
     void send(const std::string& text);
     void run_slash(const std::string& line);
     void open_palette();
-    void open_sessions();
+    void open_sessions(bool refresh = true);
+    // Reads the session folder off the UI thread (a stat per file on the SD
+    // card, and every file changed elsewhere, such as by the chat agent);
+    // an open session list comes back when it is done.
+    void refresh_sessions();
+    std::atomic<bool> sessions_reading_{false};
+    std::atomic<int> sessions_gen_{0};
+    int sessions_seen_ = 0;
+    std::string opening_;                 // the chat being read for show_session (the last one picked)
+    std::mutex chats_read_mu_;
+    std::vector<std::string> chats_read_; // read; the UI thread shows it
     void open_models();
     void open_provider_browser();
     void open_provider_models(const std::string& provider_id);

@@ -321,7 +321,17 @@ void App::open_palette() {
     push_list(std::move(l));
 }
 
-void App::open_sessions() {
+void App::refresh_sessions() {
+    if (sessions_reading_.exchange(true)) return;
+    platform::spawn_thread([this] {
+        eng_.list_sessions(false);
+        sessions_reading_ = false;
+        sessions_gen_++;
+        dirty_ = true;
+    });
+}
+
+void App::open_sessions(bool refresh) {
     ListModal l;
     l.title = T("Sessions");
     l.tag = "sessions";
@@ -329,8 +339,12 @@ void App::open_sessions() {
     nw.id = "new";
     nw.label = T("+ New session");
     l.items.push_back(nw);
-    auto list = eng_.list_sessions(false);
-    std::sort(list.begin(), list.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
+    // What is known shows at once: reading the folder took seconds with
+    // many chats on the SD card, and the app froze meanwhile. It is read
+    // again off the UI thread, and the list comes back with what it found.
+    bool fresh = false;
+    auto list = eng_.cached_sessions(false, &fresh);
+    if (refresh) refresh_sessions();
     int sel = 0;
     for (const auto& s : list) {
         ListItem it;
@@ -348,10 +362,16 @@ void App::open_sessions() {
         if (s.id == sid_) sel = (int)l.items.size();
         l.items.push_back(it);
     }
+    if (!fresh && sessions_reading_) {
+        ListItem n;
+        n.note = true;
+        n.label = T("Reading the sessions on the SD card…");
+        l.items.push_back(n);
+    }
     l.sel = sel;
     l.on_pick = [this](const ListItem& it) {
         if (it.id == "new") new_session();
-        else open_session(it.id);
+        else show_session(it.id);
     };
     l.x_label = T("Delete");
     l.on_x = [this](const ListItem& it) {
@@ -1452,9 +1472,6 @@ void App::open_phone() {
         // A PC pairs with the code even when browsers need no sign-in.
         l.items.push_back(note(server_->auth_required() ? T("Code to type instead") : T("Code for a PC"), server_->pairing_code()));
         l.items.push_back(item("renew", T("New code"), T("the old one stops working")));
-        // The QR code's link is OpenCode's own pairing link: OpenCode's phone
-        // app takes it, scanned or typed in its "pairing link" field.
-        if (server_->auth_required()) l.items.push_back(note(T("OpenCode's phone app: scan the code, or type"), server_->pair_url()));
         if (platform::is_switch()) {
             l.items.push_back(item("chat-closed", T("Chat with OpenCodeNX closed"), cfg.chat_when_closed ? T("on") : T("off")));
             l.items.back().has_color = true;
@@ -1477,9 +1494,14 @@ void App::open_phone() {
         for (const auto& p : pcs) l.items.push_back(item("pc:" + p.id, p.name, p.connected ? T("connected · {0}", {p.os}) : T("seen {0}", {ago(p.last_seen)})));
         l.qr = [this] {
             if (!server_ || !server_->running()) return std::string();
-            return server_->pair_url();
+            return server_->app_pair_payload();
         };
-        l.qr_caption = T("Scan with your phone or OpenCode's app");
+        l.qr_caption = T("OpenCode app");
+        // A camera opens a link; OpenCode's app scans the code `opencode
+        // pair` shows, which isn't one. Both are there, so that neither
+        // needs looking for.
+        l.qr2 = [this] { return server_ && server_->running() ? server_->pair_url() : std::string(); };
+        l.qr2_caption = T("Browser");
     }
     l.on_pick = [this](const ListItem& it) {
         auto& c = eng_.config();
@@ -1729,7 +1751,7 @@ void App::open_tasks() {
         if (!starts_with(it.id, "task:")) return;
         Engine::BgTask t;
         if (!eng_.task(it.id.substr(5), t)) return;
-        if (t.kind == "agent") open_session(t.child_session);
+        if (t.kind == "agent") show_session(t.child_session);
         else open_file(t.log);
     };
     if (!list.empty()) l.x_label = T("Stop");

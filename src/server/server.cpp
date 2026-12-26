@@ -536,15 +536,25 @@ void Server::renew_pairing_code() {
 }
 
 // With sign-in on, OpenCode's own pairing link (what `opencode pair`
-// prints): OpenCode's phone app reads it, scanned or pasted, and a phone's
-// browser opening it is sent on to the WebUI, signed in (the /auth/connect
-// route; extra rides along in the query and comes back in the WebUI's #).
+// prints): OpenCode's phone app takes it pasted, and a phone's browser
+// opening it is sent on to the WebUI, signed in (the /auth/connect route;
+// extra rides along in the query and comes back in the WebUI's #).
 std::string Server::pair_url(const std::string& extra) {
     std::string base = url();
     if (!auth_required()) return base + (extra.empty() ? "" : "#" + extra);
     if (!base.empty() && base.back() == '/') base.pop_back();
     std::string code = pairing_code();   // "7KQ4-M2XD": OpenCode's links take letters, digits, - and _
     return base + "/auth/connect/" + code + (extra.empty() ? "" : "?" + extra);
+}
+
+// `opencode pair` and OpenCode Desktop put this in their QR codes, not the
+// link: the same code, with every address the server has.
+std::string Server::app_pair_payload() {
+    std::string base = url();
+    if (!base.empty() && base.back() == '/') base.pop_back();
+    Json urls = Json::array();
+    urls.push_back(base);
+    return Json::object().set("code", pairing_code()).set("urls", urls).dump();
 }
 
 // OpenCode's V2 event stream: the engine's events, translated for this
@@ -1575,8 +1585,7 @@ void Server::handle(int fd) {
         json(fd, arr);
         return;
     }
-    // The link OpenCode's phone app takes (pasted, or as the QR code below),
-    // for the WebUI to show: the same one the console's QR code carries.
+    // The link OpenCode's phone app takes pasted, for the WebUI to show.
     if (m == "GET" && req.path == "/pair/link") {
         json(fd, Json::object().set("link", pair_url()).set("code", pairing_code()));
         return;
@@ -1585,7 +1594,7 @@ void Server::handle(int fd) {
     if (m == "GET" && req.path == "/pair/app.svg") {
         std::string svg;
         try {
-            auto q = qrcodegen::QrCode::encodeText(pair_url().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
+            auto q = qrcodegen::QrCode::encodeText(app_pair_payload().c_str(), qrcodegen::QrCode::Ecc::MEDIUM);
             int n = q.getSize(), b = 2;
             std::string d;
             for (int y = 0; y < n; y++)

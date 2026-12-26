@@ -393,6 +393,38 @@ int run(Engine& eng, App& app, Gfx& gfx, const std::string& long_id) {
     print_ms("save it", (double)(now_us() - t0));
     vfs::remove_tree("/bench-save");
 
+    {
+        // After a restart: nothing in memory but the index.
+        Engine cold;
+        cold.init(eng.data_dir(), "/");
+        App capp(cold, nullptr, gfx, 1280, 720);
+        FrameStats fs;
+        t0 = now_us();
+        capp.open("sessions");
+        print_ms("Y (the session list) after a restart", (double)(now_us() - t0));
+        frame(capp, gfx, fs);
+        for (int i = 0; i < 200 && capp.sessions_reading(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        t0 = now_us();
+        frame(capp, gfx, fs);
+        print_ms("  its frame when the folder is read", (double)(now_us() - t0));
+    }
+
+    {
+        // Picked in the list after a restart: read while the app draws on.
+        Engine cold;
+        cold.init(eng.data_dir(), "/");
+        App capp(cold, nullptr, gfx, 1280, 720);
+        FrameStats fs;
+        frame(capp, gfx, fs);
+        t0 = now_us();
+        capp.show_session(long_id);
+        print_ms("pick the long chat after a restart", (double)(now_us() - t0));
+        FrameStats meanwhile;
+        for (int i = 0; i < 500 && capp.session() != long_id; i++) frame(capp, gfx, meanwhile);
+        print_ms("  until it shows", (double)(now_us() - t0));
+        while (capp.sessions_reading()) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+
     printf("\nOpening the long chat\n");
     FrameStats open;
     t0 = now_us();

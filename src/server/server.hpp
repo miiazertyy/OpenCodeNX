@@ -55,10 +55,12 @@ public:
     bool auth_required() const;
     std::string pairing_code();                 // e.g. "7KQ4-M2XD", renewed after use or 10 minutes
     // With sign-in on, OpenCode's own pairing link, url() + auth/connect/CODE
-    // [?extra]: OpenCode's phone app takes it (scanned or typed), and a
-    // browser that opens it goes on to the WebUI signed in. Without, url()
-    // [#extra].
+    // [?extra]: OpenCode's phone app takes it pasted, and a browser that
+    // opens it goes on to the WebUI signed in. Without, url()[#extra].
     std::string pair_url(const std::string& extra = "");
+    // What OpenCode's phone app scans, as in `opencode pair`'s QR code:
+    // {"code": the pairing code, "urls": [this server]}.
+    std::string app_pair_payload();
     // Trades a code for a device token; "" when the code is wrong.
     std::string pair(const std::string& code, const std::string& device_name);
     void renew_pairing_code();

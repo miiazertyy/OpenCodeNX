@@ -1072,6 +1072,123 @@ TEST(session_index_and_saves) {
     CHECK_EQ(title_of(w.id), std::string("(not listed)"));
 }
 
+// The console's Y shows the list at once from what the store knows (its
+// index file, what it wrote since), without reading the folder: the folder
+// is read off the UI thread, and *fresh says when that isn't needed.
+TEST(session_list_cached) {
+    const std::string dir = "/switch/OpenCodeNX/test-cached-list";
+    vfs::remove_tree(dir);
+    vfs::mkdirs(dir);
+    {
+        SessionStore st;
+        st.set_dir(dir);
+        for (int i = 0; i < 3; i++) {
+            SessionInfo s;
+            s.id = "ses_cached_" + std::to_string(i);
+            s.title = "Chat " + std::to_string(i);
+            s.created = s.updated = 10 + i;
+            CHECK(st.save(s));
+        }
+        st.flush_index();
+    }
+    SessionStore store;
+    store.set_dir(dir);
+    // A session copied in: only a read of the folder finds it.
+    SessionInfo c;
+    c.id = "ses_cached_copied";
+    c.title = "Copied in";
+    c.created = c.updated = 50;
+    CHECK(vfs::write_file(dir + "/" + c.id + ".json", c.to_json(true).dump()));
+    bool fresh = true;
+    auto quick = store.cached(&fresh);
+    CHECK(!fresh);
+    CHECK_EQ(quick.size(), (size_t)3);
+    if (quick.size() == 3) CHECK_EQ(quick[0].title, std::string("Chat 2"));   // newest first
+    auto full = store.list();
+    CHECK_EQ(full.size(), (size_t)4);
+    quick = store.cached(&fresh);
+    CHECK(fresh);
+    CHECK_EQ(quick.size(), (size_t)4);
+    if (!quick.empty()) CHECK_EQ(quick[0].title, std::string("Copied in"));
+    // Written through the store: listed at once.
+    SessionInfo w;
+    w.id = "ses_cached_new";
+    w.title = "Just written";
+    w.created = w.updated = 60;
+    CHECK(store.save(w));
+    quick = store.cached(&fresh);
+    CHECK_EQ(quick.size(), (size_t)5);
+    if (!quick.empty()) CHECK_EQ(quick[0].title, std::string("Just written"));
+    // The engine's list on top of it: fresher titles of open sessions.
+    {
+        Engine e;
+        e.init("/switch/OpenCodeNX/test-cached-engine", "/");
+        std::string sid = e.create_session("", "Open here");
+        bool f2 = false;
+        bool found = false;
+        for (const auto& s : e.cached_sessions(false, &f2))
+            if (s.id == sid) found = s.title == "Open here";
+        CHECK(found);
+    }
+    vfs::remove_tree(dir);
+    vfs::remove_tree("/switch/OpenCodeNX/test-cached-engine");
+}
+
+// Asking whether a chat works doesn't read its file (the session list asks
+// it of every chat), and preload reads one beside the rest of the engine.
+TEST(session_preload) {
+    const std::string data = "/switch/OpenCodeNX/test-preload";
+    vfs::remove_tree(data);
+    std::string a, b;
+    {
+        Engine e;
+        e.init(data, "/");
+        a = e.create_session("", "First");
+        b = e.create_session("", "Second");
+        CHECK(e.in_memory(a));
+        e.flush_saves();
+    }
+    Engine e;
+    e.init(data, "/");
+    CHECK_EQ(e.list_sessions().size(), (size_t)2);
+    CHECK(!e.busy(a) && !e.busy(b) && !e.busy("ses_none"));
+    CHECK(!e.in_memory(a) && !e.in_memory(b));
+    CHECK(e.preload(a));
+    CHECK(e.in_memory(a) && !e.in_memory(b));
+    SessionInfo s;
+    CHECK(e.session_copy(a, s));
+    CHECK_EQ(s.title, std::string("First"));
+    // Loaded this way it is saved as any other.
+    CHECK(e.rename_session(a, "First, renamed"));
+    e.flush_saves();
+    CHECK(e.preload(a));   // already there: what's in memory stays
+    CHECK(e.session_copy(a, s));
+    CHECK_EQ(s.title, std::string("First, renamed"));
+    CHECK(!e.preload("ses_none") && !e.preload(""));
+    // Opened from several threads at once: one chat, not several.
+    std::vector<std::thread> ts;
+    std::atomic<int> ok{0};
+    for (int i = 0; i < 6; i++)
+        ts.emplace_back([&, i] {
+            SessionInfo c;
+            if (i % 2 ? e.preload(b) : e.session_copy(b, c)) ok++;
+        });
+    for (auto& t : ts) t.join();
+    CHECK_EQ(ok.load(), 6);
+    CHECK(e.rename_session(b, "Second, renamed"));
+    e.flush_saves();
+    {
+        Engine again;
+        again.init(data, "/");
+        CHECK(again.preload(a) && again.preload(b));
+        CHECK(again.session_copy(a, s));
+        CHECK_EQ(s.title, std::string("First, renamed"));
+        CHECK(again.session_copy(b, s));
+        CHECK_EQ(s.title, std::string("Second, renamed"));
+    }
+    vfs::remove_tree(data);
+}
+
 // Tool images live in files of their own: a session file with them inside
 // is read a piece at a time (the chat agent has a few MB), its images move
 // out, and the list never reads its messages.
@@ -16517,8 +16634,8 @@ TEST(api_v2_phone_app) {
     if (!port) return;
     int st = 0;
 
-    // Pairing: the console's link (its QR code), read as OpenCode's app
-    // reads one: http(s)://host/auth/connect/<letters, digits, - and _>.
+    // Pairing: the link, read as OpenCode's app reads one that is pasted:
+    // http(s)://host/auth/connect/<letters, digits, - and _>.
     std::string link = srv.pair_url(), code;
     {
         size_t at = link.find("/auth/connect/");
@@ -16526,6 +16643,18 @@ TEST(api_v2_phone_app) {
         if (at != std::string::npos) code = link.substr(at + 14);
         CHECK(!code.empty());
         for (char ch : code) CHECK(isalnum((unsigned char)ch) || ch == '-' || ch == '_');
+    }
+    // The app's QR code holds what `opencode pair` puts in its own: exactly
+    // {"code","urls"}, the same code, and an address with no path.
+    {
+        std::string text = srv.app_pair_payload();
+        Json q;
+        CHECK(Json::parse(text, q, nullptr, false));
+        CHECK_EQ(q.size(), (size_t)2);
+        CHECK_EQ(q["code"].str(), code);
+        CHECK_EQ(q["urls"].size(), (size_t)1);
+        CHECK_EQ(q["urls"][0].str() + "/auth/connect/" + code, link);
+        CHECK(starts_with(text, "{\"code\":\""));
     }
     http_call(port, "GET", "/pair/link", "", "", &st);
     CHECK_EQ(st, 401);   // the WebUI's copy of it needs a signed-in browser

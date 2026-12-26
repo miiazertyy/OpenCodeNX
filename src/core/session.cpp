@@ -1406,6 +1406,8 @@ std::vector<SessionSummary> SessionStore::list() const {
                 }
                 if (index_dirty_) save_index();
                 std::sort(out.begin(), out.end(), newest_first);
+                std::lock_guard<std::mutex> sg(snap_mu_);
+                snap_ = out;
                 return out;
             }
         }
@@ -1471,6 +1473,26 @@ std::vector<SessionSummary> SessionStore::list() const {
     if (index_dirty_) save_index();
     scanned_ms_ = now_ms();
     std::sort(out.begin(), out.end(), newest_first);
+    std::lock_guard<std::mutex> sg(snap_mu_);
+    snap_ = out;
+    return out;
+}
+
+std::vector<SessionSummary> SessionStore::cached(bool* fresh) const {
+    if (fresh) *fresh = false;
+    std::vector<SessionSummary> out;
+    // A list() reading the folder holds idx_mu_ the whole time: its last
+    // answer does meanwhile.
+    std::unique_lock<std::mutex> lk(idx_mu_, std::try_to_lock);
+    if (!lk.owns_lock()) {
+        std::lock_guard<std::mutex> sg(snap_mu_);
+        return snap_;
+    }
+    load_index();   // one small file, read once
+    if (fresh) *fresh = scanned_ms_ && now_ms() - scanned_ms_ < kRescanMs;
+    out.reserve(index_.size());
+    for (const auto& kv : index_) out.push_back(kv.second.s);
+    std::sort(out.begin(), out.end(), [](const SessionSummary& a, const SessionSummary& b) { return a.updated > b.updated; });
     return out;
 }
 

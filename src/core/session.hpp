@@ -183,6 +183,11 @@ public:
     bool message_ids(const std::string& id, std::vector<std::string>& out, std::string* err = nullptr) const;
     bool remove(const std::string& id) const;
     std::vector<SessionSummary> list() const;
+    // What the last list() found, plus what this store wrote since, without
+    // reading the folder: for a list that must show at once (the console's
+    // Y). *fresh: the folder was read in full a little while ago, so this
+    // is what list() would answer; otherwise call list() off the UI thread.
+    std::vector<SessionSummary> cached(bool* fresh = nullptr) const;
     void flush_index() const;   // writes the index if it changed
     std::string snapshot_dir(const std::string& session_id) const;
     // Images the tools return are kept in files of their own,
@@ -215,6 +220,9 @@ private:
     // One list() at a time reads the folder; the ones waiting behind it then
     // use what it found.
     mutable std::mutex scan_mu_;
+    // The last list()'s answer, for cached() while a list() holds idx_mu_.
+    mutable std::mutex snap_mu_;
+    mutable std::vector<SessionSummary> snap_;
 public:
     static constexpr int64_t kRescanMs = 5 * 60 * 1000;
     // Tests: the folder is read again at the next list().

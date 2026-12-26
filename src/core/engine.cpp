@@ -665,6 +665,12 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
             note("chat " + id + ": " + err);
         }
     }
+    return adopt(id, std::move(r), (size_t)fst.size, (size_t)lst.size);
+}
+
+// What was read of a session's files (their sizes: file_bytes, log_bytes)
+// becomes the session in memory; mu_ held.
+Engine::SessionRt* Engine::adopt(const std::string& id, std::unique_ptr<SessionRt> r, size_t file_bytes, size_t log_bytes) {
     // A crash or power loss mid-run leaves tools "running": close them.
     for (auto& m : r->info.messages)
         for (auto& p : m.parts)
@@ -677,8 +683,8 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
     if (r->info.log_gen) {
         for (const auto& m : r->info.messages) r->saved.emplace_back(m.id, 0);
         r->saved_full = true;
-        r->full_bytes = (size_t)fst.size;
-        r->log_bytes = (size_t)lst.size;
+        r->full_bytes = file_bytes;
+        r->log_bytes = log_bytes;
         // A long log (the chat agent's, which only adds to the files) is
         // folded into the file at once.
         if (!r->info.lean && r->log_bytes > std::max<size_t>(256 * 1024, r->full_bytes)) {
@@ -700,6 +706,38 @@ Engine::SessionRt* Engine::rt(const std::string& id) {
     SessionRt* raw = r.get();
     sessions_[id] = std::move(r);
     return raw;
+}
+
+bool Engine::in_memory(const std::string& id) {
+    Lock lk(mu_);
+    return sessions_.count(id) > 0;
+}
+
+bool Engine::preload(const std::string& id) {
+    if (id.empty()) return false;
+    {
+        Lock lk(mu_);
+        if (sessions_.count(id)) return true;
+        if (lean_.cut) return rt(id) != nullptr;   // the chat agent counts its memory as it reads
+    }
+    std::string file = store_.dir() + "/" + id + ".json", log = store_.dir() + "/" + id + ".log";
+    vfs::Stat f0 = vfs::stat(file), l0 = vfs::stat(log);
+    auto r = std::make_unique<SessionRt>();
+    std::string err;
+    bool ok = false;
+    try {
+        ok = store_.load(id, r->info, &err, nullptr);
+    } catch (const std::bad_alloc&) {
+    }
+    Lock lk(mu_);
+    // Opened, written or deleted by someone else meanwhile: theirs counts.
+    if (sessions_.count(id)) return true;
+    vfs::Stat f1 = vfs::stat(file), l1 = vfs::stat(log);
+    if (!ok || !f1.exists || f1.size != f0.size || f1.mtime != f0.mtime || l1.exists != l0.exists || l1.size != l0.size)
+        return rt(id) != nullptr;   // the usual way, which says what is wrong
+    load_errors_.erase(id);
+    adopt(id, std::move(r), (size_t)f1.size, (size_t)l1.size);
+    return true;
 }
 
 void Engine::touch(SessionRt& r, bool save) {
@@ -744,7 +782,14 @@ std::string Engine::create_session(const std::string& parent_id, const std::stri
 std::vector<SessionSummary> Engine::list_sessions(bool include_children) {
     // The store has a lock of its own: reading the folder (the first time,
     // a stat per file) doesn't hold up everything else the engine does.
-    std::vector<SessionSummary> all = store_.list();
+    return merge_sessions(store_.list(), include_children);
+}
+
+std::vector<SessionSummary> Engine::cached_sessions(bool include_children, bool* fresh) {
+    return merge_sessions(store_.cached(fresh), include_children);
+}
+
+std::vector<SessionSummary> Engine::merge_sessions(std::vector<SessionSummary> all, bool include_children) {
     Lock lk(mu_);
     std::vector<SessionSummary> out;
     for (auto& s : all) {
@@ -1381,8 +1426,10 @@ void Engine::set_activity(const std::string& id, const std::string& a) {
 
 bool Engine::busy(const std::string& id) {
     Lock lk(mu_);
-    SessionRt* r = rt(id);
-    return r && (r->busy || r->worker_running);
+    // Not through rt(), which opens the chat's file: one that isn't in memory
+    // isn't working, and the session list asks this of every chat there is.
+    auto it = sessions_.find(id);
+    return it != sessions_.end() && (it->second->busy || it->second->worker_running);
 }
 
 std::vector<std::string> Engine::busy_ids() {

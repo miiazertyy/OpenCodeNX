@@ -93,6 +93,8 @@ App::App(Engine& engine, Server* server, Gfx& gfx, int width, int height)
     // File transfer that was on last time comes back on.
     // Screenshots (OC_CLOCK set) show the same example and tip every time.
     example_ = getenv("OC_CLOCK") ? 0 : (size_t)(now_ms() / 1000);
+    // The session list's first read, done now: Y then opens at once.
+    refresh_sessions();
     if (eng_.config().ftp_enabled) start_ftp();
     if (eng_.config().mtp_enabled && mtp::supported()) {
         std::string err;
@@ -144,6 +146,19 @@ void App::update() {
     if (int g = runners_gen_.load(); g != runners_seen_) {
         runners_seen_ = g;
         if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "phone") open_phone();
+    }
+    {
+        std::vector<std::string> read;
+        {
+            std::lock_guard<std::mutex> lk(chats_read_mu_);
+            read.swap(chats_read_);
+        }
+        for (const auto& id : read)
+            if (id == opening_) open_session(id);
+    }
+    if (int g = sessions_gen_.load(); g != sessions_seen_) {
+        sessions_seen_ = g;
+        if (!modals_.empty() && modals_.back().kind == Kind::List && modals_.back().list.tag == "sessions") open_sessions(false);
     }
     if (int g = mcp_gen_.load(); g != mcp_seen_) {
         mcp_seen_ = g;
@@ -342,7 +357,7 @@ void App::update() {
 uint64_t App::visual_key() const {
     uint64_t k = 1469598103934665603ull;
     auto mix = [&](uint64_t v) { k = (k ^ v) * 1099511628211ull; };
-    mix(busy_ ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
+    mix(busy_ || opening() ? (uint64_t)(frame_ms_ / 90) + 1 : 0);              // the spinner and the turn's time
     mix(typing() ? (uint64_t)((frame_ms_ / 500) % 2) + 1 : 0);    // the caret blinks
     mix(std::hash<std::string>{}(clock_));
     mix(eng_.config().clock == "digital" ? 0 : (uint64_t)clock_now_);   // seconds: the analog hand, the time open
@@ -1197,7 +1212,7 @@ void App::draw_top() {
         if (cur) g_.fill(x, ty, t.w, th_h, th.element);
         g_.text(x + pad, y, tab_label(tab.title), cur ? th.text : th.muted);
         std::string id = tab.id;
-        add_hit(x, 0, t.w, h, [this, id] { if (id != sid_) open_session(id); });
+        add_hit(x, 0, t.w, h, [this, id] { if (id != sid_ || opening()) show_session(id); });
         if (cur) {
             int cx = x + t.w - pad - close_w + cw;
             g_.text(cx, y, close, th.muted);
@@ -1233,8 +1248,8 @@ void App::close_tab(const std::string& id) {
         stabs_.erase(stabs_.begin() + (long)i);
         if (id == sid_) {
             // The tab beside it takes its place, or the home screen.
-            if (stabs_.empty()) new_session();
-            else open_session(stabs_[std::min(i, stabs_.size() - 1)].id);
+            new_session();
+            if (!stabs_.empty()) show_session(stabs_[std::min(i, stabs_.size() - 1)].id);
         }
         dirty_ = true;
         return;
@@ -1651,7 +1666,10 @@ void App::draw_status() {
     // while it works, OpenCode's spinner and "esc interrupt" in its place.
     int x0 = 2 * cw;
     int x = x0;
-    if (busy_) {
+    if (opening()) {
+        draw_spinner(x, y + (g_.line_h() - 7) / 2, th.primary, th.bg);
+        g_.text(x + 8 * 10 + cw, y, T("Opening the chat…"), th.muted);
+    } else if (busy_) {
         draw_spinner(x, y + g_.line_h() / 2 - 3, agent_color(agent_), th.bg);
         x = hint(x + 8 * 10 + cw, y, "B", T("interrupt"), [this] {
             last_b_ = frame_ms_;
@@ -1877,8 +1895,14 @@ void App::draw_list(ListModal& l) {
     if (l.side) rows = std::max(1, (h_ - dlg_head() - (show_filter ? filter_h : 0) - (16 + 2 * (lh + 6) + 12)) / row_h);
     std::string qr_text = l.qr ? l.qr() : "";
     int qr_n = qr_text.empty() ? 0 : qr_modules(qr_text);
+    std::string qr2_text = qr_n && l.qr2 ? l.qr2() : "";
+    int qr2_n = qr2_text.empty() ? 0 : qr_modules(qr2_text);
     int qr_mp = qr_n ? std::max(3, std::min(8, (h_ - 300) / (qr_n + 8))) : 0;
-    int qr_px = qr_n ? (qr_n + 8) * qr_mp : 0;
+    // Two codes share the height, each with its caption; the space between
+    // them keeps a camera from taking one for the other.
+    const int cap_h = lh + 8, qr_gap = lh / 2;
+    if (qr2_n) qr_mp = std::max(3, std::min(8, (h_ - 40 - dlg_head() - lh / 3 - 2 * cap_h - qr_gap) / (qr_n + qr2_n + 16)));
+    int qr_px = qr_n ? (std::max(qr_n, qr2_n) + 8) * qr_mp : 0;
     // OpenCode's dialogs are 60 columns wide, or 88 ("large") when what
     // they list needs it; lists with pictures get more.
     int cw = g_.char_w();
@@ -1900,7 +1924,8 @@ void App::draw_list(ListModal& l) {
     int list_w = std::clamp(need + 2 * dlg_pad() + 3 * cw, 60 * cw, 88 * cw);
     int pw = std::min(qr_n ? 1180 : l.icons ? 940 : list_w, w_ - (qr_n ? 60 : 120));
     int ph = dlg_head() + (show_filter ? filter_h : 0) + rows * row_h + dlg_foot();
-    if (qr_n) ph = std::max(ph, dlg_head() + qr_px + lh + 24 + dlg_foot());
+    if (qr2_n) ph = std::max(ph, dlg_head() + (qr_n + qr2_n + 16) * qr_mp + 2 * cap_h + qr_gap + lh / 3);
+    else if (qr_n) ph = std::max(ph, dlg_head() + qr_px + lh + 24 + dlg_foot());
     int x, y;
     if (l.side) {
         // A full-height panel on the left, like VS Code's side bar.
@@ -1919,11 +1944,18 @@ void App::draw_list(ListModal& l) {
     int inner = pw - 2 * dlg_pad() - (qr_n ? qr_px + 32 : 0);
     if (qr_n) {
         int qx = x + inner + 32, qy = y;
-        draw_qr(qx, qy, qr_mp, qr_text);
-        if (!l.qr_caption.empty()) {
-            int cw = g_.width(l.qr_caption);
-            g_.text(qx + std::max(0, (qr_px - cw) / 2), qy + qr_px + 8, l.qr_caption, th.muted, kRegular, qr_px);
-        }
+        auto code = [&](int n, const std::string& text, const std::string& caption) {
+            int px = (n + 8) * qr_mp;
+            draw_qr(qx + (qr_px - px) / 2, qy, qr_mp, text);
+            // Two codes: what each is for stands out.
+            if (!caption.empty()) {
+                int tw = g_.width(caption, qr2_n ? kBold : kRegular);
+                g_.text(qx + std::max(0, (qr_px - tw) / 2), qy + px + (qr2_n ? 4 : 8), caption, qr2_n ? th.text : th.muted, qr2_n ? kBold : kRegular, qr_px);
+            }
+            qy += px + cap_h + qr_gap;
+        };
+        code(qr_n, qr_text, l.qr_caption);
+        if (qr2_n) code(qr2_n, qr2_text, l.qr2_caption);
     }
     if (show_filter) {
         g_.fill(x, y, inner, filter_h - 4, th.element);
@@ -3020,6 +3052,7 @@ void App::ensure_session() {
 
 void App::new_session() {
     sid_.clear();
+    opening_.clear();
     example_++;
     seen_version_ = ~0ull;
     follow_ = true;
@@ -3027,7 +3060,26 @@ void App::new_session() {
     perm_lines_id_.clear();
 }
 
+void App::show_session(const std::string& id) {
+    if (id == sid_ || eng_.in_memory(id)) {
+        open_session(id);
+        return;
+    }
+    if (opening_ == id) return;
+    opening_ = id;
+    dirty_ = true;
+    platform::spawn_thread([this, id] {
+        eng_.preload(id);   // one that doesn't open: open_session says so
+        {
+            std::lock_guard<std::mutex> lk(chats_read_mu_);
+            chats_read_.push_back(id);
+        }
+        dirty_ = true;
+    });
+}
+
 void App::open_session(const std::string& id) {
+    opening_.clear();
     if (!eng_.has_session(id)) {
         toast(T("That session no longer exists"), th_->error);
         close_tab(id);
@@ -3041,6 +3093,10 @@ void App::open_session(const std::string& id) {
 void App::send(const std::string& text) {
     std::string t = trim(text);
     if (t.empty()) return;
+    if (opening()) {   // it is for the chat about to show, not the one still on screen
+        toast(T("Opening the chat…"), th_->muted);
+        return;
+    }
     if (history_.empty() || history_.back() != t) history_.push_back(t);
     history_pos_ = -1;
     words_.add_text(t);
