@@ -653,6 +653,7 @@ aw	Delete folder?	Supprimer le dossier ?	¿Eliminar la carpeta?	Ordner löschen?
 aw	Deleted {0}	{0} supprimé	{0} eliminado	{0} gelöscht	Удалено: {0}	已删除 {0}	{0} を削除しました
 aw	Downloading the test copy	Téléchargement de la copie d'essai	Descargando la copia de prueba	Lade die Testkopie	Скачивание пробной копии	正在下载测试副本	テスト用のコピーをダウンロード中
 aw	Downloading {0}	Téléchargement de {0}	Descargando {0}	Lade {0}	Скачивание {0}	正在下载 {0}	{0} をダウンロード中
+aw	Downloading…	Téléchargement…	Descargando…	Wird heruntergeladen…	Загрузка…	正在下载…	ダウンロード中…
 aw	Duplicate	Dupliquer	Duplicar	Duplizieren	Дублировать	复制一份	複製
 aw	Edit	Modifier	Editar	Bearbeiten	Редактировать	编辑	編集
 aw	Enter an API key	Saisir une clé API	Escribir una clave API	API-Schlüssel eingeben	Ввести ключ API	输入 API 密钥	API キーを入力
@@ -686,6 +687,7 @@ aw	New folder	Nouveau dossier	Carpeta nueva	Neuer Ordner	Новая папка	�
 aw	New folder…	Nouveau dossier…	Carpeta nueva…	Neuer Ordner…	Новая папка…	新建文件夹…	新しいフォルダー…
 aw	no key needed	sans clé	no hace falta clave	kein Schlüssel nötig	ключ не нужен	无需密钥	キー不要
 aw	No messages in this chat yet	Pas encore de message dans cette discussion	Aún no hay mensajes en este chat	Noch keine Nachrichten in diesem Chat	В этом чате пока нет сообщений	此聊天还没有消息	このチャットにはまだメッセージがありません
+aw	No such folder	Dossier introuvable	La carpeta no existe	Ordner nicht gefunden	Папка не найдена	文件夹不存在	フォルダーが見つかりません
 aw	No variants available: the current model does not support any variants.	Aucune variante : le modèle actuel n'en propose pas.	No hay variantes: el modelo actual no tiene ninguna.	Keine Varianten: Das aktuelle Modell hat keine.	Вариантов нет: у текущей модели их не бывает.	没有变体：当前模型不支持变体。	バリアントはありません：現在のモデルは対応していません。
 aw	not on the console yet	pas encore sur la console	aún no está en la consola	noch nicht auf der Konsole	пока нет на консоли	主机上还没有	まだ本体にありません
 aw	Now	Actuel	Actual	Jetzt	Сейчас	现在	現在
@@ -710,6 +712,7 @@ aw	Read	Lire	Leer	Lesen	Чтение	读取	読み込み
 aw	Read-only planning: investigates and proposes changes without making them.	Planification en lecture seule : étudie et propose des changements sans les faire.	Planificación de solo lectura: investiga y propone cambios sin hacerlos.	Planen ohne Schreiben: untersucht und schlägt Änderungen vor, ohne sie zu machen.	Планирование только для чтения: изучает и предлагает изменения, не внося их.	只读规划：研究并提出更改建议，但不实际更改。	読み取り専用の計画：調査して変更を提案します。変更はしません。
 aw	Recent	Récents	Recientes	Zuletzt	Недавние	最近	最近
 aw	Redo	Rétablir	Rehacer	Wiederherstellen	Повторить	重做	やり直す
+aw	References	Références	Referencias	Referenzen	Ссылки	引用	参照
 aw	Reload	Recharger	Recargar	Neu laden	Обновить	重新加载	再読み込み
 aw	Remove	Supprimer	Quitar	Entfernen	Удалить	移除	削除
 aw	Remove the credential?	Retirer l'identifiant ?	¿Quitar la credencial?	Zugangsdaten entfernen?	Удалить учётные данные?	移除凭据？	認証情報を削除しますか？
@@ -942,6 +945,7 @@ w	Auto-approve also covers system data (backed up first).	L'auto-approbation cou
 w	Automation created	Automatisation créée	Automatización creada	Automatisierung erstellt	Автоматизация создана	自动化已创建	オートメーションを作成しました
 w	Automation saved	Automatisation enregistrée	Automatización guardada	Automatisierung gespeichert	Автоматизация сохранена	自动化已保存	オートメーションを保存しました
 w	Automations	Automatisations	Automatizaciones	Automatisierungen	Автоматизации	自动化	オートメーション
+w	Automations are turned off in opencodenx.json.	Les automatisations sont désactivées dans opencodenx.json.	Las automatizaciones están desactivadas en opencodenx.json.	Automatisierungen sind in opencodenx.json deaktiviert.	Автоматизации отключены в opencodenx.json.	自动化已在 opencodenx.json 中关闭。	オートメーションは opencodenx.json でオフになっています。
 w	Back to app	Retour à l’application	Volver a la aplicación	Zurück zur App	Назад в приложение	返回应用	アプリに戻る
 w	Background task {0}: {1}	Tâche en arrière-plan {0} : {1}	Tarea en segundo plano {0}: {1}	Hintergrundaufgabe {0}: {1}	Фоновая задача {0}: {1}	后台任务 {0}：{1}	バックグラウンドタスク {0}：{1}
 w	Browsers only allow these on https and localhost pages, and the console serves plain http on your network. The title and the sound still work.	Les navigateurs ne les autorisent que sur les pages https et localhost, et la console sert du http simple sur votre réseau. Le titre et le son fonctionnent quand même.	Los navegadores solo las permiten en páginas https y localhost, y la consola sirve http simple en tu red. El título y el sonido siguen funcionando.	Browser erlauben sie nur auf https- und localhost-Seiten, und die Konsole liefert in deinem Netz einfaches http. Titel und Ton funktionieren trotzdem.	Браузеры разрешают их только на страницах https и localhost, а консоль отдаёт обычный http в вашей сети. Заголовок и звук всё равно работают.	浏览器只允许在 https 和 localhost 页面使用，而主机在你的网络上提供的是普通 http。标题和声音仍然有效。	ブラウザは https と localhost のページでのみ許可します。本体はネットワーク内で通常の http を使います。タイトルと音は使えます。
@@ -1218,6 +1222,7 @@ w	Queue	Mettre en attente	Poner en cola	In Warteschlange stellen	Постави�
 w	Ran	Exécuté	Ejecutó	Ausgeführt	Выполнено	已运行	実行
 w	Read the settings again	Relire les réglages	Volver a leer los ajustes	Einstellungen neu einlesen	Перечитать настройки	重新读取设置	設定を読み直す
 w	Read-only: {0}	Lecture seule : {0}	Solo lectura: {0}	Nur lesen: {0}	Только чтение: {0}	只读：{0}	読み取り専用：{0}
+w	Ready	Prêt	Listo	Bereit	Готово	就绪	準備完了
 w	Reasoning	Raisonnement	Razonamiento	Reasoning	Рассуждение	推理	推論
 w	reasoning	réflexion	razonamiento	Denken	размышления	推理	推論
 w	Reconnecting…	Reconnexion…	Reconectando…	Verbinde neu…	Переподключение…	正在重新连接…	再接続中…

@@ -193,6 +193,10 @@ public:
     void start_catalog_refresh(bool force = false);
     bool apply_catalog();
     bool catalog_refreshing() const { return catalog_busy_.load(); }
+    // The config's "references": [{name, path, description, hidden, source,
+    // status, error}], and whether any is being downloaded.
+    Json reference_list();
+    bool references_busy() const { return remote_busy_.load(); }
     bool rename_session(const std::string& id, const std::string& title);
     // Out of the lists until it is written in again, or taken back.
     bool archive_session(const std::string& id, bool on);
@@ -314,6 +318,7 @@ public:
     bool undo(const std::string& session_id, std::string* err = nullptr, std::string* prompt_text = nullptr);
     bool redo(const std::string& session_id, std::string* err = nullptr);
     bool compact(const std::string& session_id, std::string* err = nullptr);
+    bool compact_later(const std::string& session_id);   // on a thread of its own
     std::string export_markdown(const std::string& session_id);
     // What the session changed, one entry per file: from its state before the
     // session first touched it to now. Files back as they were are left out.
@@ -547,6 +552,16 @@ private:
     std::unique_ptr<pty::Manager> ptys_;
     int64_t automations_tick_ = 0;
     std::atomic<bool> catalog_busy_{false}, catalog_cancel_{false};
+    // references.cpp: what the config names on the web, kept up to date.
+    std::atomic<bool> remote_busy_{false}, remote_cancel_{false}, remote_again_{false};
+    std::atomic<int64_t> remote_next_{0};              // when to look again
+    std::mutex remote_mu_;
+    std::map<std::string, std::string> remote_errors_;   // under remote_mu_
+    void refresh_remote();
+    std::string references_text();
+    std::string reference_path(const Reference& r) const;
+    std::string instructions_cache(const std::string& url) const;
+    std::string skills_cache(const std::string& url) const;
     std::mutex catalog_mu_;
     std::shared_ptr<const catalog::Data> catalog_pending_;
 };

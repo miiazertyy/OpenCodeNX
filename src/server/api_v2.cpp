@@ -882,6 +882,16 @@ bool session_route(Engine& e, const std::string& m, const std::vector<std::strin
         put(out, 200, Json::object().set("interrupted", was));
         return true;
     }
+    if (sub == "compact" && m == "POST") {   // answered at once: the events say when it is done
+        std::string id = body["id"].str();
+        if (!starts_with(id, "msg_")) id = new_id("msg");
+        if (e.busy(sid)) { put(out, 409, Json::object().set("_tag", "SessionBusyError").set("sessionID", sid).set("message", "The session is busy")); return true; }
+        if (!e.compact_later(sid)) { put(out, 503, Json::object().set("_tag", "ServiceUnavailableError").set("message", "No thread is free")); return true; }
+        Json d = Json::object().set("id", id).set("sessionID", sid).set("time", Json::object().set("created", (double)now_ms()));
+        d.set("type", "compaction").set("payload", Json::object()).set("delivery", body["delivery"].str("steer"));
+        put(out, 200, Json::object().set("data", d));
+        return true;
+    }
     if (sub == "agent" && m == "POST") {
         std::string a = body["agent"].str();
         if (a.empty() || !e.agents().get(a)) {
@@ -1130,6 +1140,18 @@ bool route(Engine& e, const std::string& m, const std::string& path, const Query
         put(out, 200, Json::object().set("location", location(dir)).set("data", d));
         return true;
     }
+    if (top == "reference" && parts.size() == 1 && m == "GET") {
+        Json d = Json::array();
+        const Json all = e.reference_list();
+        for (const auto& r : all.elements()) {
+            Json j = r;
+            j.erase("status");
+            j.erase("error");
+            d.push_back(j);
+        }
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
     if (top == "permission" && parts.size() == 2 && parts[1] == "request" && m == "GET") {
         Json d = Json::array();
         for (const auto& r : e.pending_permissions()) d.push_back(permission_v2(r.to_json()));
@@ -1150,6 +1172,61 @@ bool route(Engine& e, const std::string& m, const std::string& path, const Query
             Json j = Json::object().set("name", s.name).set("status", sj);
             if (!s.server_name.empty()) j["title"] = s.server_name;
             d.push_back(j);
+        }
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
+    if (top == "mcp" && parts.size() == 2 && parts[1] == "resource" && m == "GET") {
+        Json lists[2] = {Json::array(), Json::array()};
+        for (const auto& s : e.mcp().status()) {
+            if (s.status != "connected" || !e.mcp().capabilities(s.name).has("resources")) continue;
+            for (bool tpl : {false, true}) {
+                std::vector<Json> got;
+                std::string err;
+                e.mcp().list_resources(s.name, tpl, got, err);
+                const char* uri = tpl ? "uriTemplate" : "uri";
+                for (const auto& x : got) {
+                    Json j = Json::object().set("server", s.name).set("name", x["name"].str(x["title"].str())).set(uri, x[uri].str());
+                    for (const char* k : {"description", "mimeType"})
+                        if (x[k].is_string()) j[k] = x[k].str();
+                    lists[tpl].push_back(j);
+                }
+            }
+        }
+        put(out, 200, Json::object().set("location", location(dir)).set("data", Json::object().set("resources", lists[0]).set("templates", lists[1])));
+        return true;
+    }
+    if (top == "experimental" && parts.size() == 4 && parts[1] == "mcp" && (parts[3] == "connect" || parts[3] == "disconnect") && m == "POST") {
+        if (parts[3] == "connect" ? e.mcp().connect(parts[2]) : e.mcp().disconnect(parts[2])) none(out);
+        else put(out, 404, not_found("McpServerNotFoundError", "server", parts[2], "MCP server not found: " + parts[2]));
+        return true;
+    }
+    if (top == "plugin" && parts.size() == 1 && m == "GET") {
+        Json d = Json::array();
+        const Json all = e.plugin_status();
+        for (const auto& p : all["plugins"].elements()) {
+            const std::string spec = p["spec"].str();
+            const bool file = starts_with(spec, "file://") || starts_with(spec, "/");
+            Json j = Json::object();
+            if (!p["name"].str().empty()) j["id"] = p["name"].str();
+            j["source"] = Json::object().set("type", file ? "local" : "package").set(file ? "path" : "target", starts_with(spec, "file://") ? spec.substr(7) : spec);
+            j["features"] = Json::object().set("server", true);
+            j["state"] = p["status"].str() == "loaded" ? Json::object().set("status", "active")
+                                                       : Json::object().set("status", "failed").set("error", p["error"].str());
+            d.push_back(j);
+        }
+        put(out, 200, Json::object().set("location", location(dir)).set("data", d));
+        return true;
+    }
+    if (top == "vcs" && parts.size() == 2 && parts[1] == "branch" && m == "GET") {
+        Json d = Json::array();
+        std::vector<nxsh::git::WorkFile> files;
+        std::string work;
+        if (nxsh::git::work_status(dir, files, &work, false)) {
+            nxsh::Options o;
+            o.cwd = work;
+            o.timeout_ms = 20000;
+            for (const auto& b : split(nxsh::run("git for-each-ref --sort=-committerdate '--format=%(refname:short)' refs/heads", o).output, '\n', false)) d.push_back(b);
         }
         put(out, 200, Json::object().set("location", location(dir)).set("data", d));
         return true;

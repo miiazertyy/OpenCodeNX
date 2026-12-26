@@ -996,7 +996,7 @@ void App::layout_tool(const Part& p, std::vector<Line>& out, const LayoutCtx& ct
         icon = "◈";
         label = T("Skill");
         arg = in["name"].str(st.title);
-    } else if (tool == "session") {
+    } else if (tool == "session" || tool == "automation") {
         icon = "◇";
         label = T("Sessions");
         arg = st.title;

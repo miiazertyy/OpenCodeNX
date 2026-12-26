@@ -248,6 +248,7 @@ bool Automations::apply(Automation& a, const Json& f, std::string* err, int64_t 
         if (!st.exists || !st.is_dir) return fail("no such folder: " + b.cwd);
     }
     if (f.has("same_session")) b.same_session = f["same_session"].boolean(false);
+    if (f.has("sessionID")) b.session_id = f["sessionID"].str();   // where a same_session one runs
     bool replan = false;
     if (f.has("schedule")) {
         b.schedule = Schedule::from_json(f["schedule"]);

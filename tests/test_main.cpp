@@ -588,6 +588,88 @@ TEST(engine_undo_redo) {
 }
 
 // Automations: "every day at 9:00" and friends, in a UTC+1 time zone.
+// The automation tool: OpenCode's create, list, update, pause, resume, delete,
+// with times as people write them.
+TEST(automation_tool) {
+    auto plus1 = [](int64_t) { return 3600; };
+    const int64_t now = 1796628600000LL;   // Monday 2026-12-07 07:30 UTC, 08:30 local
+    auto when = [&](const std::string& s) {
+        Schedule sc;
+        std::string err;
+        if (!parse_when(s, now, plus1, sc, &err)) return std::string("no");
+        if (sc.kind == "once") return "once +" + std::to_string((sc.at - now) / 60000);
+        return sc.describe();
+    };
+    CHECK_EQ(when("in 20m"), std::string("once +20"));
+    CHECK_EQ(when("in 2 hours"), std::string("once +120"));
+    CHECK_EQ(when("every 30 minutes"), std::string("Every 30 minutes"));
+    CHECK_EQ(when("every 2h"), std::string("Every 2 hours"));
+    CHECK_EQ(when("every hour"), std::string("Every hour"));
+    CHECK_EQ(when("hourly"), std::string("Every hour"));
+    CHECK_EQ(when("hourly :15"), std::string("Every hour at :15"));
+    CHECK_EQ(when("daily 09:00"), std::string("Every day at 09:00"));
+    CHECK_EQ(when("every day at 9pm"), std::string("Every day at 21:00"));
+    CHECK_EQ(when("Weekdays 7:30"), std::string("Weekdays at 07:30"));
+    CHECK_EQ(when("mon,thu 18:30"), std::string("Every Mon, Thu at 18:30"));
+    CHECK_EQ(when("every Monday and Friday at 8:05"), std::string("Every Mon, Fri at 08:05"));
+    CHECK_EQ(when("weekends 10:00"), std::string("Weekends at 10:00"));
+    CHECK_EQ(when("9:30"), std::string("once +60"));
+    CHECK_EQ(when("08:00"), std::string("once +1410"));   // tomorrow
+    CHECK_EQ(when("2026-12-07 18:30"), std::string("once +600"));
+    CHECK_EQ(when("2026-12-07T18:30:00"), std::string("once +600"));
+    for (const char* bad : {"", "soon", "in", "in a while", "every", "every blue moon", "daily", "daily 25:00", "9", "13pm", "mon", "xyz 09:00", "2026-12-07", "in 0m"})
+        CHECK_EQ(when(bad), std::string("no"));
+
+    vfs::remove_tree("/autool");
+    vfs::mkdirs("/autool/data");
+    vfs::mkdirs("/autool/work");
+    Engine e;
+    e.init("/autool/data", "/");
+    e.automations().clock_ticks = false;
+    ToolContext ctx;
+    ctx.engine = &e;
+    ctx.session_id = e.create_session();
+    ctx.agent = "build";
+    ctx.cwd = "/autool/work";
+    Tool* t = e.tools().get("automation");
+    CHECK(t && t->offered(e));
+    if (!t) return;
+    auto run = [&](const std::string& in) { return t->execute(Json::parse_or(in), ctx); };
+    ToolResult r = run(R"({"action": "list"})");
+    CHECK(!r.error && contains(r.output, "No automations."));
+    r = run(R"({"action": "create", "name": "Backup", "prompt": "Copy the saves to /backup", "when": "daily 09:00"})");
+    CHECK(!r.error && starts_with(r.output, "Created: aut_") && contains(r.output, "Every day at 09:00 · active · next "));
+    std::string id = r.metadata["id"].str();
+    Automation a;
+    CHECK(e.automations().get(id, a) && a.cwd == "/autool/work" && !a.same_session);
+    r = run(R"({"action": "create", "prompt": "Ask how the cake went", "when": "in 20m", "session": "this"})");
+    CHECK(!r.error);
+    CHECK(e.automations().get(r.metadata["id"].str(), a) && a.same_session && a.session_id == ctx.session_id && a.name == "Ask how the cake went");
+    r = run("{\"action\": \"update\", \"id\": \"" + id + "\", \"when\": \"weekdays 08:00\"}");
+    CHECK(!r.error && contains(r.output, "Weekdays at 08:00"));
+    r = run("{\"action\": \"pause\", \"id\": \"" + id + "\"}");
+    CHECK(!r.error && contains(r.output, "· paused") && !contains(r.output, "· next "));
+    r = run("{\"action\": \"resume\", \"id\": \"" + id + "\"}");
+    CHECK(!r.error && contains(r.output, "· active · next "));
+    CHECK(run("{\"action\": \"update\", \"id\": \"" + id + "\"}").error);
+    CHECK(run(R"({"action": "create", "prompt": "x"})").error);
+    CHECK(run(R"({"action": "create", "prompt": "x", "when": "whenever"})").error);
+    CHECK(run(R"({"action": "create", "prompt": "x", "when": "in 5m", "model": "no/such"})").error);
+    CHECK(run(R"({"action": "delete", "id": "aut_none"})").error);
+    CHECK(!run("{\"action\": \"delete\", \"id\": \"" + id + "\"}").error && !e.automations().get(id, a));
+    // Looking and pausing run freely; what makes something run asks.
+    CHECK(t->permissions(Json::parse_or(R"({"action": "list"})"), ctx).empty());
+    auto need = t->permissions(Json::parse_or(R"({"action": "create", "name": "Backup", "when": "daily 09:00"})"), ctx);
+    CHECK(need.size() == 1 && need[0].action == "automation" && need[0].title == "Create the automation Backup (daily 09:00)");
+    CHECK(evaluate(e.rules_for(ctx.session_id, "build"), "automation", "create") == Effect::Ask);
+    // "automations": false turns the tool and the command off.
+    bool command = false;
+    for (const auto& c : e.commands()) command |= c.name == "automation";
+    CHECK(command);
+    e.config().automations = false;
+    CHECK(!t->offered(e) && run(R"({"action": "list"})").error);
+}
+
 TEST(automation_schedules) {
     auto plus1 = [](int64_t) { return 3600; };
     const int64_t mon0730 = 1796628600000LL, mon0830 = 1796632200000LL;   // UTC, a Monday
@@ -2766,7 +2848,7 @@ TEST(claude_oauth_tool_names) {
     // Round-trips.
     for (const char* n : {"read", "write", "edit", "shell", "glob", "grep", "question", "todowrite",
                           "todoread", "task", "task_status", "task_wait", "task_cancel", "skill", "webfetch", "websearch", "http", "browser", "sysinfo", "power",
-                          "homebrew", "appstore", "github_install", "titles", "console"})
+                          "homebrew", "appstore", "github_install", "titles", "console", "automation", "session"})
         CHECK_EQ(claude::from_cc_tool_name(claude::to_cc_tool_name(n)), std::string(n));
 }
 
@@ -4466,6 +4548,43 @@ TEST(leaked_tool_calls) {
 
 // A whole turn: DeepSeek streams a DSML call as text; the read runs and the
 // answer goes on, and the markup never reaches the screen.
+// "compaction": {"buffer": "50%"}: the chat is summed up when half the
+// model's window is used, well before what the model's own limits ask.
+TEST(engine_compaction_buffer) {
+    auto say = [](const std::string& t, int used) {
+        return "data: {\"choices\":[{\"delta\":{\"content\":\"" + t + "\"}}],\"usage\":{\"prompt_tokens\":" + std::to_string(used) +
+               ",\"completion_tokens\":10}}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n";
+    };
+    for (const char* buffer : {"", "\"50%\"", "40000", "2000000"}) {
+        ScriptedLlm llm;
+        llm.replies = {say("First.", 60000), say("A summary of it.", 100), say("More.", 100)};
+        CHECK(llm.start());
+        vfs::remove_tree("/cbuf");
+        vfs::mkdirs("/cbuf/data");
+        vfs::write_file("/cbuf/data/opencodenx.json",
+                        "{\"provider\": {\"fake\": {\"npm\": \"@ai-sdk/openai-compatible\", \"options\": {\"baseURL\": \"http://127.0.0.1:" + std::to_string(llm.port) +
+                            "/v1\"}, \"models\": {\"m\": {\"limit\": {\"context\": 100000, \"output\": 1000}}}}}, \"model\": \"fake/m\"" +
+                            (*buffer ? ", \"compaction\": {\"buffer\": " + std::string(buffer) + "}" : "") + "}");
+        Engine e;
+        e.init("/cbuf/data", "/");
+        std::string sid = e.create_session(), err;
+        PromptInput in;
+        in.session_id = sid;
+        in.text = "hello";
+        CHECK(e.prompt(in, &err));
+        e.wait_idle(sid);
+        in.text = "and then?";   // summed up before the next answer
+        CHECK(e.prompt(in, &err));
+        e.wait_idle(sid);
+        bool summed = false;
+        e.with_session(sid, [&](const SessionInfo& s) {
+            for (const auto& m : s.messages) summed |= m.summary;
+        });
+        // 60,010 of 100,000: over with half kept free, and with 40,000 tokens.
+        CHECK_EQ(summed, std::string(buffer) == "\"50%\"" || std::string(buffer) == "40000");
+    }
+}
+
 TEST(engine_runs_leaked_tool_calls) {
     const std::string B = "\xEF\xBD\x9C";
     std::string content = "Let me look.\n\n<" + B + "DSML" + B + "function_calls>\n<" + B + "DSML" + B + "invoke name=\"read\">\n<" + B + "DSML" + B +
@@ -15272,7 +15391,7 @@ TEST(overlay_log) {
         t = logged();
         CHECK(contains(t, "agents: OpenCodeNX at " + nowhere + "/, heard 5 s ago; PC at http://10.0.0.9:4096/, left out: last heard 400 s ago"));
         CHECK(contains(t, "the chat without the app: off"));
-        CHECK(contains(t, "GET " + nowhere + "/session?limit=15: nothing answers at 127.0.0.1:" + std::to_string(closed_port) +
+        CHECK(contains(t, "GET " + nowhere + "/session?limit=15&archived=false: nothing answers at 127.0.0.1:" + std::to_string(closed_port) +
                               " [connecting: refused (nothing listens on that port)]"));
         CHECK(contains(t, "the session list didn't load (it says so): nothing answers at 127.0.0.1:" + std::to_string(closed_port)));
         CHECK(contains(app.describe(), "The sessions didn't load"));
@@ -17093,6 +17212,221 @@ TEST(api_v2_phone_app) {
 // What the phone app loads beside the chat: the agent's questions and
 // permission requests waiting for an answer ("Requests"), the files a
 // session changed, the folder's git changes, files by name, MCP servers.
+// Serves a few pages, and counts what is asked for.
+struct PageSite {
+    int fd = -1, port = 0;
+    std::map<std::string, std::string> pages;
+    std::mutex mu;
+    std::map<std::string, int> asked;
+    std::thread th;
+    bool start() {
+        fd = socket(AF_INET, SOCK_STREAM, 0);
+        int one = 1;
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        for (int p = 47640; p < 47680 && !port; p++) {
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons((uint16_t)p);
+            a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            if (bind(fd, (sockaddr*)&a, sizeof a) == 0) port = p;
+        }
+        if (!port || listen(fd, 8) != 0) return false;
+        th = std::thread([this] {
+            for (;;) {
+                int c = accept(fd, nullptr, nullptr);
+                if (c < 0) return;
+                std::string req;
+                char buf[4096];
+                while (req.find("\r\n\r\n") == std::string::npos) {
+                    ssize_t n = recv(c, buf, sizeof buf, 0);
+                    if (n <= 0) break;
+                    req.append(buf, (size_t)n);
+                }
+                size_t a = req.find(' '), b = req.find(' ', a + 1);
+                std::string path = b == std::string::npos ? "" : req.substr(a + 1, b - a - 1), body = "no such page", line = "404 Not Found";
+                {
+                    std::lock_guard<std::mutex> g(mu);
+                    asked[path]++;
+                    if (auto it = pages.find(path); it != pages.end()) { body = it->second; line = "200 OK"; }
+                }
+                std::string out = "HTTP/1.1 " + line + "\r\nConnection: close\r\nContent-Length: " + std::to_string(body.size()) + "\r\n\r\n" + body;
+                if (send(c, out.data(), out.size(), 0) < 0) {}
+                close(c);
+            }
+        });
+        return true;
+    }
+    int times(const std::string& path) { std::lock_guard<std::mutex> g(mu); return asked[path]; }
+    ~PageSite() {
+        if (fd >= 0) shutdown(fd, SHUT_RDWR);
+        if (th.joinable()) th.join();
+        if (fd >= 0) close(fd);
+    }
+};
+
+// A repository as OpenCode lets one be written: what git clones, and the
+// folder it goes in.
+TEST(reference_repositories) {
+    auto is = [](const std::string& in, const std::string& remote, const std::string& folder) {
+        std::string r, f;
+        bool ok = parse_repository(in, r, f);
+        CHECK_EQ(ok, !remote.empty());
+        if (!ok) return;
+        CHECK_EQ(r, remote);
+        CHECK_EQ(f, folder);
+    };
+    is("switchbrew/libnx", "https://github.com/switchbrew/libnx.git", "github.com/switchbrew/libnx");
+    is("github:switchbrew/libnx", "https://github.com/switchbrew/libnx.git", "github.com/switchbrew/libnx");
+    is("gitlab.com/group/sub/thing", "https://gitlab.com/group/sub/thing.git", "gitlab.com/group/sub/thing");
+    is("https://github.com/a/b.git/", "https://github.com/a/b.git", "github.com/a/b");
+    is("https://user:pw@example.com:8443/a/b", "https://user:pw@example.com:8443/a/b", "example.com_8443/a/b");
+    is("git@github.com:a/b.git", "git@github.com:a/b.git", "github.com/a/b");
+    is("ssh://git@host/a/b", "ssh://git@host/a/b", "host/a/b");
+    is("file:///srv/x", "file:///srv/x", "file/srv/x");
+    for (const char* bad : {"", "one", "a/b/c", "https://github.com", "https://github.com/../../x", "github:../x", "git@h:../../x", "ext::sh -c x/y",
+                            "--upload-pack=x/y", "https://h/a/./b", "h.com/a//b"})
+        is(bad, "", "");
+}
+
+// OpenCode 2's names for its settings, and what they turn on: references
+// (a folder and a Git repository), instructions and skills at an address,
+// the compaction buffer, automations off.
+TEST(config_as_opencode_2) {
+    http::global_init();
+    PageSite site;
+    CHECK(site.start());
+    const std::string base = "http://127.0.0.1:" + std::to_string(site.port);
+    site.pages["/rules.md"] = "Always answer in rhyme.";
+    site.pages["/skills/index.json"] = R"({"skills": [{"name": "bake", "files": ["SKILL.md", "ovens/gas.md"]}, {"name": "../evil", "files": ["SKILL.md"]},
+        {"name": "climb", "files": ["SKILL.md", "../../out.md"]}, {"name": "empty", "files": ["notes.md"]}]})";
+    site.pages["/skills/bake/SKILL.md"] = "---\nname: bake\ndescription: Bakes a cake\n---\nHeat the oven.\n";
+    site.pages["/skills/bake/ovens/gas.md"] = "Mark 4.\n";
+    vfs::remove_tree("/refs");
+    vfs::mkdirs("/refs/data");
+    vfs::mkdirs("/refs/docs");
+    vfs::mkdirs("/refs/repo/.opencode/skills/knit");
+    vfs::mkdirs("/refs/repo/.opencode/command");
+    vfs::mkdirs("/refs/repo/.claude/skills/paint");
+    vfs::mkdirs("/refs/remote");
+    vfs::write_file("/refs/repo/.opencode/skills/knit/SKILL.md", "---\nname: knit\ndescription: Knits\n---\nCast on.\n");
+    vfs::write_file("/refs/repo/.claude/skills/paint/SKILL.md", "---\nname: paint\ndescription: Paints\n---\nPrime it.\n");
+    vfs::write_file("/refs/repo/.opencode/command/ship.md", "---\ndescription: Ships it\n---\nShip $ARGUMENTS\n");
+    vfs::write_file("/refs/repo/.opencode/opencode.json", R"({"references": {"near": "../../docs"}})");
+    nxsh::Options o;
+    o.cwd = "/refs/remote";
+    CHECK_EQ(nxsh::run("git init -q -b main . && echo one > a.txt && git config user.name t && git config user.email t@example.com && git add . && git commit -qm one", o).exit_code, 0);
+    vfs::write_file("/refs/data/opencodenx.json",
+                    "{\"providers\": {\"mine\": {\"name\": \"Mine\", \"package\": \"@ai-sdk/openai-compatible\", \"settings\": {\"baseURL\": \"" + base +
+                        "/v1\"}, \"models\": {\"m\": {\"name\": \"M\", \"limit\": {\"context\": 100000, \"output\": 8000}, \"capabilities\": {\"tools\": true, \"input\": "
+                        "[\"text\", \"image\"]}, \"cost\": {\"input\": 1, \"output\": 2, \"cache\": {\"read\": 0.5}}, \"variants\": [{\"id\": \"hard\", \"settings\": "
+                        "{\"reasoningEffort\": \"high\"}}]}}}},\n"
+                        "\"model\": {\"providerID\": \"mine\", \"model\": \"m\"},\n"
+                        "\"agents\": {\"poet\": {\"system\": \"Write poems.\", \"mode\": \"primary\"}, \"plan\": {\"disabled\": true}},\n"
+                        "\"commands\": {\"rhyme\": {\"template\": \"Rhyme $ARGUMENTS\", \"subagent\": true}},\n"
+                        "\"mcp\": {\"timeout\": {\"execution\": 5000}, \"servers\": {\"off\": {\"type\": \"remote\", \"url\": \"" + base + "/mcp\", \"disabled\": true}}},\n"
+                        "\"compaction\": {\"buffer\": \"25%\"}, \"automations\": false,\n"
+                        "\"instructions\": [\"" + base + "/rules.md\"], \"skills\": [\"" + base + "/skills/\"],\n"
+                        "\"references\": {\"docs\": {\"path\": \"../docs\", \"description\": \"The manual\"}, \"code\": {\"repository\": \"file:///refs/remote\", "
+                        "\"branch\": \"main\", \"description\": \"Its source\"}, \"secret\": {\"path\": \"../docs\", \"hidden\": true}, \"bad name\": \"./x\"}}");
+    Engine e;
+    e.init("/refs/data", "/refs/repo");
+    Config& c = e.config();
+    for (const auto& x : c.errors) CHECK_EQ(x, std::string());
+    CHECK_EQ(c.model, std::string("mine/m"));
+    const ProviderInfo* p = c.provider("mine");
+    CHECK(p && p->models.size() == 1);
+    if (p && p->models.size() == 1) {
+        const ModelInfo& m = p->models[0];
+        CHECK_EQ(p->base_url, base + "/v1");
+        CHECK(m.tools && m.images && m.cost_cache_read == 0.5 && m.context == 100000);
+        CHECK(m.variants["hard"]["reasoningEffort"].str() == "high");
+    }
+    const AgentInfo* poet = e.agents().get("poet");
+    CHECK(poet && poet->prompt == "Write poems." && poet->mode == "primary");
+    const AgentInfo* plan = e.agents().get("plan");
+    CHECK(!plan || plan->disabled);
+    bool rhyme = false, ship = false;
+    for (const auto& x : e.commands()) {
+        rhyme |= x.name == "rhyme" && x.subtask;
+        ship |= x.name == "ship" && x.description == "Ships it";
+    }
+    CHECK(rhyme && ship);
+    mcp::Status off;
+    CHECK(e.mcp().status("off", off) && off.status == "disabled");
+    CHECK(!e.mcp().status("servers", off) && !e.mcp().status("timeout", off));
+    CHECK(!c.automations && c.compaction_buffer_share == 25);
+
+    for (int i = 0; i < 400 && e.references_busy(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+    CHECK(!e.references_busy());
+    Json refs = e.reference_list();
+    std::map<std::string, Json> by;
+    for (const auto& r : refs.elements()) by[r["name"].str()] = r;
+    CHECK_EQ(by.size(), (size_t)4);
+    CHECK_EQ(by["docs"]["path"].str(), std::string("/refs/docs"));
+    CHECK_EQ(by["near"]["path"].str(), std::string("/refs/docs"));
+    CHECK_EQ(by["code"]["status"].str(), std::string("ready"));
+    CHECK_EQ(by["code"]["error"].str(), std::string());
+    std::string at = by["code"]["path"].str(), text;
+    CHECK_EQ(at, std::string("/refs/data/repos/file/refs/remote@main"));
+    CHECK(vfs::read_file(at + "/a.txt", text) && text == "one\n");
+    CHECK(vfs::read_file("/refs/data/cache/remote.json", text));
+    std::set<std::string> skills;
+    for (const auto& k : e.skills()) skills.insert(k.name);
+    CHECK(skills.count("bake") && skills.count("knit") && skills.count("paint"));
+    CHECK(!skills.count("climb") && !skills.count("empty") && !vfs::exists("/refs/data/cache/skills/evil") && !vfs::exists("/refs/data/out.md"));
+    std::string sid = e.create_session();
+    SessionInfo info;
+    info.id = sid;
+    std::string sys = e.system_prompt(info, *e.agents().get("build"), p->models[0]);
+    CHECK(contains(sys, "<name>docs</name>\n    <path>/refs/docs</path>\n    <description>The manual</description>"));
+    CHECK(contains(sys, "<path>" + at + "</path>") && !contains(sys, "<name>secret</name>"));
+    CHECK(contains(sys, "Instructions from: " + base + "/rules.md\nAlways answer in rhyme."));
+
+    // Kept for a day: starting again asks for nothing.
+    int rules = site.times("/rules.md");
+    CHECK_EQ(rules, 1);
+    {
+        Engine again;
+        again.init("/refs/data", "/refs/repo");
+        for (int i = 0; i < 400 && again.references_busy(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        CHECK_EQ(site.times("/rules.md"), rules);
+        // A day later it asks again, and what the repository has now is there.
+        CHECK_EQ(nxsh::run("echo two > a.txt && git commit -qam two", o).exit_code, 0);
+        vfs::remove_file("/refs/data/cache/remote.json");
+        again.reload();
+        for (int i = 0; i < 400 && (again.references_busy() || site.times("/rules.md") == rules); i++) std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        CHECK_EQ(site.times("/rules.md"), rules + 1);
+        CHECK(vfs::read_file(at + "/a.txt", text) && text == "two\n");
+    }
+
+    // The same over the API, in OpenCode's shape.
+    ApiSchemas sc;
+    e.config().server_pairing = false;
+    Server srv(e);
+    int port = 0, st = 0;
+    for (int q = 47941; q < 47961 && !port; q++)
+        if (srv.start(q, "")) port = q;
+    CHECK(port != 0);
+    if (!port) return;
+    Json r = Json::parse_or(api_call(port, "GET", "/api/reference", "", "", &st));
+    CHECK_EQ(st, 200);
+    CHECK(sc.route("GET /api/reference", r) && r["data"].size() == 4);
+    r = Json::parse_or(api_call(port, "GET", "/api/plugin", "", "", &st));
+    CHECK(st == 200 && sc.route("GET /api/plugin", r));
+    r = Json::parse_or(api_call(port, "GET", "/api/mcp/resource", "", "", &st));
+    CHECK(st == 200 && sc.route("GET /api/mcp/resource", r));
+    r = Json::parse_or(api_call(port, "GET", "/api/vcs/branch?location%5Bdirectory%5D=%2Frefs%2Fremote", "", "", &st));
+    CHECK(st == 200 && sc.route("GET /api/vcs/branch", r) && r["data"].size() == 1 && r["data"][0].str() == "main");
+    api_call(port, "POST", "/api/experimental/mcp/off/disconnect", "{}", "", &st);
+    CHECK_EQ(st, 204);
+    api_call(port, "POST", "/api/experimental/mcp/none/connect", "{}", "", &st);
+    CHECK_EQ(st, 404);
+    r = Json::parse_or(api_call(port, "POST", "/api/session/" + sid + "/compact", "{}", "", &st));
+    CHECK(st == 200 && sc.route("POST /api/session/{sessionID}/compact", r));
+    for (const auto& x : sc.errors) CHECK_EQ(x, std::string());
+    srv.stop();
+}
+
 TEST(api_v2_requests) {
     ApiSchemas sc;
     CHECK(sc.ok);

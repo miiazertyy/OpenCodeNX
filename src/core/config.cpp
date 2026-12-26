@@ -227,6 +227,14 @@ void Config::apply(const Json& j) {
     snapshots = j["snapshots"].boolean(snapshots);
     const Json& comp = j["compaction"];
     auto_compact = comp["auto"].boolean(auto_compact);
+    if (comp["buffer"].is_string()) {
+        double share = strtod(comp["buffer"].str().c_str(), nullptr);
+        if (ends_with(trim(comp["buffer"].str()), "%") && share >= 1 && share < 100) compaction_buffer_share = share;
+        else errors.push_back("compaction.buffer: \"" + comp["buffer"].str() + "\" isn't a share such as \"20%\"");
+    } else {
+        compaction_buffer = comp["buffer"].integer(compaction_buffer);
+    }
+    automations = j["automations"].boolean(automations);
     compaction_keep_tokens = comp["keep"]["tokens"].integer(compaction_keep_tokens);
     const Json& srv = j["server"];
     server_enabled = srv["enabled"].boolean(server_enabled);
@@ -412,7 +420,7 @@ static bool load_json_file(const std::string& path, Json& out, std::vector<std::
 
 std::vector<std::pair<std::string, std::string>> Config::config_files(const std::string& dir, const std::string& project_dir) {
     std::vector<std::pair<std::string, std::string>> files;   // path, its folder
-    for (const char* name : {"opencode.json", "opencodenx.jsonc", "opencodenx.json"})
+    for (const char* name : {"opencode.jsonc", "opencode.json", "opencodenx.jsonc", "opencodenx.json"})
         files.emplace_back(dir + "/" + name, dir);
     // Project configs from the SD root down to the working directory.
     std::vector<std::string> chain;
@@ -424,6 +432,10 @@ std::vector<std::pair<std::string, std::string>> Config::config_files(const std:
     }
     for (const auto& d : chain) {
         if (d == dir) continue;
+        // A project made for OpenCode keeps its settings in these.
+        for (const char* name : {"opencode.jsonc", "opencode.json"}) files.emplace_back(vfs::join(d, name), d);
+        for (const char* name : {"opencode.jsonc", "opencode.json"})
+            files.emplace_back(vfs::join(d, std::string(".opencode/") + name), vfs::join(d, ".opencode"));
         files.emplace_back(vfs::join(d, "opencodenx.json"), d);
         files.emplace_back(vfs::join(d, ".opencodenx/opencodenx.json"), vfs::join(d, ".opencodenx"));
     }
@@ -432,6 +444,112 @@ std::vector<std::pair<std::string, std::string>> Config::config_files(const std:
         files.emplace_back(p, vfs::dirname(p));
     }
     return files;
+}
+
+// OpenCode 2 renamed much of its config; it still reads the old names, and
+// those are the ones the rest of this program knows.
+void Config::old_names(Json& j) {
+    if (!j.is_object()) return;
+    const Json& in = j;   // reading through it adds no keys
+    auto move = [](Json& at, const char* from, const char* to) {
+        if (!at.is_object() || !at.has(from)) return;
+        Json v = at[from];
+        at.erase(from);
+        const Json& c = at;
+        if (v.is_object() && c[to].is_object()) {
+            Json both = c[to];
+            both.merge(v);
+            v = both;
+        }
+        at[to] = v;
+    };
+    move(j, "reference", "references");
+    if (in["commands"].is_object()) {
+        for (const auto& kv : in["commands"].items()) move(j["commands"][kv.first], "subagent", "subtask");
+        move(j, "commands", "command");
+    }
+    if (in["agents"].is_object()) {
+        for (const auto& kv : in["agents"].items()) {
+            move(j["agents"][kv.first], "system", "prompt");
+            move(j["agents"][kv.first], "disabled", "disable");
+        }
+        move(j, "agents", "agent");
+    }
+    if (in["providers"].is_object()) {
+        for (const auto& kv : in["providers"].items()) {
+            Json& p = j["providers"][kv.first];
+            const Json& cp = p;
+            if (!p.is_object()) continue;
+            move(p, "package", "npm");
+            move(p, "settings", "options");
+            for (const auto& mv : cp["models"].items()) {
+                Json& m = p["models"][mv.first];
+                const Json& cm = m;
+                if (!m.is_object()) continue;
+                move(m, "settings", "options");
+                move(m, "body", "options");
+                if (cm["variants"].is_array()) {
+                    Json by = Json::object();
+                    for (const auto& v : cm["variants"].elements()) {
+                        Json o = v["settings"].is_object() ? v["settings"] : Json::object();
+                        if (v["body"].is_object()) o.merge(v["body"]);
+                        if (!v["id"].str().empty()) by[v["id"].str()] = o;
+                    }
+                    m["variants"] = by;
+                }
+                if (cm["cost"].is_array()) m["cost"] = Json(cm["cost"][0]);
+                if (cm["cost"]["cache"].is_object()) {
+                    const Json c = cm["cost"]["cache"];
+                    if (c.has("read")) m["cost"]["cache_read"] = c["read"];
+                    if (c.has("write")) m["cost"]["cache_write"] = c["write"];
+                }
+                const Json caps = cm["capabilities"];
+                if (caps["tools"].is_bool()) m["tool_call"] = caps["tools"];
+                if (caps["reasoning"].is_object()) m["reasoning"] = caps["reasoning"]["supported"];
+                if (caps["input"].is_array()) {
+                    bool images = false;
+                    for (const auto& i : caps["input"].elements()) images |= i.str() == "image" || starts_with(i.str(), "image/");
+                    m["attachment"] = images;
+                }
+            }
+        }
+        move(j, "providers", "provider");
+    }
+    // {"mcp": {"servers": {...}, "timeout": {...}}}, unless "servers" is a server.
+    if (const Json& sv = in["mcp"]["servers"]; sv.is_object() && !sv.has("command") && !sv.has("url")) {
+        const Json servers = sv, timeout = in["mcp"]["timeout"];
+        Json mcp = in["mcp"];
+        mcp.erase("servers");
+        if (!timeout.has("command") && !timeout.has("url")) mcp.erase("timeout");
+        for (const auto& kv : servers.items()) {
+            Json s = kv.second;
+            if (!s.is_object()) continue;
+            if (s.has("disabled")) s["enabled"] = !s["disabled"].boolean();
+            s.erase("disabled");
+            const Json t = s.has("timeout") ? s["timeout"] : timeout;
+            s.erase("timeout");
+            int64_t ms = t.is_object() ? t["execution"].integer() : t.integer();
+            if (ms > 0) s["timeout"] = (double)ms;
+            mcp[kv.first] = s;
+        }
+        j["mcp"] = mcp;
+    }
+    if (in["plugins"].is_array()) {
+        Json all = in["plugin"].is_array() ? in["plugin"] : Json::array();
+        for (const auto& p : in["plugins"].elements()) {
+            if (!p.is_object()) { all.push_back(p); continue; }
+            Json one = Json::array();
+            one.push_back(p["package"]);
+            if (p["options"].is_object()) one.push_back(p["options"]);
+            all.push_back(one);
+        }
+        j["plugin"] = all;
+        j.erase("plugins");
+    }
+    if (in["model"].is_object()) {
+        std::string m = in["model"]["providerID"].str() + "/" + in["model"]["model"].str(in["model"]["modelID"].str());
+        j["model"] = m;
+    }
 }
 
 bool Config::read_config_file(const std::string& path, Json& out) {
@@ -443,7 +561,9 @@ Json Config::load_mcp(const std::string& dir, const std::string& project_dir, st
     Json mcp = Json::object();
     for (const auto& f : config_files(dir, project_dir)) {
         Json j;
-        if (!read_config_file(f.first, j) || !j["mcp"].is_object()) continue;
+        if (!read_config_file(f.first, j)) continue;
+        old_names(j);
+        if (!j["mcp"].is_object()) continue;
         Json m = j["mcp"];
         substitute_variables(m, f.second);
         for (const auto& kv : m.items())
@@ -458,16 +578,34 @@ bool Config::load(const std::string& dir, const std::string& project_dir) {
     errors.clear();
     raw = Json::object();
     permissions.clear();
+    references.clear();
 
     auto files = config_files(dir, project_dir);
 
     for (const auto& f : files) {
         Json j;
         if (!load_json_file(f.first, j, errors)) continue;
+        old_names(j);
         if (!j.is_object()) { errors.push_back(f.first + ": not a JSON object"); continue; }
         substitute_variables(j, f.second);
         if (j.has("permission")) parse_rules(j["permission"], permissions);
         if (j.has("permissions")) parse_rules(j["permissions"], permissions);
+        // Their folders are named from the file they are in.
+        for (const auto& kv : ((const Json&)j)["references"].items()) {
+            const Json& v = kv.second;
+            Reference r;
+            r.name = kv.first;
+            if (r.name.empty() || r.name.find_first_of("/ \t\n`,") != std::string::npos) continue;
+            r.description = v["description"].str();
+            r.hidden = v["hidden"].boolean();
+            r.branch = v["branch"].str();
+            std::string at = v.is_string() ? v.str() : v["path"].str();
+            if (v.is_string() && !starts_with(at, ".") && !starts_with(at, "~") && !starts_with(at, "/") && !starts_with(at, "sdmc:/")) r.repository = at;
+            else if (!v.is_string() && at.empty()) r.repository = v["repository"].str();
+            else r.path = vfs::normalize(f.second, at == "~" || starts_with(at, "~/") ? vfs::home() + at.substr(1) : at);
+            references.erase(std::remove_if(references.begin(), references.end(), [&](const Reference& x) { return x.name == r.name; }), references.end());
+            if (!r.path.empty() || !r.repository.empty()) references.push_back(r);
+        }
         raw.merge(j);
     }
     apply(raw);

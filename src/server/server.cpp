@@ -1415,6 +1415,8 @@ void Server::handle(int fd) {
     if (m == "GET" && req.path == "/mcp") { json(fd, mcp_list(e)); return; }
     // OpenCode plugins: what loaded, their tools and hooks (plugins.cpp).
     if (m == "GET" && req.path == "/plugin") { json(fd, e.plugin_status()); return; }
+    // The config's references: folders and Git repositories (references.cpp).
+    if (m == "GET" && req.path == "/reference") { json(fd, e.reference_list()); return; }
     // OpenCode's TUI toasts and log lines, as plugins send them.
     if (m == "POST" && req.path == "/tui/show-toast") {
         Json b = Json::parse_or(req.body);

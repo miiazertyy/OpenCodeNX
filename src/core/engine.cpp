@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <deque>
 #include <new>
@@ -187,9 +188,10 @@ void Engine::shutdown(int timeout_ms) {
     for (const auto& p : pending_permissions()) reply_permission(p.id, "reject");
     for (const auto& q : pending_questions()) reject_question(q.id);
     catalog_cancel_ = true;
+    remote_cancel_ = true;
     int64_t until = now_ms() + timeout_ms;
     for (;;) {
-        bool idle = helpers_.load() == 0 && !catalog_busy_.load() && task_threads_.load() == 0;
+        bool idle = helpers_.load() == 0 && !catalog_busy_.load() && !remote_busy_.load() && task_threads_.load() == 0;
         {
             Lock lk(mu_);
             for (auto& kv : sessions_)
@@ -233,7 +235,8 @@ void Engine::saver_loop() {
         int64_t now = now_ms();
         if (now - automations_tick_ >= 10000 && !shut_down_ && automations_->clock_ticks) {
             automations_tick_ = now;
-            automations_->tick(now);
+            if (config_.automations) automations_->tick(now);
+            if (now >= remote_next_) refresh_remote();
         }
         // A streaming turn changes the session many times a second: let the
         // changes gather.
@@ -263,7 +266,7 @@ void Engine::saver_tick() {
     if (pending) write_pending(false);
     if (now - automations_tick_ >= 10000 && !shut_down_ && automations_->clock_ticks) {
         automations_tick_ = now;
-        automations_->tick(now);
+        if (config_.automations) automations_->tick(now);
     }
 }
 
@@ -523,12 +526,14 @@ void Engine::reload() {
     config_ = Config();
     config_.load(data_dir_, project_dir_);
     http::set_tls_verify(config_.tls_verify);
-    std::vector<std::string> md_dirs = {data_dir_ + "/agents", vfs::join(project_dir_, ".opencodenx/agents")};
+    std::vector<std::string> md_dirs = {data_dir_ + "/agents", vfs::join(project_dir_, ".opencode/agent"),
+                                        vfs::join(project_dir_, ".opencode/agents"), vfs::join(project_dir_, ".opencodenx/agents")};
     agents_.load(config_.raw, md_dirs);
     load_commands();
     load_skills();
     mcp_->configure(config_.raw["mcp"], project_dir_);
     configure_plugins();
+    refresh_remote();
 }
 
 void Engine::reload_mcp() {
@@ -1603,9 +1608,11 @@ void Engine::leave_to_app(const std::string& id) {
         }
     }
     Json ids = Json::array();
-    if (vfs::read_file(path, text))
-        for (const auto& s : Json::parse_or(text)["sessions"].elements())
+    if (vfs::read_file(path, text)) {
+        const Json was = Json::parse_or(text);
+        for (const auto& s : was["sessions"].elements())
             if (s.str() != top && ids.size() < 8) ids.push_back(s);
+    }
     ids.push_back(top);
     vfs::write_file(path, Json::object().set("time", (int64_t)time(nullptr)).set("sessions", ids).dump());
 }
@@ -3385,6 +3392,7 @@ std::string Engine::instructions_text(const SessionInfo& s) {
         add(vfs::join(project_dir_, "CLAUDE.md"));
     }
     for (const auto& pat : config_.instructions) {
+        if (is_url(pat)) continue;
         std::string vp = vfs::normalize(project_dir_, pat);
         if (!has_glob_chars(vp)) { add(vp); continue; }
         std::string base = vfs::dirname(vp.substr(0, vp.find_first_of("*?[{")) + "x");
@@ -3399,6 +3407,10 @@ std::string Engine::instructions_text(const SessionInfo& s) {
     for (const auto& f : files) {
         std::string text;
         if (vfs::read_file(f, text, 64 * 1024)) out += "\n\nInstructions from: " + f + "\n" + text;
+    }
+    for (const auto& url : config_.instructions) {
+        std::string text;
+        if (is_url(url) && vfs::read_file(instructions_cache(url), text, 64 * 1024)) out += "\n\nInstructions from: " + url + "\n" + text;
     }
     return out;
 }
@@ -3417,6 +3429,7 @@ std::string Engine::system_prompt(const SessionInfo& s, const AgentInfo& agent, 
     sys += platform::short_env_summary();
     if (vfs::has_places()) sys += places_prompt(platform::storage_kind());
     sys += "</env>";
+    sys += references_text();
     sys += instructions_text(s);
     return sys + lang;
 }
@@ -3484,6 +3497,10 @@ bool Engine::needs_compaction(const SessionInfo& s, const ModelInfo& m) {
     const MessageInfo* last = s.last_assistant();
     if (!last || last->summary) return false;
     int64_t used = last->tokens.input + last->tokens.output;
+    // The config's own buffer, unless it leaves this model no room.
+    int64_t buffer = config_.compaction_buffer_share > 0 ? (int64_t)llround((double)m.context * config_.compaction_buffer_share / 100)
+                                                         : config_.compaction_buffer;
+    if (buffer >= 0 && buffer < m.context) return used >= m.context - buffer;
     int64_t reserve = std::min<int64_t>(m.output > 0 ? m.output : 8192, 32000);
     int64_t usable = m.context - reserve;
     return usable > 0 && used >= usable * 9 / 10;
@@ -3638,6 +3655,18 @@ bool Engine::compact(const std::string& id, std::string* err) {
     Lock lk(mu_);
     if (SessionRt* r = rt(id)) r->busy = false;
     cv_.notify_all();
+    return ok;
+}
+
+bool Engine::compact_later(const std::string& id) {
+    if (shut_down_) return false;
+    helpers_++;
+    bool ok = platform::try_spawn_thread([this, id] {
+        std::string err;
+        if (!compact(id, &err)) emit("session.error", Json::object().set("sessionID", id).set("error", err));
+        helpers_--;
+    }, 256 * 1024);
+    if (!ok) helpers_--;
     return ok;
 }
 
@@ -4043,6 +4072,17 @@ void Engine::load_commands() {
         "and risky settings. Report issues with exact paths and lines. $ARGUMENTS";
     add(review);
 
+    if (config_.automations) {
+        CommandInfo au;
+        au.name = "automation";
+        au.builtin = true;
+        au.description = "Create an automation, or list, change, pause and delete them";
+        au.template_text =
+            "Manage the automations (prompts that run on a schedule) with the automation tool.\n\nRequest: $ARGUMENTS\n\n"
+            "With an empty request, list them: name, schedule, status and next run. Otherwise reply in one line: what changed and when it runs.";
+        add(au);
+    }
+
     const Json& cfg = config_.raw["command"].is_object() ? config_.raw["command"] : config_.raw["commands"];
     for (const auto& kv : cfg.items()) {
         CommandInfo c;
@@ -4055,7 +4095,8 @@ void Engine::load_commands() {
         c.source = "config";
         if (!c.template_text.empty()) add(c);
     }
-    for (const auto& dir : {data_dir_ + "/commands", vfs::join(project_dir_, ".opencodenx/commands")}) {
+    for (const auto& dir : {data_dir_ + "/commands", vfs::join(project_dir_, ".opencode/command"),
+                             vfs::join(project_dir_, ".opencode/commands"), vfs::join(project_dir_, ".opencodenx/commands")}) {
         std::vector<vfs::Entry> entries;
         if (!vfs::list_dir(dir, entries)) continue;
         for (const auto& e : entries) {
@@ -4179,8 +4220,11 @@ bool Engine::run_command(const std::string& id, const std::string& name, const s
 
 void Engine::load_skills() {
     skills_.clear();
-    std::vector<std::string> dirs = {data_dir_ + "/skills", vfs::join(project_dir_, ".opencodenx/skills")};
-    for (const auto& p : config_.skill_paths) dirs.push_back(vfs::normalize(project_dir_, p));
+    // A project's own, wherever it keeps them, as in OpenCode.
+    std::vector<std::string> dirs = {data_dir_ + "/skills"};
+    for (const char* d : {".claude/skills", ".agents/skills", ".opencode/skill", ".opencode/skills", ".opencodenx/skills"})
+        dirs.push_back(vfs::join(project_dir_, d));
+    for (const auto& p : config_.skill_paths) dirs.push_back(is_url(p) ? skills_cache(p) : vfs::normalize(project_dir_, p));
     for (const auto& dir : dirs) {
         std::vector<vfs::Entry> entries;
         if (!vfs::list_dir(dir, entries)) continue;

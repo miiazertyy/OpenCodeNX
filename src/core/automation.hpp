@@ -49,6 +49,10 @@ struct Automation {
     static Automation from_json(const Json& j);
 };
 
+// "in 20m", "every 2h", "daily 09:00", "mon,thu 18:30", "2026-12-24 18:30"…
+// in local time (automation_tool.cpp).
+bool parse_when(const std::string& text, int64_t now, const std::function<int(int64_t)>& offset, Schedule& out, std::string* err);
+
 class Automations {
 public:
     explicit Automations(Engine& e);

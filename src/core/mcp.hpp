@@ -88,6 +88,10 @@ public:
     bool prompt_text(const Prompt& p, const std::vector<std::string>& argv, std::string& text, std::string& err);
     // Whether a connected server offers resources.
     bool has_resources();
+    // One kind of a server's resources: resources/list, or the addresses with
+    // parameters ({"uriTemplate"}). A view for a client to draw is left out.
+    bool list_resources(const std::string& name, bool templates, std::vector<Json>& out, std::string& err,
+                        const std::atomic<bool>* cancel = nullptr);
     // What the server said it offers when it connected ({} when it isn't).
     Json capabilities(const std::string& name);
     // Answers the servers' own requests that MCP doesn't define: 1 answered

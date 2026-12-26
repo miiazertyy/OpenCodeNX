@@ -1653,6 +1653,7 @@ function toolHTML(p, nopics) {
       break;
     }
     case "skill": ic = "code"; label = tr("Skill"); arg = inp.name || arg; break;
+    case "automation": ic = "clock"; label = tr("Automations"); arg = st.title || inp.action || ""; break;
     case "session": ic = "bullet-list"; label = tr("Sessions"); arg = st.title || inp.action || ""; break;
     case "list_mcp_resources": case "read_mcp_resource": ic = "code"; label = tr("MCP resources"); arg = tool[0] === "l" ? inp.server || "" : st.title || inp.uri; break;
     case "sysinfo": ic = "monitor"; label = tr("System info"); arg = ""; break;
@@ -1675,7 +1676,7 @@ function toolHTML(p, nopics) {
 // did most ("Edited games.md · 2 reads, 1 command"), opening to each step on
 // a rail. Thoughts alone read "Thought 4s". A subagent keeps its own row.
 const TL_KIND = { read: "read", list: "search", glob: "search", grep: "search", webfetch: "page", websearch: "web", skill: "skill", write: "edit", edit: "edit", patch: "edit", shell: "run", runner: "run" };
-const TL_TITLE = { session: "Sessions", list_mcp_resources: "MCP resources", read_mcp_resource: "MCP resources", todowrite: "To-dos", todoread: "To-dos", console: "Console", homebrew: "Homebrew", browser: "Browser", http: "HTTP", question: "Asked", sysinfo: "System info", titles: "Installed games", appstore: "App Store", github_install: "GitHub", power: "Power", task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" };
+const TL_TITLE = { automation: "Automations", session: "Sessions", list_mcp_resources: "MCP resources", read_mcp_resource: "MCP resources", todowrite: "To-dos", todoread: "To-dos", console: "Console", homebrew: "Homebrew", browser: "Browser", http: "HTTP", question: "Asked", sysinfo: "System info", titles: "Installed games", appstore: "App Store", github_install: "GitHub", power: "Power", task_status: "Task Status", task_wait: "Waiting", task_cancel: "Stop Task" };
 const tlSolo = p => p.type === "tool" && p.tool === "task";
 const tlRunning = p => p.type === "tool" ? (p.state || {}).status === "pending" || (p.state || {}).status === "running" : p.type === "reasoning" && !(p.time && p.time.end);
 function editFiles(p) {
@@ -2849,13 +2850,14 @@ async function openSkills() {
   openPick(tr("Skills"), list.map(s => ({ icon: "code", label: s.name, d: (s.description || "").slice(0, 90), act: () => prefill(input.value + (input.value && !/\s$/.test(input.value) ? " " : "") + "@" + s.name + " ") })));
 }
 async function openStatus() {
-  const [mcp, pl] = await Promise.all([api("GET", "/mcp").catch(() => ({})), api("GET", "/plugin").catch(() => ({}))]);
+  const [mcp, pl, refs] = await Promise.all([api("GET", "/mcp").catch(() => ({})), api("GET", "/plugin").catch(() => ({})), api("GET", "/reference").catch(() => [])]);
   const row = (n, v, cls) => `<div class="srow"><div class="sl"><div>${esc(n)}</div>${v[1] ? `<div class="sd">${esc(v[1])}</div>` : ""}</div><div class="sc"><span class="${cls || ""}">${esc(v[0])}</span></div></div>`;
   const names = Object.keys(mcp || {}).sort(), plugins = (pl && pl.plugins) || [];
   openModal(tr("Status"), `<div class="stt">` + row("OpenCodeNX", [S.app.version || ""]) + row(tr("Model"), [currentModel() || "–"]) + row(tr("Web UI server"), [location.host]) +
     `<div class="lh">${names.length ? tr("MCP servers") : tr("No MCP servers configured")}</div>` +
     names.map(n => { const st = MCP_STATUS[mcp[n].status] || [mcp[n].status, ""]; return row(n, [st[0], mcp[n].error], st[1]); }).join("") +
-    (plugins.length ? `<div class="lh">${tr("Plugins")}</div>` + plugins.map(p => { const st = PLUGIN_STATUS[p.status] || [p.status, ""]; return row(p.name, [st[0], p.error], st[1]); }).join("") : "") + `</div>`);
+    (plugins.length ? `<div class="lh">${tr("Plugins")}</div>` + plugins.map(p => { const st = PLUGIN_STATUS[p.status] || [p.status, ""]; return row(p.name, [st[0], p.error], st[1]); }).join("") : "") +
+    (refs.length ? `<div class="lh">${tr("References")}</div>` + refs.map(r => row(r.name, [REF_STATUS[r.status], r.error || r.path], r.status === "ready" ? "ok" : r.status === "waiting" ? "" : "bad")).join("") : "") + `</div>`);
 }
 // /stats: this year's tokens and a square for each day, as in OpenCode.
 async function openStats() {
@@ -3924,6 +3926,7 @@ function renderAutos() {
     h += `<div class="agh"><span>${AUTO_STATUS[st]}</span>${fold ? `<button class="ib sm alink" data-afold>${S.autoDone ? tr("Hide") : tr("Show")}</button>` : ""}</div>`;
     if (!fold || S.autoDone || g.some(a => a.id === S.autoSel)) h += g.map(row).join("");
   }
+  if (S.config.automations === false) h = `<div class="hempty">${tr("Automations are turned off in opencodenx.json.")}</div>` + h;
   $("#alist").innerHTML = h || (q ? `<div class="hempty">${tr("No automations match your search.")}</div>` : "");
   const a = S.autos.find(x => x.id === S.autoSel);
   $("#adetail").innerHTML = a ? autoDetail(a) :
@@ -5191,6 +5194,7 @@ async function downloadReport(btn) {
 // MCP servers (Settings, Extensions). Secrets come back as \u2022\u2022\u2022 and are kept when sent back unchanged.
 const MCP_SECRET = "\u2022".repeat(8);
 const MCP_STATUS = { connected: [tr("Connected"), "ok"], connecting: [tr("Connecting"), "warn"], failed: [tr("Failed"), "bad"], disabled: [tr("Off"), ""], disconnected: [tr("Disconnected"), ""] };
+const REF_STATUS = { ready: tr("Ready"), waiting: tr("Downloading…"), missing: tr("No such folder"), failed: tr("Failed") };
 const PLUGIN_STATUS = { loaded: [tr("Loaded"), "ok"], failed: [tr("Failed"), "bad"] };
 function pluginRender() {
   const el = $("#plgl");

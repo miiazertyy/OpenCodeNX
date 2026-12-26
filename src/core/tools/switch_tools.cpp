@@ -806,6 +806,7 @@ void register_builtin_tools(ToolRegistry& reg) {
 #endif
     register_session_tools(reg);
     register_other_sessions_tool(reg);
+    register_automation_tool(reg);
     register_mcp_resource_tools(reg);
     register_switch_tools(reg);
 #ifndef OCNX_AGENTD

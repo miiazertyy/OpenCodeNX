@@ -101,27 +101,16 @@ public:
                 if (!only.empty()) return ToolResult::fail("The MCP server " + only + (s.status == "connected" ? " offers no resources" : " is " + s.status));
                 continue;
             }
-            for (const char* kind : {"resources", "resourceTemplates"}) {
-                const bool tpl = kind[8] == 'T';
-                std::string cursor, err;
-                for (int page = 0; page < 20 && !ctx.cancelled(); page++) {
-                    Json params = Json::object(), res;
-                    if (!cursor.empty()) params["cursor"] = cursor;
-                    if (!m.request(s.name, tpl ? "resources/templates/list" : "resources/list", params, res, err, 30000, ctx.cancel)) {
-                        if (!tpl) r.output += s.name + ": " + err + "\n";
-                        break;
-                    }
-                    for (const auto& x : res[kind].elements()) {
-                        std::string uri = x[tpl ? "uriTemplate" : "uri"].str();
-                        if (uri.empty() || starts_with(uri, "ui://")) continue;   // views for a client to draw
-                        r.output += s.name + (tpl ? "  template  " : "  ") + uri + "  " + x["name"].str(x["title"].str());
-                        if (!x["mimeType"].str().empty()) r.output += " (" + x["mimeType"].str() + ")";
-                        if (!x["description"].str().empty()) r.output += ": " + x["description"].str();
-                        r.output += "\n";
-                        n++;
-                    }
-                    cursor = res["nextCursor"].str();
-                    if (cursor.empty()) break;
+            for (bool tpl : {false, true}) {
+                std::vector<Json> got;
+                std::string err;
+                if (!m.list_resources(s.name, tpl, got, err, ctx.cancel) && !tpl) r.output += s.name + ": " + err + "\n";
+                for (const auto& x : got) {
+                    r.output += s.name + (tpl ? "  template  " : "  ") + x[tpl ? "uriTemplate" : "uri"].str() + "  " + x["name"].str(x["title"].str());
+                    if (!x["mimeType"].str().empty()) r.output += " (" + x["mimeType"].str() + ")";
+                    if (!x["description"].str().empty()) r.output += ": " + x["description"].str();
+                    r.output += "\n";
+                    n++;
                 }
             }
         }

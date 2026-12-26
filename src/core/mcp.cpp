@@ -953,6 +953,22 @@ std::string tool_id(const std::string& server, const std::string& tool) {
     return clean(server) + "_" + clean(tool);
 }
 
+bool Manager::list_resources(const std::string& name, bool templates, std::vector<Json>& out, std::string& err, const std::atomic<bool>* cancel) {
+    std::string cursor;
+    for (int page = 0; page < 20 && !(cancel && cancel->load()); page++) {
+        Json params = Json::object(), res;
+        if (!cursor.empty()) params["cursor"] = cursor;
+        if (!request(name, templates ? "resources/templates/list" : "resources/list", params, res, err, 30000, cancel)) return false;
+        for (const auto& x : res[templates ? "resourceTemplates" : "resources"].elements()) {
+            std::string uri = x[templates ? "uriTemplate" : "uri"].str();
+            if (!uri.empty() && !starts_with(uri, "ui://")) out.push_back(x);
+        }
+        cursor = res["nextCursor"].str();
+        if (cursor.empty()) break;
+    }
+    return true;
+}
+
 bool ServerConfig::from_json(const std::string& name, const Json& j, ServerConfig& out, std::string* err) {
     out = ServerConfig();
     out.name = name;

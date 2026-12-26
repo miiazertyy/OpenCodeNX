@@ -40,6 +40,16 @@ struct ModelInfo {
     bool deprecated() const { return status == "deprecated"; }
 };
 
+// A folder, or a Git repository, the agent may look in (references.cpp).
+struct Reference {
+    std::string name, path, description, repository, branch;
+    bool hidden = false;   // not told to the agent
+};
+bool is_url(const std::string& s);
+// "owner/repo", "github:owner/repo", "host/path", git@host:path or an
+// address: what git clones, and its folder's name.
+bool parse_repository(const std::string& input, std::string& remote, std::string& folder);
+
 struct ProviderInfo {
     std::string id;
     std::string name;
@@ -98,6 +108,10 @@ public:
     bool snapshots = true;
     bool auto_compact = true;
     int64_t compaction_keep_tokens = 20000;
+    double compaction_buffer_share = 0;   // "20%" of the model's window kept free (0: compaction_buffer)
+    int64_t compaction_buffer = -1;       // tokens kept free (-1: what fits the model)
+    bool automations = true;              // false: none starts by itself
+    std::vector<Reference> references;
     bool server_enabled = true;
     int server_port = 4096;
     std::string server_password;
@@ -198,6 +212,8 @@ public:
     // A config file as written ({env:} and {file:} left as they are); false
     // when it is missing or not JSON.
     static bool read_config_file(const std::string& path, Json& out);
+    // OpenCode 2's names for its settings, made the ones it had before.
+    static void old_names(Json& j);
     // The "mcp" object merged from every config file, {env:} and {file:}
     // filled in. origins: the file each server's entry last came from.
     static Json load_mcp(const std::string& dir, const std::string& project_dir,

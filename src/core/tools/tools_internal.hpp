@@ -17,6 +17,7 @@ void register_http_tool(ToolRegistry& reg);
 void register_browser_tool(ToolRegistry& reg);
 void register_session_tools(ToolRegistry& reg);
 void register_other_sessions_tool(ToolRegistry& reg);
+void register_automation_tool(ToolRegistry& reg);
 void register_mcp_resource_tools(ToolRegistry& reg);
 int64_t parse_utc(const std::string& s, bool end);
 std::vector<std::string> query_terms(const std::string& q);

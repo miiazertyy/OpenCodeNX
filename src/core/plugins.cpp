@@ -82,7 +82,9 @@ void Engine::configure_plugins() {
     }
     for (const auto& f : Config::config_files(data_dir_, project_dir_)) {
         Json j;
-        if (!Config::read_config_file(f.first, j) || !j["plugin"].is_array()) continue;
+        if (!Config::read_config_file(f.first, j)) continue;
+        Config::old_names(j);
+        if (!j["plugin"].is_array()) continue;
         for (const auto& p : j["plugin"].elements()) {
             if (p.is_string()) add(resolve_spec(p.str(), f.second), Json());
             else if (p.is_array() && p.size() >= 1 && p[0].is_string()) add(resolve_spec(p[0].str(), f.second), p.size() > 1 ? p[1] : Json());

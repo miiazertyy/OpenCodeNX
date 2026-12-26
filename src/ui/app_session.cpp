@@ -277,6 +277,13 @@ void App::open_status() {
     if (pl["plugins"].size()) md += "\n### " + std::string(T("Plugins")) + "\n";
     for (const auto& p : pl["plugins"].elements())
         row(p["name"].str(), p["status"].str() == "loaded" ? T("Connected") : shorten(one_line(p["error"].str()), 200));
+    const Json refs = eng_.reference_list();
+    if (refs.size()) md += "\n### " + std::string(T("References")) + "\n";
+    for (const auto& r : refs.elements()) {
+        const std::string s = r["status"].str();
+        row(r["name"].str(), s == "ready" ? r["path"].str() : s == "waiting" ? T("Downloading…") : s == "missing" ? std::string(T("No such folder")) + ": " + r["path"].str() :
+                             shorten(one_line(r["error"].str()), 200));
+    }
     open_doc(T("Status"), "", md);
 }
 

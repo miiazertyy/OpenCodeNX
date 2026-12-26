@@ -655,6 +655,13 @@ what each one is doing ("thinking", "shell: make", "waiting for permission").
   WebUI and the overlay keep working. Started from the album, the system
   pauses it there: close it instead, and the chat agent takes over.
 
+**Automations** are prompts that run by themselves: at a time, every so
+often, or on days of the week. Make them in the WebUI's Automations page, or
+ask the agent ("every weekday at 9, check my homebrew for updates", "remind
+me here in 20 minutes") or type `/automation`; the agent asks before it adds
+or changes one. They run while OpenCodeNX is open, and one missed while it
+was closed waits for its next time.
+
 ### Other sessions
 
 The agent can look at your other chats when you refer to one: list them,
@@ -1114,7 +1121,7 @@ made ahead of use go while empty).
 
 | File or folder | Holds |
 |---|---|
-| `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses OpenCode's keys, and an `opencode.json` is read too |
+| `opencodenx.json` | The model, theme, server settings, permission rules, providers, agents and instructions. It uses OpenCode's keys (the old names and OpenCode 2's), and an `opencode.json` is read too |
 | `auth.json` | API keys and the claude.ai login, kept apart from the config the way OpenCode does it |
 | `state.json` | What you set in the app's menus (the model you picked, the theme, the keyboard, the text size...); it wins over `opencodenx.json` |
 | `agents/*.md`, `commands/*.md`, `skills/*/SKILL.md`, `AGENTS.md` | The same as their OpenCode counterparts |
@@ -1147,7 +1154,8 @@ made ahead of use go while empty).
 | File or folder | Holds |
 |---|---|
 | `OpenCodeNX.nro` | The app itself, where the Homebrew Menu finds it (+ › Updates and the Dev Installer install it here) |
-| `cache/` | The model catalog from models.dev and OpenCode Zen (`models.tsv.gz`), refreshed once a day. Set `"models_refresh": false` to keep the built-in one |
+| `cache/` | The model catalog from models.dev and OpenCode Zen (`models.tsv.gz`), refreshed once a day (set `"models_refresh": false` to keep the built-in one), and the instructions and skills your config names by address |
+| `repos/` | The Git repositories in your config's `references`, fetched again once a day |
 | `python/` | CPython, unpacked the first time `python3` runs |
 | `tcc/` | TinyCC's headers and libraries, from the app |
 | `agentd/` | The chat agent's copy of the WebUI's files (`romfs/`), and why it last stopped (`error.txt`) |
@@ -1177,6 +1185,35 @@ holds a key or a token). Each keeps its last 64 KB; the older part goes to
   "permission": { "edit": { "/switch/*": "allow" } }
 }
 ```
+
+**A project's own settings.** When you work in a folder, what it keeps for
+OpenCode is used too: its `opencode.json`, its `.opencode/` folder (agents,
+commands, skills, plugins and settings), and skills in `.claude/skills/` and
+`.agents/skills/`.
+
+**More of OpenCode's settings:**
+
+```json
+{
+  "references": {
+    "docs": { "path": "/switch/docs", "description": "Notes about my homebrew" },
+    "libnx": { "repository": "switchbrew/libnx", "description": "The library's source" }
+  },
+  "instructions": ["CONTRIBUTING.md", "https://example.com/rules.md"],
+  "skills": ["/switch/my-skills", "https://example.com/skills/"],
+  "compaction": { "auto": true, "buffer": "20%" },
+  "automations": true
+}
+```
+
+* `references`: folders and Git repositories the agent is told about and may
+  look in when they help. A repository is cloned to `repos/` and refreshed
+  once a day; `branch` picks one, and `hidden` keeps an entry out of what the
+  agent is told. `/status` shows each one.
+* `instructions` and `skills` take addresses as well as files and folders.
+* `compaction.buffer`: how much of the model's window stays free before the
+  chat is summed up, as a share or a number of tokens.
+* `automations`: `false` stops scheduled prompts from starting by themselves.
 
 <details>
 <summary><b>Building</b></summary>
