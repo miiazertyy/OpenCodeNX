@@ -225,7 +225,6 @@ void App::load_config() {
     if (Json::parse(read_file(env_.sd + "/switch/OpenCodeNX/console-control.json"), c) && c.is_object()) {
         if (env_.ocnxd_token.empty()) env_.ocnxd_token = c["token"].str();
         if (env_.ocnxd.empty()) env_.ocnxd = "http://127.0.0.1:" + std::to_string(c["port"].integer(4097));
-        if (c["web"]["on"].boolean(false)) web_port_ = (int)c["web"]["port"].integer(0);
     }
     if (env_.ocnxd.empty()) env_.ocnxd = "http://127.0.0.1:4097";
 }
@@ -637,7 +636,7 @@ void App::tick(const Input& in, uint64_t now_ms) {
     }
     run(in, now_ms);
     // Another screen, or something of it that ended.
-    uint64_t at = (uint64_t)screen_ | (uint64_t)qr_open_ << 8 | (uint64_t)through_ << 9 | (uint64_t)shown_ << 10 |
+    uint64_t at = (uint64_t)screen_ | (uint64_t)through_ << 9 | (uint64_t)shown_ << 10 |
                   (uint64_t)agent_ix_ << 11;
     if (at != at_) {
         at_ = at;
@@ -678,26 +677,10 @@ void App::run(const Input& in, uint64_t now_ms) {
     refresh(now_ms);
     refresh_disk(now_ms);
     poll_through(now_ms);
-    if (env_.local_ip && (!ip_at_ || now_ms - ip_at_ > 5000)) {
-        std::string ip = env_.local_ip();
-        if (ip != ip_) dirty_ = true;
-        ip_ = ip;
-        ip_at_ = now_ms ? now_ms : 1;
-    }
     if (!shown_ || through_) return;
     if (in.touching && in.finger != finger_) {
         finger_ = in.finger;
         list_.drag = mlist_.drag = sdrag_ = false;
-    }
-    // The WebUI's address as a QR code: any tap or A, B or ZR closes it.
-    if (qr_open_) {
-        if (in.tap || (in.down & (K_A | K_B | K_ZR))) qr_open_ = false;
-        return;
-    }
-    if ((in.tap && chip_x_ > 0 && in.ty < kHeader && in.tx >= chip_x_ - 8) || (screen_ == S_HOME && (in.down & K_ZR))) {
-        if (!webui_url().empty()) qr_open_ = true;
-        else toast(T("The console isn't on a network: no WebUI address yet"));
-        return;
     }
     // A tap on something drawn as a button presses it.
     Input i = in;
@@ -1271,25 +1254,8 @@ std::string App::describe() {
         if (m.failed_at) out += "KEPT " + m.text + " (" + m.err + ")\n";
     if (!toast_.empty() && now_ < toast_until_) out += "toast: " + toast_ + "\n";
     if (through_) out += "THROUGH the agent plays the game\n";
-    if (!webui_url().empty()) out += "WEBUI " + webui_url() + (qr_open_ ? " (QR)" : "") + "\n";
     if (!usage_text_.empty()) out += "USAGE " + usage_text_ + "\n";
     return out;
-}
-
-std::string App::webui_url() const {
-    const Agent* a = agent();
-    // OpenCodeNX on a PC: the WebUI is its own.
-    if (a && a->url.compare(0, 17, "http://127.0.0.1:") != 0 && a->url.compare(0, 16, "http://localhost") != 0) {
-        std::string u = a->url;
-        while (!u.empty() && u.back() == '/') u.pop_back();
-        return u;
-    }
-    if (ip_.empty() || ip_ == "127.0.0.1" || ip_ == "0.0.0.0") return "";
-    // On this console: the app's port, else the one the sysmodule keeps
-    // while the app is closed.
-    int port = a ? std::atoi(a->url.c_str() + 17) : 0;
-    if (!port) port = web_port_ ? web_port_ : 4096;
-    return "http://" + ip_ + ":" + std::to_string(port);
 }
 
 // ── The model picker ──

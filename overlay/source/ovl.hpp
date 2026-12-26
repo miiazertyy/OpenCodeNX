@@ -67,7 +67,8 @@ private:
 using Font = oc::TtfFont;
 
 // A QR code's modules for text (n x n, 1 dark), n = 0 when it doesn't fit
-// (213 bytes at most); force_mask (0-7) is for tests (ovl_qr.cpp).
+// (213 bytes at most); force_mask (0-7) is for tests (ovl_qr.cpp, for the
+// Dev Installer: the overlay itself shows no QR code).
 std::vector<uint8_t> qr_modules(const std::string& text, int& n, int force_mask = -1);
 
 // Next code point of UTF-8 text at i (advances i).
@@ -114,9 +115,6 @@ struct Env {
     std::string ocnxd_token;
     std::string combo = "L+DDOWN+RS";
     bool sync = false;               // tests: run requests on the calling thread
-    // The console's address on the network ("" offline), for the WebUI's
-    // address at the top right; main.cpp asks nifm.
-    std::function<std::string()> local_ip;
     // The date and time in ms (0: unknown), for how old a session is, and
     // the console's language ("fr"), for the keyboard's first layout.
     std::function<int64_t()> wall_ms;
@@ -244,16 +242,6 @@ private:
     std::map<std::string, uint64_t> bodies_;   // each answer's hash: the same again changes nothing
     uint64_t at_ = ~0ull;                      // the screen, tab... those answers were for
     void run(const Input& in, uint64_t now_ms);
-    // The WebUI's address at the top right (as in the app): a tap on it, or
-    // ZR on the home screen, shows it as a QR code to open on a phone.
-    std::string webui_url() const;
-    void draw_webui_chip(Canvas& c);
-    void draw_qr(Canvas& c);
-    std::string ip_;
-    uint64_t ip_at_ = 0;
-    int web_port_ = 0;     // console-control.json's WebUI port (when it's on)
-    int chip_x_ = 0;       // where the chip starts, for taps
-    bool qr_open_ = false;
     // What OpenCodeNX takes of the console, shown at the top: the overlay's
     // and the sysmodule's memory (and the chat agent's), and their share of
     // the processor, updated with each status (4 s).
@@ -261,9 +249,6 @@ private:
     std::string usage_text_;
     uint64_t own_cpu_ = 0, own_clock_ = 0;
     double own_share_ = -1;
-    std::string qr_text_;  // the QR code drawn, and its modules
-    std::vector<uint8_t> qr_mods_;
-    int qr_n_ = 0;
     void draw_list(Canvas& c, List& l, const std::vector<Row>& rows, int top, int bottom);
     void draw_row(Canvas& c, const Row& r, int y, bool sel);
     // Moves the list with the buttons, the right stick or a finger; the row

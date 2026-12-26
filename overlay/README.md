@@ -41,11 +41,9 @@ reads in turn) come out of what every system program shares.
 On firmware older than 23.0.1 it only says that console control needs
 23.0.1 or later, and makes no requests (the app doesn't install it there).
 
-The WebUI's address is at the top right (the app's port when OpenCodeNX
-runs on the console, or the PC's address for OpenCodeNX on a PC): a tap on it, or ZR on the home
-screen, shows it as a QR code (`ovl_qr.cpp`, a small encoder of its own: the
-app's qrcodegen took 10 KB of the overlay's packed size), and A,
-B, ZR or a tap closes it.
+It shows no WebUI address or QR code (the app does, in + and on its home
+screen), so it asks the network nothing. `ovl_qr.cpp` stays here for the
+Dev Installer's QR code; the overlay's build leaves it out.
 
 While the agent's input (the console tool, the WebUI's controller)
 is meant for the game, it goes there with the panel open: every half

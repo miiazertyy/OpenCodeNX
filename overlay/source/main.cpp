@@ -29,7 +29,7 @@ void __appExit(void);
 }
 
 static Result g_sock_rc = 0;   // socketInitialize's, for the log
-static bool g_nifm = false, g_time = false;
+static bool g_time = false;
 static std::string g_language;   // the console's ("fr", "en-US")
 
 void __appInit(void) {
@@ -53,7 +53,6 @@ void __appInit(void) {
     hidsysInitialize();
     plInitialize(PlServiceType_User);
     pmdmntInitialize();
-    g_nifm = R_SUCCEEDED(nifmInitialize(NifmServiceType_User));   // the console's address, for the WebUI's
     // Room for 4 connections' buffers (sb_efficiency): with 1, a socket
     // still closing (the agent, then the sysmodule, polled in turn) left no
     // room for the next one, and requests failed with "no socket".
@@ -73,7 +72,6 @@ void __appInit(void) {
 
 void __appExit(void) {
     socketExit();
-    if (g_nifm) nifmExit();
     if (g_time) timeExit();
     pmdmntExit();
     plExit();
@@ -218,13 +216,6 @@ int main(int argc, char** argv) {
     ovl::Env env;
     env.sd = "sdmc:";
     env.combo = read_combo();
-    env.local_ip = [] {
-        u32 ip = 0;
-        if (!g_nifm || R_FAILED(nifmGetCurrentIpAddress(&ip)) || ip == 0) return std::string();
-        char b[16];
-        snprintf(b, sizeof b, "%u.%u.%u.%u", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF, ip >> 24);
-        return std::string(b);
-    };
     env.wall_ms = [] {
         u64 t = 0;
         return g_time && R_SUCCEEDED(timeGetCurrentTime(TimeType_Default, &t)) ? (int64_t)t * 1000 : 0;

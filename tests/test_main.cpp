@@ -13653,7 +13653,9 @@ TEST(menu_languages) {
     vfs::remove_tree("/mlang");
 }
 
-TEST(overlay_webui_address) {
+// The overlay shows no WebUI address (the app does): it asks the network
+// nothing, so a tap at the top right or ZR on its home screen does nothing.
+TEST(overlay_no_webui_address) {
     vfs::mkdirs("/ovwa/sd/switch/OpenCodeNX");
     vfs::write_file("/ovwa/sd/switch/OpenCodeNX/console-control.json",
                     "{\"port\": 1, \"token\": \"t\", \"web\": {\"on\": true, \"port\": 4321}}");
@@ -13661,12 +13663,10 @@ TEST(overlay_webui_address) {
     CHECK(zip::read_bundled("romfs:/fonts/JetBrainsMono-Regular.ttf", ttf));
     ovl::Font font;
     CHECK(font.add((const uint8_t*)ttf.data(), ttf.size()));
-    std::string ip = "192.168.1.50";
     ovl::Env env;
     env.sd = vfs::real("/ovwa/sd");
     env.sync = true;
     env.timeout_ms = 300;
-    env.local_ip = [&] { return ip; };
     ovl::App app(env, font);
     uint64_t now = 1000;
     ovl::Canvas c(ovl::kWidth, ovl::kHeight);
@@ -13675,50 +13675,19 @@ TEST(overlay_webui_address) {
         app.draw(c);
         now += 100;
     };
-    const char* png_dir = getenv("OCNX_OVERLAY_PNG");
-    auto shot = [&](const char* name) {
-        if (!png_dir) return;
-        std::string png = c.png();
-        if (FILE* f = fopen((std::string(png_dir) + "/" + name + ".png").c_str(), "wb")) {
-            fwrite(png.data(), 1, png.size(), f);
-            fclose(f);
-        }
-    };
     tick(ovl::Input());
-    shot("webui-chip");
-    CHECK(contains(app.describe(), "WEBUI http://192.168.1.50:4321\n"));
+    std::string before = app.describe();
+    CHECK(!contains(before, "WEBUI") && !contains(before, "4321"));
     ovl::Input tap;
     tap.tap = true;
     tap.tx = ovl::kWidth - 30;
     tap.ty = 26;
     tick(tap);
-    CHECK(contains(app.describe(), "WEBUI http://192.168.1.50:4321 (QR)"));
-    shot("webui-qr");
-    // The code, black on white, under the title.
-    int white = 0, black = 0;
-    for (int y = 150; y < 450; y++)
-        for (int x = 40; x < ovl::kWidth - 40; x++) {
-            uint16_t p = c.px[(size_t)y * c.pitch + x];
-            if (p == 0xFFFF) white++;
-            else if ((p & 0x0FFF) == 0 && (p >> 12) == 0xF) black++;
-        }
-    CHECK(white > 10000 && black > 5000);
-    ovl::Input b;
-    b.down = ovl::K_B;
-    tick(b);
-    CHECK(!contains(app.describe(), "(QR)") && app.shown());
     ovl::Input zr;
     zr.down = ovl::K_ZR;
     tick(zr);
-    CHECK(contains(app.describe(), "(QR)"));
-    tick(b);
-    // Offline: no address, and ZR says why.
-    ip = "";
-    now += 6000;
-    tick(ovl::Input());
-    CHECK(!contains(app.describe(), "WEBUI"));
-    tick(zr);
-    CHECK(!contains(app.describe(), "(QR)") && contains(app.describe(), "toast: The console isn't on a network"));
+    std::string after = app.describe();
+    CHECK(!contains(after, "WEBUI") && !contains(after, "QR") && !contains(after, "toast:") && app.shown());
     vfs::remove_tree("/ovwa");
 }
 

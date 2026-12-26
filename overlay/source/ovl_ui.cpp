@@ -101,8 +101,7 @@ void App::draw(Canvas& c) {
         return;
     }
     font_.draw(c, tx, game.empty() ? 16 : 7, "OpenCodeNX", 18, C_TEXT);
-    draw_webui_chip(c);
-    int right = chip_x_ ? chip_x_ - 10 : kWidth - kPad;
+    int right = kWidth - kPad;
     // What OpenCodeNX takes of the console, beside its name.
     if (!usage_text_.empty()) {
         int ux = tx + font_.width("OpenCodeNX", 18) + 10, room = right - ux;
@@ -115,7 +114,6 @@ void App::draw(Canvas& c) {
     else if (screen_ == S_SESSION) draw_session(c);
     else if (screen_ == S_MODELS) draw_models(c);
     else draw_keyboard(c);
-    if (qr_open_) draw_qr(c);
     toast_on_ = !toast_.empty() && now_ < toast_until_;
     if (toast_on_) {
         auto lines = font_.wrap(toast_, 14, kWidth - 4 * kPad - 8);
@@ -125,54 +123,6 @@ void App::draw(Canvas& c) {
         c.fill(kPad, y, 3, h, C_ACCENT);
         for (size_t i = 0; i < lines.size(); i++) font_.draw(c, kPad + 16, y + 10 + (int)i * font_.line(14), lines[i], 14, C_TEXT);
     }
-}
-
-void App::draw_webui_chip(Canvas& c) {
-    std::string url = webui_url();
-    chip_x_ = 0;
-    if (url.empty()) return;
-    std::string t = url.substr(url.find("//") + 2);
-    int w = font_.width(t, 12) + 36, h = 26, x = kWidth - 12 - w, y = 14;
-    if (x < kPad + 34 + font_.width("OpenCodeNX", 18) + 8) return;   // no room
-    chip_x_ = x;
-    uint32_t col = qr_open_ ? C_ACCENT : C_SOFT;
-    c.fill(x, y, w, h, C_CARD);
-    c.frame(x, y, w, h, qr_open_ ? C_ACCENT : C_EDGE);
-    font_.draw(c, x + 9, y + 5, t, 12, col);
-    c.icon(Icon::Open, x + w - 22, y + 6, 14, qr_open_ ? C_ACCENT : C_DIM);
-}
-
-void App::draw_qr(Canvas& c) {
-    std::string url = webui_url();
-    if (url.empty()) { qr_open_ = false; return; }
-    if (url != qr_text_) {
-        qr_text_ = url;
-        qr_mods_ = qr_modules(url, qr_n_);
-    }
-    hits_.clear();
-    c.fill(0, kHeader, kWidth - 1, kHeight - kHeader, C_SOLID);
-    int y = kHeader + 40;
-    auto line = [&](const std::string& t, int px, uint32_t col) {
-        for (const auto& l : font_.wrap(t, px, kWidth - 2 * kPad)) {
-            font_.draw(c, (kWidth - font_.width(l, px)) / 2, y, l, px, col);
-            y += font_.line(px);
-        }
-    };
-    line(T("Open the WebUI"), 20, C_TEXT);
-    y += 4;
-    line(T("On a phone or a PC on the same network"), 13, C_DIM);
-    y += 24;
-    if (qr_n_ > 0) {
-        int mp = std::max(2, std::min(8, (kWidth - 2 * kPad - 40) / (qr_n_ + 8)));
-        int side = (qr_n_ + 8) * mp, x = (kWidth - side) / 2;
-        c.fill(x, y, side, side, 0xFFFFFFFF);
-        for (int yy = 0; yy < qr_n_; yy++)
-            for (int xx = 0; xx < qr_n_; xx++)
-                if (qr_mods_[(size_t)yy * qr_n_ + xx]) c.fill(x + (xx + 4) * mp, y + (yy + 4) * mp, mp, mp, 0xFF000000);
-        y += side + 22;
-    }
-    line(url, 16, C_ACCENT);
-    draw_footer(c, {{K_B, "B", T("Close")}});
 }
 
 void App::draw_banner(Canvas& c) {

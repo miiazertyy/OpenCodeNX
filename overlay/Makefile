@@ -89,7 +89,8 @@ export VPATH	:=	$(foreach dir,$(SOURCES),$(CURDIR)/$(dir)) $(CURDIR)/../src/core
 export DEPSDIR	:=	$(CURDIR)/$(BUILD)
 
 CFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.c)))
-CPPFILES	:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp))) \
+# ovl_qr.cpp is the Dev Installer's (the overlay shows no QR code).
+CPPFILES	:=	$(filter-out ovl_qr.cpp,$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.cpp)))) \
 			json.cpp ttf.cpp i18n.cpp keyboard.cpp util.cpp
 SFILES		:=	$(foreach dir,$(SOURCES),$(notdir $(wildcard $(dir)/*.s)))
 BINFILES	:=	$(foreach dir,$(DATA),$(notdir $(wildcard $(dir)/*.*)))
